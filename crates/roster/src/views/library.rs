@@ -395,17 +395,68 @@ impl Scope {
     }
 }
 
-/// The policies that name one scope.
+/// The section of the Policies page a policy is listed in, once, with every
+/// scope it names on its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    /// Given to every agent, to every agent outside a swarm, or to more than
+    /// one role: the base every persistent agent shares.
+    Universal,
+    /// Given to one role, and perhaps to swarm agents too.
+    Roles,
+    /// Given only to the agents of swarms.
+    Swarm,
+    /// Given to a tag, and not to every agent or every agent outside a
+    /// swarm.
+    Domain,
+}
+
+impl Category {
+    /// The section of a policy that names `scopes`, none of them twice; a
+    /// policy that names none is given to no one and has none.
+    pub fn of(scopes: &[Scope]) -> Option<Self> {
+        let any = |test: fn(&Scope) -> bool| scopes.iter().any(test);
+        let every = |test: fn(&Scope) -> bool| scopes.iter().all(test);
+        Some(if scopes.is_empty() {
+            return None;
+        } else if any(|scope| matches!(scope, Scope::All | Scope::Persistent)) {
+            Self::Universal
+        } else if any(|scope| matches!(scope, Scope::Tag(_))) {
+            Self::Domain
+        } else if every(|scope| {
+            matches!(
+                scope,
+                Scope::Swarm | Scope::SwarmMember | Scope::SwarmRole(_)
+            )
+        }) {
+            Self::Swarm
+        } else {
+            // One role, with or without swarm scopes, is that role's; more
+            // than one is shared.
+            match scopes
+                .iter()
+                .filter(|scope| matches!(scope, Scope::Role(_)))
+                .count()
+            {
+                1 => Self::Roles,
+                _ => Self::Universal,
+            }
+        })
+    }
+}
+
+/// The policies of one section.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PolicyGroup {
-    /// The scope.
-    pub scope: Scope,
-    /// The policies that name it, in the library's order.
+pub struct PolicyCategory {
+    /// The section.
+    pub category: Category,
+    /// Its policies, by the first layer that gives each, then in the
+    /// library's order.
     pub sources: Vec<Source>,
 }
 
-/// The policy library: every policy under each scope it is given to, the
-/// amendments, the policies given to no one, and the base brief they are
+/// The policy library: every policy once, in the section its scopes place it
+/// in, the amendments, the policies given to no one, and the base brief they are
 /// placed in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicyLibrary {
@@ -413,9 +464,8 @@ pub struct PolicyLibrary {
     pub members: Vec<String>,
     /// The base brief, and the setup brief where an agent starts with that.
     pub base: Vec<Source>,
-    /// Each scope a policy names with its policies, in the order the service
-    /// composes the layers: every agent, roles, swarms, swarm roles, tags.
-    pub groups: Vec<PolicyGroup>,
+    /// Each section that holds a policy, in the order of [`Category`].
+    pub categories: Vec<PolicyCategory>,
     /// Policies given to no one.
     pub unassigned: Vec<Source>,
     /// The amendments, by name: each added after the policies to the brief
@@ -456,10 +506,10 @@ impl PolicyLibrary {
                     _ => unreadable(),
                 },
             )?;
-        // A policy is listed once under each of its scopes.
+        // A policy is listed once, with its scopes.
         if !super::bounded_groups(catalog.iter().map(|entry| {
             (
-                entry.scopes.len().max(1),
+                1,
                 entry.name.len()
                     + entry.path.len()
                     + entry
@@ -492,30 +542,37 @@ impl PolicyLibrary {
         Ok(())
     }
 
-    /// Put each listed policy under every scope it names.
+    /// Put each listed policy in the one section its scopes place it in.
     fn place(&mut self, sources: Vec<Source>) {
-        // Each scope's policies, found by scope rather than by a walk of
-        // the groups so far.
-        let mut groups: BTreeMap<Scope, Vec<Source>> = BTreeMap::new();
+        let mut categories: BTreeMap<Category, Vec<Source>> = BTreeMap::new();
         self.unassigned.clear();
         for source in sources {
             let mut scopes = Scope::all_of(&source);
             scopes.sort();
             scopes.dedup();
-            if scopes.is_empty() {
-                self.unassigned.push(source);
-                continue;
-            }
-            for scope in scopes {
-                groups.entry(scope).or_default().push(source.clone());
+            match Category::of(&scopes) {
+                Some(category) => categories.entry(category).or_default().push(source),
+                None => self.unassigned.push(source),
             }
         }
-        let mut groups: Vec<PolicyGroup> = groups
+        // Within a section, by the first layer that gives each policy:
+        // roles in the team's order.
+        let first = |source: &Source| {
+            Scope::all_of(source)
+                .iter()
+                .map(|scope| {
+                    let (layer, at, name) = scope.place();
+                    (layer, at, name.to_owned())
+                })
+                .min()
+        };
+        self.categories = categories
             .into_iter()
-            .map(|(scope, sources)| PolicyGroup { scope, sources })
+            .map(|(category, mut sources)| {
+                sources.sort_by_cached_key(first);
+                PolicyCategory { category, sources }
+            })
             .collect();
-        groups.sort_by(|a, b| a.scope.place().cmp(&b.scope.place()));
-        self.groups = groups;
     }
 
     pub(super) fn read(api: &Api<'_>, agents: &[Member]) -> Result<Self, &'static str> {
@@ -601,9 +658,9 @@ impl PolicyLibrary {
         // The amendments are told from every other source, never from those
         // they replace.
         let others: Vec<&Source> = self
-            .groups
+            .categories
             .iter()
-            .flat_map(|group| &group.sources)
+            .flat_map(|category| &category.sources)
             .chain(&self.unassigned)
             .chain(&self.base)
             .collect();
@@ -628,17 +685,17 @@ impl PolicyLibrary {
         Ok(())
     }
 
-    /// Every source once, in the order the view lists them: each group's
+    /// Every source once, in the order the view lists them: each section's
     /// policies, the amendments, the policies given to no one, then the base
-    /// brief they are placed in.
+    /// brief they are placed in, unless it has no words of its own.
     pub fn all(&self) -> Vec<&Source> {
         let mut seen: BTreeSet<&str> = BTreeSet::new();
-        self.groups
+        self.categories
             .iter()
-            .flat_map(|group| &group.sources)
+            .flat_map(|category| &category.sources)
             .chain(&self.amendments)
             .chain(&self.unassigned)
-            .chain(&self.base)
+            .chain(self.base.iter().filter(|source| !source.bare()))
             .filter(|source| seen.insert(&source.path))
             .collect()
     }
@@ -983,7 +1040,7 @@ mod tests {
                 Ok(library) => {
                     assert!(kept);
                     assert_eq!(library.read, 3);
-                    assert!(library.base.is_empty() && library.groups.is_empty());
+                    assert!(library.base.is_empty() && library.categories.is_empty());
                 }
                 Err(error) => {
                     assert!(!kept);

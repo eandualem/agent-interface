@@ -240,9 +240,9 @@ mod tests {
         replies.push(no_amendments());
         let (_dir, connection, server) = provider("a", replies);
         let library = policy_catalog(&connection).unwrap();
-        assert!(library.groups[0].sources[0].artifact_id.is_none());
-        assert!(library.groups[0].sources[0].text.is_none());
-        let mut source = library.groups[0].sources[0].clone();
+        assert!(library.categories[0].sources[0].artifact_id.is_none());
+        assert!(library.categories[0].sources[0].text.is_none());
+        let mut source = library.categories[0].sources[0].clone();
         source.path = path.to_string_lossy().as_ref().into();
         for id in [None, Some("../unsafe".into())] {
             source.artifact_id = id;

@@ -1,12 +1,13 @@
-//! Policies: the policy library, team-wide. Every policy under each scope
-//! it is given to: every agent, a role, the agents of a swarm, a tag; the
-//! amendments for one runtime or one model; the policies given to no one;
-//! and last the base brief they are placed in. Policies never name an
-//! agent. Choosing one reads it in this pane.
+//! Policies: the policy library, team-wide. Every policy once, in one
+//! section with all its scopes on its row: the universal base, the core
+//! roles, swarms, coding and domains; the amendments for one runtime or one
+//! model; the policies given to no one; and last the base brief they are
+//! placed in, when it has words of its own. Policies never name an agent.
+//! Choosing one reads it in this pane.
 //!
 //! The policy reader here is shared with an agent's Policies section.
 
-use agent_interface_roster::views::{Layer, PolicyLibrary, Scope, Source, SourceKind};
+use agent_interface_roster::views::{Category, PolicyLibrary, Scope, Source, SourceKind};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::{Target, ViewPane, markdown, mono, reader, selection};
@@ -32,10 +33,18 @@ pub(super) fn title(source: &Source) -> String {
 }
 
 /// One scope as a pill: everyone on the neutral fill, a tag in the accent
-/// tint, a role or a swarm in outline.
+/// tint, a role or a swarm in outline. A swarm scope says whom it leaves out
+/// or also reaches, wherever its policy is listed.
 fn pill(scope: &Scope) -> Div {
     ui::tag(
-        scope.label(),
+        match scope {
+            Scope::Swarm => "every swarm agent, coordinator too".into(),
+            Scope::SwarmMember => "swarm members, not the coordinator".into(),
+            Scope::SwarmRole(role) if role == "worker" => {
+                "swarm role worker, and any swarm role no policy names".into()
+            }
+            _ => scope.label(),
+        },
         match scope {
             Scope::All | Scope::Persistent => Tone::Plain,
             Scope::Tag(_) => Tone::Tag,
@@ -116,23 +125,6 @@ pub(super) fn body(
     index(pane, library, header, cx)
 }
 
-/// What a scope's label says after its pill, where the section's note has
-/// not already said it.
-fn reach(scope: &Scope, library: &PolicyLibrary) -> String {
-    match scope {
-        Scope::All => "swarm agents included".into(),
-        Scope::Persistent => "every agent that is not in a swarm".into(),
-        Scope::Swarm => "its coordinator included".into(),
-        Scope::SwarmMember => "every agent of a swarm but its coordinator".into(),
-        Scope::SwarmRole(role) if role == "worker" => "and any swarm role no policy names".into(),
-        Scope::Role(_) | Scope::SwarmRole(_) => String::new(),
-        Scope::Tag(tag) => {
-            let carried = library.carriers.get(tag).copied().unwrap_or(0);
-            format!("{carried} agent{}", if carried == 1 { "" } else { "s" })
-        }
-    }
-}
-
 fn index(
     pane: &ViewPane,
     library: &PolicyLibrary,
@@ -142,16 +134,16 @@ fn index(
     let (t, c) = (tokens(), colors());
     let candidates: std::sync::Arc<[String]> = library.members.clone().into();
     let mut number = 0;
-    // A row says what else gives its policy, or an amendment's runtime or
-    // model, and whether the text is Backbone's own.
-    let mut card = |sources: &[Source], within: Option<&Scope>, cx: &mut Context<ViewPane>| {
+    // A row says every scope that gives its policy, or an amendment's
+    // runtime or model, and whether the text is Backbone's own.
+    let mut card = |sources: &[Source], cx: &mut Context<ViewPane>| {
         let mut card = ui::group_card();
         for (at, source) in sources.iter().enumerate() {
             number += 1;
-            let others: Vec<Scope> = Scope::all_of(source)
-                .into_iter()
-                .filter(|scope| source.kind == SourceKind::Policy && Some(scope) != within)
-                .collect();
+            let scopes = match source.kind {
+                SourceKind::Policy => Scope::all_of(source),
+                _ => Vec::new(),
+            };
             let facts = div()
                 .flex()
                 .items_center()
@@ -159,20 +151,23 @@ fn index(
                 .when(source.kind == SourceKind::Amendment, |facts| {
                     facts.child("for").child(scope(source))
                 })
+                .children(scopes.iter().map(|scope| match scope {
+                    // A tag says how many agents carry it.
+                    Scope::Tag(tag) => {
+                        let carried = library.carriers.get(tag).copied().unwrap_or(0);
+                        ui::tag(
+                            format!(
+                                "{} · {carried} agent{}",
+                                scope.label(),
+                                if carried == 1 { "" } else { "s" }
+                            ),
+                            Tone::Tag,
+                        )
+                    }
+                    _ => pill(scope),
+                }))
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
-                })
-                // A brief of no words of its own says so before it is
-                // opened, so it is not taken for an empty library.
-                .when(bare(source), |facts| {
-                    facts.child(
-                        div()
-                            .text_color(c.faint)
-                            .child("no words of its own: only where the policies go"),
-                    )
-                })
-                .when(!others.is_empty(), |facts| {
-                    facts.child("also").children(others.iter().map(pill))
                 });
             let source = source.clone();
             let candidates = candidates.clone();
@@ -200,47 +195,34 @@ fn index(
     };
     // The policies lead; the base brief they are placed in comes last.
     let mut column = div();
-    let mut layer = None;
-    for group in &library.groups {
-        // The two swarm layers read as one section.
-        let section = match group.scope.layer() {
-            Layer::SwarmRole => Layer::Swarm,
-            other => other,
+    for category in &library.categories {
+        let (heading, note) = match category.category {
+            Category::Universal => (
+                "Universal",
+                "Given to every agent or every agent outside a swarm, or to more than one \
+                 role with no tag.",
+            ),
+            Category::Roles => (
+                "Core roles",
+                "For one place in the team, with no tag; a row's pills say when swarm agents \
+                 get it too.",
+            ),
+            Category::Swarm => (
+                "Swarms",
+                "For the agents of a swarm only: all of them, all but its coordinator, or one \
+                 role in it.",
+            ),
+            Category::Domain => (
+                "Coding & domains",
+                "For the agents that carry a tag, with any role or swarm scope the policy \
+                 also names.",
+            ),
         };
-        if layer != Some(section) {
-            layer = Some(section);
-            column = column.child(match section {
-                Layer::Global => title(
-                    "Every agent",
-                    "Given to all agents, or to all outside a swarm. First in a brief.",
-                    cx,
-                ),
-                Layer::Role => title(
-                    "By role",
-                    "For agents outside a swarm, by their place in the team. After those \
-                     for every agent.",
-                    cx,
-                ),
-                Layer::Swarm | Layer::SwarmRole => title(
-                    "Swarm agents",
-                    "For the agents of a swarm: all of them, all but its coordinator, or \
-                     one role in it.",
-                    cx,
-                ),
-                Layer::Tag => title(
-                    "By tag",
-                    "For the agents that carry the tag. Last in a brief.",
-                    cx,
-                ),
-            });
-        }
-        let reach = reach(&group.scope, library);
-        let reach = (!reach.is_empty()).then(|| said(&reach, cx));
         column = column
-            .child(ui::group_label(pill(&group.scope), div().children(reach)))
-            .child(card(&group.sources, Some(&group.scope), cx));
+            .child(title(heading, note, cx))
+            .child(card(&category.sources, cx));
     }
-    if library.groups.is_empty() {
+    if library.categories.is_empty() {
         column = column.child(ui::group_note(said("No policy is given to anyone.", cx)));
     }
     if let Some(unread) = library.amendments_unread {
@@ -250,7 +232,7 @@ fn index(
     } else if !library.amendments.is_empty() {
         column = column
             .child(title("Amendments", AMENDMENTS, cx))
-            .child(card(&library.amendments, None, cx));
+            .child(card(&library.amendments, cx));
     }
     if !library.unassigned.is_empty() {
         column = column
@@ -259,22 +241,28 @@ fn index(
                 "In the library and in no brief, until it is given a scope.",
                 cx,
             ))
-            .child(card(&library.unassigned, None, cx));
+            .child(card(&library.unassigned, cx));
     }
-    column = column.child(title(
-        "Base brief",
-        "The frame of every agent's brief: it marks where the policies above go. Each \
-         policy is given to the agents its scopes name; no policy names an agent.",
-        cx,
-    ));
-    column = if library.base.is_empty() {
-        column.child(ui::group_note(said(
-            "Shown once an agent's brief can be read.",
-            cx,
-        )))
-    } else {
-        column.child(card(&library.base, None, cx))
-    };
+    // A base brief with no words of its own only marks where the policies
+    // go, so it is not listed.
+    let base: Vec<Source> = library
+        .base
+        .iter()
+        .filter(|source| !source.bare())
+        .cloned()
+        .collect();
+    if library.base.is_empty() {
+        column = column
+            .child(title("Base brief", BASE, cx))
+            .child(ui::group_note(said(
+                "Shown once an agent's brief can be read.",
+                cx,
+            )));
+    } else if !base.is_empty() {
+        column = column
+            .child(title("Base brief", BASE, cx))
+            .child(card(&base, cx));
+    }
     div()
         .size_full()
         .flex()
@@ -288,13 +276,9 @@ fn index(
         .into_any_element()
 }
 
-/// Whether `source` is a brief with no words of its own: it only marks
-/// where the policies go.
-fn bare(source: &Source) -> bool {
-    source
-        .frame()
-        .is_some_and(|(before, after)| before.trim().is_empty() && after.trim().is_empty())
-}
+/// What the Base brief section's note says.
+const BASE: &str = "The frame of every agent's brief: it marks where the policies above go. \
+     Each policy is given to the agents its scopes name; no policy names an agent.";
 
 /// What the Amendments section's note says.
 const AMENDMENTS: &str = "Not policies: each is added after the policies to the brief of every \
@@ -369,8 +353,9 @@ pub(super) fn page<'a>(
             note: if one_agent {
                 "The policies and amendments listed after this brief, in that order."
             } else {
-                "Each agent is given the policies whose scopes name it, in the order of the \
-                 Policies page, then any amendment for its CLI or model."
+                "Each agent is given the policies whose scopes name it: those for every agent \
+                 first, then by role, swarm, swarm role and tag, then any amendment for its \
+                 CLI or model."
             },
         }),
     }
