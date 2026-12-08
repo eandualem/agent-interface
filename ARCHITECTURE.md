@@ -1143,8 +1143,8 @@ so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
 Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
 Connections, Access and registration-pinned Agent views (requiring matching
-live-status ownership), as well as the local, unbound Artifacts view, which is
-built before checking for a profile connection. Usage range changes and Activity refreshes share the
+live-status ownership); the local `Artifacts` view also works without a profile
+connection (built before requiring a connection for the remaining views). Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
@@ -1170,13 +1170,18 @@ The app's `profiles::Client` discovery methods (`list`/`show`) invoke only the
 provider's local `profiles list/show` commands using an explicit executable and
 captured operator environment; other methods and controllers on that client
 also invoke `backbone pro`, `backbone runtimes`, `backbone profiles create`,
-and `backbone setup` under the same captured executable and environment. It preserves managed-agent identity so the provider's operator
-boundary still applies. A nonblocking pipe bounds retained output and supplies backpressure; duration
-and cancellation are bounded. Each command owns a process group, cleaned before
-reaping its leader so wrappers cannot leave background writers behind.
-Nonzero exits stay errors, and `show` must return the requested profile ID.
-Discovery does not connect, start or repair a provider. Returned records require the normal authenticated
-handshake before content use.
+and `backbone setup` under the same captured executable and environment. It
+preserves managed-agent identity so the provider's operator boundary still
+applies. Short-lived read commands through `Client::output` (`profiles
+list/show`, `backbone pro` and `backbone runtimes`) use a nonblocking pipe to
+bound retained output and supply backpressure, with bounded duration and
+cancellation, and own a process group cleaned before reaping its leader so
+wrappers cannot leave background writers behind. `profiles create` and `setup`
+instead read bounded output from an anonymous regular file and use direct-child
+cleanup (`Invocation`), intentionally leaving provider service descendants
+alone. Nonzero exits stay errors, and `show` must return the requested profile
+ID. Discovery does not connect, start or repair a provider. Returned records
+require the normal authenticated handshake before content use.
 
 `roster::profiles::operations` prepares an immutable request to create a
 profile and records what became of it: the profile the service made, or a
@@ -3118,12 +3123,13 @@ no process.
 Profile runtime catalogs come from `backbone runtimes --json` (schema 1), run
 with the captured discovery executable and caller context. It names no profile:
 what it lists is this machine's. For another machine in a multi-machine
-profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`. Add
-agent excludes `"shell"` and offers installed runtimes marked `setup_supported`,
-submitting `POST /api/agents/start` (`roster::profiles::setup::start`);
-first-agent setup offers installed runtimes among Claude Code, Codex and
-Antigravity. Catalogs keep authentication observations
-separate from executable availability and setup support.
+profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
+falling back to the profile's default tool when an older service does not serve
+that route. Add agent excludes `"shell"` and offers installed runtimes marked
+`setup_supported`, submitting `POST /api/agents/start`
+(`roster::profiles::setup::start`); first-agent setup offers installed runtimes
+among Claude Code, Codex and Antigravity. Catalogs keep authentication
+observations separate from executable availability and setup support.
 Provider paths and unattended argument examples are discarded; these reads cannot
 launch runtimes or authorize an account operation. Discovery remains bounded and
 cancellable, and retained catalogs carry their full origin for deferred consumers.
@@ -3347,8 +3353,8 @@ attached, with a status note, while the read retries.
 
 Native first-agent setup captures one profile entry and the operator
 client before loading choices. First-agent setup reads its private setup
-journal before loading the runtime catalog; Add agent loads the catalog without
-opening that journal.
+journal, whose open requests hold back a new one, before loading the runtime
+catalog; Add agent loads the catalog without opening that journal.
 An explicit project folder, name, brief, runtime and optional catalog model are
 frozen with the greeting choice into one original request. Antigravity CLI can't
 take a brief silently, so Agent Backbone sends it as its first turn; with the

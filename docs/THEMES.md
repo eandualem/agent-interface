@@ -11,8 +11,8 @@ Your themes are files in `~/.config/agent-interface/themes/`, or
 `$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set and not
 empty: the `themes` folder beside the settings file. Settings › Appearance ›
 **Customize…** copies the chosen theme into a new file there and opens it in
-the editor; when one of your own themes is selected, **Edit JSON** opens its
-file directly. In the editor, **Revert** restores the editor's last saved
+the editor; when one of your own themes is selected, **Edit JSON** opens it in
+the editor. In the editor, **Revert** restores the editor's last saved
 text, and leaving or closing with unsaved changes asks you to confirm with
 **Discard changes** (or a second close/quit). The import buttons make a theme from a VS Code colour theme:
 **Import "…" from VS Code** for the theme you use there, or

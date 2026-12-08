@@ -211,12 +211,14 @@ Views follow five rules:
   delivered (layer, tag, `all`) and how many agents that reaches.
 - **Read only, except where acting is the view's job.** Views only read unless
   acting is their job: Waiting on You submits answers; reader conversations and
-  Sheets feedback send messages; Team and the Agent card start, stop, restart
-  and remove agents; Skills and Documents add the person's own skill folder or
-  HTML file; Connections and Access apply the person's own decisions to
-  Backbone. Each shows what Backbone returns, a refusal and its reason
-  included. Pinning and archiving Documents, Sheets and Responses is kept on
-  this computer and changes nothing in Backbone.
+  Sheets feedback send messages; Team, Tags carrier rows and the Agent card
+  start, resume, restart and stop agents, and the Agent card also removes them;
+  Skills and Documents add the person's own skill folder or HTML file;
+  Documents and Sheets share a revision with a connected profile; Connections
+  and Access apply the person's own decisions to Backbone. Each shows what
+  Backbone returns, a refusal and its reason included. Pinning and archiving
+  Documents, Sheets and Responses is kept on this computer and changes nothing
+  in Backbone.
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.

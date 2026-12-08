@@ -59,7 +59,7 @@ which nextest does not run.
 The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
 `.native/zig-cache`, outside `target/`, so a later build, even after `cargo
 clean`, reuses it in about a second; the sweep below names it once it passes
-2 GB, to be removed while no build runs. The development profile keeps line tables
+2 GiB, to be removed while no build runs. The development profile keeps line tables
 only, which is enough for backtraces and keeps `target/` small.
 
 `python3 scripts/sweep_target.py` defaults `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`,
