@@ -1027,7 +1027,7 @@ fn sendable(grant: &Grant) -> Result<Value, Error> {
 /// A refused change keeps Backbone's code, message and the fields its code
 /// carries; a stale one, the record Backbone holds now; one without a
 /// message keeps its status.
-pub(super) fn refusal(response: &local::Response) -> Result<(), Failure> {
+pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }

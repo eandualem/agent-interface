@@ -837,7 +837,10 @@ connection; opening it selects a version and fetches that exact revision,
 checking the revision ID and SHA-256 digest before exposing text. Source paths are
 display metadata and never authorize local file reads. Cancellation and binding
 refusals stop the chain. Repository and runtime-local skills are excluded, and
-native library navigation remains separate from this reader.
+native library navigation remains separate from this reader. The one write is
+`Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
+identity: it retires one of the owner's policies or restores an edited built-in
+one, and the catalog's `has_default` says which the reader offers.
 
 Disposable Unix-socket checks cover the handshake, follow-up request headers,
 independent roster

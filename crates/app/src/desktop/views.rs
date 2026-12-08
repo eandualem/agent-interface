@@ -235,6 +235,8 @@ pub(super) struct Open {
     /// The text the reader shows: a snapshot's once read, or a policy's listed
     /// text.
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
+    /// Deleting the open policy, or restoring its default.
+    removal: policies::Removal,
 }
 
 /// What a Reports pane reads: its open record, or else its section's feed.
@@ -1344,6 +1346,7 @@ impl ViewPane {
             target,
             bound: Some(bound),
             text: initial,
+            removal: Default::default(),
         });
         self.load_bound_snapshot(cx);
     }
@@ -1392,6 +1395,7 @@ impl ViewPane {
             target,
             bound,
             text: None,
+            removal: Default::default(),
         });
         self.load_bound_snapshot(cx);
     }
@@ -1561,6 +1565,119 @@ impl ViewPane {
         }
         self.leave(cx);
         true
+    }
+
+    /// Ask to delete the open policy, or restore its default, or stop
+    /// asking.
+    fn ask_removal(&mut self, asking: bool, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open
+            && !open.removal.sending
+        {
+            open.removal = policies::Removal {
+                asking,
+                ..Default::default()
+            };
+            cx.notify();
+        }
+    }
+
+    /// Delete the open policy, or restore its default, off the UI thread.
+    /// A retired policy closes; a restored one shows the default text
+    /// Backbone answered with. The list is read again either way.
+    fn remove_policy(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(bound) = &open.bound else {
+            return;
+        };
+        let Some(artifact) = bound.artifact.clone() else {
+            return;
+        };
+        if open.removal.sending {
+            return;
+        }
+        open.removal.sending = true;
+        open.removal.error = None;
+        let ticket = bound.ticket();
+        let delete = cx
+            .background_executor()
+            .spawn(async move { artifact.delete_policy() });
+        cx.spawn(async move |this, cx| {
+            let result = delete.await;
+            let _ = this.update(cx, |pane, cx| {
+                let accepted = pane
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.bound.as_ref())
+                    .is_some_and(|bound| bound.accepts(&ticket));
+                match result {
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
+                        if accepted {
+                            pane.close(cx);
+                        }
+                    }
+                    // The reply's text is the default, shown as Backbone
+                    // sent it; the snapshot it recorded anchors the
+                    // discussion once read.
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(text)) => {
+                        if accepted && let Some(open) = &mut pane.open {
+                            open.removal = Default::default();
+                            open.text = Some(Ok(text.clone().into()));
+                            if let Some(bound) = &mut open.bound {
+                                bound.restored();
+                            }
+                            pane.anchor_restored(text, cx);
+                        }
+                    }
+                    Err(failure) => {
+                        if accepted && let Some(open) = &mut pane.open {
+                            open.removal = policies::Removal {
+                                asking: true,
+                                sending: false,
+                                error: Some(access::refusal(failure)),
+                            };
+                        }
+                    }
+                }
+                // Done or refused, the list may have changed: a refusal
+                // can mean it was deleted or restored elsewhere.
+                pane.refetch(false, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Read the restored policy's latest snapshot, which Backbone recorded
+    /// before it answered, for its discussion; take it only when it holds
+    /// the default `text` the reader shows.
+    fn anchor_restored(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref()) else {
+            return;
+        };
+        let (kind, artifact, ticket) = (bound.kind(), bound.artifact.clone(), bound.ticket());
+        let read_ticket = ticket.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        cx.spawn(async move |this, cx| {
+            let Ok(snapshot) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(bound) = pane.open.as_mut().and_then(|open| open.bound.as_mut())
+                    && bound.accepts(&ticket)
+                    && snapshot.content.as_deref() == Some(text.as_str())
+                {
+                    bound.snapshot = Some(snapshot);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Back from the reader, or from a tag's agents, to the list.

@@ -294,7 +294,11 @@ those given to no one, and last the base brief every agent's policies are placed
 in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `backbone templates amend`.
-Opening a policy or an amendment reads its text. Opening the base brief shows its own words
+Opening a policy or an amendment reads its text. An opened policy of your own
+has **Delete**: once you confirm, it is given to no one and leaves the list,
+and its earlier versions stay readable. A built-in policy whose text you
+changed has **Restore default** instead, which brings back Backbone's text.
+A built-in policy still at its default has neither. Opening the base brief shows its own words
 with the place where an agent's policies go marked between them. A tag's pill
 says how many agents carry it. In an agent's Policies section, a base brief with
 no words of its own says so when opened: that agent's brief is then its policies

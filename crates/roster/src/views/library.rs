@@ -530,6 +530,7 @@ impl PolicyLibrary {
             sources.push(Source {
                 artifact_id: entry.artifact.map(|artifact| artifact.id().to_owned()),
                 built_in: entry.built_in,
+                has_default: entry.has_default,
                 name: entry.name.into(),
                 kind: SourceKind::Policy,
                 path: entry.path.into(),
