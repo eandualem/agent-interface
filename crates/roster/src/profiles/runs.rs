@@ -259,8 +259,6 @@ impl Runs {
 #[derive(Default)]
 pub struct Book {
     runs: Runs,
-    /// The service answered that it has no runs, so it isn't asked again.
-    unserved: bool,
     /// When the roster read that the last good list read followed was
     /// observed: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
@@ -359,19 +357,12 @@ impl Book {
         reported: bool,
         now: Instant,
     ) -> Gone {
-        if self.unserved || (!reported && self.runs.active.is_empty()) {
+        if !reported && self.runs.active.is_empty() {
             return Gone::default();
         }
         let deadline = now + LOOKING;
         let listed = match connection.runs() {
             Ok(listed) => listed,
-            Err(Error::Unsupported) => {
-                self.unserved = true;
-                self.runs.active.clear();
-                self.runs.stale = false;
-                self.runs.invalidate_index();
-                return Gone::default();
-            }
             Err(_) => {
                 // The list stays inside, so a later read still finds the
                 // runs that ended meanwhile.
@@ -482,8 +473,8 @@ impl Book {
     /// Read back, at most `lookups` of them by `deadline`, the ended runs an
     /// earlier start kept. One the service no longer knows, that doesn't
     /// decode or that is active is dropped; one that can't be read now goes
-    /// to the back, to be tried again after the next roster read, unless the
-    /// service has no runs. Returns how many it read back.
+    /// to the back, to be tried again after the next roster read. Returns how
+    /// many it read back.
     fn recall(
         &mut self,
         connection: &Connection,
@@ -491,9 +482,6 @@ impl Book {
         lookups: usize,
         live: &dyn Fn() -> bool,
     ) -> usize {
-        if self.unserved {
-            self.recalled.clear();
-        }
         let mut ended = Vec::new();
         let mut retry = Vec::new();
         let mut read = 0;
@@ -509,11 +497,6 @@ impl Book {
                     if !matches!(run.state.as_str(), "queued" | "running") {
                         ended.push(run);
                     }
-                }
-                Err(Error::Unsupported) => {
-                    self.recalled.clear();
-                    retry.clear();
-                    break;
                 }
                 Err(Error::Refused(404) | Error::Invalid) => {}
                 Err(_) => retry.push(id),
@@ -581,18 +564,14 @@ impl Book {
 }
 
 impl Connection {
-    /// The active runs on this profile's service, queued or running. A
-    /// service without runs is `Unsupported`; a run that doesn't decode is
-    /// skipped. Runs on an I/O worker.
+    /// The active runs on this profile's service, queued or running. A run
+    /// that doesn't decode is skipped. Runs on an I/O worker.
     pub fn runs(&self) -> Result<Vec<Run>, Error> {
         #[derive(Deserialize)]
         struct Listed {
             items: Vec<Box<RawValue>>,
         }
         let response = self.response_within("/api/runs", None, RESPONSE_LIMIT, WAIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
         successful(&response)?;
         if !within_depth(&response.body) {
             return Err(Error::Invalid);

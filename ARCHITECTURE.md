@@ -784,8 +784,7 @@ unit, and a fresh idle agent with runs has a dot inside its ring at any width.
 
 After publishing each roster, the worker reads the active runs with
 `GET /api/runs`, but only while an agent reports queued or running runs or
-some were active at the last read, so an older service is never asked; a 404
-stops the asking for the worker's life. The new list is published at
+some were active at the last read. The new list is published at
 once; then each run that has left it is read once by its ID, and kept when
 it has ended, newest first by end time and at most 32. The service lists
 only active runs, so the history holds only runs the app saw queued or
