@@ -17,12 +17,14 @@ pub struct Observation {
     /// Captured profile origin, absent only for a workspace without a profile.
     pub identity: Option<Identity>,
     /// Typed profile verification failure; failed observations contain no sessions.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub profile_error: Option<ProfileError>,
     /// Exact names from the latest successful query; empty on failure.
     pub sessions: Vec<String>,
     /// None for a successful query, including an absent server.
     pub error: Option<String>,
     /// When this successful query completed; none on failure.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub observed_at: Option<Instant>,
 }
 

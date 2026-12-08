@@ -283,7 +283,7 @@ impl Newest {
     /// Document `document_id` at this revision, to open by a link titled
     /// `title`: its size and digest are unknown until it is read, which
     /// checks them.
-    pub fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
+    pub(super) fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
         Some(DocumentMetadata {
             id: self.id()?,
             document_id: document_id.to_owned(),
@@ -301,7 +301,7 @@ impl Newest {
         })
     }
 
-    pub fn into_head(self) -> Option<DocumentHead> {
+    pub(super) fn into_head(self) -> Option<DocumentHead> {
         Some(DocumentHead {
             id: self.id()?,
             author_name: self.author_name,
