@@ -17,12 +17,9 @@ DEFAULT_INSTANCE = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
 DEFAULT_MACHINE = "5f2c9e0d1b7a4e38"
 
 
-def prepare_output(output, *, clear_pngs=True):
-    """Create `output` and optionally remove PNG captures from earlier runs."""
+def prepare_output(output):
+    """Create `output`, keeping captures from earlier runs."""
     output.mkdir(parents=True, exist_ok=True)
-    if clear_pngs:
-        for earlier in output.glob("*.png"):
-            earlier.unlink()
     return output
 
 
@@ -38,21 +35,12 @@ def wait_for(check, label, seconds=120):
     raise AssertionError(f"Timed out: {label}")
 
 
-def prepare_profile_env(
-    root,
-    *,
-    profile_id=DEFAULT_PROFILE,
-    machine_id=DEFAULT_MACHINE,
-    extra_strip_prefixes=(),
-    extra_pop_keys=(),
-    settings_prefix="",
-    include_xdg_cache=True,
-):
+def prepare_profile_env(root, *, extra_pop_keys=(), settings_prefix=""):
     """Create an isolated HOME, XDG, tmux, settings and fake `backbone` CLI.
 
     Returns `(env, served_identity, api_socket_path)`.
     """
-    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_", *extra_strip_prefixes)
+    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_")
     env = {
         k: v
         for k, v in os.environ.items()
@@ -74,8 +62,6 @@ def prepare_profile_env(
         # that wants sessions puts them here.
         AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"),
     )
-    if include_xdg_cache:
-        env["XDG_CACHE_HOME"] = str(root / "cache")
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
@@ -85,13 +71,13 @@ def prepare_profile_env(
     )
     # A stand-in for the service: a `backbone` command that lists one served
     # profile, whose private socket below answers the reads.
-    profile = root / "backbone/profiles" / profile_id
+    profile = root / "backbone/profiles" / DEFAULT_PROFILE
     profile.mkdir(mode=0o700, parents=True)
     served = dict(
         protocol_version=2,
-        profile_id=profile_id,
+        profile_id=DEFAULT_PROFILE,
         instance_id=DEFAULT_INSTANCE,
-        machine=dict(id=machine_id),
+        machine=dict(id=DEFAULT_MACHINE),
     )
     socket_path = profile / "api.sock"
     entry = dict(
@@ -115,7 +101,7 @@ def prepare_profile_env(
         f"    printf '%s' {listed}; exit 0\n"
         'fi\n'
         'if [ "$#" -eq 5 ] && [ "$1" = profiles ] && [ "$2" = show ] && [ "$3" = --json ] '
-        f'&& [ "$4" = -- ] && [ "$5" = {profile_id} ]; then\n'
+        f'&& [ "$4" = -- ] && [ "$5" = {DEFAULT_PROFILE} ]; then\n'
         f"    printf '%s' {shown}; exit 0\n"
         'fi\n'
         'exit 2\n'
@@ -130,12 +116,8 @@ def prepare_profile_env(
     return env, served, socket_path
 
 
-def send_json(handler, status, body=None):
-    """Write a JSON (or empty 204) HTTP response on a BaseHTTPRequestHandler."""
-    if status == 204:
-        handler.send_response(status)
-        handler.end_headers()
-        return
+def send_json(handler, status, body):
+    """Write a JSON HTTP response on a BaseHTTPRequestHandler."""
     encoded = json.dumps(body).encode()
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
