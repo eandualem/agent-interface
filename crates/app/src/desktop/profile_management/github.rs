@@ -261,7 +261,8 @@ fn unread(error: Error) -> String {
 /// gave them, else a sentence of the app's.
 fn failed(failure: Failure) -> String {
     match failure {
-        Failure::Refused { message, .. } => message,
+        Failure::Refused(refused) => refused.message,
+        Failure::Stale(_) => "The record changed before this change was made.".into(),
         Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => {
             super::secrets::CHANGED.into()
         }

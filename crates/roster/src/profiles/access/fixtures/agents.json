@@ -1,392 +1,216 @@
 {
- "items": [
-  {
-   "name": "lead",
-   "registration_id": "6c656164000000000000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "orchestrator",
-   "superior": null,
-   "mode": "sandboxed",
-   "grants": [
+  "items": [
     {
-     "kind": "repository",
-     "repo": "example/platform",
-     "access": "write"
+      "name": "worker",
+      "session": "worker",
+      "registration_id": "1234567890abcdef1234567890abcdef",
+      "configured": true,
+      "runtime": "codex",
+      "model": "gpt-example",
+      "model_source": "observed",
+      "dir": "/home/user/project",
+      "repo": "example/project",
+      "tags": [
+        "build"
+      ],
+      "description": "Project work",
+      "watches": [
+        "example/project"
+      ],
+      "state": "waiting_for_human",
+      "reason": "permission",
+      "current_issue": 12,
+      "current_repo": "example/project",
+      "online": true,
+      "plan_file": null,
+      "plan_title": null,
+      "tmux_created": "2026-11-10T09:00:00+00:00",
+      "tmux_attached": false,
+      "tmux_windows": 1,
+      "last_activity": 1794301200.0,
+      "state_since": 1794301195.5,
+      "last_message": "Ready to run the tests.",
+      "detail": null,
+      "state_source": "push",
+      "evidence": [
+        "runtime: codex"
+      ],
+      "machine": {
+        "id": "5f2c9e0d1b7a4e38",
+        "name": "laptop"
+      },
+      "waiting": {
+        "on": "build slot",
+        "on_agent": null,
+        "reason": "Two builds already run on this machine.",
+        "since": "2026-11-10T09:58:20Z"
+      },
+      "background": {
+        "running": 1,
+        "queued": 1,
+        "processes": 2
+      },
+      "role": "coordinator",
+      "superior": "lead",
+      "access_schema_version": 1,
+      "access_revision": 1,
+      "mode": "sandboxed",
+      "unsandboxed_skip_prompts": false,
+      "execution_access": {
+        "grants": [
+          {
+            "id": "019c0000000070008000000000000001",
+            "grant": {
+              "kind": "folder",
+              "machine": "5f2c9e0d1b7a4e38",
+              "machine_name": "laptop",
+              "path": "/home/user/data",
+              "access": "read",
+              "external_read_only": false
+            },
+            "status": "active_in_launch",
+            "agent_machine": "5f2c9e0d1b7a4e38",
+            "agent_machine_name": "laptop",
+            "granted_at": "2026-11-10T09:00:00Z",
+            "granted_by": null,
+            "status_detail": null
+          },
+          {
+            "id": "019c0000000070008000000000000002",
+            "grant": {
+              "kind": "repository",
+              "repo": "example/library",
+              "access": "write"
+            },
+            "status": "active_in_launch",
+            "agent_machine": "5f2c9e0d1b7a4e38",
+            "agent_machine_name": "laptop",
+            "granted_at": "2026-11-10T09:00:00Z",
+            "granted_by": null,
+            "status_detail": null
+          }
+        ],
+        "reach": {
+          "kind": "repositories",
+          "items": [
+            {
+              "repo": "example/project",
+              "access": "write",
+              "source": "own_repository"
+            },
+            {
+              "repo": "example/site",
+              "access": "read",
+              "source": "role"
+            },
+            {
+              "repo": "example/library",
+              "access": "write",
+              "source": "grant"
+            }
+          ]
+        }
+      },
+      "target_scope": {
+        "kind": "team",
+        "agents": []
+      },
+      "capabilities": {
+        "folders": true,
+        "repos": true,
+        "agents": true,
+        "revoke": true,
+        "profile_settings": false,
+        "secrets": false,
+        "named_browsers": false,
+        "docker": false,
+        "unsandbox_subordinates": false,
+        "unsandboxed_prompts": false,
+        "machines": false
+      },
+      "takes_issues": true,
+      "held_queue": null,
+      "queued": 0,
+      "github": {
+        "mode": "bot",
+        "source": "default",
+        "set": "PUT /api/agents/worker/github-identity",
+        "clear": "DELETE /api/agents/worker/github-identity"
+      }
     },
     {
-     "kind": "browser",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "browser": "youtube"
+      "name": "reviewer",
+      "session": "reviewer",
+      "registration_id": "abcdef1234567890abcdef1234567890",
+      "configured": true,
+      "runtime": "claude",
+      "model": null,
+      "model_source": "runtime_default",
+      "dir": "/home/user/project",
+      "repo": "",
+      "tags": [],
+      "description": "",
+      "watches": [],
+      "state": "offline",
+      "reason": null,
+      "current_issue": null,
+      "current_repo": null,
+      "online": false,
+      "plan_file": null,
+      "plan_title": null,
+      "tmux_created": null,
+      "tmux_attached": false,
+      "tmux_windows": 0,
+      "last_activity": null,
+      "state_since": null,
+      "last_message": null,
+      "detail": null,
+      "state_source": "default",
+      "evidence": [],
+      "machine": {
+        "id": "5f2c9e0d1b7a4e38",
+        "name": "laptop"
+      },
+      "waiting": null,
+      "background": {
+        "running": 0,
+        "queued": 0,
+        "processes": 0
+      },
+      "role": "main",
+      "superior": null,
+      "access_schema_version": 1,
+      "access_revision": 1,
+      "mode": "sandboxed",
+      "unsandboxed_skip_prompts": false,
+      "execution_access": {
+        "grants": [],
+        "reach": {
+          "kind": "repositories",
+          "items": []
+        }
+      },
+      "target_scope": {
+        "kind": "none",
+        "agents": []
+      },
+      "capabilities": {
+        "folders": false,
+        "repos": false,
+        "agents": false,
+        "revoke": false,
+        "profile_settings": false,
+        "secrets": false,
+        "named_browsers": false,
+        "docker": false,
+        "unsandbox_subordinates": false,
+        "unsandboxed_prompts": false,
+        "machines": false
+      },
+      "takes_issues": false,
+      "held_queue": null,
+      "queued": 0
     }
-   ],
-   "ceiling": [
-    {
-     "kind": "repository",
-     "repo": "example/platform",
-     "access": "write"
-    },
-    {
-     "kind": "folder",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "path": "/home/user/shared",
-     "access": "read"
-    }
-   ],
-   "reach": {
-    "kind": "profile",
-    "items": [
-     {
-      "repo": "example/platform",
-      "access": "write",
-      "source": "grant"
-     }
-    ]
-   }
-  },
-  {
-   "name": "overseer",
-   "registration_id": "6f766572736565720000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "orchestrator",
-   "superior": "lead",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/platform",
-      "access": "read",
-      "source": "role"
-     },
-     {
-      "repo": "example/site",
-      "access": "read",
-      "source": "role"
-     }
-    ]
-   }
-  },
-  {
-   "name": "planner",
-   "registration_id": "706c616e6e6572000000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "coordinator",
-   "superior": "lead",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [
-    {
-     "kind": "repository",
-     "repo": "example/app",
-     "access": "read"
-    }
-   ],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/app",
-      "access": "read",
-      "source": "role"
-     },
-     {
-      "repo": "example/site",
-      "access": "read",
-      "source": "role"
-     },
-     {
-      "repo": "example/library",
-      "access": "read",
-      "source": "role"
-     }
-    ]
-   }
-  },
-  {
-   "name": "outreach",
-   "registration_id": "6f757472656163680000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "coordinator",
-   "superior": "lead",
-   "mode": "sandboxed",
-   "grants": [
-    {
-     "kind": "browser",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "browser": "youtube"
-    }
-   ],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/site",
-      "access": "read",
-      "source": "role"
-     }
-    ]
-   }
-  },
-  {
-   "name": "builder",
-   "registration_id": "6275696c646572000000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "example/app",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "main",
-   "superior": "planner",
-   "mode": "sandboxed",
-   "grants": [
-    {
-     "kind": "repository",
-     "repo": "example/library",
-     "access": "read"
-    }
-   ],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/app",
-      "access": "write",
-      "source": "own_repository"
-     },
-     {
-      "repo": "example/library",
-      "access": "read",
-      "source": "grant"
-     }
-    ]
-   }
-  },
-  {
-   "name": "docs-site",
-   "registration_id": "646f63732d7369746500000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "example/site",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "main",
-   "superior": "outreach",
-   "mode": "unsandboxed",
-   "grants": [
-    {
-     "kind": "folder",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "path": "/home/user/media",
-     "access": "write"
-    },
-    {
-     "kind": "secret_variable",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "name": "SITE_API_KEY"
-    },
-    {
-     "kind": "secret_file",
-     "machine": "0d9e8f7a6b5c4d3e",
-     "path": "/home/user/secrets/deploy-key"
-    },
-    {
-     "kind": "browser",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop",
-     "browser": "youtube"
-    },
-    {
-     "kind": "docker",
-     "machine": "5f2c9e0d1b7a4e38",
-     "machine_name": "laptop"
-    },
-    {
-     "kind": "calendar",
-     "machine": "5f2c9e0d1b7a4e38"
-    }
-   ],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/site",
-      "access": "write",
-      "source": "own_repository"
-     }
-    ]
-   }
-  },
-  {
-   "name": "tester",
-   "registration_id": "74657374657200000000000000000000",
-   "configured": true,
-   "state": "idle",
-   "repo": "",
-   "tags": [],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "main",
-   "superior": "lead",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": []
-   }
-  },
-  {
-   "name": "app-squad-coordinator",
-   "registration_id": "6170702d73717561642d636f6f726469",
-   "configured": true,
-   "state": "idle",
-   "repo": "example/app",
-   "tags": [
-    "swarm:app-squad"
-   ],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "swarm_coordinator",
-   "superior": "builder",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/app",
-      "access": "write",
-      "source": "own_repository"
-     }
-    ]
-   }
-  },
-  {
-   "name": "app-squad-coder",
-   "registration_id": "6170702d73717561642d636f64657200",
-   "configured": true,
-   "state": "idle",
-   "repo": "example/app",
-   "tags": [
-    "swarm:app-squad"
-   ],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "swarm_member",
-   "superior": "app-squad-coordinator",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/app",
-      "access": "write",
-      "source": "own_repository"
-     }
-    ]
-   }
-  },
-  {
-   "name": "app-squad-reviewer",
-   "registration_id": "6170702d73717561642d726576696577",
-   "configured": true,
-   "state": "idle",
-   "repo": "example/app",
-   "tags": [
-    "swarm:app-squad"
-   ],
-   "machine": {
-    "id": "5f2c9e0d1b7a4e38",
-    "name": "laptop"
-   },
-   "role": "swarm_member",
-   "superior": "app-squad-coordinator",
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": [
-     {
-      "repo": "example/app",
-      "access": "read",
-      "source": "own_repository"
-     }
-    ]
-   }
-  },
-  {
-   "name": "scratch",
-   "configured": true,
-   "state": "idle",
-   "role": null,
-   "superior": null,
-   "mode": "sandboxed",
-   "grants": [],
-   "ceiling": [],
-   "reach": {
-    "kind": "repositories",
-    "items": []
-   }
-  },
-  {
-   "name": "stray",
-   "configured": false,
-   "state": "idle"
-  }
- ],
- "total": 12
+  ],
+  "total": 2
 }

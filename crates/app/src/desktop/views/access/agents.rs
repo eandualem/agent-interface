@@ -7,7 +7,7 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::{
-    access::{Access, Agent, Grant, Mode, Reach, Role, Source},
+    access::{Access, Agent, Grant, GrantEntry, Mode, Reach, RepositoryAccess, Role, Source},
     github_identity::{self as identity, AgentGitHub},
 };
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, px};
@@ -44,7 +44,7 @@ impl Pane {
 
     /// A header of the pane's views: its icon and title, what it shows of
     /// this profile, by the profile's name, when it was read, and the tabs
-    /// between the agents, the requests and the browsers.
+    /// between the agents and the browsers.
     pub(super) fn header(
         &self,
         icon: &str,
@@ -81,14 +81,13 @@ impl Pane {
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
-    /// The tabs between the agents, the requests, with how many wait, and
-    /// the browsers, with how many there are.
+    /// The tabs between the agents and the browsers, with how many there
+    /// are.
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let c = colors();
-        let (waiting, browsers) = self.model.as_ref().map_or((0, 0), |model| {
-            let (on_you, on_agent) = model::waiting(&model.pending);
-            (on_you.len() + on_agent.len(), model.browsers.items.len())
-        });
+        let browsers = self
+            .model
+            .as_ref()
+            .map_or(0, |model| model.browsers.items.len());
         let tab = |shown: Shown, label: &'static str, count: usize| {
             let text = match count {
                 0 => label.to_owned(),
@@ -99,24 +98,10 @@ impl Pane {
                 text,
                 self.shown == shown,
             )
-            // Waiting requests draw the eye from every view.
-            .when(shown == Shown::Requests && waiting > 0, |el| {
-                el.text_color(c.accent_text)
-            })
-            .on_click(cx.listener(move |pane, _, window, cx| {
-                // The tab lists every agent's requests, whichever one an
-                // agent card's Review chose.
-                if shown == Shown::Requests {
-                    pane.agent_filter = None;
-                    pane.card = None;
-                    pane.tab = super::requests::Tab::Waiting;
-                }
-                pane.show(shown, window, cx)
-            }))
+            .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
         ui::segments()
             .child(tab(Shown::Agents, "Agents", 0))
-            .child(tab(Shown::Requests, "Requests", waiting))
             .child(tab(Shown::Browsers, "Browsers", browsers))
     }
 
@@ -183,8 +168,6 @@ impl Pane {
             .border_r(px(t.size.hairline))
             .border_color(c.line)
             .overflow_y_scroll();
-        let asks_map = model::asks_by_agent(&model.pending);
-        let asks_for = |name: &str| asks_map.get(name).copied().unwrap_or(0);
         let mut first = true;
         if !groups.orchestrators.is_empty() {
             list = list.child(heading(
@@ -193,12 +176,7 @@ impl Pane {
                 first,
             ));
             first = false;
-            list = list.children(
-                groups
-                    .orchestrators
-                    .iter()
-                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
-            );
+            list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.coordinators.is_empty() {
             list = list.child(heading(
@@ -210,22 +188,15 @@ impl Pane {
                 first,
             ));
             first = false;
-            list = list.children(
-                groups
-                    .coordinators
-                    .iter()
-                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
-            );
+            list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.main.is_empty() {
             list = list.child(heading("MAIN AGENTS", groups.main.len().to_string(), first));
             first = false;
-            let (main, asking_or_running) =
-                model::by_attention(&groups.main, &model.pending, |name| {
-                    self.agents.get(name).online
-                });
-            // Only agents that neither ask nor run are folded away, and never
-            // while filtering or the chosen one.
+            let (main, running) =
+                model::by_attention(&groups.main, |name| self.agents.get(name).online);
+            // Only agents that don't run are folded away, and never while
+            // filtering or the chosen one.
             let chosen = self
                 .selected
                 .as_deref()
@@ -234,13 +205,9 @@ impl Pane {
             let shown = if self.all_main || !query.trim().is_empty() {
                 main.len()
             } else {
-                MAIN_SHOWN.max(asking_or_running).max(chosen)
+                MAIN_SHOWN.max(running).max(chosen)
             };
-            list = list.children(
-                main.iter()
-                    .take(shown)
-                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
-            );
+            list = list.children(main.iter().take(shown).map(|a| self.agent_row(a, cx)));
             let more = main.len().saturating_sub(shown);
             if more > 0 {
                 list = list.child(
@@ -267,12 +234,7 @@ impl Pane {
                 first,
             ));
             first = false;
-            list = list.children(
-                groups
-                    .reviewers
-                    .iter()
-                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
-            );
+            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.swarms.is_empty() {
             let agents = groups.swarm_agents();
@@ -316,12 +278,7 @@ impl Pane {
                         })),
                 );
                 if open {
-                    list = list.children(
-                        swarm
-                            .members
-                            .iter()
-                            .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
-                    );
+                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, cx)));
                 }
             }
         }
@@ -335,7 +292,7 @@ impl Pane {
             .px(px(t.space.s8))
     }
 
-    fn agent_row(&self, agent: &Agent, asks: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let selected = self.selected.as_deref() == Some(agent.name.as_str());
         let secrets = model::secrets(agent);
@@ -359,20 +316,11 @@ impl Pane {
             format!(
                 "{} · {}",
                 model::answers_to(agent),
-                model::reach_label(&agent.reach)
+                model::reach_label(&agent.access.execution_access.reach)
             ),
             selected,
         ))
-        .when(asks > 0, |row| {
-            row.child(
-                ui::text(
-                    div().flex_shrink_0().text_color(c.accent_text),
-                    &t.text.meta,
-                )
-                .child(format!("asks {asks}")),
-            )
-        })
-        .when(agent.mode == Mode::Unsandboxed, |row| {
+        .when(agent.access.mode == Mode::Unsandboxed, |row| {
             // Board A's chip on a row: smaller than a tag elsewhere, so the
             // name keeps its room beside the counts.
             row.child(
@@ -484,7 +432,7 @@ impl Pane {
                     .child(self.browsers_section(agent, model, cx))
                     .child(self.folders(agent, cx))
                     .child(self.secrets_and_docker(agent, cx))
-                    .children(self.other_access(agent, &model.browsers.items)),
+                    .children(self.other_access(agent, model)),
             )
             .child(ui::note_footer(
                 "Changes save to Agent Backbone immediately.",
@@ -569,10 +517,19 @@ impl Pane {
             })
     }
 
+    /// The agent's role and the agent above it. Placing sends both, so
+    /// neither is offered for change unless both come from the latest read.
     fn role_and_place(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let superior = agent.superior.clone();
-        if agent.role == Some(Role::Unknown) {
+        let held = if agent.role == Some(Role::Unknown) {
+            Some("This version can't change this.")
+        } else if !model.overview_fresh {
+            Some("Waiting for a fresh read.")
+        } else {
+            None
+        };
+        if let Some(held) = held {
             let superior_value = match &superior {
                 Some(name) => ui::text(ui::mono(name.clone()).text_color(c.text), &t.text.status),
                 None => ui::text(div().text_color(c.text).child("you"), &t.text.status),
@@ -583,7 +540,10 @@ impl Pane {
                 ui::group_card()
                     .child(
                         labelled(true, "Role")
-                            .child(ui::tag(model::role_label(Role::Unknown), Tone::Quiet))
+                            .child(ui::tag(
+                                agent.role.map_or("No role", model::role_label),
+                                Tone::Quiet,
+                            ))
                             .child(
                                 ui::text(
                                     div()
@@ -596,7 +556,7 @@ impl Pane {
                                         .text_color(c.muted),
                                     &t.text.meta,
                                 )
-                                .child("This version can't change this."),
+                                .child(held),
                             ),
                     )
                     .child(
@@ -612,7 +572,7 @@ impl Pane {
                                     .text_color(c.muted),
                                 &t.text.meta,
                             )
-                            .child("This version can't change this."),
+                            .child(held),
                         ),
                     ),
             );
@@ -735,7 +695,8 @@ impl Pane {
 
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let c = colors();
-        let reaches = match agent.mode {
+        let mode = agent.access.mode;
+        let reaches = match mode {
             Mode::Sandboxed => "OS-confined to its workspace and the grants below.".to_owned(),
             Mode::Unsandboxed => match model::agent_machine_label(agent) {
                 Some(machine) => format!("Runs without OS confinement on {machine}."),
@@ -743,12 +704,12 @@ impl Pane {
             },
             Mode::Unknown => "This version can't change this.".to_owned(),
         };
-        let control: AnyElement = if agent.mode == Mode::Unknown {
+        let control: AnyElement = if mode == Mode::Unknown || !agent.access.writable() {
             ui::tag("Unknown", Tone::Quiet).into_any_element()
         } else {
             let segment = |mode: Mode, label: &'static str| {
                 let name = agent.name.clone();
-                let on = agent.mode == mode;
+                let on = agent.access.mode == mode;
                 ui::segment(
                     SharedString::from(format!("access-mode-{label}")),
                     label,
@@ -790,8 +751,9 @@ impl Pane {
         )
     }
 
-    /// Read and Write as a segmented control. With `grant`, choosing the
-    /// other access grants it again at that access, which replaces it.
+    /// A folder's Read and Write as a segmented control. With `grant`,
+    /// choosing the other access grants it again at that access, which
+    /// replaces it.
     fn access_segments(
         &self,
         id: &str,
@@ -823,15 +785,17 @@ impl Pane {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
                         let regranted = match grant.clone() {
-                            Grant::Repository { repo, .. } => Grant::Repository {
-                                repo,
-                                access: choice,
-                            },
-                            Grant::Folder { machine, path, .. } => Grant::Folder {
+                            Grant::Folder {
+                                machine,
+                                path,
+                                external_read_only,
+                                ..
+                            } => Grant::Folder {
                                 machine,
                                 machine_name: None,
                                 path,
                                 access: choice,
+                                external_read_only,
                             },
                             other => other,
                         };
@@ -850,15 +814,72 @@ impl Pane {
         )
     }
 
-    /// The mark that takes `grant` away from the agent `name`.
+    /// A repository's access as a segmented control. With `repo`, the
+    /// repository the agent `name` was granted, choosing another access
+    /// grants it again at that access, which replaces it.
+    fn repository_segments(
+        &self,
+        id: &str,
+        access: RepositoryAccess,
+        repo: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        if access == RepositoryAccess::Unknown {
+            return div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(ui::tag("Unknown", Tone::Quiet))
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child("This version can't change this."),
+                );
+        }
+        let segment = |choice: RepositoryAccess, label: &'static str| {
+            let segment = ui::segment(
+                SharedString::from(format!("{id}-{label}")),
+                label,
+                access == choice,
+            );
+            match repo.clone().filter(|_| access != choice) {
+                Some((name, repo)) => {
+                    let key = id.to_owned();
+                    segment.on_click(cx.listener(move |pane, _, _, cx| {
+                        let grant = Grant::Repository {
+                            repo: repo.clone(),
+                            access: choice,
+                        };
+                        pane.send(key.clone(), Change::Grant(name.clone(), grant), cx);
+                    }))
+                }
+                // Not changeable here: its own repository or its role.
+                None => segment.cursor_default(),
+            }
+        };
+        self.busy(
+            id,
+            ui::segments()
+                .child(segment(RepositoryAccess::Read, "Read"))
+                .child(segment(RepositoryAccess::ReadIssues, "Read + issues"))
+                .child(segment(RepositoryAccess::Write, "Write")),
+        )
+    }
+
+    /// The mark that takes the grant `entry` away from the agent `name`;
+    /// an entry without an ID keeps the mark's space.
     fn remove(
         &self,
         key: String,
         name: &str,
-        grant: Grant,
+        entry: &GrantEntry,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let name = name.to_owned();
+    ) -> AnyElement {
+        if entry.id.is_empty() {
+            return no_remove().into_any_element();
+        }
+        let (name, grant) = (name.to_owned(), entry.id.clone());
         let id = format!("{key}-remove");
         let busy = key.clone();
         self.busy(
@@ -869,6 +890,7 @@ impl Pane {
                 },
             )),
         )
+        .into_any_element()
     }
 
     /// A card's last line: "Add a …", or while adding, the field, the access
@@ -880,11 +902,9 @@ impl Pane {
         } else {
             ("Add a folder", "/absolute/path", "access-add-folder")
         };
-        let adding = match self.adding {
-            Some(Adding::Repository(access)) if repository => Some(access),
-            Some(Adding::Folder(access)) if !repository => Some(access),
-            _ => None,
-        };
+        let adding = self
+            .adding
+            .filter(|adding| matches!(adding, Adding::Repository(_)) == repository);
         let line = ui::text(
             div()
                 .id(SharedString::from(id))
@@ -902,31 +922,45 @@ impl Pane {
             &t.text.row,
         )
         .child(ui::icon("plus", t.size.icon, c.muted));
-        let make = move |access: Access| {
-            if repository {
-                Adding::Repository(access)
-            } else {
-                Adding::Folder(access)
-            }
-        };
         let row = match adding {
             None => line
                 .child(label)
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.start_add(make(Access::Read), window, cx);
+                    let adding = if repository {
+                        Adding::Repository(RepositoryAccess::ReadIssues)
+                    } else {
+                        Adding::Folder(Access::Read)
+                    };
+                    pane.start_add(adding, window, cx);
                 })),
-            Some(access) => {
-                let segment = |choice: Access, label: &'static str| {
+            Some(adding) => {
+                let segment = |choice: Adding, label: &'static str| {
                     ui::segment(
                         SharedString::from(format!("{id}-{label}")),
                         label,
-                        access == choice,
+                        adding == choice,
                     )
                     .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.start_add(make(choice), window, cx);
+                        pane.start_add(choice, window, cx);
                     }))
+                };
+                let segments = if repository {
+                    ui::segments()
+                        .child(segment(Adding::Repository(RepositoryAccess::Read), "Read"))
+                        .child(segment(
+                            Adding::Repository(RepositoryAccess::ReadIssues),
+                            "Read + issues",
+                        ))
+                        .child(segment(
+                            Adding::Repository(RepositoryAccess::Write),
+                            "Write",
+                        ))
+                } else {
+                    ui::segments()
+                        .child(segment(Adding::Folder(Access::Read), "Read"))
+                        .child(segment(Adding::Folder(Access::Write), "Write"))
                 };
                 line.child(
                     ui::field_frame(true)
@@ -934,11 +968,7 @@ impl Pane {
                         .h(px(t.size.chip + t.space.s2))
                         .child(hinted(&self.add_field, hint, cx)),
                 )
-                .child(
-                    ui::segments()
-                        .child(segment(Access::Read, "Read"))
-                        .child(segment(Access::Write, "Write")),
-                )
+                .child(segments)
                 .child(
                     self.busy(
                         "access-add",
@@ -999,50 +1029,22 @@ impl Pane {
             })
     }
 
-    /// Whether a request's effective machine is positively verified by machine
-    /// ID to be this installation's own machine: grant machine ID when present,
-    /// else false when the grant names only a display name, else agent machine
-    /// ID when `overview_fresh`. Never matches display names or assumes omitted
-    /// machines are local.
-    pub(super) fn request_on_this_machine(
-        &self,
-        grant_machine: Option<&str>,
-        grant_machine_name: Option<&str>,
-        agent_machine: Option<&agent_interface_roster::Machine>,
-        overview_fresh: bool,
-    ) -> bool {
-        let local_id = self.connection.identity().installation_id.trim();
-        if local_id.is_empty() {
-            return false;
-        }
-        if let Some(id) = grant_machine.map(str::trim).filter(|id| !id.is_empty()) {
-            return id == local_id;
-        }
-        if grant_machine_name
-            .map(str::trim)
-            .is_some_and(|name| !name.is_empty())
-        {
-            return false;
-        }
-        overview_fresh
-            && agent_machine.is_some_and(|m| !m.id.trim().is_empty() && m.id.trim() == local_id)
-    }
-
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let note = match &agent.reach {
+        let reach = &agent.access.execution_access.reach;
+        let note = match reach {
             Reach::Profile { .. } => {
                 "every repository, through the profile's GitHub connection".to_owned()
             }
             Reach::Repositories { .. } => format!(
                 "{}, through the profile's GitHub connection",
-                model::reach_label(&agent.reach)
+                model::reach_label(reach)
             ),
             Reach::Unknown => "what it reaches is not known".to_owned(),
         };
         let rows = model::github_rows(agent);
         let mut card = ui::group_card();
-        let reach_unknown = agent.reach == Reach::Unknown;
+        let reach_unknown = *reach == Reach::Unknown || !agent.access.writable();
         let acts_as = agent
             .github
             .map(|github| self.acts_as(&agent.name, github, reach_unknown, cx));
@@ -1083,15 +1085,16 @@ impl Pane {
                 grant,
             } = row;
             let key = format!("access-repo-{repo}");
-            let unknown_access = *access == Access::Unknown
-                || grant.as_ref().is_some_and(|g| !model::grant_readable(g));
+            let unknown_access = *access == RepositoryAccess::Unknown
+                || grant
+                    .as_ref()
+                    .is_some_and(|g| !model::grant_readable(&g.grant));
             let unknown_source = *source == Source::Unknown;
             let read_only = reach_unknown || unknown_access || unknown_source;
             // Only a granted access can be changed here; its own repository's
             // and its role's follow from what the agent is.
-            let changeable = (!read_only)
-                .then(|| grant.clone().filter(|_| *source == Source::Grant))
-                .flatten();
+            let changeable = (!read_only && *source == Source::Grant && grant.is_some())
+                .then(|| (agent.name.clone(), repo.clone()));
             card = card.child(
                 line(!has_rows)
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
@@ -1103,14 +1106,14 @@ impl Pane {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
                     .child(div().flex_1())
-                    .child(self.access_segments(
+                    .child(self.repository_segments(
                         &key,
                         if unknown_access {
-                            Access::Unknown
+                            RepositoryAccess::Unknown
                         } else {
                             *access
                         },
-                        changeable.map(|grant| (agent.name.clone(), grant)),
+                        changeable,
                         cx,
                     ))
                     .when(!unknown_access && (reach_unknown || unknown_source), |el| {
@@ -1120,9 +1123,9 @@ impl Pane {
                         )
                     })
                     .child(match grant {
-                        Some(grant) if !read_only => self
-                            .remove(key.clone(), &agent.name, grant.clone(), cx)
-                            .into_any_element(),
+                        Some(grant) if !read_only => {
+                            self.remove(key.clone(), &agent.name, grant, cx)
+                        }
                         _ => no_remove().into_any_element(),
                     }),
             );
@@ -1228,126 +1231,20 @@ impl Pane {
     fn browsers_section(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let items = &model.browsers.items;
-        let asks = model::browser_asks(&model.pending, &agent.name);
         let now = chrono::Local::now().fixed_offset();
         let mut card = ui::group_card();
-        for (at, request) in asks.iter().enumerate() {
-            let Grant::Browser {
-                browser,
-                machine,
-                machine_name,
-            } = &request.grant
-            else {
-                continue;
-            };
-            let actionable_req = model::request_actionable(request);
-            let actionable = model.pending_fresh && actionable_req;
-            let named = browser
-                .as_ref()
-                .and_then(|id| items.iter().find(|b| &b.id == id));
-            let label = named
-                .map(|b| b.name.clone())
-                .or_else(|| browser.clone())
-                .unwrap_or_else(|| "a browser".into());
-            let request_machine = model::machine_label(
-                machine.as_deref(),
-                machine_name.as_deref(),
-                agent.machine.as_ref(),
-            );
-            // A browser asked for on this machine that is not there yet is
-            // made from here, as the requests view makes it.
-            let missing = browser.clone().filter(|_| {
-                actionable
-                    && model.browsers_read
-                    && named.is_none()
-                    && self.request_on_this_machine(
-                        machine.as_deref(),
-                        machine_name.as_deref(),
-                        agent.machine.as_ref(),
-                        model.overview_fresh,
-                    )
-            });
-            let key = SharedString::from(format!("access-browser-ask-{}", request.id));
-            let name = agent.name.clone();
-            let request_id = request.id;
-            let trailing: AnyElement = if !actionable_req {
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                    .child("This version can't change this.")
-                    .into_any_element()
-            } else if !model.pending_fresh {
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                    .child("Waiting for a fresh read.")
-                    .into_any_element()
-            } else {
-                match missing {
-                    Some(id) => ui::button(key, "Make it", Button::Secondary)
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.start_new(
-                                Some((id.clone(), vec![(name.clone(), request_id)])),
-                                window,
-                                cx,
-                            );
-                        })),
-                    None => ui::button(key, "Review", Button::Secondary)
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.agent_filter = Some(name.clone());
-                            pane.tab = super::requests::Tab::Waiting;
-                            // The keys act on a card of this agent's, once chosen.
-                            pane.card = None;
-                            pane.show(Shown::Requests, window, cx);
-                        })),
-                }
-                .flex_shrink_0()
-                .into_any_element()
-            };
-            card = card.child(
-                line(at == 0)
-                    .pr(px(t.space.s12))
-                    .child(ui::icon("clock", t.size.icon, c.accent_text))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_color(c.text)
-                            .child(format!("asks to use {label}")),
-                    )
-                    .children(request_machine.map(ui::machine_chip))
-                    .child(
-                        ui::text(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_color(c.muted),
-                            &t.text.meta,
-                        )
-                        .child(request.reason.trim().to_owned()),
-                    )
-                    .child(trailing),
-            );
-        }
         if items.is_empty() {
             // Until the browsers are read, none listed does not mean none.
             if !model.browsers_read {
-                if asks.is_empty() {
-                    card = card.child(
-                        line(true)
-                            .text_color(c.muted)
-                            .child("The browsers have not been read yet."),
-                    );
-                }
-                let note = (!asks.is_empty()).then(|| match asks.len() {
-                    1 => "1 request waits".to_owned(),
-                    n => format!("{n} requests wait"),
-                });
-                return section("BROWSERS", note, card);
+                card = card.child(
+                    line(true)
+                        .text_color(c.muted)
+                        .child("The browsers have not been read yet."),
+                );
+                return section("BROWSERS", None, card);
             }
             card = card.child(
-                line(asks.is_empty())
+                line(true)
                     .pr(px(t.space.s12))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(div().flex_1().text_color(c.muted).child("No browsers yet."))
@@ -1355,24 +1252,15 @@ impl Pane {
                         ui::button("access-browser-first", "New browser", Button::Secondary)
                             .h(px(t.size.icon_button))
                             .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.start_new(None, window, cx);
+                                pane.start_new(window, cx);
                             })),
                     ),
             );
-            let note = match asks.len() {
-                0 => "none yet".to_owned(),
-                1 => "1 request waits".to_owned(),
-                n => format!("{n} requests wait"),
-            };
-            return section("BROWSERS", Some(note), card);
+            return section("BROWSERS", Some("none yet".into()), card);
         }
         let mut given = 0;
         for (at, browser) in items.iter().enumerate() {
-            let granted = agent
-                .grants
-                .iter()
-                .find(|grant| super::browsers::names(grant, &browser.id))
-                .cloned();
+            let granted = super::browsers::browser_entry(agent, &browser.id);
             given += usize::from(granted.is_some());
             let note = super::browsers::row_note(
                 model.newest.get(&browser.id),
@@ -1381,15 +1269,17 @@ impl Pane {
                 &now,
             );
             let key = format!("access-browser-switch-{}", browser.id);
-            let change = match granted.clone() {
-                Some(grant) => Change::Revoke(agent.name.clone(), grant),
-                None => Change::Grant(
+            // A grant without an ID is not taken away from here.
+            let change = match granted {
+                Some(entry) if entry.id.is_empty() => None,
+                Some(entry) => Some(Change::Revoke(agent.name.clone(), entry.id.clone())),
+                None => Some(Change::Grant(
                     agent.name.clone(),
-                    super::browsers::browser_grant(None, browser),
-                ),
+                    super::browsers::browser_grant(browser),
+                )),
             };
             let switch_key = key.clone();
-            let (effective_id, effective_name) = match &granted {
+            let (effective_id, effective_name) = match granted.map(|entry| &entry.grant) {
                 Some(Grant::Browser {
                     machine,
                     machine_name,
@@ -1416,7 +1306,7 @@ impl Pane {
             let browser_machine =
                 model::grant_machine_chip_label(Some(effective_id), effective_name, agent);
             card = card.child(
-                line(at == 0 && asks.is_empty())
+                line(at == 0)
                     .pr(px(t.space.s12))
                     .child(super::browsers::letter_mark(
                         &browser.name,
@@ -1431,14 +1321,15 @@ impl Pane {
                     .children(browser_machine.map(ui::machine_chip))
                     .child(div().flex_1())
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
-                    .child(self.busy(
-                        &key,
-                        ui::switch(SharedString::from(key.clone()), granted.is_some()).on_click(
-                            cx.listener(move |pane, _, _, cx| {
+                    .child(self.busy(&key, {
+                        let switch = ui::switch(SharedString::from(key.clone()), granted.is_some());
+                        match change {
+                            Some(change) => switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.send(switch_key.clone(), change.clone(), cx);
-                            }),
-                        ),
-                    )),
+                            })),
+                            None => switch.opacity(c.pane_dim).cursor_default(),
+                        }
+                    })),
             );
         }
         let note = format!(
@@ -1458,13 +1349,14 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let mut card = ui::group_card();
         let mut first = true;
-        for grant in &agent.grants {
+        for entry in model::grants(agent) {
             let Grant::Folder {
                 machine,
                 machine_name,
                 path,
                 access,
-            } = grant
+                ..
+            } = &entry.grant
             else {
                 continue;
             };
@@ -1492,14 +1384,13 @@ impl Pane {
                     .child(self.access_segments(
                         &key,
                         *access,
-                        (!unknown_access).then(|| (agent.name.clone(), grant.clone())),
+                        (!unknown_access).then(|| (agent.name.clone(), entry.grant.clone())),
                         cx,
                     ))
                     .child(if unknown_access {
                         no_remove().into_any_element()
                     } else {
-                        self.remove(key.clone(), &agent.name, grant.clone(), cx)
-                            .into_any_element()
+                        self.remove(key.clone(), &agent.name, entry, cx)
                     }),
             );
             first = false;
@@ -1514,8 +1405,8 @@ impl Pane {
     fn secrets_and_docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let mut rows: Vec<AnyElement> = Vec::new();
-        for grant in &agent.grants {
-            let (label, id, name) = match grant {
+        for entry in model::grants(agent) {
+            let (label, id, name) = match &entry.grant {
                 Grant::SecretVariable {
                     machine,
                     machine_name,
@@ -1532,7 +1423,7 @@ impl Pane {
                 "access-secret-{}-{label}",
                 id.as_deref().unwrap_or_default()
             );
-            let (agent_name, revoked) = (agent.name.clone(), grant.clone());
+            let (agent_name, revoked) = (agent.name.clone(), entry.id.clone());
             let switch_key = key.clone();
             let machine_chip =
                 model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
@@ -1565,12 +1456,10 @@ impl Pane {
         }
         // One row per Docker grant, each taken away by its switch; with none,
         // one row whose switch grants it on the agent's own machine.
-        let dockers: Vec<Option<Grant>> = {
-            let granted: Vec<Option<Grant>> = agent
-                .grants
+        let dockers: Vec<Option<&GrantEntry>> = {
+            let granted: Vec<Option<&GrantEntry>> = model::grants(agent)
                 .iter()
-                .filter(|grant| matches!(grant, Grant::Docker { .. }))
-                .cloned()
+                .filter(|entry| matches!(entry.grant, Grant::Docker { .. }))
                 .map(Some)
                 .collect();
             if granted.is_empty() {
@@ -1580,13 +1469,14 @@ impl Pane {
             }
         };
         for docker in dockers {
-            let (id, name) = match &docker {
+            let (id, name) = match docker.map(|entry| &entry.grant) {
                 Some(Grant::Docker {
                     machine,
                     machine_name,
                 }) => (machine.clone(), machine_name.clone()),
                 _ => (None, None),
             };
+            let revoked = docker.map(|entry| entry.id.clone());
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());
             let (agent_name, switch_key) = (agent.name.clone(), key.clone());
             let on = docker.is_some();
@@ -1615,8 +1505,8 @@ impl Pane {
                         &key,
                         ui::switch(SharedString::from(key.clone()), on).on_click(cx.listener(
                             move |pane, _, _, cx| {
-                                let change = match docker.clone() {
-                                    Some(grant) => Change::Revoke(agent_name.clone(), grant),
+                                let change = match revoked.clone() {
+                                    Some(id) => Change::Revoke(agent_name.clone(), id),
                                     None => Change::Grant(
                                         agent_name.clone(),
                                         Grant::Docker {
@@ -1642,20 +1532,15 @@ impl Pane {
     /// Grants this version cannot fully read or change, or browser grants
     /// whose browser is absent from the read list: shown read-only so nothing
     /// on the agent's record is hidden.
-    fn other_access(
-        &self,
-        agent: &Agent,
-        browsers: &[agent_interface_roster::profiles::browsers::Browser],
-    ) -> Option<Div> {
+    fn other_access(&self, agent: &Agent, model: &model::Model) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        let items: Vec<&Grant> = agent
-            .grants
+        let listed = |id: &str| model.browsers.items.iter().any(|b| b.id == id);
+        let items: Vec<&Grant> = model::grants(agent)
             .iter()
+            .map(|entry| &entry.grant)
             .filter(|grant| match grant {
-                Grant::Unknown | Grant::Browser { browser: None, .. } => true,
-                Grant::Browser {
-                    browser: Some(id), ..
-                } => !browsers.iter().any(|b| b.id == *id),
+                Grant::Unknown => true,
+                Grant::Browser { browser, .. } => !listed(browser),
                 _ => false,
             })
             .collect();
@@ -1664,38 +1549,36 @@ impl Pane {
         }
         let mut card = ui::group_card();
         for (at, grant) in items.iter().enumerate() {
-            let (icon, label, machine) = match grant {
+            let (icon, label, machine, why) = match grant {
                 Grant::Browser {
                     machine,
                     machine_name,
-                    browser: None,
+                    browser,
                 } => (
                     "globe",
-                    "Unnamed browser".to_owned(),
-                    model::machine_label(
-                        machine.as_deref(),
-                        machine_name.as_deref(),
-                        agent.machine.as_ref(),
-                    ),
-                ),
-                Grant::Browser {
-                    machine,
-                    machine_name,
-                    browser: Some(id),
-                } => (
-                    "globe",
-                    if id.trim().is_empty() {
+                    if browser.trim().is_empty() {
                         "Unnamed browser".to_owned()
                     } else {
-                        id.clone()
+                        browser.clone()
                     },
                     model::machine_label(
                         machine.as_deref(),
                         machine_name.as_deref(),
                         agent.machine.as_ref(),
                     ),
+                    // Until the browsers are read, an unlisted one may be there.
+                    if model.browsers_read {
+                        "This version can't change this."
+                    } else {
+                        "Waiting for a fresh read."
+                    },
                 ),
-                _ => ("circle-help", "Unrecognized grant".to_owned(), None),
+                _ => (
+                    "circle-help",
+                    "Unrecognized grant".to_owned(),
+                    None,
+                    "This version can't change this.",
+                ),
             };
             card = card.child(
                 line(at == 0)
@@ -1704,10 +1587,7 @@ impl Pane {
                     .child(div().text_color(c.text).child(label))
                     .children(machine.map(ui::machine_chip))
                     .child(div().flex_1())
-                    .child(
-                        ui::text(div().text_color(c.muted), &t.text.meta)
-                            .child("This version can't change this."),
-                    ),
+                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(why)),
             );
         }
         Some(section("OTHER ACCESS", None, card))

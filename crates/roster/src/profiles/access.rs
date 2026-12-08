@@ -1,15 +1,26 @@
-//! What each agent may reach, and changes to it, through the profile's
-//! access routes: the access fields of `GET /api/agents`,
-//! `GET /api/access/requests`, `POST /api/agents/{name}/grant` and
-//! `.../revoke`, `PUT /api/agents/{name}/mode`, `.../ceiling` and `.../place`, and `POST /api/access/requests/{id}/approve` and
-//! `.../refuse`.
+//! What each agent may reach and what it may manage, on Backbone's
+//! per-agent access record: `GET /api/agents` (each agent's record without
+//! its consequence sentences), `GET /api/agents/{name}/access`, the atomic
+//! changes `PUT .../capabilities/{capability}`, `PUT .../scope/kind`,
+//! `POST .../scope/agents`, `DELETE .../scope/agents/{agent}`,
+//! `POST .../grant`, `DELETE .../grants/{id}`, `POST .../secrets`,
+//! `PUT .../mode` after `GET .../mode/preflight`,
+//! `PUT .../unsandboxed-skip-prompts`, `POST /api/access/bulk`, and the role
+//! with `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
-//! Backbone judges every change and replies with what the record holds
-//! now, or a refusal whose message is written for the person.
+//! Backbone judges every change and replies with the record as it holds it
+//! now, or a refusal whose message is written for the person. A record this
+//! version cannot fully read is shown, never changed: see
+//! [`AgentAccess::writable`].
 use super::{Connection, Error, successful};
 use crate::{RESPONSE_LIMIT, Swarm, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
+use std::collections::BTreeMap;
+
+/// The access record's schema this version reads and writes; a record of
+/// another schema is shown read-only.
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// An agent's role below the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,7 +28,7 @@ use serde_json::{Value, json, value::RawValue};
 pub enum Role {
     /// Above every other agent.
     Orchestrator,
-    /// Above the agents under it.
+    /// Above the agents of its team.
     Coordinator,
     /// A main agent of a repository.
     Main,
@@ -48,17 +59,17 @@ impl Role {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// In the agent sandbox; every agent starts here.
-    #[default]
+    /// In the agent sandbox: its launches reach only what it is granted.
     Sandboxed,
-    /// Runs without OS confinement.
+    /// With no agent sandbox, under its CLI's own permission settings.
     Unsandboxed,
-    /// A mode this version does not know; never sent.
+    /// A mode this version does not know, or none was read; never sent.
+    #[default]
     #[serde(other)]
     Unknown,
 }
 
-/// Reading, or reading and writing.
+/// Reading, or reading and writing, a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
@@ -71,11 +82,28 @@ pub enum Access {
     Unknown,
 }
 
-/// Something outside its own workspace an agent may reach. Every kind but a
-/// repository is on one machine, named by ID with its name beside it in a
-/// reply; a body may leave the machine out for the agent's own. A grant from
-/// a reply is sent back as it is.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What an agent may do with a repository on GitHub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryAccess {
+    /// Reading only, with no issue writing.
+    Read,
+    /// Reading, and writing issues, comments, labels, assignees and
+    /// milestones; never pushing, opening, merging or reviewing pull
+    /// requests.
+    ReadIssues,
+    /// Full write: code, pull requests, issues and Actions.
+    Write,
+    /// An access level this version does not know; never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Something outside its own workspace an agent may reach. Folders and
+/// secrets are on one machine, named by ID with its name beside it in a
+/// reply; a browser and Docker belong to the profile, their machine only
+/// informative. A grant from a reply is sent back as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Grant {
     /// A folder and everything below it.
@@ -91,14 +119,18 @@ pub enum Grant {
         /// What the agent may do there.
         #[serde(default = "unknown_access", deserialize_with = "access")]
         access: Access,
+        /// A read-only folder outside the profile's workspace root, which
+        /// only the owner grants.
+        #[serde(default)]
+        external_read_only: bool,
     },
     /// A repository on GitHub.
     Repository {
         /// `owner/name`.
         repo: String,
         /// What the agent may ask of it.
-        #[serde(default = "unknown_access", deserialize_with = "access")]
-        access: Access,
+        #[serde(default = "unknown_repository", deserialize_with = "repository")]
+        access: RepositoryAccess,
     },
     /// A secret a program reads as a file.
     SecretFile {
@@ -122,7 +154,7 @@ pub enum Grant {
         /// The variable's name.
         name: String,
     },
-    /// A named browser on the machine (see [`super::browsers`]).
+    /// A named browser (see [`super::browsers`]).
     Browser {
         /// The machine its profile is on, by ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,11 +162,10 @@ pub enum Grant {
         /// That machine's name, in a reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine_name: Option<String>,
-        /// The browser's ID; none from a Backbone before named browsers.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        browser: Option<String>,
+        /// The browser's ID.
+        browser: String,
     },
-    /// Control of Docker on the machine.
+    /// Control of Docker.
     Docker {
         /// The machine Docker runs on, by ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,8 +176,61 @@ pub enum Grant {
     },
     /// A kind this version does not know, or one it could not read; never
     /// sent.
+    #[default]
     #[serde(other)]
     Unknown,
+}
+
+/// Whether a recorded grant is enforced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantStatus {
+    /// Enforced in the agent's running launch.
+    ActiveInLaunch,
+    /// Recorded, and enforced from its next launch.
+    Configured,
+    /// Its path does not exist on its machine now.
+    PathMissing,
+    /// Taken away, while a live launch still holds it.
+    RevocationPending,
+    /// Recorded on an unsandboxed agent, which no sandbox confines.
+    RecordedOnly,
+    /// A status this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One grant an agent holds, with its ID and whether it is enforced. An
+/// entry that cannot be read has an empty ID, an unknown grant and an
+/// unknown status: it is shown and never revoked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct GrantEntry {
+    /// Its ID, which revoking it names.
+    #[serde(deserialize_with = "crate::lenient_string")]
+    pub id: String,
+    /// What is granted.
+    #[serde(deserialize_with = "or_default")]
+    pub grant: Grant,
+    /// Whether it is enforced.
+    #[serde(deserialize_with = "or_default")]
+    pub status: GrantStatus,
+    /// The machine the agent is placed on, by ID.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub agent_machine: Option<String>,
+    /// That machine's name.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub agent_machine_name: Option<String>,
+    /// When it was granted, in RFC 3339.
+    #[serde(deserialize_with = "crate::lenient_string")]
+    pub granted_at: String,
+    /// Who granted it; none for the owner.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub granted_by: Option<String>,
+    /// Why its status is what it is, written for the person.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub status_detail: Option<String>,
 }
 
 /// What an agent reaches on GitHub, from its role, its place, its own
@@ -154,10 +238,10 @@ pub enum Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reach {
-    /// Reading every repository the profile's GitHub connection reaches;
-    /// `items` are what it writes.
+    /// Reading and writing issues on every repository the profile's GitHub
+    /// connection reaches; `items` are those it may do more in.
     Profile {
-        /// The repositories it writes.
+        /// The repositories it may do more in.
         #[serde(default, deserialize_with = "reached")]
         items: Vec<Reached>,
     },
@@ -179,14 +263,14 @@ impl Default for Reach {
     }
 }
 
-/// A repository an agent reaches.
+/// A repository an agent reaches, at the highest access any source gives.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Reached {
     /// `owner/name`.
     pub repo: String,
     /// What the agent may ask of it.
-    #[serde(default = "unknown_access", deserialize_with = "access")]
-    pub access: Access,
+    #[serde(default = "unknown_repository", deserialize_with = "repository")]
+    pub access: RepositoryAccess,
     /// Why it reaches it.
     pub source: Source,
 }
@@ -206,43 +290,196 @@ pub enum Source {
     Unknown,
 }
 
+/// What an agent reaches when it runs: its grants and its GitHub reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ExecutionAccess {
+    /// Its grants, in the order they were made.
+    #[serde(deserialize_with = "grants")]
+    pub grants: Vec<GrantEntry>,
+    /// What it reaches on GitHub.
+    #[serde(deserialize_with = "reach")]
+    pub reach: Reach,
+}
+
+/// Which agents an agent's capabilities act on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    /// No agent.
+    None,
+    /// The agents listed.
+    Team,
+    /// Every agent of the profile but itself.
+    Profile,
+    /// A kind this version does not know, or none was read; never sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// The agents an agent's capabilities act on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TargetScope {
+    /// No agent, the agents listed, or the whole profile.
+    #[serde(deserialize_with = "or_default")]
+    pub kind: ScopeKind,
+    /// The agents, by name, of a team.
+    #[serde(deserialize_with = "crate::lenient_strings")]
+    pub agents: Vec<String>,
+}
+
+/// One of the eleven things an agent may manage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Capability {
+    /// Granting folders inside the workspace root.
+    Folders,
+    /// Granting repositories.
+    Repos,
+    /// Creating, placing, starting and stopping agents.
+    Agents,
+    /// Revoking grants and returning agents to the sandbox.
+    Revoke,
+    /// Changing profile settings, policies, skills and templates.
+    ProfileSettings,
+    /// Granting secrets.
+    Secrets,
+    /// Granting named browsers.
+    NamedBrowsers,
+    /// Granting Docker.
+    Docker,
+    /// Taking agents out of the sandbox.
+    UnsandboxSubordinates,
+    /// Answering unsandboxed agents' permission prompts.
+    UnsandboxedPrompts,
+    /// Managing machines and approving machines that ask to join.
+    Machines,
+}
+
+impl Capability {
+    /// Every capability, in Backbone's order.
+    pub const ALL: [Self; 11] = [
+        Self::Folders,
+        Self::Repos,
+        Self::Agents,
+        Self::Revoke,
+        Self::ProfileSettings,
+        Self::Secrets,
+        Self::NamedBrowsers,
+        Self::Docker,
+        Self::UnsandboxSubordinates,
+        Self::UnsandboxedPrompts,
+        Self::Machines,
+    ];
+
+    /// Its key in a record and a route.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Folders => "folders",
+            Self::Repos => "repos",
+            Self::Agents => "agents",
+            Self::Revoke => "revoke",
+            Self::ProfileSettings => "profile_settings",
+            Self::Secrets => "secrets",
+            Self::NamedBrowsers => "named_browsers",
+            Self::Docker => "docker",
+            Self::UnsandboxSubordinates => "unsandbox_subordinates",
+            Self::UnsandboxedPrompts => "unsandboxed_prompts",
+            Self::Machines => "machines",
+        }
+    }
+}
+
+/// One agent's access record, as Backbone holds it: the reply to reading it
+/// and to every change of it. Read from `GET /api/agents`, it has no
+/// consequence sentences and no warning.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentAccess {
+    /// The record's schema; see [`SCHEMA_VERSION`].
+    #[serde(alias = "access_schema_version", deserialize_with = "or_default")]
+    pub schema_version: u32,
+    /// The agent's name.
+    #[serde(deserialize_with = "crate::lenient_string")]
+    pub name: String,
+    /// Raised by every change, so a newer record is told from an older one.
+    #[serde(alias = "access_revision", deserialize_with = "or_default")]
+    pub revision: u64,
+    /// How it is confined.
+    #[serde(deserialize_with = "or_default")]
+    pub mode: Mode,
+    /// Whether its unsandboxed launches skip its CLI's permission prompts.
+    #[serde(deserialize_with = "or_default")]
+    pub unsandboxed_skip_prompts: bool,
+    /// What it reaches when it runs.
+    #[serde(deserialize_with = "or_default")]
+    pub execution_access: ExecutionAccess,
+    /// The agents its capabilities act on.
+    #[serde(deserialize_with = "or_default")]
+    pub target_scope: TargetScope,
+    /// Each capability by its key, and whether the agent has it.
+    #[serde(deserialize_with = "or_default")]
+    pub capabilities: BTreeMap<String, bool>,
+    /// What each capability lets it do, by its key, written for the person.
+    #[serde(deserialize_with = "or_default")]
+    pub consequences: BTreeMap<String, String>,
+    /// What its configuration leaves it able to reach beyond its sandbox, or
+    /// that a change waits for a restart, written for the person.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub warning: Option<String>,
+}
+
+impl AgentAccess {
+    /// Whether this version may change the record: it reads its schema and
+    /// mode and finds every capability. Otherwise it is shown and nothing is
+    /// sent.
+    pub fn writable(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION
+            && self.mode != Mode::Unknown
+            && Capability::ALL
+                .iter()
+                .all(|capability| self.capabilities.contains_key(capability.key()))
+    }
+
+    /// Whether the agent has `capability`.
+    pub fn has(&self, capability: Capability) -> bool {
+        self.capabilities
+            .get(capability.key())
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 /// One registered agent's place and access, as `GET /api/agents` lists it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
 pub struct Agent {
     /// Its name.
     pub name: String,
     /// The repository it owns, or empty.
-    #[serde(deserialize_with = "crate::lenient_string")]
+    #[serde(default, deserialize_with = "crate::lenient_string")]
     pub repo: String,
     /// Its tags.
-    #[serde(deserialize_with = "crate::lenient_strings")]
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
     pub tags: Vec<String>,
     /// The machine it runs on, when reported.
-    #[serde(deserialize_with = "crate::lenient_object")]
+    #[serde(default, deserialize_with = "crate::lenient_object")]
     pub machine: Option<crate::Machine>,
     /// Its role; none when no role is set.
-    #[serde(deserialize_with = "role")]
+    #[serde(default, deserialize_with = "role")]
     pub role: Option<Role>,
-    /// The agent directly above it; none directly under the owner.
-    #[serde(deserialize_with = "crate::lenient")]
+    /// The agent directly above it; none directly under the owner. Read
+    /// strictly, as placing the agent sends it back: an item without a
+    /// readable one is not listed.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub superior: Option<String>,
-    /// How it is confined.
-    #[serde(deserialize_with = "mode")]
-    pub mode: Mode,
-    /// What it has been granted, in the order the grants were made.
-    #[serde(deserialize_with = "grants")]
-    pub grants: Vec<Grant>,
-    /// The widest access it may grant to the agents below it.
-    #[serde(deserialize_with = "grants")]
-    pub ceiling: Vec<Grant>,
-    /// What it reaches on GitHub.
-    #[serde(deserialize_with = "reach")]
-    pub reach: Reach,
     /// Who it acts as on GitHub; none while the profile has no GitHub
     /// credential.
-    #[serde(deserialize_with = "agent_github")]
+    #[serde(default, deserialize_with = "agent_github")]
     pub github: Option<super::github_identity::AgentGitHub>,
+    /// Its access record, without consequence sentences or warning.
+    #[serde(skip)]
+    pub access: AgentAccess,
 }
 
 /// The agents whose access is recorded, and the running swarms.
@@ -252,30 +489,6 @@ pub struct Overview {
     pub agents: Vec<Agent>,
     /// Running swarms; empty when their read failed, as they only group agents.
     pub swarms: Vec<Swarm>,
-}
-
-/// The reply to a change of an agent's access: what its record holds now.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct AgentAccess {
-    /// The agent's name.
-    pub name: String,
-    /// How it is confined.
-    #[serde(deserialize_with = "mode")]
-    pub mode: Mode,
-    /// What it has been granted.
-    #[serde(deserialize_with = "grants")]
-    pub grants: Vec<Grant>,
-    /// What it may grant to the agents below it.
-    #[serde(deserialize_with = "grants")]
-    pub ceiling: Vec<Grant>,
-    /// What it reaches on GitHub.
-    #[serde(deserialize_with = "reach")]
-    pub reach: Reach,
-    /// What the change leaves it able to reach beyond its sandbox, or that a
-    /// running session keeps what it started with, written for the person.
-    #[serde(deserialize_with = "crate::lenient")]
-    pub warning: Option<String>,
 }
 
 /// The reply to placing an agent: where it stands now.
@@ -290,92 +503,223 @@ pub struct Placed {
     pub superior: Option<String>,
 }
 
-/// Where a request for access stands.
+/// What a role gives an agent when it is set: the reply to
+/// `GET /api/roles/{role}/defaults`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RoleDefaults {
+    /// The role.
+    pub role: Role,
+    /// The scope it starts with.
+    #[serde(deserialize_with = "default_scope")]
+    pub target_scope: ScopeKind,
+    /// The capabilities it starts with, by key.
+    pub capabilities: BTreeMap<String, bool>,
+    /// What each capability lets it do, by its key.
+    #[serde(default)]
+    pub consequences: BTreeMap<String, String>,
+}
+
+/// What switching an agent's mode would do: the reply to
+/// `GET /api/agents/{name}/mode/preflight`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Preflight {
+    /// Whether the switch can be made.
+    pub compatible: bool,
+    /// Why it cannot, each written for the person.
+    pub reasons: Vec<String>,
+    /// Whether it starts the agent's CLI session afresh.
+    pub native_session_resets: bool,
+    /// What that means, written for the person.
+    pub session_reset_notice: Option<String>,
+    /// Whether the agent runs now.
+    pub running: bool,
+    /// Whether it turns skipping permission prompts off.
+    pub unsandboxed_skip_prompts_cleared: bool,
+    /// What the new mode risks, written for the person.
+    pub warning: Option<String>,
+}
+
+/// The reply to switching an agent's mode.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ModeChanged {
+    /// The record now.
+    pub access: AgentAccess,
+    /// Whether the switch started its CLI session afresh.
+    #[serde(default)]
+    pub native_session_resets: bool,
+    /// What that means, written for the person.
+    #[serde(default)]
+    pub session_reset_notice: Option<String>,
+}
+
+/// The reply to setting whether an unsandboxed agent skips its CLI's
+/// permission prompts.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SkipPromptsChanged {
+    /// The record now.
+    pub access: AgentAccess,
+    /// What skipping them risks, written for the person.
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+/// Whether a revocation is complete.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RequestState {
-    /// It waits for a decision.
+pub enum RevocationStatus {
+    /// No launch keeps the grant.
+    Done,
+    /// Recorded; a live launch keeps it until it ends or its machine is
+    /// reached.
     Pending,
-    /// It was approved and granted.
-    Approved,
-    /// It was refused.
-    Refused,
-    /// A state this version does not know.
+    /// A status this version does not know.
     #[default]
     #[serde(other)]
     Unknown,
 }
 
-/// An agent's request for access.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Request {
-    /// Its ID.
-    pub id: i64,
-    /// The agent that asked, for itself.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub agent: String,
-    /// What it asks for.
-    #[serde(default = "unknown_grant", deserialize_with = "grant")]
-    pub grant: Grant,
-    /// Why, as the agent said it.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub reason: String,
-    /// When it asked, in RFC 3339.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub requested_at: String,
-    /// Where it stands.
-    #[serde(default, deserialize_with = "state")]
-    pub state: RequestState,
-    /// While it waits, the agent it waits on; none for the owner.
-    #[serde(default, deserialize_with = "waits_on")]
-    pub waits_on: Option<String>,
-    /// When it was decided, in RFC 3339.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub decided_at: Option<String>,
-    /// The agent that decided it; none for the owner, and while it waits.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub decided_by: Option<String>,
-    /// What the decider said.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub note: String,
-    /// What the grant leaves the agent able to reach beyond its sandbox.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub warning: Option<String>,
+/// How a revocation went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Revocation {
+    /// Whether it is complete.
+    pub status: RevocationStatus,
+    /// Why it is pending, written for the person.
+    pub reason: Option<String>,
 }
 
-/// A page of requests, the newest first.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RequestPage {
-    /// The requests on this page that could be read.
-    pub items: Vec<Request>,
-    /// Whether older requests follow.
-    pub has_more: bool,
-    /// The `before` that reads the next page, when older requests follow.
-    pub next_before_id: Option<i64>,
+/// The reply to revoking a grant.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Revoked {
+    /// The record now.
+    pub access: AgentAccess,
+    /// How the revocation went.
+    #[serde(default)]
+    pub revocation: Revocation,
 }
 
-/// Which requests to read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Requests {
-    /// Every waiting request, on one page.
-    Pending,
-    /// Every request, decided ones included, older than `before` when given.
-    All {
-        /// The `next_before_id` of the page before.
-        before: Option<i64>,
+/// A secret variable to store on a machine and grant to an agent.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct NewSecret {
+    /// The variable's name.
+    pub name: String,
+    /// Its value, never shown.
+    pub value: String,
+    /// The machine to store it on, by ID; the agent's own when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Whether to overwrite a variable of the same name there.
+    pub replace: bool,
+}
+
+impl std::fmt::Debug for NewSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSecret")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("machine", &self.machine)
+            .field("replace", &self.replace)
+            .finish()
+    }
+}
+
+/// A revocation in a bulk edit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BulkRevoke {
+    /// This grant.
+    Grant {
+        /// The grant.
+        grant: Grant,
     },
+    /// Every grant, or every grant of one kind, such as `docker`.
+    All {
+        /// The kind.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        grant_kind: Option<String>,
+    },
+}
+
+/// One edit made to several agents: `POST /api/access/bulk`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct BulkEdit {
+    /// The agents, by name.
+    pub agents: Vec<String>,
+    /// Grants to add to each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub add_grants: Vec<Grant>,
+    /// Grants to take from each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revoke: Vec<BulkRevoke>,
+    /// Capabilities to set on each, by key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_capabilities: BTreeMap<String, bool>,
+}
+
+/// How a bulk edit went for one agent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct BulkResult {
+    /// The agent.
+    pub agent: String,
+    /// Whether every part of the edit was made.
+    #[serde(default)]
+    pub ok: bool,
+    /// Its record now, when it was.
+    #[serde(default)]
+    pub access: Option<AgentAccess>,
+    /// How its revocations went, when there were any.
+    #[serde(default)]
+    pub revocation: Option<Revocation>,
+    /// Why it was not.
+    #[serde(default)]
+    pub error: Option<Refusal>,
+}
+
+/// Why an action was outside the caller's authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorityReason {
+    /// The caller lacks the capability it needs.
+    MissingCapability,
+    /// The agent acted on is outside the caller's scope.
+    OutsideTargetScope,
+    /// An agent tried to change its own access.
+    SelfModification,
+    /// The caller tried to appoint or manage a peer or higher role.
+    PeerOrHigherRole,
+    /// Only the owner may do it.
+    RootOwnerOnly,
+    /// A reason this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Backbone's refusal of a change, with the fields its code carries.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    /// Its code, such as `outside_authority`.
+    pub code: String,
+    /// Its message, written for the person.
+    pub message: String,
+    /// Why an `outside_authority` refusal was made.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub reason: Option<AuthorityReason>,
+    /// The capability it needed, by key.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub capability: Option<String>,
+    /// Why a mode switch cannot be made, each written for the person.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub reasons: Vec<String>,
 }
 
 /// A change Backbone did not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// Backbone refused it and said why, for the person.
-    Refused {
-        /// Its code, such as `outside_authority`.
-        code: String,
-        /// Its message.
-        message: String,
-    },
+    Refused(Refusal),
+    /// The record changed since the change was drawn up: what it holds now.
+    Stale(Box<AgentAccess>),
     /// The connection failed, the change could not be sent, or Backbone
     /// gave no reason; a refusal without one keeps its status.
     Connection(Error),
@@ -408,86 +752,170 @@ impl Connection {
         })
     }
 
-    /// Read requests for access. Runs on an I/O worker.
-    pub fn access_requests(&self, which: Requests) -> Result<RequestPage, Error> {
-        let path = match which {
-            Requests::Pending => "/api/access/requests?state=pending".to_owned(),
-            Requests::All { before: None } => "/api/access/requests?state=all".to_owned(),
-            Requests::All {
-                before: Some(before),
-            } => format!("/api/access/requests?state=all&before_id={before}"),
-        };
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+    /// Read the agent `name`'s whole access record. Runs on an I/O worker.
+    pub fn agent_access(&self, name: &str) -> Result<AgentAccess, Error> {
+        let response = self.response(&agent_path(name, "access")?, None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        decode_requests(&response.body).ok_or(Error::Invalid)
+        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
 
-    /// Grant `grant` to the agent `name`; granting a repository or folder it
-    /// already has at the other access replaces it. Runs on an I/O worker.
+    /// Give the agent `name` `capability`, or take it away. Runs on an I/O
+    /// worker.
+    pub fn set_capability(
+        &self,
+        name: &str,
+        capability: Capability,
+        enabled: bool,
+    ) -> Result<AgentAccess, Failure> {
+        let path = agent_path(name, &format!("capabilities/{}", capability.key()))?;
+        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+    }
+
+    /// Set which agents the agent `name`'s capabilities act on. Runs on an
+    /// I/O worker.
+    pub fn set_scope_kind(&self, name: &str, kind: ScopeKind) -> Result<AgentAccess, Failure> {
+        if kind == ScopeKind::Unknown {
+            return Err(Error::Invalid.into());
+        }
+        let body = json!({ "kind": kind });
+        self.change_access("PUT", agent_path(name, "scope/kind")?, Some(body))
+    }
+
+    /// Add `agent` to the agent `name`'s team. Runs on an I/O worker.
+    pub fn add_scope_agent(&self, name: &str, agent: &str) -> Result<AgentAccess, Failure> {
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let body = json!({ "agent": agent });
+        self.change_access("POST", agent_path(name, "scope/agents")?, Some(body))
+    }
+
+    /// Take `agent` out of the agent `name`'s team. Runs on an I/O worker.
+    pub fn remove_scope_agent(&self, name: &str, agent: &str) -> Result<AgentAccess, Failure> {
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let path = agent_path(name, &format!("scope/agents/{}", encode(agent)))?;
+        self.change_access("DELETE", path, None)
+    }
+
+    /// Grant `grant` to the agent `name`; granting a repository it already
+    /// has sets the new access instead. Runs on an I/O worker.
     pub fn grant(&self, name: &str, grant: &Grant) -> Result<AgentAccess, Failure> {
         let body = json!({ "grant": sendable(grant)? });
-        self.change_access("POST", agent_path(name, "grant")?, body)
+        self.change_access("POST", agent_path(name, "grant")?, Some(body))
     }
 
-    /// Take `grant` away from the agent `name`. Runs on an I/O worker.
-    pub fn revoke(&self, name: &str, grant: &Grant) -> Result<AgentAccess, Failure> {
-        let body = json!({ "grant": sendable(grant)? });
-        self.change_access("POST", agent_path(name, "revoke")?, body)
+    /// Take the grant `id` from the agent `name`. Runs on an I/O worker.
+    pub fn revoke(&self, name: &str, id: &str) -> Result<Revoked, Failure> {
+        if id.is_empty() {
+            return Err(Error::Invalid.into());
+        }
+        let path = agent_path(name, &format!("grants/{}", encode(id)))?;
+        self.change_access("DELETE", path, None)
+    }
+
+    /// Store `secret` on its machine and grant it to the agent `name`. Runs
+    /// on an I/O worker.
+    pub fn add_secret(&self, name: &str, secret: &NewSecret) -> Result<AgentAccess, Failure> {
+        #[derive(Deserialize)]
+        struct Added {
+            access: AgentAccess,
+        }
+        let body = serde_json::to_value(secret).map_err(|_| Error::Invalid)?;
+        let added: Added = self.change_access("POST", agent_path(name, "secrets")?, Some(body))?;
+        Ok(added.access)
+    }
+
+    /// What switching the agent `name` to `mode` would do. Runs on an I/O
+    /// worker.
+    pub fn mode_preflight(&self, name: &str, mode: Mode) -> Result<Preflight, Failure> {
+        let mode = match mode {
+            Mode::Sandboxed => "sandboxed",
+            Mode::Unsandboxed => "unsandboxed",
+            Mode::Unknown => return Err(Error::Invalid.into()),
+        };
+        let path = agent_path(name, &format!("mode/preflight?mode={mode}"))?;
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
     /// Set how the agent `name` is confined. Runs on an I/O worker.
-    pub fn set_mode(&self, name: &str, mode: Mode) -> Result<AgentAccess, Failure> {
+    pub fn set_mode(&self, name: &str, mode: Mode) -> Result<ModeChanged, Failure> {
         if mode == Mode::Unknown {
             return Err(Error::Invalid.into());
         }
-        self.change_access("PUT", agent_path(name, "mode")?, json!({ "mode": mode }))
+        let body = json!({ "mode": mode });
+        self.change_access("PUT", agent_path(name, "mode")?, Some(body))
     }
 
-    /// Set the widest access the agent `name` may grant to the agents below
-    /// it, replacing the one it has. Runs on an I/O worker.
-    pub fn set_ceiling(&self, name: &str, ceiling: &[Grant]) -> Result<AgentAccess, Failure> {
-        let ceiling = ceiling
-            .iter()
-            .map(sendable)
-            .collect::<Result<Vec<_>, _>>()?;
-        let body = json!({ "ceiling": ceiling });
-        self.change_access("PUT", agent_path(name, "ceiling")?, body)
+    /// Set whether the unsandboxed agent `name` skips its CLI's permission
+    /// prompts. Runs on an I/O worker.
+    pub fn set_skip_prompts(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<SkipPromptsChanged, Failure> {
+        let body = json!({ "enabled": enabled });
+        let path = agent_path(name, "unsandboxed-skip-prompts")?;
+        self.change_access("PUT", path, Some(body))
+    }
+
+    /// Make `edit` to each of its agents, which succeeds or fails for each
+    /// on its own. Runs on an I/O worker.
+    pub fn bulk_edit(&self, edit: &BulkEdit) -> Result<Vec<BulkResult>, Failure> {
+        #[derive(Deserialize)]
+        struct Results {
+            results: Vec<BulkResult>,
+        }
+        for grant in &edit.add_grants {
+            sendable(grant)?;
+        }
+        for revoke in &edit.revoke {
+            if let BulkRevoke::Grant { grant } = revoke {
+                sendable(grant)?;
+            }
+        }
+        let body = serde_json::to_value(edit).map_err(|_| Error::Invalid)?;
+        let results: Results =
+            self.change_access("POST", "/api/access/bulk".to_owned(), Some(body))?;
+        Ok(results.results)
+    }
+
+    /// What setting `role` gives an agent. Runs on an I/O worker.
+    pub fn role_defaults(&self, role: Role) -> Result<RoleDefaults, Error> {
+        if role == Role::Unknown {
+            return Err(Error::Invalid);
+        }
+        let Ok(Value::String(role)) = serde_json::to_value(role) else {
+            return Err(Error::Invalid);
+        };
+        let path = format!("/api/roles/{role}/defaults");
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        successful(&response)?;
+        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
 
     /// Give the agent `name` a role and the agent directly above it, none
-    /// for directly under the owner. Runs on an I/O worker.
+    /// for directly under the owner: always the superior last read, as a
+    /// superior left out places the agent under the owner. Runs on an I/O
+    /// worker.
     pub fn place(&self, name: &str, role: Role, superior: Option<&str>) -> Result<Placed, Failure> {
         if role == Role::Unknown || superior.is_some_and(|above| !crate::valid_agent(above)) {
             return Err(Error::Invalid.into());
         }
-        self.change_access(
-            "PUT",
-            agent_path(name, "place")?,
-            json!({ "role": role, "superior": superior }),
-        )
+        let body = json!({ "role": role, "superior": superior });
+        self.change_access("PUT", agent_path(name, "place")?, Some(body))
     }
 
-    /// Approve request `id`, with the decider's note, possibly empty. Runs
-    /// on an I/O worker.
-    pub fn approve(&self, id: i64, note: &str) -> Result<Request, Failure> {
-        let path = format!("/api/access/requests/{id}/approve");
-        self.change_access("POST", path, json!({ "note": note }))
-    }
-
-    /// Refuse request `id`, with the decider's note, possibly empty. Runs
-    /// on an I/O worker.
-    pub fn refuse(&self, id: i64, note: &str) -> Result<Request, Failure> {
-        let path = format!("/api/access/requests/{id}/refuse");
-        self.change_access("POST", path, json!({ "note": note }))
-    }
-
-    pub(super) fn change_access<T: DeserializeOwned>(
+    fn change_access<T: DeserializeOwned>(
         &self,
         method: &'static str,
         path: String,
-        body: Value,
+        body: Option<Value>,
     ) -> Result<T, Failure> {
-        let response = self.send_change(method, &path, Some(body))?;
+        let response = self.send_change(method, &path, body)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
@@ -503,7 +931,7 @@ impl Connection {
             .transpose()
             .map_err(|_| Error::Invalid)?;
         // The access routes take no request ID: a repeated change records
-        // the same state, and the pane reads it again after each reply.
+        // the same state.
         let response = self.write(method, path, body, None)?;
         refusal(&response)?;
         Ok(response)
@@ -517,20 +945,19 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
     Ok(format!("/api/agents/{}/{action}", encode(name)))
 }
 
-/// A grant as a body carries it; one this version could not read, a browser
-/// without its ID, or one with an unrecognized access level is never sent, as
-/// it would not be the same grant.
+/// A grant as a body carries it; one this version could not read, or one
+/// with an access level it does not know, is never sent, as it would not be
+/// the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
     if matches!(
         grant,
         Grant::Unknown
-            | Grant::Browser { browser: None, .. }
             | Grant::Folder {
                 access: Access::Unknown,
                 ..
             }
             | Grant::Repository {
-                access: Access::Unknown,
+                access: RepositoryAccess::Unknown,
                 ..
             }
     ) {
@@ -539,19 +966,35 @@ fn sendable(grant: &Grant) -> Result<Value, Error> {
     serde_json::to_value(grant).map_err(|_| Error::Invalid)
 }
 
-/// A refused change keeps Backbone's code and message; one without a message
-/// keeps its status.
+/// A refused change keeps Backbone's code, message and the fields its code
+/// carries; a stale one, the record Backbone holds now; one without a
+/// message keeps its status.
 pub(super) fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
-    let body: Value = serde_json::from_slice(&response.body).unwrap_or_default();
-    let detail = &body["detail"];
-    match (detail["code"].as_str(), detail["message"].as_str()) {
-        (Some(code), Some(message)) if !message.trim().is_empty() => Err(Failure::Refused {
-            code: code.to_owned(),
-            message: message.to_owned(),
-        }),
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        #[serde(borrow)]
+        detail: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Stale<'a> {
+        code: String,
+        #[serde(borrow)]
+        current_access: &'a RawValue,
+    }
+    let detail = serde_json::from_slice::<Body>(&response.body)
+        .map(|body| body.detail.get())
+        .unwrap_or_default();
+    if let Ok(stale) = serde_json::from_str::<Stale>(detail)
+        && stale.code == "stale_revision"
+        && let Ok(current) = serde_json::from_str(stale.current_access.get())
+    {
+        return Err(Failure::Stale(Box::new(current)));
+    }
+    match serde_json::from_str::<Refusal>(detail) {
+        Ok(refusal) if !refusal.message.trim().is_empty() => Err(Failure::Refused(refusal)),
         _ => Err(successful(response).unwrap_err().into()),
     }
 }
@@ -573,59 +1016,37 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
             .filter_map(|raw| {
                 let configured = serde_json::from_str::<Value>(raw.get())
                     .is_ok_and(|item| item["configured"] != Value::Bool(false));
-                let agent: Agent = serde_json::from_str(raw.get()).ok()?;
+                let mut agent: Agent = serde_json::from_str(raw.get()).ok()?;
+                agent.access = serde_json::from_str(raw.get()).ok()?;
                 (configured && crate::valid_agent(&agent.name)).then_some(agent)
             })
             .collect(),
     )
 }
 
-/// A page of requests; a request that cannot be read becomes an unreadable
-/// placeholder so no row disappears.
-fn decode_requests(body: &[u8]) -> Option<RequestPage> {
+/// A value read leniently: one that cannot be read is `T`'s default, which
+/// for every field it is used on is the value shown read-only.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
+}
+
+fn reach<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reach, D::Error> {
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or(Reach::Unknown))
+}
+
+fn default_scope<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ScopeKind, D::Error> {
     #[derive(Deserialize)]
-    struct Document<'a> {
-        #[serde(borrow)]
-        items: Vec<&'a RawValue>,
-        #[serde(default)]
-        has_more: bool,
-        #[serde(default)]
-        next_before_id: Option<i64>,
+    struct Scope {
+        #[serde(default, deserialize_with = "or_default")]
+        kind: ScopeKind,
     }
-    let document: Document = serde_json::from_slice(body).ok()?;
-    Some(RequestPage {
-        items: document
-            .items
-            .into_iter()
-            .enumerate()
-            .map(|(index, raw)| {
-                let placeholder = -(index as i64 + 1);
-                match serde_json::from_str::<Request>(raw.get()) {
-                    Ok(mut request) => {
-                        if request.id <= 0 {
-                            request.id = placeholder;
-                        }
-                        request
-                    }
-                    Err(_) => Request {
-                        id: placeholder,
-                        agent: String::new(),
-                        grant: Grant::Unknown,
-                        reason: String::new(),
-                        requested_at: String::new(),
-                        state: RequestState::Unknown,
-                        waits_on: None,
-                        decided_at: None,
-                        decided_by: None,
-                        note: String::new(),
-                        warning: None,
-                    },
-                }
-            })
-            .collect(),
-        has_more: document.has_more,
-        next_before_id: document.next_before_id,
-    })
+    Ok(Scope::deserialize(deserializer)?.kind)
 }
 
 fn role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Role>, D::Error> {
@@ -655,33 +1076,26 @@ fn agent_github<'de, D: serde::Deserializer<'de>>(
     )))
 }
 
-/// Present non-null, non-string `Request.waits_on` fails decoding so
-/// `decode_requests` turns the row into an unreadable placeholder.
-fn waits_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    if raw.get().trim() == "null" {
-        return Ok(None);
-    }
-    serde_json::from_str::<String>(raw.get())
-        .map(Some)
-        .map_err(serde::de::Error::custom)
-}
-
-/// Grants, each read on its own: one that cannot be read is `Unknown`.
-/// A present non-array container fails closed to `[Grant::Unknown]`.
-fn grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Grant>, D::Error> {
+/// Grants, each read on its own: one that cannot be read is an unreadable
+/// entry, so none is hidden. A present non-array container fails closed to
+/// one unreadable entry.
+fn grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<GrantEntry>, D::Error> {
     let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
     let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
-        return Ok(vec![Grant::Unknown]);
+        return Ok(vec![GrantEntry::default()]);
     };
     Ok(items
         .into_iter()
-        .map(|grant| serde_json::from_str(grant.get()).unwrap_or(Grant::Unknown))
+        .map(|entry| serde_json::from_str(entry.get()).unwrap_or_default())
         .collect())
 }
 
 fn unknown_access() -> Access {
     Access::Unknown
+}
+
+fn unknown_repository() -> RepositoryAccess {
+    RepositoryAccess::Unknown
 }
 
 fn access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Access, D::Error> {
@@ -690,18 +1104,12 @@ fn access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Access, D
     Ok(serde_json::from_value(value).unwrap_or(Access::Unknown))
 }
 
-fn unknown_grant() -> Grant {
-    Grant::Unknown
-}
-
-fn grant<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Grant, D::Error> {
-    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_str(raw.get()).unwrap_or(Grant::Unknown))
-}
-
-fn reach<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reach, D::Error> {
-    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_str(raw.get()).unwrap_or(Reach::Unknown))
+fn repository<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RepositoryAccess, D::Error> {
+    // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(RepositoryAccess::Unknown))
 }
 
 fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reached>, D::Error> {
@@ -715,14 +1123,4 @@ fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reac
         .map(serde_json::from_value)
         .collect::<Result<Vec<Reached>, _>>()
         .map_err(serde::de::Error::custom)
-}
-
-fn mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Mode, D::Error> {
-    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_str(raw.get()).unwrap_or(Mode::Unknown))
-}
-
-fn state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<RequestState, D::Error> {
-    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_str(raw.get()).unwrap_or(RequestState::Unknown))
 }

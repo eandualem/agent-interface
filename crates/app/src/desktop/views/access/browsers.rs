@@ -8,8 +8,8 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::{
-    access::{Agent, Grant, Request},
-    browsers::{Ask, Browser, Create, Detail, Policies, Save, Session, State},
+    access::{Agent, Capability, Grant, GrantEntry},
+    browsers::{Browser, Create, Detail, Policies, Save, Session, State},
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
@@ -67,9 +67,6 @@ pub(super) struct NewBrowser {
     pub chosen: Vec<String>,
     /// The agents offered as chips, in their order.
     pub offered: Vec<String>,
-    /// Request-derived `(agent, request_id)` pairs that must positively verify
-    /// against `model.pending` before saving.
-    pub asking_requests: Vec<(String, i64)>,
     /// Keep agents on its sites.
     pub keep_on_sites: bool,
     /// Inline refusal from the last action on the sheet.
@@ -189,24 +186,16 @@ impl Pane {
         )
     }
 
-    /// Open the new browser sheet, named for the browser `wanted` asks for
-    /// with the agents that asked chosen. If an uncancelled draft already
-    /// exists, switch to it instead of overwriting it.
-    pub(super) fn start_new(
-        &mut self,
-        wanted: Option<(String, Vec<(String, i64)>)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Open the new browser sheet. If an uncancelled draft already exists,
+    /// switch to it instead of overwriting it.
+    pub(super) fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.browsing.new.is_some() {
             self.save_add_draft(cx);
-            self.save_note_draft(cx);
             self.shown = Shown::Browsers;
             self.menu = None;
             self.adding = None;
             self.active_add_gen = 0;
             self.add_error = None;
-            self.noting = None;
             self.leave_field(window, cx);
             cx.notify();
             return;
@@ -215,20 +204,6 @@ impl Pane {
             return;
         }
         self.save_add_draft(cx);
-        self.save_note_draft(cx);
-        let (name, asking, asking_requests) = match wanted {
-            Some((id, requests)) => {
-                let mut deduped: Vec<(String, i64)> = Vec::new();
-                for pair in requests {
-                    if !deduped.contains(&pair) {
-                        deduped.push(pair);
-                    }
-                }
-                let asking = unique(deduped.iter().map(|(agent, _)| agent.clone()).collect());
-                (name_for(&id), asking, deduped)
-            }
-            None => (String::new(), Vec::new(), Vec::new()),
-        };
         let agents = self
             .model
             .as_ref()
@@ -241,33 +216,27 @@ impl Pane {
             renaming: false,
             before_rename: None,
             opens_given: String::new(),
-            offered: offered(&asking, agents),
-            chosen: asking,
-            asking_requests,
+            offered: offered(agents),
+            chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
         });
-        self.set_browser_name_field(&name, cx);
+        self.set_browser_name_field("", cx);
         self.opens_field.update(cx, |field, cx| field.clear(cx));
         self.shown = Shown::Browsers;
         self.menu = None;
         self.adding = None;
         self.active_add_gen = 0;
         self.add_error = None;
-        self.noting = None;
         self.notice = None;
-        let field = if name.is_empty() {
-            self.name_field.read(cx).focus.clone()
-        } else {
-            self.opens_field.read(cx).focus.clone()
-        };
+        let field = self.name_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
     }
 
     /// Open the new browser sheet again for the chosen browser, which was
-    /// made and not saved: its name and address as Backbone has them, and the
-    /// agents that asked for it chosen. If an uncancelled draft already
-    /// exists, switch to it instead of overwriting it.
+    /// made and not saved: its name and address as Backbone has them. If an
+    /// uncancelled draft already exists, switch to it instead of overwriting
+    /// it.
     pub(super) fn resume_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.browsing.new.is_some() {
             self.shown = Shown::Browsers;
@@ -282,51 +251,11 @@ impl Pane {
         let Some(detail) = self.browsing.detail.clone() else {
             return;
         };
-        let (asking, asking_requests, blocks_opt): (
-            Vec<String>,
-            Vec<(String, i64)>,
-            Option<AskBlocks>,
-        ) = match &self.model {
-            Some(model) => {
-                let blocks = ask_blocks(
-                    None,
-                    &detail.browser.id,
-                    Some(&detail),
-                    model,
-                    self.browsing.detail_fresh,
-                );
-                let mut asking_requests: Vec<(String, i64)> = Vec::new();
-                if !blocks.stale {
-                    for ask in &detail.requests {
-                        if verified_readable_ask(model, &detail.browser.id, ask).is_some()
-                            && blocks.reason_for(&ask.agent).is_none()
-                        {
-                            let pair = (ask.agent.clone(), ask.id);
-                            if !asking_requests.contains(&pair) {
-                                asking_requests.push(pair);
-                            }
-                        }
-                    }
-                }
-                let asking = unique(
-                    asking_requests
-                        .iter()
-                        .map(|(agent, _)| agent.clone())
-                        .collect(),
-                );
-                (asking, asking_requests, Some(blocks))
-            }
-            None => (Vec::new(), Vec::new(), None),
-        };
         let agents = self
             .model
             .as_ref()
             .map(|model| model.overview.agents.as_slice())
             .unwrap_or_default();
-        let mut offered_agents = offered(&asking, agents);
-        if let Some(blocks) = &blocks_opt {
-            offered_agents.retain(|agent| blocks.reason_for(agent) != Some(AskBlock::Unreadable));
-        }
         let draft_id = self.browsing.allocate_draft_id();
         self.browsing.new = Some(NewBrowser {
             draft_id,
@@ -334,9 +263,8 @@ impl Pane {
             renaming: false,
             before_rename: None,
             opens_given: String::new(),
-            offered: offered_agents,
-            chosen: asking,
-            asking_requests,
+            offered: offered(agents),
+            chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
         });
@@ -453,46 +381,10 @@ impl Pane {
         let Some(id) = new.id.clone() else { return };
         let draft_id = new.draft_id;
         let detail = self.browsing.detail.as_ref().filter(|d| d.browser.id == id);
-        let has_fresh_detail = self.browsing.detail_fresh && detail.is_some();
-        let block_error: Option<&'static str> = match &self.model {
-            Some(model) => {
-                let blocks = ask_blocks(Some(new), &id, detail, model, has_fresh_detail);
-                let has_unverified_chosen = new.chosen.iter().any(|agent| {
-                    matches!(
-                        blocks.reason_for(agent),
-                        Some(AskBlock::Unreadable | AskBlock::Decided)
-                    )
-                });
-                let has_stale_chosen = !new.chosen.is_empty()
-                    && (!model.pending_fresh
-                        || new
-                            .chosen
-                            .iter()
-                            .any(|agent| blocks.reason_for(agent) == Some(AskBlock::StaleRead)));
-                if has_unverified_chosen {
-                    Some("Uncheck agents whose requests can't be verified before saving.")
-                } else if !has_fresh_detail || has_stale_chosen {
-                    Some("Waiting for a fresh read before saving.")
-                } else {
-                    None
-                }
-            }
-            None if !has_fresh_detail
-                || !new.chosen.is_empty()
-                || !new.asking_requests.is_empty() =>
-            {
-                Some("Waiting for a fresh read before saving.")
-            }
-            None => None,
-        };
-        if let Some(message) = block_error {
-            if let Some(new) = &mut self.browsing.new {
-                new.error = Some(message.into());
-            }
-            cx.notify();
-            return;
-        }
-        let Some(policies) = detail.map(|d| d.policies.clone()) else {
+        let Some(policies) = detail
+            .filter(|_| self.browsing.detail_fresh)
+            .map(|d| d.policies.clone())
+        else {
             if let Some(new) = &mut self.browsing.new {
                 new.error = Some("Waiting for a fresh read before saving.".into());
             }
@@ -592,36 +484,6 @@ impl Pane {
                     new.id = Some(id.clone());
                     new.renaming = false;
                     new.error = None;
-                    // Only newly discovered asks that are fresh and verified
-                    // actionable are preselected; existing chosen chips are
-                    // never silently dropped.
-                    if let Some(model) = &self.model {
-                        let blocks =
-                            ask_blocks(Some(new), &detail.browser.id, Some(&detail), model, true);
-                        if !blocks.stale {
-                            let mut asking: Vec<String> = Vec::new();
-                            for ask in &detail.requests {
-                                if verified_readable_ask(model, &detail.browser.id, ask).is_some()
-                                    && blocks.reason_for(&ask.agent).is_none()
-                                {
-                                    let pair = (ask.agent.clone(), ask.id);
-                                    if !new.asking_requests.contains(&pair) {
-                                        new.asking_requests.push(pair);
-                                    }
-                                    if !asking.contains(&ask.agent) {
-                                        asking.push(ask.agent.clone());
-                                    }
-                                }
-                            }
-                            for agent in asking.iter().rev() {
-                                new.offered.retain(|offered| offered != agent);
-                                new.offered.insert(0, agent.clone());
-                                if !new.chosen.contains(agent) {
-                                    new.chosen.push(agent.clone());
-                                }
-                            }
-                        }
-                    }
                     self.browsing.choose(Some(id));
                 }
                 ("access-browser-window", Some(new)) => {
@@ -772,29 +634,30 @@ impl Pane {
             .gap(px(t.size.hairline));
         for (at, (machine, browsers)) in machines(&model.browsers.items).into_iter().enumerate() {
             let name = browsers.first().and_then(|b| b.machine_name.clone());
-            rows = rows.child(
-                ui::text(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(t.space.s2))
-                        .h(px(t.size.browser_heading))
-                        .pl(px(t.space.s8))
-                        .text_color(c.muted),
-                    &t.text.label,
-                )
-                .child(div().flex_1().child("BROWSERS"))
-                .children(
-                    model::machine_label(Some(machine.as_str()), name.as_deref(), None)
-                        .map(|label| ui::machine_chip(label).mr(px(t.space.s4))),
-                )
-                .when(at == 0, |el| {
-                    el.child(ui::icon_button("access-browser-new-plus", "plus").on_click(
-                        cx.listener(|pane, _, window, cx| pane.start_new(None, window, cx)),
-                    ))
-                }),
-            );
+            rows =
+                rows.child(
+                    ui::text(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(t.space.s2))
+                            .h(px(t.size.browser_heading))
+                            .pl(px(t.space.s8))
+                            .text_color(c.muted),
+                        &t.text.label,
+                    )
+                    .child(div().flex_1().child("BROWSERS"))
+                    .children(
+                        model::machine_label(Some(machine.as_str()), name.as_deref(), None)
+                            .map(|label| ui::machine_chip(label).mr(px(t.space.s4))),
+                    )
+                    .when(at == 0, |el| {
+                        el.child(ui::icon_button("access-browser-new-plus", "plus").on_click(
+                            cx.listener(|pane, _, window, cx| pane.start_new(window, cx)),
+                        ))
+                    }),
+                );
             rows = rows.children(
                 browsers
                     .into_iter()
@@ -844,7 +707,7 @@ impl Pane {
                     .child(ui::icon("plus", t.size.icon, c.muted)),
             )
             .child("New browser")
-            .on_click(cx.listener(|pane, _, window, cx| pane.start_new(None, window, cx))),
+            .on_click(cx.listener(|pane, _, window, cx| pane.start_new(window, cx))),
         );
         list = list.child(rows).child(
             ui::text(
@@ -1290,8 +1153,13 @@ impl Pane {
             let at = model::time(&given.given_at, now)
                 .map(|at| format!(" · {}", at.format("%-d %b")))
                 .unwrap_or_default();
-            let grant = browser_grant(model.agent(&given.agent), browser);
-            let (agent, revoked) = (given.agent.clone(), grant.clone());
+            // Taken away by its ID, from the agent's own record.
+            let revoked = model
+                .agent(&given.agent)
+                .and_then(|agent| browser_entry(agent, &browser.id))
+                .map(|entry| entry.id.clone())
+                .filter(|id| !id.is_empty());
+            let agent = given.agent.clone();
             card = card.child(
                 line(first)
                     .h(px(t.size.browser_line))
@@ -1307,115 +1175,22 @@ impl Pane {
                         given.uses,
                         if given.uses == 1 { "" } else { "s" }
                     )))
-                    .child(self.busy(
-                        &key,
-                        ui::icon_button(SharedString::from(format!("{key}-remove")), "x").on_click(
-                            cx.listener({
-                                let key = key.clone();
-                                move |pane, _, _, cx| {
-                                    pane.send(
-                                        key.clone(),
-                                        Change::Revoke(agent.clone(), revoked.clone()),
-                                        cx,
-                                    );
-                                }
-                            }),
-                        ),
-                    )),
-            );
-            first = false;
-        }
-        for ask in &detail.requests {
-            let key = format!("access-decide-{}", ask.id);
-            let asked = model::time(&ask.requested_at, now)
-                .map(|at| format!("asks · {} ago", model::age(&at, now)))
-                .unwrap_or_else(|| "asks".into());
-            let id = ask.id;
-            let fresh = model.pending_fresh && self.browsing.detail_fresh;
-            let verified = fresh
-                .then(|| verified_readable_ask(model, &browser.id, ask))
-                .flatten();
-            let readable = verified.is_some();
-            let ask_machine = verified
-                .or_else(|| model.pending.iter().find(|r| r.id == ask.id))
-                .and_then(|req| {
-                    let (id, name) = model::machine(&req.grant)?;
-                    let agent_machine = model.agent(&req.agent).and_then(|a| a.machine.as_ref());
-                    model::machine_label(id, name, agent_machine)
-                })
-                .or_else(|| {
-                    model::machine_label(
-                        Some(browser.machine.as_str()),
-                        browser.machine_name.as_deref(),
-                        None,
-                    )
-                });
-            let agent_display = if ask.agent.trim().is_empty() {
-                "Unknown agent".to_owned()
-            } else {
-                ask.agent.clone()
-            };
-            let trailing: AnyElement = if !readable {
-                let note = if !fresh
-                    && model.pending.iter().any(|r| {
-                        r.id == ask.id
-                            && r.agent == ask.agent
-                            && model::request_actionable(r)
-                            && matches!(
-                                &r.grant,
-                                Grant::Browser { browser: Some(b), .. } if b == &browser.id
-                            )
-                    }) {
-                    "Waiting for a fresh read."
-                } else {
-                    "This version can't change this."
-                };
-                meta(note.into()).into_any_element()
-            } else {
-                self.busy(
-                    &key,
-                    div()
-                        .flex()
-                        .gap(px(t.space.s4))
-                        .child(
-                            ui::text_action(SharedString::from(format!("{key}-refuse")), "Refuse")
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.decide_with(vec![id], false, String::new(), None, cx);
+                    .children(revoked.map(|id| {
+                        self.busy(
+                            &key,
+                            ui::icon_button(SharedString::from(format!("{key}-remove")), "x")
+                                .on_click(cx.listener({
+                                    let key = key.clone();
+                                    move |pane, _, _, cx| {
+                                        pane.send(
+                                            key.clone(),
+                                            Change::Revoke(agent.clone(), id.clone()),
+                                            cx,
+                                        );
+                                    }
                                 })),
                         )
-                        .child(
-                            ui::text_action(
-                                SharedString::from(format!("{key}-approve")),
-                                "Approve",
-                            )
-                            .text_color(c.accent_text)
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    pane.decide_with(vec![id], true, String::new(), None, cx);
-                                },
-                            )),
-                        ),
-                )
-                .into_any_element()
-            };
-            card = card.child(
-                line(first)
-                    .h(px(t.size.browser_line))
-                    .child(ui::agent_mark(&agent_display, t.space.s20))
-                    .child(ui::text(
-                        ui::mono(agent_display).text_color(c.text),
-                        &t.text.status,
-                    ))
-                    .children(ask_machine.map(ui::machine_chip))
-                    .child(ui::text(div().text_color(c.accent_text), &t.text.meta).child(asked))
-                    .child(
-                        meta(ask.reason.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                    .child(trailing),
+                    })),
             );
             first = false;
         }
@@ -1438,7 +1213,7 @@ impl Pane {
                     .iter()
                     .filter(|agent| !given.contains(agent.name.as_str()))
                     .map(|agent| {
-                        let grant = browser_grant(None, browser);
+                        let grant = browser_grant(browser);
                         let name = agent.name.clone();
                         let browser_id = browser_id.clone();
                         ui::menu_item(
@@ -1472,7 +1247,7 @@ impl Pane {
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
             let dismiss_browser = browser.id.clone();
-            let retry_grant = browser_grant(None, browser);
+            let retry_grant = browser_grant(browser);
             let retry_key = format!("access-browser-user-add-{retry_agent}");
             let busy_key = retry_key.clone();
             card = card.child(
@@ -1523,52 +1298,45 @@ impl Pane {
         )
     }
 
+    /// The agents that may give named browsers out, each by its
+    /// `named_browsers` capability, which covers every browser.
     fn who_may_give(&self, detail: &Detail, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let browser = &detail.browser;
         let mut card = ui::group_card();
         let mut first = true;
+        // Why the capability can't be changed now, if it can't.
+        let held = |agent: Option<&Agent>| match agent {
+            _ if !model.overview_fresh => Some("Waiting for a fresh read."),
+            Some(agent) if agent.access.writable() => None,
+            _ => Some("This version can't change this."),
+        };
         for giver in &detail.givers {
             let key = format!("access-browser-giver-{}", giver.agent);
-            // Its ceiling is replaced whole, so without its record or when its
-            // ceiling contains a grant this version cannot read, nothing is
-            // sent.
-            let agent_record = model.agent(&giver.agent);
-            let unreadable_ceiling =
-                agent_record.is_some_and(|agent| !model::ceiling_readable(&agent.ceiling));
-            let ceiling = (model.overview_fresh && !unreadable_ceiling)
-                .then(|| agent_record.map(|agent| without(&agent.ceiling, &browser.id)))
-                .flatten();
             let agent = giver.agent.clone();
-            let trailing: Option<AnyElement> = if unreadable_ceiling {
-                Some(meta("This version can't change this.".into()).into_any_element())
-            } else if !model.overview_fresh {
-                Some(meta("Waiting for a fresh read.".into()).into_any_element())
-            } else {
-                ceiling.map(|ceiling| {
-                    self.busy(
+            let trailing: AnyElement = match held(model.agent(&giver.agent)) {
+                Some(why) => meta(why.into()).into_any_element(),
+                None => self
+                    .busy(
                         &key,
                         ui::icon_button(SharedString::from(format!("{key}-remove")), "x").on_click(
                             cx.listener({
                                 let key = key.clone();
                                 move |pane, _, _, cx| {
-                                    if !pane.model.as_ref().is_some_and(|m| m.overview_fresh) {
-                                        return;
-                                    }
                                     pane.send(
                                         key.clone(),
-                                        Change::Browser(BrowserChange::Ceiling(
+                                        Change::Capability(
                                             agent.clone(),
-                                            ceiling.clone(),
-                                        )),
+                                            Capability::NamedBrowsers,
+                                            false,
+                                        ),
                                         cx,
                                     );
                                 }
                             }),
                         ),
                     )
-                    .into_any_element()
-                })
+                    .into_any_element(),
             };
             card = card.child(
                 line(first)
@@ -1580,12 +1348,12 @@ impl Pane {
                     ))
                     .child(ui::pill(model::role_label(giver.role)))
                     .child(meta(format!(
-                        "to the {} agent{} under it",
+                        "to the {} agent{} in its scope",
                         giver.under,
                         if giver.under == 1 { "" } else { "s" }
                     )))
                     .child(div().flex_1())
-                    .children(trailing),
+                    .child(trailing),
             );
             first = false;
         }
@@ -1600,7 +1368,7 @@ impl Pane {
         let add_row = add_line(
             first,
             "access-browser-add-giver",
-            "Let an agent give it out",
+            "Let an agent give named browsers out",
         )
         .when(!model.overview_fresh, |el| {
             el.child(div().flex_1())
@@ -1618,32 +1386,18 @@ impl Pane {
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
                         let name = agent.name.clone();
-                        if !model::ceiling_readable(&agent.ceiling) {
+                        if let Some(why) = held(Some(agent)) {
                             return ui::menu_item(
                                 SharedString::from(format!("access-browser-may-give-{name}")),
                                 None,
                                 name,
-                                Some("This version can't change this.".to_owned()),
+                                Some(why.to_owned()),
                             )
                             .font_family(t.font.mono.clone())
                             .opacity(c.pane_dim)
                             .cursor_default()
                             .hover(|el| el);
                         }
-                        if !model.overview_fresh {
-                            return ui::menu_item(
-                                SharedString::from(format!("access-browser-may-give-{name}")),
-                                None,
-                                name,
-                                Some("Waiting for a fresh read.".to_owned()),
-                            )
-                            .font_family(t.font.mono.clone())
-                            .opacity(c.pane_dim)
-                            .cursor_default()
-                            .hover(|el| el);
-                        }
-                        let mut ceiling = agent.ceiling.clone();
-                        ceiling.push(browser_grant(None, browser));
                         let browser_id = browser_id.clone();
                         ui::menu_item(
                             SharedString::from(format!("access-browser-may-give-{name}")),
@@ -1654,9 +1408,7 @@ impl Pane {
                         .font_family(t.font.mono.clone())
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.menu = None;
-                            if pane.sending.is_some()
-                                || !pane.model.as_ref().is_some_and(|m| m.overview_fresh)
-                            {
+                            if pane.sending.is_some() {
                                 cx.notify();
                                 return;
                             }
@@ -1665,10 +1417,7 @@ impl Pane {
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
                                 format!("access-browser-giver-add-{name}"),
-                                Change::Browser(BrowserChange::Ceiling(
-                                    name.clone(),
-                                    ceiling.clone(),
-                                )),
+                                Change::Capability(name.clone(), Capability::NamedBrowsers, true),
                                 cx,
                             );
                         }))
@@ -1678,19 +1427,7 @@ impl Pane {
             cx,
         ));
         if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
-            let retry_ceiling = model
-                .overview_fresh
-                .then(|| {
-                    model
-                        .agent(agent_name)
-                        .filter(|agent| model::ceiling_readable(&agent.ceiling))
-                        .map(|agent| {
-                            let mut ceiling = agent.ceiling.clone();
-                            ceiling.push(browser_grant(None, browser));
-                            ceiling
-                        })
-                })
-                .flatten();
+            let retry = held(model.agent(agent_name)).is_none();
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
             let dismiss_browser = browser.id.clone();
@@ -1706,34 +1443,32 @@ impl Pane {
                     .border_t(px(t.size.hairline))
                     .border_color(c.line)
                     .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
-                    .children(
-                        (!model.overview_fresh).then(|| meta("Waiting for a fresh read.".into())),
-                    )
-                    .children(retry_ceiling.map(|ceiling| {
-                        self.busy(
-                            &busy_key,
-                            ui::text_action("access-browser-giver-add-retry", "Retry")
-                                .text_color(c.accent_text)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if pane.sending.is_some()
-                                        || !pane.model.as_ref().is_some_and(|m| m.overview_fresh)
-                                    {
-                                        return;
-                                    }
-                                    pane.browsing.giver_add_error.remove(&retry_browser);
-                                    pane.browsing.pending_browser_giver =
-                                        Some((retry_browser.clone(), retry_agent.clone()));
-                                    pane.send(
-                                        retry_key.clone(),
-                                        Change::Browser(BrowserChange::Ceiling(
-                                            retry_agent.clone(),
-                                            ceiling.clone(),
-                                        )),
-                                        cx,
-                                    );
-                                })),
+                    .when(retry, |el| {
+                        el.child(
+                            self.busy(
+                                &busy_key,
+                                ui::text_action("access-browser-giver-add-retry", "Retry")
+                                    .text_color(c.accent_text)
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        if pane.sending.is_some() {
+                                            return;
+                                        }
+                                        pane.browsing.giver_add_error.remove(&retry_browser);
+                                        pane.browsing.pending_browser_giver =
+                                            Some((retry_browser.clone(), retry_agent.clone()));
+                                        pane.send(
+                                            retry_key.clone(),
+                                            Change::Capability(
+                                                retry_agent.clone(),
+                                                Capability::NamedBrowsers,
+                                                true,
+                                            ),
+                                            cx,
+                                        );
+                                    })),
+                            ),
                         )
-                    }))
+                    })
                     .child(
                         ui::text_action("access-browser-giver-add-dismiss", "Dismiss").on_click(
                             cx.listener(move |pane, _, _, cx| {
@@ -1746,7 +1481,7 @@ impl Pane {
         }
         section(
             "WHO MAY GIVE IT OUT",
-            Some("agents allowed to grant this browser".into()),
+            Some("agents allowed to grant any named browser in their scope".into()),
             card,
         )
     }
@@ -2174,7 +1909,7 @@ impl Pane {
                     Step::Now
                 },
                 false,
-                self.choose_users(new, browser_id, detail, &name, model, cx),
+                self.choose_users(new, detail, &name, model, cx),
             ));
         }
         let buttons = div()
@@ -2248,31 +1983,20 @@ impl Pane {
         )
     }
 
-    /// The sheet's last step: the agents offered, a waiting request's line,
-    /// and keeping agents on the browser's sites.
+    /// The sheet's last step: the agents offered and keeping agents on the
+    /// browser's sites.
     fn choose_users(
         &self,
         new: &NewBrowser,
-        browser_id: &str,
         detail: Option<&Detail>,
         name: &str,
         model: &model::Model,
         cx: &mut Context<Self>,
     ) -> Div {
         let (t, c) = (tokens(), colors());
-        let now = chrono::Local::now().fixed_offset();
-        let blocks = ask_blocks(
-            Some(new),
-            browser_id,
-            detail,
-            model,
-            self.browsing.detail_fresh,
-        );
         let saving = self.sending.as_deref() == Some("access-browser-save");
         let mut chips = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
-        for agent in new.offered.iter().filter(|agent| {
-            new.chosen.contains(agent) || blocks.reason_for(agent) != Some(AskBlock::Unreadable)
-        }) {
+        for agent in &new.offered {
             let on = new.chosen.contains(agent);
             let name = agent.clone();
             let chip = agent_chip(
@@ -2301,10 +2025,11 @@ impl Pane {
         }
         let offered: std::collections::HashSet<&str> =
             new.offered.iter().map(String::as_str).collect();
-        let has_others = model.overview.agents.iter().any(|agent| {
-            !offered.contains(agent.name.as_str())
-                && blocks.reason_for(&agent.name) != Some(AskBlock::Unreadable)
-        });
+        let has_others = model
+            .overview
+            .agents
+            .iter()
+            .any(|agent| !offered.contains(agent.name.as_str()));
         chips = chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -2333,10 +2058,7 @@ impl Pane {
                         .overview
                         .agents
                         .iter()
-                        .filter(|agent| {
-                            !offered.contains(agent.name.as_str())
-                                && blocks.reason_for(&agent.name) != Some(AskBlock::Unreadable)
-                        })
+                        .filter(|agent| !offered.contains(agent.name.as_str()))
                         .map(|agent| {
                             let name = agent.name.clone();
                             ui::menu_item(
@@ -2367,66 +2089,6 @@ impl Pane {
                 cx,
             ),
         );
-        let detail_requests: &[Ask] = detail.map(|d| d.requests.as_slice()).unwrap_or(&[]);
-        let asked = detail_requests
-            .iter()
-            .filter(|ask| {
-                !blocks.stale
-                    && verified_readable_ask(model, browser_id, ask).is_some()
-                    && blocks.reason_for(&ask.agent).is_none()
-                    && new.chosen.contains(&ask.agent)
-            })
-            .map(|ask| {
-                let ago = model::time(&ask.requested_at, &now)
-                    .map(|at| format!(" {} ago", model::age(&at, &now)))
-                    .unwrap_or_default();
-                ui::text(div().text_color(c.accent_text), &t.text.meta).child(format!(
-                    "{} asked for this{ago}. Saving answers its request.",
-                    ask.agent
-                ))
-            });
-        let mut raw_notes: Vec<String> = Vec::new();
-        if blocks.all_unreadable {
-            raw_notes.push("An agent's request can't be changed by this version.".into());
-        }
-        let note_agents = detail_requests
-            .iter()
-            .map(|ask| ask.agent.as_str())
-            .chain(new.asking_requests.iter().map(|(agent, _)| agent.as_str()))
-            .chain(new.chosen.iter().map(String::as_str))
-            .chain(
-                model
-                    .pending
-                    .iter()
-                    .filter(|r| grant_may_affect_browser(&r.grant, browser_id))
-                    .map(|r| r.agent.as_str()),
-            );
-        for agent in note_agents {
-            let Some(reason) = blocks.by_agent.get(agent) else {
-                continue;
-            };
-            let who = if agent.trim().is_empty() {
-                "An agent"
-            } else {
-                agent
-            };
-            let text = match reason {
-                AskBlock::StaleRead => "Waiting for a fresh read before saving.".to_owned(),
-                AskBlock::Unreadable => {
-                    format!("{who}'s request can't be changed by this version.")
-                }
-                AskBlock::Decided => format!("{who}'s request was already decided."),
-            };
-            raw_notes.push(text);
-        }
-        if blocks.stale
-            && (!new.chosen.is_empty()
-                || !detail_requests.is_empty()
-                || !new.asking_requests.is_empty())
-        {
-            raw_notes.push("Waiting for a fresh read before saving.".into());
-        }
-        let blocked_notes = unique(raw_notes).into_iter().map(meta);
         let sites = match detail {
             Some(detail) if !detail.policies.sites.is_empty() => detail.policies.sites.join(" · "),
             Some(detail) => detail.browser.signed_in_to.join(" · "),
@@ -2443,8 +2105,6 @@ impl Pane {
                     .child("Choose who may use it"),
             )
             .child(chips)
-            .children(asked)
-            .children(blocked_notes)
             .child(
                 ui::text(
                     div()
@@ -2494,162 +2154,6 @@ impl Pane {
                     }
                 }),
             )
-    }
-}
-
-/// Why an agent on the new browser sheet cannot be verified for saving.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AskBlock {
-    StaleRead,
-    Unreadable,
-    Decided,
-}
-
-/// Per-agent block causes on a new browser sheet, plus whether an anonymous
-/// unreadable pending request blocks all agents.
-struct AskBlocks {
-    by_agent: HashMap<String, AskBlock>,
-    all_unreadable: bool,
-    stale: bool,
-}
-
-impl AskBlocks {
-    fn reason_for(&self, agent: &str) -> Option<AskBlock> {
-        if self.all_unreadable {
-            return Some(AskBlock::Unreadable);
-        }
-        self.by_agent.get(agent).copied()
-    }
-}
-
-/// Whether `grant` is an unreadable/unnamed grant or names `browser_id`, so an
-/// unreadable pending request carrying it may affect this browser.
-fn grant_may_affect_browser(grant: &Grant, browser_id: &str) -> bool {
-    matches!(grant, Grant::Unknown | Grant::Browser { browser: None, .. })
-        || matches!(
-            grant,
-            Grant::Browser {
-                browser: Some(b),
-                ..
-            } if b == browser_id
-        )
-}
-
-/// Whether `ask` on `browser_id` matches a fresh, actionable pending request
-/// for the same ID, agent, and browser.
-fn verified_readable_ask<'a>(
-    model: &'a model::Model,
-    browser_id: &str,
-    ask: &Ask,
-) -> Option<&'a Request> {
-    if !model.pending_fresh {
-        return None;
-    }
-    model.pending.iter().find(|r| {
-        r.id == ask.id
-            && r.agent == ask.agent
-            && model::request_actionable(r)
-            && matches!(&r.grant, Grant::Browser { browser: Some(b), .. } if b == browser_id)
-    })
-}
-
-/// Compute per-agent block reasons across fresh `model.pending`, `detail.requests`,
-/// `new.asking_requests`, and read freshness (`model.pending_fresh` & `detail_fresh`).
-fn ask_blocks(
-    new: Option<&NewBrowser>,
-    browser_id: &str,
-    detail: Option<&Detail>,
-    model: &model::Model,
-    detail_fresh: bool,
-) -> AskBlocks {
-    let mut by_agent: HashMap<String, AskBlock> = HashMap::new();
-    let mut all_unreadable = false;
-    let detail_for_browser = detail.filter(|d| d.browser.id == browser_id);
-    let has_fresh_detail = detail_fresh && detail_for_browser.is_some();
-    let stale = !model.pending_fresh || !has_fresh_detail;
-    if model.pending_fresh {
-        for request in &model.pending {
-            if !model::request_actionable(request)
-                && grant_may_affect_browser(&request.grant, browser_id)
-            {
-                if request.agent.trim().is_empty() {
-                    all_unreadable = true;
-                } else {
-                    by_agent.insert(request.agent.clone(), AskBlock::Unreadable);
-                }
-            }
-        }
-        if has_fresh_detail && let Some(detail) = detail_for_browser {
-            for ask in &detail.requests {
-                if verified_readable_ask(model, browser_id, ask).is_none() {
-                    if ask.agent.trim().is_empty() {
-                        all_unreadable = true;
-                    } else {
-                        by_agent.insert(ask.agent.clone(), AskBlock::Unreadable);
-                    }
-                }
-            }
-        }
-        if let Some(new) = new {
-            for (agent, req_id) in &new.asking_requests {
-                match model.pending.iter().find(|r| r.id == *req_id) {
-                    Some(r)
-                        if r.agent == *agent
-                            && model::request_actionable(r)
-                            && matches!(
-                                &r.grant,
-                                Grant::Browser {
-                                    browser: Some(b),
-                                    ..
-                                } if b == browser_id
-                            ) =>
-                    {
-                        if has_fresh_detail
-                            && let Some(detail) = detail_for_browser
-                            && !detail
-                                .requests
-                                .iter()
-                                .any(|ask| ask.id == *req_id && ask.agent == *agent)
-                            && !all_unreadable
-                        {
-                            by_agent.entry(agent.clone()).or_insert(AskBlock::Decided);
-                        }
-                    }
-                    Some(_) => {
-                        by_agent
-                            .entry(agent.clone())
-                            .or_insert(AskBlock::Unreadable);
-                    }
-                    None => {
-                        if !all_unreadable {
-                            by_agent.entry(agent.clone()).or_insert(AskBlock::Decided);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if stale {
-        for agent in new
-            .into_iter()
-            .flat_map(|n| {
-                n.chosen
-                    .iter()
-                    .chain(n.asking_requests.iter().map(|(a, _)| a))
-            })
-            .chain(
-                detail_for_browser
-                    .into_iter()
-                    .flat_map(|d| d.requests.iter().map(|a| &a.agent)),
-            )
-        {
-            by_agent.entry(agent.clone()).or_insert(AskBlock::StaleRead);
-        }
-    }
-    AskBlocks {
-        by_agent,
-        all_unreadable,
-        stale,
     }
 }
 
@@ -2712,67 +2216,40 @@ pub(super) fn machines(browsers: &[Browser]) -> Vec<(String, Vec<&Browser>)> {
     machines
 }
 
-/// The grant that names `browser`: as the agent's record has it, or made
-/// from the browser.
-pub(super) fn browser_grant(agent: Option<&Agent>, browser: &Browser) -> Grant {
+/// The grant that names `browser`, on its machine.
+pub(super) fn browser_grant(browser: &Browser) -> Grant {
+    Grant::Browser {
+        machine: Some(browser.machine.clone()),
+        machine_name: None,
+        browser: browser.id.clone(),
+    }
+}
+
+/// The agent's grant of the browser `id`, if it holds one.
+pub(super) fn browser_entry<'a>(agent: &'a Agent, id: &str) -> Option<&'a GrantEntry> {
     agent
-        .and_then(|agent| {
+        .access
+        .execution_access
+        .grants
+        .iter()
+        .find(|entry| matches!(&entry.grant, Grant::Browser { browser, .. } if browser == id))
+}
+
+/// The agents a new browser's sheet offers: those already given another
+/// browser.
+pub(super) fn offered(agents: &[Agent]) -> Vec<String> {
+    agents
+        .iter()
+        .filter(|agent| {
             agent
+                .access
+                .execution_access
                 .grants
                 .iter()
-                .find(|grant| names(grant, &browser.id))
-                .cloned()
+                .any(|entry| matches!(entry.grant, Grant::Browser { .. }))
         })
-        .unwrap_or_else(|| Grant::Browser {
-            machine: Some(browser.machine.clone()),
-            machine_name: None,
-            browser: Some(browser.id.clone()),
-        })
-}
-
-/// Whether `grant` names the browser `id`.
-pub(super) fn names(grant: &Grant, id: &str) -> bool {
-    matches!(grant, Grant::Browser { browser: Some(named), .. } if named == id)
-}
-
-/// A ceiling without the browser `id`.
-pub(super) fn without(ceiling: &[Grant], id: &str) -> Vec<Grant> {
-    ceiling
-        .iter()
-        .filter(|grant| !names(grant, id))
-        .cloned()
+        .map(|agent| agent.name.clone())
         .collect()
-}
-
-/// A name for a browser asked for by `id`: the ID with its first letter in
-/// upper case, which Backbone makes the same ID from.
-pub(super) fn name_for(id: &str) -> String {
-    let mut chars = id.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-/// The agents a new browser's sheet offers: those that asked for it first,
-/// then those already given another browser.
-pub(super) fn offered(asking: &[String], agents: &[Agent]) -> Vec<String> {
-    let mut offered = unique(asking.to_vec());
-    for agent in agents {
-        let has_browser = agent.grants.iter().any(|grant| {
-            matches!(
-                grant,
-                Grant::Browser {
-                    browser: Some(_),
-                    ..
-                }
-            )
-        });
-        if has_browser && !offered.contains(&agent.name) {
-            offered.push(agent.name.clone());
-        }
-    }
-    offered
 }
 
 /// What an agent's row for a browser says, from the browser's newest
@@ -2810,17 +2287,6 @@ pub(super) fn last_used(session: &Session, now: &DateTime<FixedOffset>) -> Strin
         1 => "last used yesterday".into(),
         _ => format!("last used {}", ended.format("%-d %b")),
     }
-}
-
-/// `names` with each kept once, in their order: one agent may ask twice.
-fn unique(names: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for name in names {
-        if !kept.contains(&name) {
-            kept.push(name);
-        }
-    }
-    kept
 }
 
 /// When a session began: "today 10:12", "yesterday", or its date.

@@ -743,25 +743,23 @@ records that change nothing.
 
 ## Access and named browsers
 
-**Access** shows what each agent in a profile may reach, who it answers to,
-and what it has asked for. Open it from Jump (type `access` or `browsers`) or
+**Access** shows what each agent in a profile may reach and who it answers
+to. Open it from Jump (type `access` or `browsers`) or
 in an empty pane, by typing its name or under **Configure & monitor**. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
-between **Agents**, **Requests** (with how many wait) and **Browsers**.
+between **Agents** and **Browsers**.
 
 The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
 **MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role
 appear under **MAIN AGENTS** so none are hidden). Under **MAIN AGENTS**, agents
-that are asking for something come first, then those running, so neither is
-folded away under **Show N more agents**. Choose an agent to see and change its
+that are running come first, so none of them is folded away under **Show N
+more agents**. Choose an agent to see and change its
 role (including **Reviewer**), place, confinement, GitHub repositories, browsers,
 folders and secrets. Machine badges throughout Access use the machine name or ID
 reported by Agent Backbone rather than assuming the local host.
 
-Its **BROWSERS** section lists the browser requests it is waiting on, with
-**Review**, or **Make it** when the browser asked for doesn't exist yet on this
-computer, and a switch for each named browser. A named browser is a separate
+Its **BROWSERS** section has a switch for each named browser. A named browser is a separate
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
@@ -771,13 +769,12 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
-When a form submission fails — adding a repository or folder, deciding a request
-with a note, creating, saving or cancelling a new browser, adding a browser user
+When a form submission fails — adding a repository or folder, creating, saving or cancelling a new browser, adding a browser user
 or giver, or confirming a browser deletion — the form or selection stays intact
-with Agent Backbone's refusal shown inline (and open repository, folder, and
-request-note drafts are preserved across navigation until confirmed or
-cancelled). If Agent Backbone reports a role, confinement mode, GitHub identity
-mode, repository reach, request state, grant or access level that this version
+with Agent Backbone's refusal shown inline (and open repository and folder
+drafts are preserved across navigation until confirmed or cancelled). If Agent
+Backbone reports a role, confinement mode, GitHub identity mode, repository
+reach, grant or access level that this version
 doesn't recognize, Access displays it read-only (with unrecognized grants listed
 under **OTHER ACCESS**) rather than hiding it or letting you overwrite it.
 

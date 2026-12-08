@@ -7,9 +7,9 @@
 //! `DELETE /api/browsers/{id}/hold` (taking it back) and
 //! `PUT /api/browsers/{id}/policies`; older use is read with
 //! `GET /api/browsers/{id}/sessions`. Who may use one is the agents' grants of
-//! kind `browser` naming it, and who may give it out their ceilings, both
-//! changed on the access routes. Each change is pushed on the stream as
-//! `browser.changed`.
+//! kind `browser` naming it, and who may give it out the agents with the
+//! `named_browsers` capability, both changed on the access routes. Each
+//! change is pushed on the stream as `browser.changed`.
 //!
 //! Backbone judges every change and replies with the browser as it is now, or
 //! a refusal whose message is written for the person.
@@ -67,7 +67,7 @@ pub struct Holder {
 /// A browser as the list shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Browser {
-    /// Its ID, which grants, ceilings and requests name.
+    /// Its ID, which grants name.
     pub id: String,
     /// Its name for people.
     pub name: String,
@@ -103,49 +103,13 @@ pub struct Browser {
     pub checked_at: Option<String>,
 }
 
-/// The browsers, and those agents ask for that are not there.
+/// The browsers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Browsers {
     /// The browsers that could be read, in the order they were created.
     pub items: Vec<Browser>,
-    /// The browsers agents ask for that are not there.
-    pub wanted: Vec<Wanted>,
     /// Whether any browser entry in `items` could not be decoded.
     pub incomplete: bool,
-}
-
-/// A browser agents ask for that is not there: creating one with its ID shows
-/// the requests on it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Wanted {
-    /// The ID asked for.
-    pub browser: String,
-    /// The machine it is asked for on, by ID.
-    pub machine: String,
-    /// That machine's name, while the machine is in the profile.
-    #[serde(default)]
-    pub machine_name: Option<String>,
-    /// The requests that wait for it.
-    #[serde(default)]
-    pub requests: Vec<Ask>,
-}
-
-/// A request for a browser that waits.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Ask {
-    /// The request's ID, which the access routes approve or refuse.
-    pub id: i64,
-    /// The agent that asks.
-    pub agent: String,
-    /// Why, as it said.
-    #[serde(default)]
-    pub reason: String,
-    /// When it asked, in RFC 3339.
-    #[serde(default)]
-    pub requested_at: String,
-    /// The agent it waits on; none for the owner.
-    #[serde(default)]
-    pub waits_on: Option<String>,
 }
 
 /// A browser with who may use it, give it out and hold it, its sign-ins,
@@ -165,13 +129,10 @@ pub struct Detail {
     /// The agents that may use it.
     #[serde(default)]
     pub grants: Vec<Given>,
-    /// The agents whose ceiling holds it, which may give it to the agents
-    /// under them.
+    /// The agents with the `named_browsers` capability, which may give it
+    /// to the agents in their scope.
     #[serde(default)]
     pub givers: Vec<Giver>,
-    /// The requests for it that wait.
-    #[serde(default)]
-    pub requests: Vec<Ask>,
     /// What it is signed in to, and to which account.
     #[serde(default)]
     pub signed_in_to: Vec<SignedIn>,
@@ -206,14 +167,14 @@ pub struct Given {
     pub uses: u64,
 }
 
-/// An agent that may give a browser to the agents under it.
+/// An agent that may give a browser to the agents in its scope.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Giver {
     /// The agent.
     pub agent: String,
     /// Its role.
     pub role: Role,
-    /// How many agents are under it.
+    /// How many agents are in its scope.
     #[serde(default)]
     pub under: u32,
 }
@@ -326,8 +287,7 @@ pub struct Save {
     /// A new address to open at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opens_at: Option<String>,
-    /// The agents given the browser; saving approves a waiting request of
-    /// one of them for it.
+    /// The agents given the browser.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
     /// Its policies.
@@ -347,7 +307,7 @@ pub enum Kind {
     Saved,
     /// Its state changed.
     State,
-    /// A grant, a giver or a request for it changed.
+    /// A grant or a giver of it changed.
     Grants,
     /// Who holds it changed.
     Holder,
@@ -531,15 +491,12 @@ fn decode_browsers(body: &[u8]) -> Option<Browsers> {
     struct Document<'a> {
         #[serde(borrow)]
         items: Vec<&'a RawValue>,
-        #[serde(default, borrow)]
-        wanted: Vec<&'a RawValue>,
     }
     let document: Document = serde_json::from_slice(body).ok()?;
     let decoded_items = items(&document.items);
     let incomplete = decoded_items.len() != document.items.len();
     Some(Browsers {
         items: decoded_items,
-        wanted: items(&document.wanted),
         incomplete,
     })
 }

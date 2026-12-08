@@ -2173,13 +2173,13 @@ impl super::Browser {
                 match closed {
                     // Closed now, or already closed.
                     Ok(_) => browser.end_clean_browser(&key, cx),
-                    Err(Failure::Refused { code, .. }) if code == "conflict" => {
+                    Err(Failure::Refused(refused)) if refused.code == "conflict" => {
                         browser.end_clean_browser(&key, cx);
                     }
-                    Err(Failure::Refused { message, .. }) => {
-                        browser.clean_views_closing(&key, Some(message), cx);
+                    Err(Failure::Refused(refused)) => {
+                        browser.clean_views_closing(&key, Some(refused.message), cx);
                     }
-                    Err(Failure::Connection(error)) => {
+                    Err(error) => {
                         tracing::warn!(event = "clean_browser_close_failed", ?error);
                         let why = "Agent Backbone could not be reached.".to_owned();
                         browser.clean_views_closing(&key, Some(why), cx);

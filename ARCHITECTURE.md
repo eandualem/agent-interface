@@ -649,12 +649,17 @@ refresh must not present an old agent state as current. The core does not
 depend on Backbone. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes. `roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
-place, confinement, grants and GitHub reach from the agents endpoint, and the
-requests for access, and sends the Access pane's changes on the same binding:
-grants, revocations, ceilings, confinement and placement, and decisions on
-requests. `roster::profiles::browsers` reads and changes Backbone's named
-browsers (separate Chrome profiles the owner signs in to once and gives to
-agents through grants and ceilings naming them) on the `/api/browsers` routes,
+place and per-agent access record (its execution grants, each with an ID and
+a status, its repository reach, target scope and capabilities, at a schema
+version and revision) from the agents endpoint, and sends the Access pane's
+changes on the same binding, each through its own route: a grant, a
+revocation by grant ID, a capability, confinement and placement. Every write
+returns the agent's record, which the pane applies unless the one it shows has
+a newer revision; a record that changed underneath a write comes back with the
+refusal and is shown as it is now. `roster::profiles::browsers` reads and
+changes Backbone's named browsers (separate Chrome profiles the owner signs in
+to once and gives to agents through grants naming them, while the
+`named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows their `browser.changed` events on the push stream on a worker of
 the pane's own while it lives. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
@@ -662,10 +667,13 @@ authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
 fails closed to read-only display for unrecognized roles, modes, reaches,
-grants or access levels (never sending unknown values back). Its agent list
+grants or access levels, and for a whole record at a schema version it does
+not know (never sending unknown values back). Role and placement are offered
+for change only while the agents read is fresh, as placing sends the
+superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
-agents list puts agents with waiting requests first, then those the workspace's
-live roster shows running, so neither is folded away. Jump opens it in the
+agents list puts the agents the workspace's live roster shows running first,
+so none of them is folded away. Jump opens it in the
 workspace's Access pane, a visible empty pane, or a new tab; unlike Connections
 it never splits beside a pane. Each Unix request owns a short-lived runtime and
 connection so timeouts cancel all associated work; long-lived SSE streams use
