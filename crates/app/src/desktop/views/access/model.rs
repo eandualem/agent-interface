@@ -192,7 +192,9 @@ pub(super) fn reach_label(reach: &Reach) -> String {
 /// list leaves out the sentences only an agent's own read carries, so a
 /// record of the same revision without them keeps those shown.
 fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
-    if record.revision < shown.revision {
+    // An incomplete record's revision may not be read, so it always shows,
+    // read-only, until a good read replaces it.
+    if record.complete() && record.revision < shown.revision {
         return;
     }
     if record.revision == shown.revision && record.consequences.is_empty() {
@@ -578,12 +580,16 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
 }
 
 impl Model {
-    /// Why adding the repository, or else the folder, `value` to `agent` is
-    /// held: it holds one there already at a level this version can't read,
-    /// so an add would overwrite what it can't show. None when it may be
-    /// sent.
-    pub fn add_held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
+    /// Why adding or revoking the repository, or else the folder, `value`
+    /// for `agent` is held: it holds one there already at a level this
+    /// version can't read, so the change would act on what it can't show,
+    /// or, for a repository, what it reaches is not known. None when it may
+    /// be sent.
+    pub fn held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
         let grants = grants(agent);
+        if repository && agent.access.execution_access.reach == Reach::Unknown {
+            return Some("This version can't change this.");
+        }
         if repository {
             let readonly = grants.iter().any(|entry| {
                 matches!(

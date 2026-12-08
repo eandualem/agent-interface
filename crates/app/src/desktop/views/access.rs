@@ -10,7 +10,7 @@ use agent_interface_roster::{
         Connection, Error,
         access::{
             Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
-            Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess,
+            Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
             RevocationStatus, Role, RoleDefaults, ScopeKind,
         },
         browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
@@ -785,11 +785,7 @@ impl Pane {
                     .grant(&name, &grant)
                     .map(|access| Applied::Access(access, None)),
                 Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
-                    let pending = revoked.revocation.status == RevocationStatus::Pending;
-                    let note = pending.then(|| match revoked.revocation.reason {
-                        Some(reason) => format!("Revocation pending: {reason}"),
-                        None => "Revocation pending.".to_owned(),
-                    });
+                    let note = unconfirmed(&revoked.revocation);
                     Applied::Access(revoked.access, note)
                 }),
                 Change::Capability(name, capability, enabled) => connection
@@ -914,7 +910,8 @@ impl Pane {
                 }
                 // Each agent's result shows in the form, which keeps what
                 // was typed either way.
-                if key == "access-bulk" {
+                // With the form closed, the reply is settled as any other.
+                if key == "access-bulk" && pane.bulk.is_some() {
                     match (result, pane.bulk.as_mut()) {
                         (Ok(Applied::Bulk(results)), Some(bulk)) => {
                             if let Some(model) = pane.model.as_mut() {
@@ -1354,7 +1351,7 @@ impl Pane {
             let local_error: Option<&'static str> = if !agent.access.writable() {
                 Some("This version can't change this.")
             } else {
-                model.add_held(agent, matches!(adding, Adding::Repository(_)), &value)
+                model.held(agent, matches!(adding, Adding::Repository(_)), &value)
             };
             if let Some(message) = local_error {
                 self.add_error = Some(message.into());
@@ -1671,6 +1668,21 @@ fn refusal(failure: Failure) -> String {
         Failure::Connection(error) => {
             format!("Agent Backbone did not make the change ({error:?}).")
         }
+    }
+}
+
+/// What the person reads of a revocation Backbone did not say is done:
+/// pending, with why, or not confirmed yet. None once it is done.
+fn unconfirmed(revocation: &Revocation) -> Option<String> {
+    let reason = revocation.reason.as_deref();
+    match (revocation.status, reason) {
+        (RevocationStatus::Done, _) => None,
+        (RevocationStatus::Pending, Some(reason)) => Some(format!("Revocation pending: {reason}")),
+        (RevocationStatus::Pending, None) => Some("Revocation pending.".to_owned()),
+        (RevocationStatus::Unknown, Some(reason)) => {
+            Some(format!("Revocation not confirmed yet: {reason}"))
+        }
+        (RevocationStatus::Unknown, None) => Some("Revocation not confirmed yet.".to_owned()),
     }
 }
 

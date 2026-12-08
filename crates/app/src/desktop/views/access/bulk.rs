@@ -14,7 +14,7 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::access::{
-    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Grant, RepositoryAccess, RevocationStatus,
+    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Grant, RepositoryAccess,
 };
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
 
@@ -114,7 +114,6 @@ impl Pane {
         if named && target.is_empty() {
             return self.bulk_error("Type the repository or folder.", cx);
         }
-        let adding = bulk.edit == Edit::Add && bulk.kind != Kind::Docker;
         let mut agents = Vec::new();
         let mut skipped = Vec::new();
         for name in &bulk.agents {
@@ -127,8 +126,10 @@ impl Pane {
                 Some((_, agent)) if !agent.access.writable() => {
                     Some("This version can't change this agent.")
                 }
-                Some((model, agent)) if adding => {
-                    model.add_held(agent, bulk.kind == Kind::Repository, &target)
+                // Adding or revoking one named grant, as the agent's own pane
+                // would allow it.
+                Some((model, agent)) if named => {
+                    model.held(agent, bulk.kind == Kind::Repository, &target)
                 }
                 Some(_) => None,
             };
@@ -351,13 +352,10 @@ impl Pane {
                 let outcome = match (&result.error, &result.revocation) {
                     (Some(refused), _) => super::refused_words(refused.clone()),
                     (None, _) if !result.ok => "Not done.".to_owned(),
-                    (None, Some(revocation)) if revocation.status == RevocationStatus::Pending => {
-                        match &revocation.reason {
-                            Some(reason) => format!("Revocation pending: {reason}"),
-                            None => "Revocation pending.".to_owned(),
-                        }
+                    (None, Some(revocation)) => {
+                        super::unconfirmed(revocation).unwrap_or_else(|| "Done.".to_owned())
                     }
-                    (None, _) => "Done.".to_owned(),
+                    (None, None) => "Done.".to_owned(),
                 };
                 (&result.agent, outcome, result.error.is_some())
             })

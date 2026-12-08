@@ -796,7 +796,8 @@ capabilities it starts with; **Make it ROLE** confirms it.
 Each grant shows its status: active in the agent's launch, configured for its
 next launch, path missing, revocation pending, or recorded only because the
 agent runs unsandboxed. A revocation Agent Backbone can't complete at once shows
-**Revocation pending** with its reason.
+**Revocation pending** with its reason, and one it hasn't said is done shows
+**Revocation not confirmed yet**.
 
 **MANAGEMENT SCOPE & CAPABILITIES** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed

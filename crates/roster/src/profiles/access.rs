@@ -473,6 +473,11 @@ impl<'de> Deserialize<'de> for AgentAccess {
 }
 
 impl AgentAccess {
+    /// Whether every part the record needs was read, of its own type.
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+
     /// Whether this version may change the record: every part it needs was
     /// read, at a schema and mode it knows, with every capability.
     /// Otherwise it is shown and nothing is sent.
