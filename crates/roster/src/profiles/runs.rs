@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{Connection, Error, successful};
-use crate::{RESPONSE_LIMIT, Snapshot, is_uuid, object, views::epoch_seconds, within_depth};
+use crate::{RESPONSE_LIMIT, is_uuid, object, views::epoch_seconds, within_depth};
 
 /// Runs that left the list read by their ID after one roster read; any
 /// more are forgotten.
@@ -198,18 +198,6 @@ impl Runs {
         self.invalidate_index();
     }
 
-    /// Append one active run and invalidate the lazy registration index.
-    pub fn push_active(&mut self, run: Run) {
-        self.active.push(run);
-        self.invalidate_index();
-    }
-
-    /// Replace finished runs and invalidate the lazy registration index.
-    pub fn set_finished(&mut self, finished: Vec<Run>) {
-        self.finished = finished;
-        self.invalidate_index();
-    }
-
     fn invalidate_index(&mut self) {
         self.by_registration = OnceLock::new();
     }
@@ -352,18 +340,8 @@ impl Book {
         &self.runs
     }
 
-    /// Read the active runs after `roster` was read on `connection`, only
-    /// when one of its agents reports runs or some were active at the last
-    /// read, so a service without runs is never asked. The runs that left
-    /// the list come back for [`Self::settle`], so the new list can be shown
-    /// first. A failed read keeps the book as it was, and marks the list
-    /// stale as [`Self::expire`] does. Runs on an I/O worker.
-    pub fn list(&mut self, connection: &Connection, roster: &Snapshot) -> Gone {
-        self.list_at(connection, roster, Instant::now())
-    }
-
     /// Read active runs using scalar roster facts captured under the source
-    /// lock, avoiding a full [`Snapshot`] clone when only staleness timestamp
+    /// lock, avoiding a full [`crate::Snapshot`] clone when only staleness timestamp
     /// and whether any agent reports background work are needed.
     pub fn list_for(
         &mut self,
@@ -372,15 +350,6 @@ impl Book {
         reported: bool,
     ) -> Gone {
         self.list_for_at(connection, observed_at, reported, Instant::now())
-    }
-
-    fn list_at(&mut self, connection: &Connection, roster: &Snapshot, now: Instant) -> Gone {
-        let reported = roster
-            .details
-            .values()
-            .filter_map(|details| details.background)
-            .any(|counts| counts.running.saturating_add(counts.queued) > 0);
-        self.list_for_at(connection, roster.observed_at, reported, now)
     }
 
     fn list_for_at(
@@ -641,6 +610,7 @@ impl Connection {
 
     /// One run by its ID, ended or not. Only an ID of 32 lowercase hex
     /// digits is put in the path. Runs on an I/O worker.
+    #[cfg(test)]
     pub fn run(&self, run_id: &str) -> Result<Run, Error> {
         self.run_within(run_id, WAIT)
     }
