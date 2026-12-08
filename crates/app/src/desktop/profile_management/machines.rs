@@ -1,5 +1,5 @@
-//! A profile's machines, and adding one: open the profile for joining by
-//! number on the local network, or issue a join code, usable once.
+//! A profile's machines, and adding one: open the profile for joining on the
+//! local network, or issue a join code, usable once.
 
 use super::ui;
 use crate::desktop::design::{colors, tokens};
@@ -427,7 +427,7 @@ impl Render for Section {
             }
             Some(until) => {
                 body = body.child(ui::info_card().child(format!(
-                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
+                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in Waiting on You once the fingerprints match.",
                     clock(until)
                 )))
             }

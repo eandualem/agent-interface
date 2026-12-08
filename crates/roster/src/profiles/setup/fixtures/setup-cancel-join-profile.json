@@ -4,8 +4,11 @@
   "action": "cancel_join_profile",
   "service": "user",
   "join": {
-    "by": "number",
+    "by": "headless",
     "profile_id": "1a2b3c4d5e6f",
-    "home": "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a"
+    "home": "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a",
+    "addresses": [
+      "203.0.113.5:7480"
+    ]
   }
 }

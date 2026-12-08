@@ -221,35 +221,6 @@ pub(crate) fn service_response(
     exchange(socket, "GET", path, auth, None, limit, timeout)
 }
 
-/// Change a route of this machine's own service, which names no profile,
-/// under `request_id` when one is given. An empty body sends no content.
-/// Nothing is sent unless `go` still holds once the connection is open.
-pub(crate) fn machine_write(
-    socket: &str,
-    path: &str,
-    request_id: Option<&str>,
-    go: &dyn Fn() -> bool,
-    limit: usize,
-    timeout: Duration,
-) -> Result<Response, Option<u16>> {
-    let auth = Authentication {
-        profile_id: None,
-        request_id,
-    };
-    exchange_if(
-        socket,
-        "POST",
-        path,
-        auth,
-        None,
-        JSON,
-        go,
-        &|| true,
-        limit,
-        timeout,
-    )
-}
-
 /// Remove a resource on a verified profile connection.
 pub(crate) fn profile_delete(
     socket: &str,

@@ -11,7 +11,6 @@
       ],
       "state": "in_use",
       "agents": 1,
-      "asks": 0,
       "holder": {
         "agent": "poster",
         "since": "2026-11-27T10:12:00Z",
@@ -32,7 +31,6 @@
       ],
       "state": "nobody",
       "agents": 0,
-      "asks": 0,
       "holder": null,
       "signed_in_since": "2026-11-20T14:00:00Z",
       "checked_at": "2026-11-27T10:30:00Z"
@@ -46,7 +44,6 @@
       "signed_in_to": [],
       "state": "signed_out",
       "agents": 0,
-      "asks": 0,
       "holder": null,
       "signed_in_since": null,
       "checked_at": "2026-11-27T10:30:00Z"

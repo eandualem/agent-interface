@@ -1,6 +1,6 @@
 //! Letting another machine join the profile, on the profile's socket: open
-//! the profile for joining by number on the local network, or issue a join
-//! code, usable once. Either lasts 15 minutes. The service answers only the
+//! the profile for joining on the local network, or issue a join code,
+//! usable once. Either lasts 15 minutes. The service answers only the
 //! operator, outside an agent's terminal.
 
 use serde::Deserialize;
@@ -24,7 +24,7 @@ pub struct Code {
 }
 
 impl Connection {
-    /// Open the profile for joining by number, under `key`.
+    /// Open the profile for joining on the local network, under `key`.
     pub fn open_for_joining(&self, key: &str) -> Result<Window, AddError> {
         let window: Window = self.share("/api/profile/join-window", key)?;
         if crate::views::epoch_seconds(&window.open_until).is_none() {

@@ -13,7 +13,6 @@
     ],
     "state": "in_use",
     "agents": 1,
-    "asks": 0,
     "holder": {
       "agent": "poster",
       "since": "2026-11-27T10:12:00Z",

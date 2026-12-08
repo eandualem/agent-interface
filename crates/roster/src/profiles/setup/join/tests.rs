@@ -15,12 +15,13 @@ fn line(fixture: &str) -> Vec<u8> {
     line
 }
 
-fn by_number() -> Request {
+fn from_discovery() -> Request {
     Request::join(
         JOIN,
-        &Start::Number {
+        &Start::Headless {
             profile_id: "1a2b3c4d5e6f".into(),
             home: HOME.into(),
+            addresses: vec!["203.0.113.5:7480".into()],
         },
     )
     .unwrap()
@@ -47,7 +48,7 @@ fn outcome(request: &Request, action: Action, line: &[u8]) -> Result<Outcome, Er
 
 #[test]
 fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
-    let request = by_number();
+    let request = from_discovery();
     let profile = json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"});
     for (status, code, retry, data) in [
         ("completed", "join_denied", "new_request", profile.clone()),
@@ -125,7 +126,7 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
 
 #[test]
 fn reads_backbones_result_fixtures() {
-    let request = by_number();
+    let request = from_discovery();
     for (action, fixture, expected) in [
         (
             Action::Join,

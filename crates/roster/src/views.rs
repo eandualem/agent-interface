@@ -1065,6 +1065,10 @@ pub struct Source {
     /// Whether the library says it is Backbone's own text, not the owner's.
     #[serde(skip)]
     pub built_in: bool,
+    /// Whether Backbone ships a default of a policy's name: deleting it then
+    /// restores that default, unless the default is already in effect.
+    #[serde(skip)]
+    pub has_default: bool,
     /// The policy's or amendment's name, or `base` or `setup`.
     pub name: std::sync::Arc<str>,
     /// What it is.

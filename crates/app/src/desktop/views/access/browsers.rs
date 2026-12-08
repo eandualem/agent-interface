@@ -2194,13 +2194,12 @@ pub(super) enum Tone {
     Muted,
 }
 
-/// A browser's state as its row says it: "in use", "1 agent", "1 asks",
-/// "nobody", "signed out".
+/// A browser's state as its row says it: "in use", "1 agent", "nobody",
+/// "signed out".
 pub(super) fn state_label(browser: &Browser) -> (String, Tone) {
     let plural = |n: u32, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     match browser.state {
         State::InUse => ("in use".into(), Tone::Accent),
-        State::Asked => (format!("{} asks", browser.asks), Tone::Accent),
         State::Given => (plural(browser.agents, "agent"), Tone::Muted),
         State::Nobody => ("nobody".into(), Tone::Muted),
         State::SignedOut => ("signed out".into(), Tone::Attention),
