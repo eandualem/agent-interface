@@ -2801,32 +2801,27 @@ Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.r
 adds this machine to a profile another machine is home to. The join itself runs
 as `backbone setup` requests, which the roster crate's `profiles::setup::join`
 module builds and reads: `discover_profiles` lists the profiles announced on the
-local network, `join_profile` names one by its profile and home, and
+local network, `join_profile` names one by its profile, home and the addresses
+discovery listed (`"by": "headless"`), or by a join code, and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine, so every retry and the
 cancellation send the same bytes. Each result is read by its code, and its
-`data` only as that code defines it; a number for another join, or a
+`data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
 joins alike and checks the process's exit against the result's status.
 
-A join by number stops twice for people. `confirmation_required` shows the
-six-digit number; once the person here checks that a machine of the profile
-shows the same one, the app reads the join on this machine's own service, and
-only while it still waits for that number, exchange and profile, and the person
-hasn't cancelled, confirms it there and asks
-setup again, which then answers `approval_required` until the owner decides.
-That service is reached through the roster crate's `joining` module at
+A join from discovery stops once for people. Setup answers
+`approval_required` with this machine's fingerprint (`SHA256:…`), which the page
+shows while an approver on the profile checks it and decides; setup is asked
+again for the answer. The page follows the join on this machine's own service,
+reached through the roster crate's `joining` module at
 `<Backbone folder>/service.sock`, the folder found as Agent Backbone finds it
 (`BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
 `~/.local/share/backbone`). Its routes name no profile, since none is joined
-yet: `GET /api/machine/joins/{join_id}`, `POST
-/api/machine/joins/{join_id}/confirm?exchange=…` with an empty body and a
-request ID, and the push stream's `join.progress` events. The service answers
-only its own user and refuses a caller inside an agent's terminal. A
-confirmation names the number's exchange, so one shown before the service
-restarted can't confirm a newer exchange; a refused confirmation
-(`not_awaiting_confirmation`) asks setup again for the number it has now.
+yet: `GET /api/machine/joins/{join_id}` and the push stream's `join.progress`
+events, whose `waiting_for_approval` step carries the fingerprint. The service
+answers only its own user and refuses a caller inside an agent's terminal.
 
 While a join waits for a person, the page follows `join.progress` on a thread
 of its own and asks setup again when the join's step or exchange changes. A
@@ -2859,9 +2854,9 @@ A served profile's page in Settings › Profiles has a Machines section
 (`crates/app/src/desktop/profile_management/machines.rs`). It lists `GET
 /api/profile/machines` and shares the profile through the roster crate's
 `profiles::sharing` module: `POST /api/profile/join-window` opens the profile
-for joining by number on the local network, and `POST
+for joining on the local network, and `POST
 /api/profile/join-codes` issues a code, usable once, which also opens the
-profile for joining by number; both last 15 minutes,
+profile for joining; both last 15 minutes,
 take an empty body and a request ID, and answer only the operator. A share
 whose reply was lost keeps its request ID, recorded before it is sent and
 kept while the app runs, so pressing it again, even on a page opened again,

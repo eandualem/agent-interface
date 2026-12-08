@@ -1,6 +1,5 @@
 //! Joining a profile another machine is home to, from this machine: where a
-//! join stands, the confirmation of its number, and its changes, all on this
-//! machine's own service socket. That socket names no profile, since none is
+//! join stands and its changes, all on this machine's own service socket. That socket names no profile, since none is
 //! joined yet; the service answers only its own user, and only outside an
 //! agent's terminal. Starting, retrying and cancelling a join go through
 //! `backbone setup` instead.
@@ -19,7 +18,7 @@ use crate::{
     transport::local::{self, Response},
 };
 
-/// How long one read or confirmation may take.
+/// How long one read may take.
 const WAIT: Duration = Duration::from_secs(10);
 /// How long the push stream may stay silent before it counts as broken.
 const QUIET: Duration = Duration::from_secs(45);
@@ -37,10 +36,11 @@ pub struct Progress {
     pub profile_name: Option<String>,
     /// Where the join stands.
     pub step: Step,
-    /// The six digits both machines show, once they exist.
+    /// This machine's fingerprint (`SHA256:...`), which an approver on the
+    /// profile checks before approving, once the join waits for approval.
     #[serde(default, deserialize_with = "crate::lenient")]
-    pub number: Option<String>,
-    /// The exchange the number belongs to, which a confirmation names.
+    pub fingerprint: Option<String>,
+    /// The exchange the approval belongs to.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub exchange: Option<String>,
     /// When the request lapses, in RFC 3339.
@@ -63,9 +63,8 @@ pub struct Progress {
 pub enum Step {
     /// Reaching the home.
     Connecting,
-    /// The number exists; the person joining compares and confirms it.
-    AwaitingConfirmation,
-    /// Confirmed; the owner compares the number and answers.
+    /// An approver on the profile checks this machine's fingerprint and
+    /// answers.
     WaitingForApproval,
     /// The machine is a member of the profile.
     Joined,
@@ -92,13 +91,9 @@ impl Step {
     }
 }
 
-/// Why a read or confirmation gave no progress.
+/// Why a read gave no progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The service no longer waits for this number's confirmation: it has
-    /// none yet, another exchange replaced it, or it lapsed. Read the join
-    /// again and show the number it has now.
-    NotAwaitingConfirmation,
     /// The service started no such join since it started.
     UnknownJoin,
     /// The service refused the call as not this machine's operator: the app
@@ -154,42 +149,6 @@ impl Machine {
         answer(response, join_id)
     }
 
-    /// Confirm that a machine of the profile shows the number of `exchange`
-    /// for the join `join_id`, under `request_id`: a repeat after a lost
-    /// reply gets the first answer. Gives where the join stands then.
-    pub fn confirm(
-        &self,
-        join_id: &str,
-        exchange: &str,
-        request_id: &str,
-    ) -> Result<Progress, Error> {
-        self.confirm_if(join_id, exchange, request_id, &|| true)
-    }
-
-    /// As [`Machine::confirm`], sending nothing unless `go` still holds the
-    /// moment the request would go out; [`Error::Unavailable`] then.
-    pub fn confirm_if(
-        &self,
-        join_id: &str,
-        exchange: &str,
-        request_id: &str,
-        go: &dyn Fn() -> bool,
-    ) -> Result<Progress, Error> {
-        id(join_id)?;
-        id(exchange)?;
-        id(request_id)?;
-        let response = local::machine_write(
-            self.socket()?,
-            &format!("/api/machine/joins/{join_id}/confirm?exchange={exchange}"),
-            Some(request_id),
-            go,
-            RESPONSE_LIMIT,
-            WAIT,
-        )
-        .map_err(unreached)?;
-        answer(response, join_id)
-    }
-
     /// Follow every join of this machine's service until `live` is false,
     /// calling `changed` with each one's progress: first where each stands,
     /// then each change. The stream does not resume, so a stream opened again
@@ -231,7 +190,7 @@ impl Machine {
     }
 }
 
-/// A join, exchange or request ID: 32 lowercase hexadecimal digits.
+/// A join ID: 32 lowercase hexadecimal digits.
 fn id(value: &str) -> Result<(), Error> {
     if value.len() == 32
         && value
@@ -264,7 +223,7 @@ fn answer(response: Response, join_id: &str) -> Result<Progress, Error> {
             }
         }
         403 => Err(Error::Forbidden),
-        status @ (404 | 409) => {
+        404 => {
             #[derive(Deserialize)]
             struct Refusal {
                 detail: Detail,
@@ -278,18 +237,15 @@ fn answer(response: Response, join_id: &str) -> Result<Progress, Error> {
             let detail = serde_json::from_slice::<Refusal>(&response.body)
                 .map(|refusal| refusal.detail)
                 .ok();
-            Err(match (status, detail) {
-                (409, Some(detail)) if detail.code == "not_awaiting_confirmation" => {
-                    Error::NotAwaitingConfirmation
-                }
+            Err(match detail {
                 // A service without the route refuses `not_found` without
                 // naming a join.
-                (404, Some(detail))
+                Some(detail)
                     if detail.code == "not_found" && detail.join_id.as_deref() == Some(join_id) =>
                 {
                     Error::UnknownJoin
                 }
-                _ => Error::Refused(status),
+                _ => Error::Refused(404),
             })
         }
         status => Err(Error::Refused(status)),
