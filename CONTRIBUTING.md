@@ -102,7 +102,14 @@ and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. Each job stays under five minutes: lints, tests and the Linux
 graphical checks run on runners of their own, in parallel, and the graphical
 checks run the debug app that the Linux build job built (tests and build
-run side by side from `.github/workflows/ci-test.yml`). On Linux it also runs the release-mode GLib regression test
+run side by side from `.github/workflows/ci-test.yml`). Linux jobs install
+their Ubuntu packages through `.github/actions/linux-packages`: it keeps apt's
+package lists and downloaded archives in the Actions cache, so a job usually
+installs offline. Once a week it renews them from the network; when a slow
+mirror makes that fail, it installs offline from the older entry. Its time
+limits end a slow update or download within about three minutes instead of
+holding the job for its whole limit, and a new entry that a slow mirror cannot
+fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
 (`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
 and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
 (`linux_terminal_font_has_uniform_ascii_cells`), a real window smoke check with

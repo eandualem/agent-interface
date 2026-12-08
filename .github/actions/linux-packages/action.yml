@@ -1,0 +1,129 @@
+# Installs Ubuntu packages, keeping apt's package lists and the archives it
+# downloads in the Actions cache. The cloud-regional Ubuntu mirrors of the x86
+# runners have served packages at a few kB/s, so x86 runners use Canonical's
+# archive instead, as the arm runners already do.
+#
+# Each package set's entry holds lists and archives that install together
+# offline. An entry from this ISO week installs offline. An older one is
+# renewed from the network; if that fails, its own lists come back and it
+# still installs offline. A set with no entry of its own takes this week's
+# lists from another set's entry, if there is one. Updating and downloading
+# stop within 60 s and 120 s. An entry is saved only with lists that every
+# source served this week. When a download fails, what it fetched is saved
+# anyway, with lists renewed in that run, unless an older entry of the set
+# still installs, so a slow mirror fills a new entry over a few runs. Two sets
+# with the same packages should share one name.
+name: Install Linux packages
+description: apt-get install from package lists and archives kept in the Actions cache
+inputs:
+  set:
+    description: The name of this package set in the cache key
+    required: true
+  arguments:
+    description: What follows apt-get install -y, such as options and packages
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: keys
+      shell: bash
+      run: |
+        week=$(date -u +%G-%V)
+        echo "week=$week" >> "$GITHUB_OUTPUT"
+        echo "set=apt-${{ runner.arch }}-${{ inputs.set }}-" >> "$GITHUB_OUTPUT"
+        echo "key=apt-${{ runner.arch }}-${{ inputs.set }}-$week-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
+    # The key never matches exactly: this set's newest entry of this week,
+    # else of any week, else any set's newest entry of this architecture.
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: |
+          ~/apt-lists
+          ~/apt-archives
+        key: ${{ steps.keys.outputs.key }}
+        restore-keys: |
+          ${{ steps.keys.outputs.set }}${{ steps.keys.outputs.week }}-
+          ${{ steps.keys.outputs.set }}
+          apt-${{ runner.arch }}-
+
+    - if: runner.arch == 'X64'
+      shell: bash
+      run: |
+        if [ -f /etc/apt/apt-mirrors.txt ]; then
+          printf '%s\tpriority:%s\n' https://archive.ubuntu.com/ubuntu/ 1 https://security.ubuntu.com/ubuntu/ 2 |
+            sudo tee /etc/apt/apt-mirrors.txt
+        fi
+
+    - id: install
+      shell: bash
+      run: |
+        mkdir -p ~/apt-archives/partial ~/apt-lists/partial
+        finish() {
+          sudo rm -rf ~/apt-lists.kept ~/apt-lists.new ~/apt-archives/partial ~/apt-archives/lock ~/apt-lists/partial ~/apt-lists/lock
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-archives ~/apt-lists
+        }
+        trap finish EXIT
+        apt=(-o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists")
+        net=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+        offline() { sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; }
+        matched='${{ steps.restore.outputs.cache-matched-key }}'
+        own=false current=false
+        [[ "$matched" != '${{ steps.keys.outputs.set }}'* ]] || own=true
+        [[ "$matched" != *'-${{ steps.keys.outputs.week }}-'* ]] || current=true
+        if [ -z "$matched" ]; then
+          sudo cp -a /var/lib/apt/lists/. ~/apt-lists/
+        elif ! $own; then
+          rm -f ~/apt-archives/*.deb
+        fi
+
+        if $own && $current && offline; then
+          echo "Installed offline from $matched"
+          exit 0
+        fi
+        sudo cp -a ~/apt-lists ~/apt-lists.kept
+        # Lists saved this week are complete; update only when they are older
+        # or no longer serve this install.
+        update() { sudo timeout 60 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; }
+        complete=false updated=false
+        if $current && apt-get install -s -y "${apt[@]}" ${{ inputs.arguments }} > /dev/null; then
+          complete=true
+        elif update; then
+          complete=true updated=true
+        fi
+        # Only the download is time-limited, never dpkg. A set with an older
+        # entry of its own goes offline as soon as the network fails.
+        if { $complete || ! $own; } &&
+          sudo timeout 120 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
+          offline
+          sudo apt-get autoclean "${apt[@]}"
+          ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if $own && ! $current; then
+          echo "The network failed; installing offline from $matched"
+          sudo mv ~/apt-lists ~/apt-lists.new
+          sudo mv ~/apt-lists.kept ~/apt-lists
+          if offline; then
+            exit 0
+          fi
+          # The older entry cannot install either, so it is not kept.
+          sudo rm -rf ~/apt-lists
+          sudo mv ~/apt-lists.new ~/apt-lists
+        elif $complete && ! $updated && update; then
+          # This week's lists may name archives the mirror no longer has:
+          # the next run downloads from renewed ones.
+          updated=true
+        fi
+        # Keep what was downloaded, with lists renewed in this run, so that
+        # the next run goes on from there.
+        ! $updated || echo "save=true" >> "$GITHUB_OUTPUT"
+        exit 1
+
+    - if: ${{ !cancelled() && steps.install.outputs.save == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: |
+          ~/apt-lists
+          ~/apt-archives
+        key: ${{ steps.keys.outputs.key }}
