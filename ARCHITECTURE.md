@@ -3384,7 +3384,8 @@ go no further (`new_request` or `none`). One setup says can be
 sent again (`outcome_unknown` or `setup_failed` with `same_request`), or whose
 retry the app doesn't know, stays open. The recovery view shows the result's code
 with the app's own words where it can point to a remedy (`cancellation_unsafe`,
-`agent_conflict`, `runtime_missing`, `invalid_request`, `service_unavailable`),
+`agent_conflict`, `runtime_missing`, `sandbox_unavailable` with setup's reason,
+`invalid_request`, `service_unavailable`),
 else setup's kept message, then a next step taken from the same retry and open
 or closed state that offers its buttons. It never says the agent wasn't added:
 the answer to a request sent again may describe only that send. Forgetting a request removes only the app's saved record; it

@@ -115,6 +115,11 @@ fn said(event: &Event) -> Option<String> {
         "cancellation_unsafe" => "Setup had already begun to change things, so it wasn't cancelled: a cancellation is not a rollback. Look at the agent first.".into(),
         "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made: change the name or folder.".into(),
         "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.".into(),
+        // Setup's message says which tool and why the machine can't sandbox it.
+        "sandbox_unavailable" => match event.message.as_deref().map(|m| m.trim_end_matches('.')) {
+            Some(why) if !why.is_empty() => format!("Setup refused the request: {why}. Fix that on the agent's machine first."),
+            _ => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
+        },
         "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
         // A Backbone from before the choice refuses the field it doesn't know.
         // It stays because a refusal saved by an earlier setup is shown again from the journal.
