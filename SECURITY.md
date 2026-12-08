@@ -52,7 +52,8 @@ running under your account. Other programs with the same account permissions
 can access your files and tmux sessions directly.
 
 **Interface owns the behavior it adds.** It must render terminal data faithfully,
-route input to the selected pane, keep terminal data separate from control
+route keyboard and paste input to the focused pane and pointer input to the
+targeted pane, keep terminal data separate from control
 messages, and apply the intended identity and access checks to its Agent Backbone and
 document capabilities. It opens no network listener and runs no daemon of its own.
 
@@ -68,26 +69,37 @@ document capabilities. It opens no network listener and runs no daemon of its ow
 
 ## Threat model
 
-- **Agent execution boundaries belong to Agent Backbone (sandboxed) or the
-  native CLI (unsandboxed):** Agent Interface is a native desktop client for
-  your tmux sessions and Agent Backbone—it runs no daemon of its own and opens
-  no network listener. When an agent runs **Sandboxed**, Agent Backbone
-  enforces OS confinement and credential custody while Interface surfaces live
-  grant enforcement status (`Active in launch`, `Configured (next launch)`,
-  `Path missing`, `Revocation pending`, or `Status unknown`). When an agent
-  runs **Unsandboxed**, the native CLI mediates local actions under your OS
-  account and Interface labels recorded grants as
-  `Recorded only (unsandboxed)`.
+- **Agent confinement belongs to Agent Backbone (sandboxed), while unsandboxed
+  agents rely on native CLI permission prompts:** Agent Interface is a native
+  desktop client for your tmux sessions and Agent Backbone—it runs no daemon of
+  its own and opens no network listener. When an agent runs **Sandboxed**,
+  Agent Backbone enforces OS confinement and credential custody, while
+  Interface renders the `GrantStatus` badge Agent Backbone returns (`Active in
+  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`, or
+  `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
+  confinement. When an agent runs **Unsandboxed**, the native CLI mediates
+  local actions under your OS account; Interface renders Agent Backbone's
+  reported grant statuses—labelling local confinement grants such as folders,
+  secret files and Docker as `Recorded only (unsandboxed)`, while repository,
+  browser and secret-variable grants can still show `Active in launch` or
+  `Configured (next launch)`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
     single authoritative access record from Agent Backbone (separating
-    **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE & CAPABILITIES**),
+    **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE & CAPABILITIES**) and
     sends atomic per-capability and per-grant mutations rather than overwriting
     whole records (handling stale-revision refusals by showing what changed and
-    refreshing without losing drafts), and fails closed to read-only display
-    for unknown schema versions, unrecognized permission fields, incomplete
-    records, or unreadable/uncertain (`outcome_unknown` / `internal`) write
-    replies.
+    refreshing without losing drafts). It fails closed across the whole access
+    record when the record is incomplete, uses an unsupported schema version,
+    has an unknown confinement mode, or omits a required capability key, and
+    also marks targeted agents incomplete and read-only when an access-record
+    read or access-record/bulk mutation returns an unreadable or wrong-agent
+    reply, when an access-record or bulk mutation returns an `outcome_unknown`
+    or `internal` refusal, or when a bulk-edit reply omits a targeted agent.
+    An unrecognized role, scope, repository reach, extra capability key, grant,
+    status, access level, or malformed GitHub identity locks only the affected
+    control, row or section read-only while leaving the rest of a complete
+    schema-1 record writable.
   - *Machine identity, mode switches and Skip prompts:* Interface displays
     Backbone-reported machine names or IDs, runs a preflight check before mode
     switches (showing incompatibility reasons, upfront native-session reset and
@@ -98,9 +110,11 @@ document capabilities. It opens no network listener and runs no daemon of its ow
     **Deny** controls for profile join requests authorized by Agent Backbone
     (displaying the asking machine's name, expiry time and `SHA256:`
     fingerprint to verify against the joining machine).
-  - *Terminal input routing:* Terminal input comes only from interactive
-    desktop keyboard, paste and drag-and-drop events routed to the selected
-    pane; watch-only remote terminals refuse input, and Interface exposes no
+  - *Terminal input routing:* Keyboard and paste input go to the focused
+    terminal pane, and pointer events (mouse press, motion and wheel) go to the
+    pane under the pointer (with mouse release routed to the pane that started
+    the gesture); watch-only remote terminals allow local selection and
+    scrolling without transmitting input, and Interface exposes no
     terminal-input API to agents.
   - *Drafts and secrets:* Failed Access form drafts stay intact with inline
     refusals, while secret values are wiped once sent and never kept or shown

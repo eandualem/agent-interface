@@ -656,15 +656,16 @@ or added after launch started, `PathMissing`, `RevocationPending`,
 capabilities, at a schema version and revision) from the agents endpoint, and
 sends the Access pane's changes on the same binding, each through its own
 route: a grant (including granting an existing secret variable or file held by
-another agent on a known machine, gathered in the pane from the agents list),
+another agent with a recorded machine ID, gathered in the pane from the agents list),
 a revocation by grant ID, a capability, the target scope, confinement and its
 skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
 edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Backbone's sentence for each capability and the mode's warning.
-The pane reads it on selection, on an `agent.access` event with a newer
-revision on its push stream, and after a resync. Separately, while visible,
-the pane polls every three seconds for the agents list and browsers (plus the
+The pane reads an agent's own record on selection, on an `agent.access` event
+with a newer revision for the agent named in the event (selected or not), and
+for the selected agent after a resync. Separately, while visible, the pane
+polls every three seconds for the agents/swarms overview and browsers (plus the
 selected browser's detail when the Browsers tab is open), reading the selected
 agent's own record after a poll only while its consequence sentences are still
 missing. Switching mode first reads
@@ -673,12 +674,19 @@ writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences
 keeps those shown. Revisions belong to a registration: a name the list shows
 registered anew takes the list's record whole, and the forms open for it
-close. A record missing a part it needs, or holding one of the wrong type, is
-shown and never written; a write or agent-record read whose reply cannot be
-decoded, names another agent, fails with an uncertain outcome (`outcome_unknown`
-or `internal`), or omits a targeted agent in a bulk-edit reply likewise calls
-`AgentAccess::mark_incomplete()`, keeping that agent read-only (at its highest
-seen revision) until a fresh read replaces it. A record that changed underneath
+close. A record missing a required field or holding one of the wrong type is
+merged as incomplete directly (retaining the max revision) and never written.
+For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
+(`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark that agent
+incomplete (read-only at its highest seen revision), while other read errors
+leave the shown record as it is. For access-record mutations and bulk edits
+(`record_for` targets, not role/place, GitHub identity or browser lifecycle
+writes), an unreadable reply, wrong-agent reply, `outcome_unknown` or
+`internal` refusal, or an omitted bulk-edit result likewise calls
+`AgentAccess::mark_incomplete()`, keeping targeted agents read-only at their
+highest seen revision until a fresh read replaces them (a transport timeout
+reports that the change may not have been made without marking the record
+incomplete). A record that changed underneath
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
 agent). One function turns Backbone's refusal codes (`outside_authority` with
@@ -695,9 +703,11 @@ it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
-fails closed to read-only display for unrecognized roles, modes, scopes, reaches,
-grants, statuses, capabilities, GitHub identity values or access levels, and
-for a whole record at a schema version it does not know (never sending unknown
+fails closed across the whole access record when the record is incomplete, uses
+an unsupported schema version, has an unknown confinement mode or omits a
+required capability key, while locking only the affected control, row or
+section read-only for an unrecognized role, scope, reach, extra capability key,
+grant, status, access level or malformed GitHub identity (never sending unknown
 values back). Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
@@ -2850,8 +2860,9 @@ module builds and reads: `discover_profiles` lists the profiles announced on the
 local network, `join_profile` names one by its profile, home and the addresses
 discovery listed (`"by": "headless"`), or by a join code, and
 `cancel_join_profile` is the same request with only its action changed. The
-request's ID is the join's ID on this machine, so every retry and the
-cancellation send the same bytes. Each result is read by its code, and its
+request's ID is the join's ID on this machine: retries repeat the join request
+under the same ID, while cancellation reuses that ID and fields with action
+`cancel_join_profile`. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -2928,7 +2939,8 @@ again five seconds later; a read started before a closure is discarded and
 read again, so an answered request does not come back. An answer whose reply
 was lost keeps its request ID: pressing it again repeats the same request,
 and once its request is no longer listed it is sent again by itself, up to
-five times, which gets the first answer and so its outcome. A success reply
+five times, to try to recover the first answer and its outcome (showing it as
+unknown if all five attempts fail). A success reply
 that can't be read counts as lost. The other answer takes a new ID. A
 refusal shows Backbone's reason under the request. Each request carries the
 asking machine's fingerprint, the agent that started the join, if one did,
@@ -3034,7 +3046,7 @@ the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential (a present malformed field fails closed to `Unknown` and renders
 read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
-elsewhere. Agent Backbone's GitHub identity fixtures are copied byte for byte
+elsewhere. Agent Backbone's GitHub identity fixtures were vendored
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
 profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's

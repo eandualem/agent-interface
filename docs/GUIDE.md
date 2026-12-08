@@ -764,7 +764,8 @@ between **Agents** and **Browsers**.
 
 The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
 **MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
-with an unrecognized role, or in an unknown swarm appear under **MAIN AGENTS**
+with an unrecognized role, or swarm agents with neither a usable swarm tag nor
+a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **Show N
 more agents**. Choose an agent to see and change its role (including
@@ -800,9 +801,10 @@ capabilities it starts with; **Make it ROLE** confirms it.
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files other agents hold on a known
-  machine that this agent does not already hold, with their machines, and gives
-  the chosen one to this agent without its value being typed again.
+  existing secret** lists the variables and files other agents hold with a
+  recorded machine ID that this agent does not already hold, with their
+  machines, and gives the chosen one to this agent without its value being
+  typed again.
 
 Each grant shows its status badge: **Active in launch**, **Configured (next
 launch)** (recorded and enforced from the agent's next launch, when the agent
@@ -830,17 +832,21 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 
 In **Browsers**, **New browser** opens a setup sheet to **Name it**, choose the
 site it opens at and **Open it**, sign in inside that Chrome window, choose who
-may use it, and **Save browser** (**Cancel** signs out and deletes that Chrome;
-a browser left in **Signing in** offers **Finish signing in** later). Each
-browser shows **Signed in** or **Signed out**, **Open it yourself** (and
-**Watch** while it runs on this machine), and **Delete** under **⋯** to remove
-it and its sign-ins after confirmation. Only one agent drives a browser at a
-time; while one holds it, **Take it back** ends its hold, and taking a browser
-away closes the agent's tabs at once. Below the header, **WHO MAY USE IT**
-offers **Let another agent use it**, **WHO MAY GIVE IT OUT** offers **Let an
-agent give named browsers out**, **SIGNED IN TO** lists its signed-in sites
-with **Keep agents on these sites** and **Stop before the last button**
-switches, and **RECENT USE** lists its sessions.
+may use it, and **Save browser** (before **Open it**, **Cancel** closes the
+draft; after **Open it**, **Cancel** signs out and deletes that Chrome, and a
+browser left in **Signing in** offers **Finish signing in** later). Each
+browser shows **Signed in**, **Signed out** or **Signing in**, **Open it
+yourself** (and **Watch** while it runs locally with a supported DevTools
+endpoint), and **Delete** under **⋯** to remove it and its sign-ins after
+confirmation. Only one agent drives a browser at a time; while one holds it,
+**Take it back** ends its hold, and taking a browser away closes the agent's
+tabs at once. Below the header, **WHO MAY USE IT** offers **Let another agent
+use it**, **WHO MAY GIVE IT OUT** offers **Let an agent give named browsers
+out** (which enables that agent's profile-wide **Named browsers** capability),
+**SIGNED IN TO** lists its signed-in sites with **Keep agents on these sites**
+and **Stop before the last button** (a policy asking the agent's browser tool
+to wait for you before posting, sending or paying), and **RECENT USE** lists
+its sessions.
 
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
@@ -858,15 +864,17 @@ an agent can't change its own access or manage one of its own role or above,
 that only the profile's owner can change it,
 that a folder is outside the Dedicated Workspace Root, that a machine is
 unreachable or gone, or that the agent changed underneath the edit, with what
-changed; the agent is then shown as it is now. If Agent Backbone reports a role, confinement mode, scope, grant,
-status, capability, repository reach, GitHub identity or access level that this version
-doesn't recognize, or an access record of a newer kind or missing required
-fields, Access displays it read-only (with unrecognized grants, and browser
-grants not in the currently read browsers list, listed under **OTHER ACCESS**)
-rather than hiding it or letting you overwrite it. If a change returns an
-unreadable reply or an uncertain outcome (where Agent Backbone may already
-have applied it), Access likewise keeps that agent read-only until a fresh read
-replaces it.
+changed; the agent is then shown as it is now. If Agent Backbone reports an access record of an unsupported schema version,
+with an unknown confinement mode, or missing required fields or capabilities,
+Access displays the whole record read-only rather than hiding it or letting you
+overwrite it. An unrecognized role, scope, repository reach, extra capability,
+grant, status, access level or GitHub identity locks only the affected control,
+row or section read-only (with unrecognized grants, and browser grants not in
+the currently read browsers list, listed under **OTHER ACCESS**). If an
+access-record read returns an unreadable or wrong-agent reply, or an
+access-record or bulk change returns an unreadable reply, wrong-agent reply,
+omitted bulk result or uncertain (`outcome_unknown` / `internal`) refusal,
+Access keeps the affected agent read-only until a fresh read replaces it.
 
 ## Pro
 

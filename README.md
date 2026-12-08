@@ -77,7 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
 Agent Backbone installed, native onboarding
 creates your first profile and starts your first agent, its orchestrator (the
-agent's CLI asks you to sign in if needed). Without it, first run says so and **Continue with terminals**
+agent's CLI may ask you to sign in). Without it, first run says so and **Continue with terminals**
 opens the workspace.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
