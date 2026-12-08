@@ -108,7 +108,8 @@ package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow
 mirror makes that fail, it installs offline from the older entry. Its time
 limits end a slow update or download within about seven minutes instead of
-holding the job for its whole limit. On Linux it also runs the release-mode GLib regression test
+holding the job for its whole limit, and a new entry that a slow mirror cannot
+fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
 (`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
 and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
 (`linux_terminal_font_has_uniform_ascii_cells`), a real window smoke check with

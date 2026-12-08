@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages
         with:
-          set: clippy
+          set: build
           arguments: >-
             --no-install-recommends pkg-config
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev

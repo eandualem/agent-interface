@@ -6,9 +6,12 @@
 # offline. An entry from this ISO week installs offline. An older one is
 # renewed from the network; if that fails, its own lists come back and it
 # still installs offline. A set with no entry of its own takes this week's
-# lists from another set's entry, if there is one, and downloads only its
-# archives. Updating and downloading stop within 150 s and 240 s, and a new
-# entry is saved only from lists that every source served.
+# lists from another set's entry, if there is one. Updating and downloading
+# stop within 150 s and 240 s, and an entry is saved only with lists that
+# every source served. When a download fails, what it fetched is saved
+# anyway unless it would hide an older entry that installs, so a slow mirror
+# fills a new entry over a few runs. Two sets with the same packages should
+# share one name.
 name: Install Linux packages
 description: apt-get install from package lists and archives kept in the Actions cache
 inputs:
@@ -47,6 +50,11 @@ runs:
       shell: bash
       run: |
         mkdir -p ~/apt-archives/partial ~/apt-lists/partial
+        finish() {
+          sudo rm -rf ~/apt-lists.kept ~/apt-archives/partial ~/apt-archives/lock ~/apt-lists/partial ~/apt-lists/lock
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-archives ~/apt-lists
+        }
+        trap finish EXIT
         apt=(-o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists")
         net=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
         offline() { sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; }
@@ -62,31 +70,36 @@ runs:
 
         if $own && $current && offline; then
           echo "Installed offline from $matched"
-        else
-          sudo cp -a ~/apt-lists ~/apt-lists.kept
-          # Another set's lists from this week need no update.
-          complete=false
-          if $current && ! $own; then
-            complete=true
-          elif sudo timeout 150 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; then
-            complete=true
-          fi
-          if sudo timeout 240 apt-get install -y "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
-            sudo apt-get autoclean "${apt[@]}"
-            ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
-          elif $own; then
-            echo "The network install failed; installing offline from $matched"
-            sudo rm -rf ~/apt-lists
-            sudo mv ~/apt-lists.kept ~/apt-lists
-            offline
-          else
-            exit 1
-          fi
+          exit 0
         fi
-        sudo rm -rf ~/apt-lists.kept ~/apt-archives/partial ~/apt-archives/lock ~/apt-lists/partial ~/apt-lists/lock
-        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives ~/apt-lists
+        sudo cp -a ~/apt-lists ~/apt-lists.kept
+        # Lists saved this week are complete; update only when they are older
+        # or no longer serve this install.
+        complete=false
+        if $current && apt-get install -s -y "${apt[@]}" ${{ inputs.arguments }} > /dev/null; then
+          complete=true
+        elif sudo timeout 150 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; then
+          complete=true
+        fi
+        # Only the download is time-limited, never dpkg. A set with an older
+        # entry of its own goes offline as soon as the network fails.
+        if { $complete || ! $own; } &&
+          sudo timeout 240 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
+          offline
+          sudo apt-get autoclean "${apt[@]}"
+          ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
+        elif $own && ! $current; then
+          echo "The network failed; installing offline from $matched"
+          sudo rm -rf ~/apt-lists
+          sudo mv ~/apt-lists.kept ~/apt-lists
+          offline
+        else
+          # Keep what was downloaded, so that the next run goes on from there.
+          ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
 
-    - if: steps.install.outputs.save == 'true'
+    - if: ${{ !cancelled() && steps.install.outputs.save == 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
         path: |
