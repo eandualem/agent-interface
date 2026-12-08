@@ -9,9 +9,9 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         access::{
-            Access, AgentAccess, AuthorityReason, Capability, Failure, Grant, Mode, NewSecret,
-            Overview, Placed, Preflight, Refusal, RepositoryAccess, RevocationStatus, Role,
-            RoleDefaults, ScopeKind, Source,
+            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
+            Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess,
+            RevocationStatus, Role, RoleDefaults, ScopeKind, Source,
         },
         browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
         github_identity::{AgentGitHub, Mode as GitHubMode},
@@ -28,6 +28,7 @@ use std::{
 
 mod agents;
 mod browsers;
+mod bulk;
 mod model;
 mod scope;
 
@@ -62,6 +63,8 @@ enum Menu {
     SecretMachine,
     /// The agents that can be added to a team scope.
     ScopeAgent,
+    /// The capability a bulk edit sets.
+    BulkCapability,
 }
 
 /// A thing being added to the chosen agent, with the access chosen for it.
@@ -90,6 +93,8 @@ enum Change {
     ScopeAgent(String, String, bool),
     /// Store a secret variable on a machine and grant it.
     Secret(String, NewSecret),
+    /// One edit made to several agents.
+    Bulk(BulkEdit),
     Place(String, Role, Option<String>),
     /// Set who an agent acts as on GitHub, or return it to the profile's
     /// default with none.
@@ -116,6 +121,8 @@ enum Applied {
     Placed(Placed),
     /// Who an agent acts as on GitHub now, by its name.
     GitHub(String, AgentGitHub),
+    /// How a bulk edit went for each agent.
+    Bulk(Vec<BulkResult>),
     /// A browser as Backbone returned it.
     Browser(Box<Detail>),
     /// A browser taken back or deleted, by its ID and whether it was
@@ -235,6 +242,7 @@ pub(super) struct Pane {
     switching: Option<Switching>,
     placing: Option<Placing>,
     secret: Option<SecretForm>,
+    bulk: Option<bulk::Bulk>,
     /// The profile's machines, for a new secret, once read; why not when
     /// the read failed.
     machines: Option<Result<Vec<ProfileMachine>, String>>,
@@ -393,6 +401,7 @@ impl Pane {
             switching: None,
             placing: None,
             secret: None,
+            bulk: None,
             machines: None,
             notice: None,
             suppress_add_changes: 0,
@@ -765,6 +774,7 @@ impl Pane {
                 Change::ScopeAgent(name, agent, false) => connection
                     .remove_scope_agent(&name, &agent)
                     .map(|access| Applied::Access(access, None)),
+                Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
                 Change::Secret(name, secret) => {
                     let added = connection.add_secret(&name, &secret);
                     masked::wipe(secret.value);
@@ -857,6 +867,27 @@ impl Pane {
                         }
                     }
                     _ => {}
+                }
+                // Each agent's result shows in the form, which keeps what
+                // was typed either way.
+                if key == "access-bulk" {
+                    match (result, pane.bulk.as_mut()) {
+                        (Ok(Applied::Bulk(results)), Some(bulk)) => {
+                            if let Some(model) = pane.model.as_mut() {
+                                for result in &results {
+                                    if let Some(access) = result.access.clone() {
+                                        model.apply_access(access);
+                                    }
+                                }
+                            }
+                            bulk.results = results;
+                        }
+                        (Err(failure), Some(bulk)) => bulk.error = Some(refusal(failure)),
+                        _ => {}
+                    }
+                    pane.read(cx);
+                    cx.notify();
+                    return;
                 }
                 if key == "access-secret-add"
                     && let Err(failure) = &result
@@ -1614,6 +1645,12 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
         }
         Ok(Applied::GitHub(name, reply)) => {
             model.apply_github(&name, reply);
+            None
+        }
+        Ok(Applied::Bulk(results)) => {
+            for access in results.into_iter().filter_map(|result| result.access) {
+                model.apply_access(access);
+            }
             None
         }
         Ok(Applied::Browser(_) | Applied::Released(..)) => None,

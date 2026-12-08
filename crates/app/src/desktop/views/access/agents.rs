@@ -48,7 +48,10 @@ impl Pane {
                     .min_h_0()
                     .flex()
                     .child(self.list(model, cx))
-                    .child(self.detail(model, cx)),
+                    .child(match &self.bulk {
+                        Some(bulk) => self.bulk_view(bulk, cx),
+                        None => self.detail(model, cx),
+                    }),
             )
     }
 
@@ -144,6 +147,17 @@ impl Pane {
                     .child(hinted(&self.query, "Filter agents", cx)),
             )
             .children(chips)
+            .child(div().flex_1())
+            .child(
+                ui::chip("access-bulk-open", "Bulk edit", self.bulk.is_some()).on_click(
+                    cx.listener(|pane, _, window, cx| {
+                        if pane.bulk.take().is_none() {
+                            pane.open_bulk(window, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
     }
 
     fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -304,7 +318,12 @@ impl Pane {
 
     fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let selected = self.selected.as_deref() == Some(agent.name.as_str());
+        // While a bulk edit is open, a row is chosen for it instead.
+        let selected = match &self.bulk {
+            Some(bulk) => bulk.agents.contains(&agent.name),
+            None => self.selected.as_deref() == Some(agent.name.as_str()),
+        };
+        let unchoosable = self.bulk.is_some() && !agent.access.writable();
         let secrets = model::secrets(agent);
         let browsers = model::browsers(agent);
         let name = agent.name.clone();
@@ -357,7 +376,12 @@ impl Pane {
                 .when(secrets > 0, |el| el.child(count("lock", secrets))),
             )
         })
+        .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
+            if pane.bulk.is_some() {
+                pane.toggle_bulk(&name, cx);
+                return;
+            }
             if pane.selected.as_deref() != Some(name.as_str()) {
                 pane.save_add_draft(cx);
                 pane.selected = Some(name.clone());
@@ -2171,7 +2195,7 @@ fn personal_note(github: AgentGitHub) -> Div {
 
 /// A choice drawn as the board's dropdown: what is chosen and the up-down
 /// chevrons.
-fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<Div> {
+pub(super) fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
