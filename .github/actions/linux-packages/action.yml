@@ -1,9 +1,10 @@
-# Installs Ubuntu packages and keeps the archives it downloaded in the
-# Actions cache, one entry per package set, runner architecture and runner
-# image. A slow Ubuntu mirror once kept a job downloading for its whole
-# 15 minutes; from the cache, a job downloads only the package indexes.
-# A changed package list downloads what is new until the next runner image;
-# rename the set to refresh its entry sooner.
+# Installs Ubuntu packages, keeping the archives it downloads in the Actions
+# cache. A slow Ubuntu mirror once kept a job downloading for its whole
+# 15 minutes. The time limits below now fail such a step within about six
+# minutes, and the cache usually means there is nothing to download.
+#
+# The entry for a package set is keyed by the exact versions apt would
+# install, so a package update saves a new entry, restored from the last one.
 name: Install Linux packages
 description: apt-get install with the downloaded archives kept in the Actions cache
 inputs:
@@ -16,24 +17,28 @@ inputs:
 runs:
   using: composite
   steps:
-    - id: image
+    # Within its 150 s, apt can give up on a stalled source and go on.
+    - id: plan
       shell: bash
-      run: echo "version=${ImageOS:-ubuntu}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      run: |
+        sudo timeout 150 apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+        plan=$(apt-get install -s -y ${{ inputs.arguments }})
+        versions=$({ grep '^Inst ' <<< "$plan" || true; } | sha256sum | cut -c1-16)
+        echo "key=apt-${{ inputs.set }}-${{ runner.arch }}-$versions" >> "$GITHUB_OUTPUT"
 
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
         path: ~/apt-archives
-        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+        key: ${{ steps.plan.outputs.key }}
+        restore-keys: apt-${{ inputs.set }}-${{ runner.arch }}-
 
-    # A stalled mirror fails the step in four minutes, not at the job's limit.
     - shell: bash
       run: |
         mkdir -p ~/apt-archives/partial
-        apt=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-        sudo timeout 60 apt-get update "${apt[@]}"
-        sudo timeout 240 apt-get install -y "${apt[@]}" \
-          -o Dir::Cache::Archives="$HOME/apt-archives" ${{ inputs.arguments }}
+        apt=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Dir::Cache::Archives="$HOME/apt-archives")
+        sudo timeout 240 apt-get install -y "${apt[@]}" ${{ inputs.arguments }}
+        sudo apt-get autoclean "${apt[@]}"
         sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
         sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
 
@@ -41,4 +46,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
         path: ~/apt-archives
-        key: ${{ steps.restore.outputs.cache-primary-key }}
+        key: ${{ steps.plan.outputs.key }}
