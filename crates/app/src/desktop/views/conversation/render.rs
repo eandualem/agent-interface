@@ -5,10 +5,13 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
-use super::super::{clock::Local, markdown, selection};
+use super::super::{
+    clock::{Local, epoch},
+    markdown, selection,
+};
 use super::{
-    Conversation, Delivery, Redelivery, Via, at_latest, epoch, folded, images,
-    should_defer_mark_read, stored_spinner_id,
+    Conversation, Delivery, Redelivery, Via, at_latest, folded, images, should_defer_mark_read,
+    stored_spinner_id,
 };
 use crate::desktop::{
     components as ui,

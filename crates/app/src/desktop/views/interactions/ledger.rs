@@ -146,22 +146,7 @@ pub(super) fn build(
         cursor = end;
     }
     if !quiet_intervals.is_empty() && !ordered.is_empty() {
-        let mut intervals: Vec<_> = quiet_intervals
-            .iter()
-            .copied()
-            .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
-            .collect();
-        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut covered: Vec<(f64, f64)> = vec![];
-        for (a, b) in intervals {
-            if let Some(last) = covered.last_mut()
-                && a <= last.1
-            {
-                last.1 = last.1.max(b);
-            } else {
-                covered.push((a, b));
-            }
-        }
+        let covered = merged(quiet_intervals);
         let mut points = vec![window.end];
         points.extend(ordered.iter().map(|event| event.at.clamp(lo, window.end)));
         points.push(lo);
@@ -324,28 +309,31 @@ pub(super) fn build(
     Rail::new(lines, window.end)
 }
 
+/// The finite, non-empty `intervals`, sorted by start, with overlapping and
+/// touching ones joined.
+fn merged(intervals: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut intervals: Vec<_> = intervals
+        .iter()
+        .copied()
+        .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
+        .collect();
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = vec![];
+    for (a, b) in intervals {
+        if let Some(last) = merged.last_mut()
+            && a <= last.1
+        {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
+}
+
 /// Quiet assertions exclude the whole recorded message lifecycle, including a
 /// pending message which began before the window. Coverage alone is not silence.
 pub(super) fn unoccupied(covered: &[(f64, f64)], occupied: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    fn merged(values: &[(f64, f64)]) -> Vec<(f64, f64)> {
-        let mut values: Vec<_> = values
-            .iter()
-            .copied()
-            .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
-            .collect();
-        values.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut result: Vec<(f64, f64)> = vec![];
-        for (a, b) in values {
-            if let Some(last) = result.last_mut()
-                && a <= last.1
-            {
-                last.1 = last.1.max(b);
-            } else {
-                result.push((a, b));
-            }
-        }
-        result
-    }
     let occupied = merged(occupied);
     let mut result = vec![];
     let mut cursor = 0;

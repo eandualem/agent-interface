@@ -43,7 +43,8 @@ pub(super) struct Picked {
     pub uploaded: Option<String>,
 }
 
-/// A stored image's thumbnail, read back from Backbone.
+/// A stored image read back from Backbone: a thumbnail, or the full view of
+/// an image.
 pub(super) enum Shown {
     Loading,
     Ready(Arc<RenderImage>),
@@ -57,13 +58,6 @@ pub(super) enum Original {
     Bytes(Arc<Vec<u8>>),
     /// Kept by Backbone, by ID.
     Stored(String),
-}
-
-/// The full view of an image.
-pub(super) enum Viewing {
-    Loading,
-    Ready(Arc<RenderImage>),
-    Failed,
 }
 
 /// Where an image comes from, or why it can't be read.

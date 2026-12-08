@@ -407,25 +407,10 @@ impl Card {
         let connection = self.connection.clone();
         let name = self.name.clone();
         let registration = self.registration.clone();
-        self.action_notice = Some(match action {
-            super::TeamAgentAction::Start { resume: true } => format!("Resuming {name}…"),
-            super::TeamAgentAction::Start { resume: false } => format!("Starting {name}…"),
-            super::TeamAgentAction::Stop => format!("Stopping {name}…"),
-            super::TeamAgentAction::Restart { .. } => format!("Restarting {name}…"),
-        });
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                super::TeamAgentAction::Start { resume } => {
-                    connection.start_agent(&name, resume).roster_message()
-                }
-                super::TeamAgentAction::Stop => {
-                    connection.stop_agent(&name, Some(&registration)).message()
-                }
-                super::TeamAgentAction::Restart { resume } => {
-                    connection.restart_agent(&name, resume).message()
-                }
-            }
-        });
+        self.action_notice = Some(action.pending(&name));
+        let work = cx
+            .background_executor()
+            .spawn(async move { action.run(&connection, &name, Some(&registration)) });
         cx.spawn(async move |this, cx| {
             let message = work.await;
             let _ = this.update(cx, |card, cx| {
@@ -764,10 +749,7 @@ impl Card {
                                     ui::segment("bound-agent-restart", "Restart", false)
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
-                                            card.run_lifecycle(
-                                                super::TeamAgentAction::Restart { resume: false },
-                                                cx,
-                                            );
+                                            card.run_lifecycle(super::TeamAgentAction::Restart, cx);
                                         })),
                                 )
                                 .child(

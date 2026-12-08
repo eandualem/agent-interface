@@ -629,11 +629,7 @@ pub(super) fn agent_row(
                     ));
             } else {
                 controls = controls
-                    .child(action_btn(
-                        "Restart",
-                        "restart",
-                        TeamAgentAction::Restart { resume: false },
-                    ))
+                    .child(action_btn("Restart", "restart", TeamAgentAction::Restart))
                     .child(action_btn("Stop", "stop", TeamAgentAction::Stop));
             }
             el.child(controls)

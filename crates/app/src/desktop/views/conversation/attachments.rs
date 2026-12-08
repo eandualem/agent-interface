@@ -197,7 +197,7 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         self.release_view(window);
-        self.viewing = Some(images::Viewing::Loading);
+        self.viewing = Some(images::Shown::Loading);
         self.viewing_generation += 1;
         self.viewer_next = Some(original);
         window.focus(&self.viewer_focus, cx);
@@ -230,7 +230,7 @@ impl Conversation {
                 conversation.viewer_reading = false;
                 if conversation.viewing_generation == generation && conversation.viewing.is_some() {
                     conversation.viewing =
-                        Some(image.map_or(images::Viewing::Failed, images::Viewing::Ready));
+                        Some(image.map_or(images::Shown::Failed, images::Shown::Ready));
                     cx.notify();
                 }
                 conversation.read_view(cx);
@@ -248,7 +248,7 @@ impl Conversation {
     /// an image chosen but not yet read.
     pub(super) fn release_view(&mut self, window: &mut Window) {
         self.viewer_next = None;
-        if let Some(images::Viewing::Ready(image)) = self.viewing.take() {
+        if let Some(images::Shown::Ready(image)) = self.viewing.take() {
             let _ = window.drop_image(image);
         }
         for image in self.retired.drain(..) {
@@ -281,7 +281,7 @@ impl Conversation {
     pub(in super::super) fn release_hidden(&mut self, cx: &mut Context<Self>) {
         self.viewer_next = None;
         let viewed = match self.viewing.take() {
-            Some(images::Viewing::Ready(image)) => Some(image),
+            Some(images::Shown::Ready(image)) => Some(image),
             _ => None,
         };
         let released: Vec<Arc<gpui::RenderImage>> = std::mem::take(&mut self.shown_images)
@@ -435,14 +435,14 @@ impl Conversation {
         let (t, c) = (tokens(), colors());
         let size = window.viewport_size();
         let content = match viewing {
-            images::Viewing::Ready(image) => gpui::img(image.clone())
+            images::Shown::Ready(image) => gpui::img(image.clone())
                 .size_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),
-            images::Viewing::Loading => {
+            images::Shown::Loading => {
                 ui::sending_spinner("conversation-image-viewer-reading").into_any_element()
             }
-            images::Viewing::Failed => ui::text(div().text_color(c.muted), &t.text.body)
+            images::Shown::Failed => ui::text(div().text_color(c.muted), &t.text.body)
                 .child("The image could not be read.")
                 .into_any_element(),
         };

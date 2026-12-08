@@ -2,6 +2,13 @@
 
 use chrono::{DateTime, Datelike, Local as Zone, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 
+/// Seconds since the epoch for an RFC 3339 time, in any offset.
+pub(super) fn epoch(text: &str) -> Option<f64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.timestamp_millis() as f64 / 1000.0)
+}
+
 /// A moment in the local calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Local(DateTime<Zone>);

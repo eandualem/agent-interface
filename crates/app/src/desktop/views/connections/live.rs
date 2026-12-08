@@ -3,7 +3,7 @@ use super::card::{self, LOCAL_AGENT};
 use super::rules;
 use super::*;
 use crate::desktop::peer_inbox::{Inbox, Selection, Summary, Updated, failure};
-use crate::desktop::views::clock::Local;
+use crate::desktop::views::clock::{Local, epoch};
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
 use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
@@ -2656,13 +2656,6 @@ fn event(icon: &str, happened: String, subject: String) -> Div {
             subject,
             "",
         ))
-}
-
-/// Seconds since the epoch for a service timestamp.
-fn epoch(stamp: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .ok()
-        .map(|at| at.timestamp_millis() as f64 / 1000.0)
 }
 
 /// A change's repeat key: Agent Backbone takes only a UUIDv7 in 32 hex digits

@@ -166,7 +166,29 @@ pub(super) enum Grouping {
 pub(super) enum TeamAgentAction {
     Start { resume: bool },
     Stop,
-    Restart { resume: bool },
+    Restart,
+}
+
+impl TeamAgentAction {
+    /// What is shown while this action runs for `name`.
+    fn pending(self, name: &str) -> String {
+        match self {
+            Self::Start { resume: true } => format!("Resuming {name}…"),
+            Self::Start { resume: false } => format!("Starting {name}…"),
+            Self::Stop => format!("Stopping {name}…"),
+            Self::Restart => format!("Restarting {name}…"),
+        }
+    }
+
+    /// Run this action for `name`, stopping only `registration` when it is
+    /// given, and say how it went. Runs on an I/O worker.
+    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> String {
+        match self {
+            Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
+            Self::Stop => connection.stop_agent(name, registration).message(),
+            Self::Restart => connection.restart_agent(name, false).message(),
+        }
+    }
 }
 
 /// How the usage view groups its rows.
@@ -1910,26 +1932,11 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notice = Some(match action {
-            TeamAgentAction::Start { resume: true } => format!("Resuming {name}…"),
-            TeamAgentAction::Start { resume: false } => format!("Starting {name}…"),
-            TeamAgentAction::Stop => format!("Stopping {name}…"),
-            TeamAgentAction::Restart { .. } => format!("Restarting {name}…"),
-        });
+        self.team_notice = Some(action.pending(&name));
         let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                TeamAgentAction::Start { resume } => {
-                    connection.start_agent(&agent, resume).roster_message()
-                }
-                TeamAgentAction::Stop => connection
-                    .stop_agent(&agent, registration.as_deref())
-                    .message(),
-                TeamAgentAction::Restart { resume } => {
-                    connection.restart_agent(&agent, resume).message()
-                }
-            }
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { action.run(&connection, &agent, registration.as_deref()) });
         cx.spawn(async move |this, cx| {
             let message = work.await;
             let _ = this.update(cx, |pane, cx| {

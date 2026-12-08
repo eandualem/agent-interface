@@ -1,7 +1,10 @@
 //! Boards F and F2: the browsers the owner signed in to, a chosen one's
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
-use super::{super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, line, model, section};
+use super::{
+    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, line, model,
+    section,
+};
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -2553,9 +2556,4 @@ fn warning_note(note: String) -> Div {
     )
     .child(ui::icon("triangle-alert", t.size.icon - 1.0, c.accent_text).mt(px(t.space.s2)))
     .child(div().flex_1().min_w_0().child(note))
-}
-
-fn meta(text: String) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.muted), &t.text.meta).child(text)
 }
