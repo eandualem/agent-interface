@@ -26,15 +26,14 @@ is built, where each part lives, and how to change it.
 
 **The rule:** views use tokens and components, never their own values. A
 colour, pixel size, radius or font in a view is a bug: add or reuse a token
-instead. Tests check that the bundled `tokens.toml` is complete and well
-formed, so a missing or misspelt token fails the build's tests rather than
-the app.
+instead. The typed loader in `design.rs` checks that the bundled `tokens.toml`
+is complete and well formed when first loaded, so a missing or misspelt token
+panics on startup.
 
 ### Changing the look
 
 1. Edit `tokens.toml`. Colours are `#rrggbb` or `#rrggbbaa`; sizes are pixels.
-2. Run `cargo test -p agent-interface-app design` to check the file.
-3. Run the app. Every window uses the new values.
+2. Run the app. `design.rs` validates `tokens.toml` on startup, and every window uses the new values.
 
 ### Adding a token
 
@@ -126,7 +125,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
 | `menu`, `menu_item`, `menu_heading`, `menu_rule` | Popover frame on `field` with shadow; item with mark slot, label and key; uppercase heading; rule |
-| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Unknown or stale: dashed `muted` ring with "?" |
+| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?" |
 | `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
@@ -210,10 +209,11 @@ Views follow five rules:
   Usage are sections of the Agent view. The team-wide Skills, Policies and
   Tags views never name agents in their rows; they say how a thing is
   delivered (layer, tag, `all`) and how many agents that reaches.
-- **Read only, except where acting is the view's job.** Views only read;
-  nothing approves, tags, edits or starts anything. Connections and Access
-  are the exceptions: they send the person's own decision to Backbone and
-  show what Backbone returns, a refusal and its reason included.
+- **Read only, except where acting is the view's job.** Views only read unless
+  acting is their job: Waiting on You submits answers, reader conversations
+  send messages (and Documents and Sheets pin or archive items), and
+  Connections and Access apply the person's own decisions to Backbone and show
+  what Backbone returns, a refusal and its reason included.
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.
@@ -221,9 +221,9 @@ Views follow five rules:
   `coordinator` first and the others beneath it.
 
 Agent states always pair a shape with a colour, so they read without colour.
-Backbone's states use four visual categories (`AgentState::from_runtime`):
+Backbone's states use five visual categories (`AgentState::from_runtime`):
 attention (`waiting_for_human`, `blocked`), active (`busy`, `starting`), idle
-(`idle`, `running`) and unknown. Labels preserve the difference between
+(`idle`, `running`), offline (`offline`) and unknown. Labels preserve the difference between
 blocked and waiting, and between starting and working. The active arc rotates,
 a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
@@ -285,8 +285,8 @@ website's (five seconds, `cubic-bezier(.45, 0, .2, 1)`, the bob in
 tile is a gradient div; the closing eye and the mouth are stroked paths on a
 canvas, with round ends drawn as dots; the open eye is a quad with a glow.
 `[motion]` places it (`scene_ms`, `scene_face_ms`, `scene_words_ms`,
-`scene_handoff_ms`, `scene_settle_ms`), and a test checks that its last frame
-is `packaging/icon/agent-interface.svg`.
+`scene_handoff_ms`, `scene_settle_ms`), and its last frame matches
+`packaging/icon/agent-interface.svg`.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
 handoff. Interface size stays available at the bottom right throughout first

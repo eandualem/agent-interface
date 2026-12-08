@@ -116,8 +116,7 @@ Linux package through WSL 2 with WSLg. Terminals and tmux sessions run on the
 same computer as the app; agents on a profile's other machines open in native
 panes too. Rich HTML Documents render on macOS and Linux, including Windows through WSLg.
 
-Not yet implemented: terminal input methods, key-release events and selection
-across history pages.
+Not yet implemented: terminal input methods and key-release events.
 
 Agent Interface began as a Rust reimplementation of
 [tmux-workspaces](https://github.com/eandualem/tmux-workspaces).
