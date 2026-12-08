@@ -6,8 +6,8 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Access, Agent, AgentAccess, Capability, Grant, GrantEntry, GrantStatus, Mode, Overview,
-            Placed, Reach, RepositoryAccess, Role, ScopeKind, Source,
+            Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
+            Mode, Overview, Placed, Reach, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Session},
         github_identity::AgentGitHub,
@@ -193,8 +193,11 @@ pub(super) fn reach_label(reach: &Reach) -> String {
 /// record of the same revision without them keeps those shown.
 fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
     // An incomplete record's revision may not be read, so it always shows,
-    // read-only, until a good read replaces it.
-    if record.complete() && record.revision < shown.revision {
+    // read-only, until a good read replaces it; it keeps the revision seen,
+    // so an older reply arriving late is still older.
+    if !record.complete() {
+        record.revision = record.revision.max(shown.revision);
+    } else if record.revision < shown.revision {
         return;
     }
     if record.revision == shown.revision && record.consequences.is_empty() {
@@ -661,6 +664,34 @@ impl Model {
         };
         merge(&mut agent.access, reply);
         true
+    }
+
+    /// Apply `record`, a reply for the agent `target`. With no record, or
+    /// one under another name, the reply could not be read, so the record
+    /// shown for `target` stays shown and is no longer written. False when
+    /// no listed agent has its name.
+    pub fn apply_for(&mut self, target: &str, record: Option<AgentAccess>) -> bool {
+        match record {
+            Some(record) if record.name == target => self.apply_access(record),
+            _ => {
+                let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == target) else {
+                    return false;
+                };
+                agent.access.mark_incomplete();
+                true
+            }
+        }
+    }
+
+    /// Apply each agent's record from a bulk edit's results. A row that
+    /// was refused changed nothing; any other without a readable record of
+    /// its own agent leaves that agent shown and no longer written.
+    pub fn apply_bulk(&mut self, results: &[BulkResult]) {
+        for result in results {
+            if result.access.is_some() || result.error.is_none() {
+                self.apply_for(&result.agent, result.access.clone());
+            }
+        }
     }
 
     /// Take a read of the agents list, keeping each record shown that is

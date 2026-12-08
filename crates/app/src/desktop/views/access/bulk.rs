@@ -52,11 +52,18 @@ pub(super) struct Bulk {
     pub results: Vec<BulkResult>,
     /// The agents chosen that the last edit was not sent to, with why.
     pub skipped: Vec<(String, &'static str)>,
+    /// Whether the last edit sent revoked, so a result without a
+    /// revocation is not yet confirmed.
+    pub revoked: bool,
     pub error: Option<String>,
 }
 
 impl Pane {
     pub(super) fn open_bulk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A bulk edit on its way settles the form it was sent from.
+        if self.sending.as_deref() == Some("access-bulk") {
+            return;
+        }
         self.bulk = Some(Bulk {
             agents: Vec::new(),
             edit: Edit::Add,
@@ -69,6 +76,7 @@ impl Pane {
             target: cx.new(|cx| NameField::bare("", window, cx)),
             results: Vec::new(),
             skipped: Vec::new(),
+            revoked: false,
             error: None,
         });
         cx.notify();
@@ -171,9 +179,11 @@ impl Pane {
             }
         }
         let none = edit.agents.is_empty();
+        let revoked = !edit.revoke.is_empty();
         if let Some(bulk) = self.bulk.as_mut() {
             bulk.results.clear();
             bulk.skipped = skipped;
+            bulk.revoked = revoked;
         }
         if none {
             return self.bulk_error("None of the agents chosen can be sent this change.", cx);
@@ -355,6 +365,7 @@ impl Pane {
                     (None, Some(revocation)) => {
                         super::unconfirmed(revocation).unwrap_or_else(|| "Done.".to_owned())
                     }
+                    (None, None) if bulk.revoked => "Revocation not confirmed yet.".to_owned(),
                     (None, None) => "Done.".to_owned(),
                 };
                 (&result.agent, outcome, result.error.is_some())

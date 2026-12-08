@@ -478,6 +478,12 @@ impl AgentAccess {
         self.complete
     }
 
+    /// Keep the record shown as it is, but no longer written: a reply for
+    /// its agent could not be read.
+    pub fn mark_incomplete(&mut self) {
+        self.complete = false;
+    }
+
     /// Whether this version may change the record: every part it needs was
     /// read, at a schema and mode it knows, with every capability.
     /// Otherwise it is shown and nothing is sent.

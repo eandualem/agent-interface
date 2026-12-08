@@ -684,8 +684,11 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
+                // A reply that can't be read leaves the agent shown and no
+                // longer written.
                 let applied = match (record, pane.model.as_mut()) {
-                    (Ok(record), Some(model)) => model.apply_access(record),
+                    (Ok(record), Some(model)) => model.apply_for(&name, Some(record)),
+                    (Err(Error::Invalid), Some(model)) => model.apply_for(&name, None),
                     _ => false,
                 };
                 if applied && pane.visible.get() {
@@ -776,6 +779,19 @@ impl Pane {
             Change::Mode(name, _) | Change::Secret(name, _) | Change::Place(name, ..) => {
                 Some(name.clone())
             }
+            _ => None,
+        };
+        // The agent whose record the reply carries, which applies it for
+        // that agent alone.
+        let record_for = match &change {
+            Change::Grant(name, _)
+            | Change::Revoke(name, _)
+            | Change::Capability(name, ..)
+            | Change::Mode(name, _)
+            | Change::SkipPrompts(name, _)
+            | Change::Scope(name, _)
+            | Change::ScopeAgent(name, ..)
+            | Change::Secret(name, _) => Some(name.clone()),
             _ => None,
         };
         let connection = self.connection.clone();
@@ -879,13 +895,27 @@ impl Pane {
                 // what changed; the draft that met it is kept.
                 let result = match (result, pane.model.as_mut()) {
                     (Err(Failure::Stale(current)), Some(model)) => {
+                        let name = record_for.clone().unwrap_or_else(|| current.name.clone());
                         let parts = model
-                            .agent(&current.name)
+                            .agent(&name)
                             .map(|shown| model::changed_parts(&shown.access, &current))
                             .unwrap_or_default();
-                        let name = current.name.clone();
-                        model.apply_access(*current);
+                        model.apply_for(&name, Some(*current));
                         Err(Failure::Refused(stale(&name, &parts)))
+                    }
+                    // A reply for one agent that can't be read, or names
+                    // another, leaves that agent shown and no longer written.
+                    (Ok(Applied::Access(reply, _)), Some(model))
+                        if record_for.as_ref().is_some_and(|name| *name != reply.name) =>
+                    {
+                        model.apply_for(record_for.as_deref().unwrap_or_default(), None);
+                        Err(Failure::Connection(Error::Invalid))
+                    }
+                    (Err(Failure::Connection(Error::Invalid)), Some(model))
+                        if let Some(name) = &record_for =>
+                    {
+                        model.apply_for(name, None);
+                        Err(Failure::Connection(Error::Invalid))
                     }
                     (result, _) => result,
                 };
@@ -915,11 +945,7 @@ impl Pane {
                     match (result, pane.bulk.as_mut()) {
                         (Ok(Applied::Bulk(results)), Some(bulk)) => {
                             if let Some(model) = pane.model.as_mut() {
-                                for result in &results {
-                                    if let Some(access) = result.access.clone() {
-                                        model.apply_access(access);
-                                    }
-                                }
+                                model.apply_bulk(&results);
                             }
                             bulk.results = results;
                         }
@@ -1625,9 +1651,20 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
             model.apply_github(&name, reply);
             None
         }
+        // The bulk form was closed: the agents it was not done for are said
+        // here instead.
         Ok(Applied::Bulk(results)) => {
-            for access in results.into_iter().filter_map(|result| result.access) {
-                model.apply_access(access);
+            model.apply_bulk(&results);
+            let missed: Vec<&str> = results
+                .iter()
+                .filter(|result| !result.ok || result.error.is_some())
+                .map(|result| result.agent.as_str())
+                .collect();
+            if !missed.is_empty() {
+                return Some(Notice {
+                    text: format!("The bulk edit was not done for {}.", missed.join(", ")),
+                    refused: true,
+                });
             }
             None
         }
