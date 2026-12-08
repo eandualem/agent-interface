@@ -414,7 +414,7 @@ pub(super) fn decided_at(request: &Request, now: &DateTime<FixedOffset>) -> Opti
 type Kind<'a> = (
     std::mem::Discriminant<Grant>,
     Option<Access>,
-    Option<&'a str>,
+    Option<(Option<&'a str>, Option<&'a str>)>,
     Option<&'a str>,
 );
 
@@ -430,7 +430,7 @@ fn kind(grant: &Grant) -> Kind<'_> {
     (
         std::mem::discriminant(grant),
         access,
-        machine_id(grant),
+        machine(grant),
         browser,
     )
 }
@@ -520,6 +520,24 @@ pub(super) fn differs_from_agent_machine(
     false
 }
 
+/// The machine chip label to show for a grant beside `agent`'s section:
+/// shown whenever the grant names a machine that differs from `agent.machine`,
+/// or when its resolved label differs from `agent_machine_label(agent)` (for
+/// instance, when the agent only reports an ID while the grant names it).
+pub(super) fn grant_machine_chip_label(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent: &Agent,
+) -> Option<String> {
+    if non_empty(grant_id).is_none() && non_empty(grant_name).is_none() {
+        return None;
+    }
+    let label = machine_label(grant_id, grant_name, agent.machine.as_ref())?;
+    let differs = differs_from_agent_machine(grant_id, grant_name, agent.machine.as_ref())
+        || agent_machine_label(agent).as_deref() != Some(label.as_str());
+    differs.then_some(label)
+}
+
 /// The machine a grant is on, by ID and by the name the reply gives it,
 /// when either is named; none for a repository, which is on no machine.
 pub(super) fn machine(grant: &Grant) -> Option<(Option<&str>, Option<&str>)> {
@@ -550,11 +568,6 @@ pub(super) fn machine(grant: &Grant) -> Option<(Option<&str>, Option<&str>)> {
         } => Some((machine.as_deref(), machine_name.as_deref())),
         Grant::Repository { .. } | Grant::Unknown => None,
     }
-}
-
-/// The machine a grant is on, by ID; none for a repository.
-pub(super) fn machine_id(grant: &Grant) -> Option<&str> {
-    machine(grant).and_then(|(id, _)| id)
 }
 
 /// Waiting requests as the board draws them: one card for an agent's

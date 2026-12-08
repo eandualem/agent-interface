@@ -612,8 +612,20 @@ impl Pane {
                         match (&mut model.decided, before) {
                             // A request decided here may already lead the list.
                             (Some(read), Some(_)) => {
+                                let mut next_placeholder =
+                                    read.iter().map(|r| r.id).min().unwrap_or(0).min(0);
                                 let older: Vec<Request> = decided
-                                    .filter(|r| read.iter().all(|shown| shown.id != r.id))
+                                    .filter_map(|mut r| {
+                                        if r.id <= 0 {
+                                            next_placeholder -= 1;
+                                            r.id = next_placeholder;
+                                            Some(r)
+                                        } else if read.iter().all(|shown| shown.id != r.id) {
+                                            Some(r)
+                                        } else {
+                                            None
+                                        }
+                                    })
                                     .collect();
                                 read.extend(older);
                             }
@@ -659,7 +671,9 @@ impl Pane {
             .map(|agent| agent.name.clone());
         self.adding = None;
         self.add_error = None;
-        self.restore_add_draft_for_agent(cx);
+        if self.shown == Shown::Agents {
+            self.restore_add_draft_for_agent(cx);
+        }
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -1203,7 +1217,8 @@ impl Pane {
     }
 
     /// Record a failed or partially failed request decision, migrating the
-    /// target card key if any surviving request ID moved to a new oldest ID.
+    /// target card key if any surviving request ID moved to a new oldest ID,
+    /// without overwriting a newer or separately saved note draft.
     fn record_decide_failure(
         &mut self,
         card_key: i64,
@@ -1224,6 +1239,11 @@ impl Pane {
             Some(ids) => (model::card_key(ids), ids.clone()),
             None => (card_key, sent_ids),
         };
+        let existing = self.note_drafts.get(&target_key).cloned().or_else(|| {
+            (target_key != card_key)
+                .then(|| self.note_drafts.get(&card_key).cloned())
+                .flatten()
+        });
         if self.noting == Some(card_key) && target_key != card_key {
             self.noting = Some(target_key);
         }
@@ -1233,26 +1253,48 @@ impl Pane {
         if target_key != card_key {
             self.note_drafts.remove(&card_key);
         }
-        let saved_text = match user_note {
-            Some(sent_text) => {
-                if self.noting == Some(target_key) {
-                    self.note_field.read(cx).value().to_owned()
-                } else {
-                    sent_text
+        let mut attached_inline = true;
+        if self.noting == Some(target_key) {
+            let live_text = self.note_field.read(cx).value().to_owned();
+            if matches!(&user_note, Some(sent) if live_text != *sent) {
+                if let Some(mut draft) = existing {
+                    draft.ids = target_ids;
+                    draft.text = live_text;
+                    self.note_drafts.insert(target_key, draft);
                 }
+                attached_inline = false;
+            } else {
+                self.note_drafts.insert(
+                    target_key,
+                    NoteDraft {
+                        ids: target_ids,
+                        text: live_text,
+                        error: Some(message.clone()),
+                    },
+                );
             }
-            None => String::new(),
-        };
-        self.note_drafts.insert(
-            target_key,
-            NoteDraft {
-                ids: target_ids,
-                text: saved_text,
-                error: Some(message.clone()),
-            },
-        );
+        } else if let Some(mut draft) = existing {
+            draft.ids = target_ids;
+            if matches!(&user_note, Some(sent) if draft.text != *sent) {
+                self.note_drafts.insert(target_key, draft);
+                attached_inline = false;
+            } else {
+                draft.error = Some(message.clone());
+                self.note_drafts.insert(target_key, draft);
+            }
+        } else {
+            self.note_drafts.insert(
+                target_key,
+                NoteDraft {
+                    ids: target_ids,
+                    text: user_note.unwrap_or_default(),
+                    error: Some(message.clone()),
+                },
+            );
+        }
         self.prune_note_drafts(cx);
-        let inline = self.shown == Shown::Requests
+        let inline = attached_inline
+            && self.shown == Shown::Requests
             && self.tab == requests::Tab::Waiting
             && self
                 .card_order()
@@ -1580,20 +1622,21 @@ impl Pane {
         true
     }
 
-    /// Whether any waiting request in `ids` carries a grant, identity, or state
-    /// this version cannot read or act on safely.
+    /// Whether `ids` fails to verify against readable pending requests: true
+    /// if the model is unread, `ids` is empty, or any ID is non-positive,
+    /// missing from `model.pending`, or unreadable.
     fn card_unreadable(&self, ids: &[i64]) -> bool {
         let Some(model) = &self.model else {
-            return false;
+            return true;
         };
-        ids.iter().any(|id| {
-            *id <= 0
-                || model
-                    .pending
-                    .iter()
-                    .find(|r| r.id == *id)
-                    .is_some_and(|r| !model::request_readable(r))
-        })
+        ids.is_empty()
+            || ids.iter().any(|id| {
+                *id <= 0
+                    || !model
+                        .pending
+                        .iter()
+                        .any(|r| r.id == *id && model::request_readable(r))
+            })
     }
 
     /// The waiting requests the requests view lists, for its agent filter.

@@ -349,23 +349,30 @@ impl Pane {
             .then_some(not_needed.clone())
             .flatten()
             .map(|note| note_line("info", c.muted, note).pl(px(indent)));
-        let agent_machine = model.agent(&first.agent).and_then(|a| a.machine.as_ref());
+        let local_name = self.local_machine_name(model);
         // A browser asked for on this machine that is not there yet is made
         // from here, as new browsers are made on this machine.
         let missing = match &first.grant {
             Grant::Browser {
-                browser: Some(id),
-                machine,
-                machine_name,
+                browser: Some(id), ..
             } if !unreadable
                 && model.browsers_read
                 && !model.browsers.items.iter().any(|b| &b.id == id)
-                && self.request_on_this_machine(
-                    machine.as_deref(),
-                    machine_name.as_deref(),
-                    agent_machine,
-                    self.local_machine_name(model),
-                ) =>
+                && card.iter().all(|r| {
+                    matches!(
+                        &r.grant,
+                        Grant::Browser {
+                            machine,
+                            machine_name,
+                            ..
+                        } if self.request_on_this_machine(
+                            machine.as_deref(),
+                            machine_name.as_deref(),
+                            model.agent(&r.agent).and_then(|a| a.machine.as_ref()),
+                            local_name,
+                        )
+                    )
+                }) =>
             {
                 Some(id.clone())
             }

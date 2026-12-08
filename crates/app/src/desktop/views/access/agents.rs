@@ -1037,19 +1037,21 @@ impl Pane {
         };
         let rows = model::github_rows(agent);
         let mut card = ui::group_card();
+        let reach_unknown = agent.reach == Reach::Unknown;
         let acts_as = agent
             .github
-            .map(|github| self.acts_as(&agent.name, github, cx));
+            .map(|github| self.acts_as(&agent.name, github, reach_unknown, cx));
         let mut has_rows = acts_as.is_some();
         card = card.children(acts_as).children(
             agent
                 .github
                 .filter(|g| {
-                    g.mode != identity::Mode::Unknown && g.source != identity::Source::Unknown
+                    !reach_unknown
+                        && g.mode != identity::Mode::Unknown
+                        && g.source != identity::Source::Unknown
                 })
                 .map(personal_note),
         );
-        let reach_unknown = agent.reach == Reach::Unknown;
         if reach_unknown {
             card = card.child(
                 line(!has_rows)
@@ -1132,13 +1134,24 @@ impl Pane {
     /// Who the agent `name` acts as on GitHub: the profile's default, or
     /// set apart from it as the bot or as you. What Backbone refuses shows
     /// above.
-    fn acts_as(&self, name: &str, github: AgentGitHub, cx: &mut Context<Self>) -> Div {
+    fn acts_as(
+        &self,
+        name: &str,
+        github: AgentGitHub,
+        read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let c = colors();
-        if github.mode == identity::Mode::Unknown || github.source == identity::Source::Unknown {
-            let label = match github.mode {
-                identity::Mode::Bot => "Bot",
-                identity::Mode::Personal => "You",
-                identity::Mode::Unknown => "Unknown",
+        if read_only
+            || github.mode == identity::Mode::Unknown
+            || github.source == identity::Source::Unknown
+        {
+            let label = match (github.source, github.mode) {
+                (identity::Source::Default, identity::Mode::Bot) => "Default (Bot)",
+                (identity::Source::Default, identity::Mode::Personal) => "Default (You)",
+                (_, identity::Mode::Bot) => "Bot",
+                (_, identity::Mode::Personal) => "You",
+                (_, identity::Mode::Unknown) => "Unknown",
             };
             return labelled(true, "Acts as")
                 .child(ui::tag(label, Tone::Quiet))
@@ -1385,13 +1398,8 @@ impl Pane {
                 }
                 _ => (browser.machine.as_str(), browser.machine_name.as_deref()),
             };
-            let browser_machine = model::differs_from_agent_machine(
-                Some(effective_id),
-                effective_name,
-                agent.machine.as_ref(),
-            )
-            .then(|| model::machine_label(Some(effective_id), effective_name, None))
-            .flatten();
+            let browser_machine =
+                model::grant_machine_chip_label(Some(effective_id), effective_name, agent);
             card = card.child(
                 line(at == 0 && asks.is_empty())
                     .pr(px(t.space.s12))
@@ -1511,14 +1519,9 @@ impl Pane {
             );
             let (agent_name, revoked) = (agent.name.clone(), grant.clone());
             let switch_key = key.clone();
-            let machine_chip = model::differs_from_agent_machine(
-                id.as_deref(),
-                name.as_deref(),
-                agent.machine.as_ref(),
-            )
-            .then(|| model::machine_label(id.as_deref(), name.as_deref(), None))
-            .flatten()
-            .map(ui::machine_chip);
+            let machine_chip =
+                model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
+                    .map(ui::machine_chip);
             rows.push(
                 line(rows.is_empty())
                     .pr(px(t.space.s12))
@@ -1572,14 +1575,9 @@ impl Pane {
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());
             let (agent_name, switch_key) = (agent.name.clone(), key.clone());
             let on = docker.is_some();
-            let machine_chip = model::differs_from_agent_machine(
-                id.as_deref(),
-                name.as_deref(),
-                agent.machine.as_ref(),
-            )
-            .then(|| model::machine_label(id.as_deref(), name.as_deref(), None))
-            .flatten()
-            .map(ui::machine_chip);
+            let machine_chip =
+                model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
+                    .map(ui::machine_chip);
             rows.push(
                 line(rows.is_empty())
                     .pr(px(t.space.s12))
