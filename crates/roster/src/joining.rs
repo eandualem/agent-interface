@@ -62,7 +62,8 @@ pub enum Step {
     WaitingForApproval,
     /// The machine is a member of the profile.
     Joined,
-    /// The owner said no.
+    /// The profile's owner, or an agent with the Machines capability,
+    /// denied the request.
     Denied,
     /// The request lapsed.
     Expired,

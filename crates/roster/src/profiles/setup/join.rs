@@ -194,7 +194,8 @@ pub enum Outcome {
         /// Whether this machine now serves the profile.
         served: bool,
     },
-    /// The owner said no.
+    /// The profile's owner, or an agent with the Machines capability,
+    /// denied the request.
     Denied,
     /// The request lapsed.
     Expired,
