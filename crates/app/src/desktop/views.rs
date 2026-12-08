@@ -2532,7 +2532,7 @@ fn stale_banner(error: &str, read_at: Option<std::time::Instant>) -> String {
 }
 
 /// How long ago, in one unit: 40s, 6m, 2h, 3d.
-pub(super) fn ago(seconds: f64) -> String {
+pub(in crate::desktop) fn ago(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     match seconds {
         0..60 => format!("{seconds}s"),
