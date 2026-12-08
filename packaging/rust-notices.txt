@@ -2121,7 +2121,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 
 
-rustix@1.1.5 / COPYRIGHT
+rustix@1.1.6 / COPYRIGHT
 
 Short version for non-lawyers:
 
