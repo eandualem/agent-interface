@@ -392,7 +392,7 @@ impl Drop for Held {
     }
 }
 
-/// A shell that defines the Backbone guard for `claude`, `codex` and `agy`.
+/// A shell that defines the Backbone guard for `claude`, `codex`, `opencode` and `agy`.
 #[derive(Clone, Copy)]
 enum Guarded {
     Zsh,

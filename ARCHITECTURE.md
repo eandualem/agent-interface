@@ -12,8 +12,8 @@ tabs and split layouts. Each leaf in a layout either opens an ordinary shell
 on the library's persistent tmux server, attaches to a local session, or opens a profile agent terminal stream.
 An empty leaf starts no shell.
 
-An ordinary shell that is zsh, bash or fish also defines `claude`, `codex` and
-`agy` as shell functions, loaded after the person's own start-up files from
+An ordinary shell that is zsh, bash or fish also defines `claude`, `codex`,
+`opencode` and `agy` as shell functions, loaded after the person's own start-up files from
 `shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
 asks whether to start an Agent Backbone agent (`backbone agent start`) instead of an
 unmanaged session; inside an agent's session (`BACKBONE_AGENT`), from a script

@@ -1,6 +1,7 @@
-# Agent Interface defines claude, codex and agy in a fish terminal it starts,
-# through --init-command, after the person's own configuration. Typed by hand
-# at a terminal, each one asks whether to start an Agent Backbone agent instead.
+# Agent Interface defines claude, codex, opencode and agy in a fish terminal it
+# starts, through --init-command, after the person's own configuration. Typed
+# by hand at a terminal, each one asks whether to start an Agent Backbone agent
+# instead.
 
 function __agent_interface_guard
     set -l tool $argv[1]
@@ -40,6 +41,11 @@ end
 if not functions -q codex
     function codex
         __agent_interface_guard codex codex Codex $argv
+    end
+end
+if not functions -q opencode
+    function opencode
+        __agent_interface_guard opencode opencode OpenCode $argv
     end
 end
 if not functions -q agy
