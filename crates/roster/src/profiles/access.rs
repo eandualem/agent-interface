@@ -1039,16 +1039,21 @@ pub(super) fn refusal(response: &local::Response) -> Result<(), Failure> {
     #[derive(Deserialize)]
     struct Stale<'a> {
         code: String,
-        #[serde(borrow)]
-        current_access: &'a RawValue,
+        #[serde(borrow, default)]
+        current_access: Option<&'a RawValue>,
     }
     let detail = serde_json::from_slice::<Body>(&response.body)
         .map(|body| body.detail.get())
         .unwrap_or_default();
+    // Stale even without a readable record: an incomplete one, never
+    // written.
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
         && stale.code == "stale_revision"
-        && let Ok(current) = serde_json::from_str(stale.current_access.get())
     {
+        let current = stale
+            .current_access
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default();
         return Err(Failure::Stale(Box::new(current)));
     }
     match serde_json::from_str::<Refusal>(detail) {

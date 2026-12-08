@@ -677,6 +677,7 @@ impl Pane {
         }
         let connection = self.connection.clone();
         let asked = name.clone();
+        let writes = self.writes;
         let read = cx
             .background_executor()
             .spawn(async move { connection.agent_access(&asked) });
@@ -684,6 +685,11 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
+                // Read before a change settled: read again after it.
+                if pane.writes != writes {
+                    pane.read_record(name, cx);
+                    return;
+                }
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
                 let applied = match (record, pane.model.as_mut()) {
@@ -781,9 +787,10 @@ impl Pane {
             }
             _ => None,
         };
-        // The agent whose record the reply carries, which applies it for
-        // that agent alone.
-        let record_for = match &change {
+        // The agents the change acts on, whose records the reply carries:
+        // each ends with a readable record of its own, a refusal, or shown
+        // read-only.
+        let record_for: Vec<String> = match &change {
             Change::Grant(name, _)
             | Change::Revoke(name, _)
             | Change::Capability(name, ..)
@@ -791,8 +798,9 @@ impl Pane {
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
             | Change::ScopeAgent(name, ..)
-            | Change::Secret(name, _) => Some(name.clone()),
-            _ => None,
+            | Change::Secret(name, _) => vec![name.clone()],
+            Change::Bulk(edit) => edit.agents.clone(),
+            _ => Vec::new(),
         };
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
@@ -888,34 +896,48 @@ impl Pane {
                     }
                     other => other,
                 };
-                if result.is_ok() {
-                    pane.writes += 1;
-                }
+                // Every change settled, made or not, outdates reads started
+                // before it.
+                pane.writes += 1;
+                let one = record_for.first().cloned();
                 // A record changed underneath is shown as it is now, with
-                // what changed; the draft that met it is kept.
+                // what changed, or read-only when it can't be read as the
+                // agent's own; the draft that met it is kept.
                 let result = match (result, pane.model.as_mut()) {
                     (Err(Failure::Stale(current)), Some(model)) => {
-                        let name = record_for.clone().unwrap_or_else(|| current.name.clone());
+                        let name = one.unwrap_or_else(|| current.name.clone());
+                        let own = current.complete() && current.name == name;
                         let parts = model
                             .agent(&name)
+                            .filter(|_| own)
                             .map(|shown| model::changed_parts(&shown.access, &current))
                             .unwrap_or_default();
                         model.apply_for(&name, Some(*current));
-                        Err(Failure::Refused(stale(&name, &parts)))
+                        Err(Failure::Refused(stale(&name, own.then_some(&parts[..]))))
                     }
                     // A reply for one agent that can't be read, or names
                     // another, leaves that agent shown and no longer written.
                     (Ok(Applied::Access(reply, _)), Some(model))
-                        if record_for.as_ref().is_some_and(|name| *name != reply.name) =>
+                        if one.as_ref().is_some_and(|name| *name != reply.name) =>
                     {
-                        model.apply_for(record_for.as_deref().unwrap_or_default(), None);
+                        model.apply_for(one.as_deref().unwrap_or_default(), None);
                         Err(Failure::Connection(Error::Invalid))
                     }
-                    (Err(Failure::Connection(Error::Invalid)), Some(model))
-                        if let Some(name) = &record_for =>
-                    {
-                        model.apply_for(name, None);
+                    (Err(Failure::Connection(Error::Invalid)), Some(model)) => {
+                        for name in &record_for {
+                            model.apply_for(name, None);
+                        }
                         Err(Failure::Connection(Error::Invalid))
+                    }
+                    // An agent the bulk edit was sent to without a row of
+                    // its own is shown read-only.
+                    (Ok(Applied::Bulk(results)), Some(model)) => {
+                        for name in &record_for {
+                            if !results.iter().any(|result| result.agent == *name) {
+                                model.apply_for(name, None);
+                            }
+                        }
+                        Ok(Applied::Bulk(results))
                     }
                     (result, _) => result,
                 };
@@ -1692,7 +1714,7 @@ fn failure(error: Error) -> String {
 fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused_words(refused),
-        Failure::Stale(current) => stale(&current.name, &[]).message,
+        Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Backbone did not make the change (HTTP {status}).")
         }
@@ -1785,17 +1807,22 @@ fn refused_words(refused: Refusal) -> String {
 
 /// The refusal a change meets when the agent's record changed first:
 /// what changed in `parts`, and that the record now shows it.
-fn stale(agent: &str, parts: &[&str]) -> Refusal {
+fn stale(agent: &str, parts: Option<&[&str]>) -> Refusal {
     let what = match parts {
-        [] => String::new(),
-        [one] => format!(" ({one})"),
-        [rest @ .., last] => format!(" ({} and {last})", rest.join(", ")),
+        None | Some([]) => String::new(),
+        Some([one]) => format!(" ({one})"),
+        Some([rest @ .., last]) => format!(" ({} and {last})", rest.join(", ")),
+    };
+    // Without its own readable record, it can only be shown read-only.
+    let shown = match parts {
+        Some(_) => "It shows the record as it is now",
+        None => "It is read-only here until a fresh read",
     };
     Refusal {
         code: "stale_revision".into(),
         message: format!(
-            "{agent}'s access changed before this change was made{what}. It shows the record \
-             as it is now, and nothing typed was lost."
+            "{agent}'s access changed before this change was made{what}. {shown}, and nothing \
+             typed was lost."
         ),
         reason: None,
         capability: None,
