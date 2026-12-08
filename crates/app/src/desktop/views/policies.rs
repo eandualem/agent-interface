@@ -33,10 +33,18 @@ pub(super) fn title(source: &Source) -> String {
 }
 
 /// One scope as a pill: everyone on the neutral fill, a tag in the accent
-/// tint, a role or a swarm in outline.
+/// tint, a role or a swarm in outline. A swarm scope says whom it leaves out
+/// or also reaches, wherever its policy is listed.
 fn pill(scope: &Scope) -> Div {
     ui::tag(
-        scope.label(),
+        match scope {
+            Scope::Swarm => "every swarm agent, coordinator too".into(),
+            Scope::SwarmMember => "swarm members, not the coordinator".into(),
+            Scope::SwarmRole(role) if role == "worker" => {
+                "swarm role worker, and any swarm role no policy names".into()
+            }
+            _ => scope.label(),
+        },
         match scope {
             Scope::All | Scope::Persistent => Tone::Plain,
             Scope::Tag(_) => Tone::Tag,
@@ -191,21 +199,23 @@ fn index(
         let (heading, note) = match category.category {
             Category::Universal => (
                 "Universal",
-                "Given to every agent, to every agent outside a swarm, or to more than one role.",
+                "Given to every agent or every agent outside a swarm, or to more than one \
+                 role with no tag.",
             ),
             Category::Roles => (
                 "Core roles",
-                "For one place in the team; a row's pills say when swarm agents get it too.",
+                "For one place in the team, with no tag; a row's pills say when swarm agents \
+                 get it too.",
             ),
             Category::Swarm => (
                 "Swarms",
                 "For the agents of a swarm only: all of them, all but its coordinator, or one \
-                 role in it. Swarm role worker also reaches any swarm role no policy names.",
+                 role in it.",
             ),
             Category::Domain => (
                 "Coding & domains",
-                "For the agents that carry a tag, with any other scope the policy names but \
-                 every agent.",
+                "For the agents that carry a tag, with any role or swarm scope the policy \
+                 also names.",
             ),
         };
         column = column

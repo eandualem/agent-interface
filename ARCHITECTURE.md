@@ -904,9 +904,10 @@ tag membership use indexed lookup. The policies themselves are the provider's
 catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), each listed once in one `Category` with all its scopes on
-its row: universal (`all` or `persistent`, or several roles), core roles (one
-role, with or without swarm scopes), swarms (only swarm scopes), coding and
-domains (a tag, without `all` or `persistent`), and apart when
+its row: universal (`all` or `persistent` with anything, or several roles and
+no tag), core roles (one role and no tag, with or without swarm scopes), swarms
+(only swarm scopes), coding and domains (a tag, without `all` or
+`persistent`), and apart when
 it has none; within a section by the first layer that gives it. A base brief
 with no words of its own (`Source::bare`) is not listed. The amendments
 are listed after the catalog is bound, on a read of their own (`GET

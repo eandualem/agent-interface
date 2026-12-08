@@ -280,10 +280,11 @@ tab ends the shell the profile opened for each pane, and asks first while a comm
 is still running in one.
 
 Policies lists the whole policy library, each policy once with every scope it
-is given to on its row: **Universal** (every agent, every agent outside a swarm,
-or more than one role), **Core roles** (one role, with or without swarm
-agents), **Swarms** (swarm agents only) and **Coding & domains** (given to a tag
-and not to every agent), then the amendments,
+is given to on its row: **Universal** (every agent or every agent outside a
+swarm, whatever else it names, or more than one role with no tag), **Core
+roles** (one role with no tag, with or without swarm agents), **Swarms** (swarm
+agents only) and **Coding & domains** (a tag, with any role or swarm scope),
+then the amendments,
 those given to no one, and last the base brief every agent's policies are placed
 in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
