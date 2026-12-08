@@ -52,7 +52,7 @@ can access your files and tmux sessions directly.
 
 **Interface owns the behavior it adds.** It must render terminal data
 faithfully, route keyboard and paste input to the focused pane and pointer
-input to the pane under the pointer (which keeps a mouse or trackpad scroll
+input to the pane under the pointer (which keeps any mouse drag or pixel scroll
 gesture it began), keep terminal data separate from control messages, and apply
 the intended identity and access checks to its Agent Backbone and document
 capabilities. It opens no network listener and runs no daemon of its own.
@@ -60,7 +60,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | Capability | Current behavior |
 | --- | --- |
 | Terminal output | Printed bytes are parsed as terminal data. Output does not automatically open links, run commands in the app, or access the clipboard. An allocated operating system command (OSC) sequence is discarded at 1 MiB, matching tmux's default input limit, so an unfinished sequence cannot keep growing the parser's memory. This is terminal robustness, not an agent execution policy. |
-| Paste and dropped files | Text goes to the selected pane, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. These safeguards help prevent unintended input. |
+| Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. These safeguards help prevent unintended input. |
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
 | Agent Backbone | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
@@ -79,10 +79,11 @@ capabilities. It opens no network listener and runs no daemon of its own.
   `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
   local actions under your OS account; Interface renders Agent Backbone's
-  reported grant statuses—labelling local confinement grants such as folders,
-  secret files and Docker as `Recorded only (unsandboxed)`, while repository,
-  browser and secret-variable grants can still show `Active in launch` or
-  `Configured (next launch)`.
+  reported grant statuses—normally `Recorded only (unsandboxed)` for
+  unsandboxed folder, secret-file and Docker grants (with `Revocation pending`
+  and `Path missing` taking precedence when applicable), while repository and
+  browser grants report `Active in launch` and launch-carried secret-variable
+  grants can report `Active in launch` or `Configured (next launch)`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
     single authoritative access record from Agent Backbone (separating
@@ -93,9 +94,11 @@ capabilities. It opens no network listener and runs no daemon of its own.
     record when the record is incomplete, uses an unsupported schema version,
     has an unknown confinement mode, or omits a required capability key, and
     also marks targeted agents incomplete and read-only when an access-record
-    read or access-record/bulk mutation returns an unreadable or wrong-agent
-    reply, when an access-record or bulk mutation returns an `outcome_unknown`
-    or `internal` refusal, or when a bulk-edit reply omits a targeted agent.
+    read or access-record/bulk mutation returns an unreadable success reply or
+    wrong-agent reply, when an access-record or bulk mutation returns an
+    `outcome_unknown` or `internal` refusal, or when a bulk-edit reply omits a
+    targeted agent (an HTTP refusal with an unreadable error body falls back to
+    its HTTP status without marking the record incomplete).
     An unrecognized role, scope, repository reach, extra capability key, grant,
     status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete

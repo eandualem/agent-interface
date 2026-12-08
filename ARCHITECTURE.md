@@ -677,16 +677,17 @@ registered anew takes the list's record whole, and the forms open for it
 close. A record missing a required field or holding one of the wrong type is
 merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
-(`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark that agent
-incomplete (read-only at its highest seen revision), while other read errors
-leave the shown record as it is. For access-record mutations and bulk edits
-(`record_for` targets, not role/place, GitHub identity or browser lifecycle
-writes), an unreadable reply, wrong-agent reply, `outcome_unknown` or
-`internal` refusal, or an omitted bulk-edit result likewise calls
-`AgentAccess::mark_incomplete()`, keeping targeted agents read-only at their
-highest seen revision until a fresh read replaces them (a transport timeout
-reports that the change may not have been made without marking the record
-incomplete). A record that changed underneath
+success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
+that agent incomplete (read-only at its highest seen revision), while other
+read errors leave the shown record as it is. For access-record mutations and
+bulk edits (`record_for` targets, not role/place, GitHub identity or browser
+lifecycle writes), an unreadable success reply, wrong-agent reply, structured
+`outcome_unknown` or `internal` refusal, or an omitted bulk-edit result
+likewise calls `AgentAccess::mark_incomplete()`, keeping targeted agents
+read-only at their highest seen revision until a fresh read replaces them (an
+HTTP refusal with an unreadable error body falls back to its HTTP status
+without marking the record incomplete, and a transport timeout reports that the
+change may not have been made without marking the record incomplete). A record that changed underneath
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
 agent). One function turns Backbone's refusal codes (`outside_authority` with

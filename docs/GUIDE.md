@@ -807,10 +807,10 @@ capabilities it starts with; **Make it ROLE** confirms it.
   typed again.
 
 Each grant shows its status badge: **Active in launch**, **Configured (next
-launch)** (recorded and enforced from the agent's next launch, when the agent
-is offline or the grant was added after its current launch started), **Path
-missing**, **Revocation pending**, **Recorded only (unsandboxed)**, or **Status
-unknown**. A revocation Agent Backbone can't complete at once shows
+launch)** (for launch-carried grants such as folders, secrets and Docker,
+recorded and enforced from the agent's next launch when the agent is offline or
+the grant was added after its current launch started), **Path missing**,
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Backbone can't complete at once shows
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
@@ -871,10 +871,12 @@ overwrite it. An unrecognized role, scope, repository reach, extra capability,
 grant, status, access level or GitHub identity locks only the affected control,
 row or section read-only (with unrecognized grants, and browser grants not in
 the currently read browsers list, listed under **OTHER ACCESS**). If an
-access-record read returns an unreadable or wrong-agent reply, or an
-access-record or bulk change returns an unreadable reply, wrong-agent reply,
-omitted bulk result or uncertain (`outcome_unknown` / `internal`) refusal,
-Access keeps the affected agent read-only until a fresh read replaces it.
+access-record read returns an unreadable success reply or wrong-agent reply, or
+an access-record or bulk change returns an unreadable success reply,
+wrong-agent reply, omitted bulk result or uncertain (`outcome_unknown` /
+`internal`) refusal, Access keeps the affected agent read-only until a fresh
+read replaces it (an HTTP refusal with an unreadable error body reports its
+status without locking the record).
 
 ## Pro
 
