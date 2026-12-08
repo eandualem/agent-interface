@@ -3230,7 +3230,9 @@ from the provider protocol. They keep the exact generated request bytes and the
 first result: the new profile's identity, or a refusal code. Restoring validates
 the original request and saved result without discovery, new IDs or command
 execution. A record of any other version reads as invalid and can be
-forgotten. Provider diagnostic prose is discarded. A
+forgotten. Checkpoints are written in insertion order and compared byte for
+byte, so the roster turns on `serde_json`'s `preserve_order` itself rather
+than relying on another crate to. Provider diagnostic prose is discarded. A
 restored record supplies expectations only; durable storage and verification
 of the original operator context are required before a restored request may
 execute.
