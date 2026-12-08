@@ -171,7 +171,7 @@ pub(in crate::desktop) struct FirstBind {
     pub client: Client,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// The opening scene, over whichever screen comes next.
     Scene,
@@ -181,8 +181,18 @@ enum Stage {
     Profile,
 }
 
+/// Which stage first run opens on: the opening scene only on a fresh first
+/// run without reduced motion.
+fn opening_stage(preferences: &Settings, reduce_motion: bool) -> Stage {
+    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion {
+        Stage::Scene
+    } else {
+        Stage::Needs
+    }
+}
+
 /// The agent service, as first run sees it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
     Checking,
     /// The app is starting it, for a first run that closed partway.
@@ -193,7 +203,7 @@ enum Service {
 }
 
 /// An install the person asked for.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Installing {
     Running,
     /// The system's own installer is open; first run checks until it is done.
@@ -242,8 +252,8 @@ impl Onboarding {
         let resume = preferences.setup_profile.clone();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         // A profile made before is carried on with straight away, no scene.
-        let intro = !preferences.intro_seen && resume.is_none() && !reduce_motion();
-        if !intro {
+        let stage = opening_stage(&preferences, reduce_motion());
+        if stage != Stage::Scene {
             // Record now that first run began, so an interrupted one resumes
             // without the scene after other settings create the file.
             remember(|settings| settings.intro_seen = true);
@@ -251,7 +261,7 @@ impl Onboarding {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut view = Self {
-            stage: if intro { Stage::Scene } else { Stage::Needs },
+            stage,
             probe: None,
             checking: false,
             recheck: false,
@@ -274,6 +284,33 @@ impl Onboarding {
         // The scene covers the check, so what follows it is known.
         view.check(cx);
         view
+    }
+
+    #[cfg(test)]
+    fn for_test(preferences: &Settings, reduce_motion: bool, cx: &mut Context<Self>) -> Self {
+        let resume = preferences.setup_profile.clone();
+        let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
+        Self {
+            stage: opening_stage(preferences, reduce_motion),
+            probe: None,
+            checking: false,
+            recheck: false,
+            service: Service::Checking,
+            installing: None,
+            watching: false,
+            clock: Default::default(),
+            focus: cx.focus_handle(),
+            pending_flow: None,
+            flow: None,
+            details: false,
+            leaving: None,
+            resume,
+            resume_identity,
+            repaired: false,
+            setup_request: None,
+            opening: None,
+            directory: None,
+        }
     }
 
     /// How far the layer has faded, while it is leaving.
@@ -338,23 +375,49 @@ impl Onboarding {
         self.checking = true;
         cx.spawn(async |view, cx| {
             let probe = cx.background_executor().spawn(async { Probe::run() }).await;
-            let _ = view.update(cx, |view, cx| {
-                if view.installing != Some(Installing::Running) && missing(&probe).is_empty() {
-                    view.installing = None;
-                }
-                let start = matches!(view.service, Service::Checking | Service::Ready);
-                view.probe = Some(probe);
-                view.checking = false;
-                if start {
-                    view.start_service(cx);
-                }
-                if std::mem::take(&mut view.recheck) {
-                    view.check(cx);
-                }
-                cx.notify();
-            });
+            let _ = view.update(cx, |view, cx| view.apply_probe(probe, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    fn apply_probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
+            self.installing = None;
+        }
+        let start = matches!(self.service, Service::Checking | Service::Ready);
+        self.probe = Some(probe);
+        self.checking = false;
+        if start {
+            self.start_service(cx);
+        }
+        if std::mem::take(&mut self.recheck) {
+            self.check(cx);
+        }
+        cx.notify();
+    }
+
+    fn continue_with_terminals(&mut self, cx: &mut Context<Self>) {
+        self.opening = None;
+        cx.emit(Event::Terminal);
+        self.leave(cx);
+    }
+
+    fn retry_service(&mut self, cx: &mut Context<Self>) {
+        self.service = Service::Checking;
+        self.repaired = false;
+        self.details = false;
+        self.check(cx);
+    }
+
+    fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.details = !self.details;
+        cx.notify();
+    }
+
+    fn retry_open(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.opening = Some((open.clone(), None));
+        cx.emit(Event::Open(open));
         cx.notify();
     }
 
@@ -610,29 +673,22 @@ impl Onboarding {
         let (t, c) = (tokens(), colors());
         if let Some((open, Some(reason))) = &self.opening {
             let open = open.clone();
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.opening = Some((open.clone(), None));
-                            cx.emit(Event::Open(open.clone()));
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.opening = None;
-                            cx.emit(Event::Terminal);
-                            view.leave(cx);
-                        }),
-                    ),
-                ))
-                .into_any_element();
+            let body =
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ui::setup_button("open-again", "Try again", true, false).on_click(
+                            cx.listener(move |view, _, _, cx| view.retry_open(open.clone(), cx)),
+                        ),
+                    )
+                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                        ui::text_action("terminals-only", "Use a terminal instead").on_click(
+                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
+                        ),
+                    ))
+                    .into_any_element();
             return Some((
                 "Your orchestrator couldn\u{2019}t open".into(),
                 (*reason).into(),
@@ -669,7 +725,7 @@ impl Onboarding {
                 }
             };
             // Terminals need only tmux: without Git, they can still go on.
-            let terminals = !names.contains(&"tmux");
+            let terminals = missing_allows_terminals(&names);
             let busy = self.installing == Some(Installing::Running);
             let label = if busy {
                 format!("Installing {what}\u{2026}")
@@ -697,10 +753,7 @@ impl Onboarding {
                 .when(terminals, |body| {
                     body.child(div().pt(px(t.space.s12)).flex().justify_center().child(
                         ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                cx.emit(Event::Terminal);
-                                view.leave(cx);
-                            }),
+                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
                         ),
                     ))
                 })
@@ -724,20 +777,14 @@ impl Onboarding {
                 .flex_col()
                 .child(
                     ui::setup_button("terminals-only", "Continue with terminals", true, false)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            cx.emit(Event::Terminal);
-                            view.leave(cx);
-                        })),
+                        .on_click(cx.listener(|view, _, _, cx| view.continue_with_terminals(cx))),
                 )
-                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                    ui::text_action("service-again", "Check again").on_click(cx.listener(
-                        |view, _, _, cx| {
-                            view.service = Service::Checking;
-                            view.repaired = false;
-                            view.check(cx);
-                        },
-                    )),
-                ))
+                .child(
+                    div().pt(px(t.space.s12)).flex().justify_center().child(
+                        ui::text_action("service-again", "Check again")
+                            .on_click(cx.listener(|view, _, _, cx| view.retry_service(cx))),
+                    ),
+                )
                 .into_any_element();
             return Some((
                 "Agent Backbone isn\u{2019}t installed".into(),
@@ -750,14 +797,8 @@ impl Onboarding {
             .flex()
             .flex_col()
             .child(
-                ui::setup_button("service-again", "Try again", true, false).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.service = Service::Checking;
-                        view.repaired = false;
-                        view.details = false;
-                        view.check(cx);
-                    },
-                )),
+                ui::setup_button("service-again", "Try again", true, false)
+                    .on_click(cx.listener(|view, _, _, cx| view.retry_service(cx))),
             )
             .child(
                 div()
@@ -767,10 +808,7 @@ impl Onboarding {
                     .gap(px(t.space.s20))
                     .child(
                         ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                cx.emit(Event::Terminal);
-                                view.leave(cx);
-                            }),
+                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
                         ),
                     )
                     .child(
@@ -784,10 +822,7 @@ impl Onboarding {
                                 t.size.icon - t.space.s2,
                                 c.muted,
                             ))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.details = !view.details;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_details(cx))),
                     ),
             )
             .when(self.details, |body| {
@@ -1174,9 +1209,30 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     names
 }
 
+/// Terminals require tmux; missing Git alone still permits terminal-only mode.
+fn missing_allows_terminals(names: &[&str]) -> bool {
+    !names.contains(&"tmux")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    fn fake_backbone_script(root: &std::path::Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let source = root.join("backbone.sh");
+        std::fs::write(&source, body).unwrap();
+        let target = root.join("backbone");
+        let status = std::process::Command::new("/bin/cp")
+            .arg(&source)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        target
+    }
 
     #[test]
     fn only_completed_setup_skips_onboarding() {
@@ -1186,5 +1242,325 @@ mod tests {
         assert!(first_run(&preferences));
         preferences.setup_done = true;
         assert!(!first_run(&preferences));
+    }
+
+    #[gpui::test]
+    fn opening_stage_and_skip_follow_first_run_resume_and_reduce_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut fresh = Settings::default();
+        assert_eq!(opening_stage(&fresh, false), Stage::Scene);
+        assert_eq!(opening_stage(&fresh, true), Stage::Needs);
+
+        fresh.intro_seen = true;
+        assert_eq!(opening_stage(&fresh, false), Stage::Needs);
+
+        let resumed = Settings {
+            setup_profile: Some("profile-a".into()),
+            ..Settings::default()
+        };
+        assert_eq!(opening_stage(&resumed, false), Stage::Needs);
+
+        // Skipping during the opening scene advances the clock to handoff,
+        // never rewinds once past it, and does nothing outside Stage::Scene.
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), false, cx));
+        let handoff = tokens().motion.scene_handoff_ms;
+        onboarding.update(cx, |view, cx| {
+            assert_eq!(view.stage, Stage::Scene);
+            assert!(view.clock.ms() < handoff);
+            view.skip(cx);
+            assert!(view.clock.ms() >= handoff);
+
+            let past = handoff + 500.0;
+            view.clock.set(past);
+            view.skip(cx);
+            assert!(view.clock.ms() >= past);
+
+            view.stage = Stage::Needs;
+            view.clock.set(10.0);
+            view.skip(cx);
+            assert!(view.clock.ms() < handoff);
+        });
+    }
+
+    #[gpui::test]
+    fn missing_tools_and_backbone_states_drive_first_run_choices_and_terminal_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let backbone_bin = fake_backbone_script(root.path(), "#!/bin/sh\nexit 0\n");
+
+        let initial = Settings {
+            setup_done: false,
+            setup_profile: None,
+            setup_identity: None,
+            ..Settings::default()
+        };
+        initial.apply();
+
+        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let onboarding = cx.new(|cx| Onboarding::for_test(&initial, true, cx));
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&onboarding, move |_, event, _| {
+                let kind = match event {
+                    Event::Bind(_) => "bind",
+                    Event::Open(_) => "open",
+                    Event::Terminal => "terminal",
+                    Event::Done => "done",
+                };
+                recorded.borrow_mut().push(kind);
+            })
+        });
+
+        // Missing both tmux and git blocks terminal-only fallback.
+        let both_missing = Probe::for_test("/usr/bin", vec![], None, Backbone::NotSetUp);
+        onboarding.update(cx, |view, cx| {
+            view.apply_probe(both_missing, cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            assert!(!missing_allows_terminals(&missing(
+                view.probe.as_ref().unwrap()
+            )));
+            let (title, _, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Install tmux and Git to continue");
+        });
+
+        // Missing tmux alone still blocks terminal-only fallback.
+        let missing_tmux = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            None,
+            Backbone::NotSetUp,
+        );
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Checking;
+            view.apply_probe(missing_tmux, cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            assert!(!missing_allows_terminals(&missing(
+                view.probe.as_ref().unwrap()
+            )));
+            let (title, _, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Install tmux to continue");
+        });
+
+        // Missing git alone allows continuing with terminals.
+        let missing_git = Probe::for_test(
+            "/usr/bin",
+            vec![],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Checking;
+            view.apply_probe(missing_git, cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            assert!(missing_allows_terminals(&missing(
+                view.probe.as_ref().unwrap()
+            )));
+            let (title, _, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Install Git to continue");
+        });
+
+        // Missing backbone (tmux + git present) offers Continue with terminals + Check again.
+        let missing_backbone = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        onboarding.update(cx, |view, cx| {
+            view.installing = Some(Installing::Opened);
+            view.service = Service::Checking;
+            view.apply_probe(missing_backbone, cx);
+            assert_eq!(view.installing, None);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            let (title, _, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Agent Backbone isn\u{2019}t installed");
+        });
+
+        // Outdated backbone stays on Needs with the version reason and Details toggle.
+        let outdated = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin.clone()),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Outdated("Upgrade Agent Backbone to continue.".into()),
+        );
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Checking;
+            view.apply_probe(outdated, cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            let (title, line, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Agents can\u{2019}t start yet");
+            assert_eq!(line, "Upgrade Agent Backbone to continue.");
+            assert!(!view.details);
+            view.toggle_details(cx);
+            assert!(view.details);
+            view.toggle_details(cx);
+            assert!(!view.details);
+        });
+
+        // A resumed profile whose repair already ran and still doesn't answer stays on Needs.
+        let unreachable = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin.clone()),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Unreachable("service socket closed"),
+        );
+        onboarding.update(cx, |view, cx| {
+            view.resume = Some("profile-a".into());
+            view.repaired = true;
+            view.service = Service::Checking;
+            view.apply_probe(unreachable, cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            assert!(matches!(
+                &view.service,
+                Service::Failed(reason) if reason.contains("service socket closed")
+            ));
+            view.resume = None;
+            view.repaired = false;
+        });
+
+        // Healthy backbone marks service Ready and queues Flow creation for Stage::Profile.
+        let healthy = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Running,
+        );
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Checking;
+            view.apply_probe(healthy, cx);
+            assert_eq!(view.service, Service::Ready);
+            assert!(view.pending_flow.is_some());
+            assert!(view.needs(cx).is_none());
+        });
+
+        // Choosing Continue with terminals emits Event::Terminal, marks setup_done, and starts reveal.
+        onboarding.update(cx, |view, cx| {
+            view.continue_with_terminals(cx);
+            assert!(view.reveal().is_some());
+            // A second leave is a no-op.
+            let leaving = view.leaving;
+            view.leave(cx);
+            assert_eq!(view.leaving, leaving);
+        });
+        assert_eq!(events.borrow().as_slice(), ["terminal"]);
+        let saved = Settings::current();
+        assert!(saved.setup_done);
+        assert!(saved.setup_profile.is_none());
+        assert!(saved.setup_identity.is_none());
+    }
+
+    #[gpui::test]
+    fn opened_completion_forget_profile_and_wait_failure_preserve_invariants(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let prefs = Settings {
+            setup_done: false,
+            setup_profile: Some("profile-a".into()),
+            setup_identity: Some(("Ada".into(), "ada@example.com".into())),
+            ..Settings::default()
+        };
+        prefs.apply();
+
+        // forget_profile only clears the matching saved profile ID.
+        let mut unchanged = prefs.clone();
+        forget_profile(&mut unchanged, "profile-other");
+        assert_eq!(unchanged.setup_profile.as_deref(), Some("profile-a"));
+        assert!(unchanged.setup_identity.is_some());
+        forget_profile(&mut unchanged, "profile-a");
+        assert!(unchanged.setup_profile.is_none());
+        assert!(unchanged.setup_identity.is_none());
+
+        let open = Open::Agent {
+            profile_id: "profile-a".into(),
+            name: "orchestrator".into(),
+        };
+        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let onboarding = cx.new(|cx| Onboarding::for_test(&prefs, true, cx));
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&onboarding, move |_, event, _| {
+                if matches!(event, Event::Open(_)) {
+                    recorded.borrow_mut().push("open");
+                }
+            })
+        });
+
+        // Failed guide open returns to Stage::Needs and keeps setup unfinished until retry succeeds.
+        onboarding.update(cx, |view, cx| {
+            view.opening = Some((open.clone(), None));
+            view.opened(Err("The profile could not be reached."), cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            let (title, line, _) = view.needs(cx).unwrap();
+            assert_eq!(title, "Your orchestrator couldn\u{2019}t open");
+            assert_eq!(line, "The profile could not be reached.");
+            assert!(view.reveal().is_none());
+            assert!(!Settings::current().setup_done);
+
+            view.retry_open(open.clone(), cx);
+            assert!(matches!(view.opening, Some((_, None))));
+
+            view.opened(Ok(()), cx);
+            assert!(view.opening.is_none());
+            assert!(view.reveal().is_some());
+        });
+        assert_eq!(events.borrow().as_slice(), ["open"]);
+        let completed = Settings::current();
+        assert!(completed.setup_done);
+        assert!(completed.setup_profile.is_none());
+        assert!(completed.setup_identity.is_none());
+
+        // wait_failure prefers the target profile's failure over saved's, then saved's over the timeout.
+        let root = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1 $2 $3 $4" = "profiles show --json --" ]; then
+  case "$5" in
+    prof-target)
+      printf '{"state":"failed","protocol_version":2,"profile_id":"prof-target","display_name":"T","reason":"target failed reason"}\n'
+      ;;
+    prof-saved)
+      printf '{"state":"failed","protocol_version":2,"profile_id":"prof-saved","display_name":"S","reason":"saved failed reason"}\n'
+      ;;
+    prof-ready)
+      printf '{"state":"serving","protocol_version":2,"profile_id":"prof-ready","display_name":"R","instance_id":"0190c3a2c1107a3b8c9d0e1f2a3b4c5d","machine":{"id":"5f2c9e0d1b7a4e38"},"socket":"/run/api.sock","tmux_socket":"/run/tmux.sock","credential_reference":{"type":"socket"}}\n'
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+exit 1
+"#;
+        let backbone = fake_backbone_script(root.path(), script);
+        let probe = Probe::for_test(
+            "/usr/bin:/bin",
+            vec![("backbone", backbone)],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        assert_eq!(
+            wait_failure(&probe, "prof-target", Some("prof-saved")),
+            "target failed reason"
+        );
+        assert_eq!(
+            wait_failure(&probe, "prof-ready", Some("prof-saved")),
+            "saved failed reason"
+        );
+        let fallback = wait_failure(&probe, "prof-ready", Some("prof-ready"));
+        assert!(
+            fallback.contains("did not answer") && fallback.contains("30 s"),
+            "{fallback}"
+        );
     }
 }
