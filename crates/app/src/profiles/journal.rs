@@ -78,15 +78,6 @@ impl Journal {
     /// Open an owned 0700 directory, creating only the final path component.
     /// Existing parents must be absolute directories without symbolic links.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::open_with_sync(path, &|parent| {
-            parent.sync_all().map_err(|_| Error::Unavailable)
-        })
-    }
-
-    fn open_with_sync(
-        path: &Path,
-        sync_parent: &dyn Fn(&File) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
         if !path.is_absolute() {
             return Err(Error::Invalid);
         }
@@ -113,7 +104,7 @@ impl Journal {
                 }
                 // Another process may have created this directory and exited
                 // before syncing its parent. EXIST is not a durability receipt.
-                sync_parent(&directory)?;
+                directory.sync_all().map_err(|_| Error::Unavailable)?;
             }
             directory = File::from(
                 sys::openat(&directory, *name, flags, Mode::empty()).map_err(|_| Error::Unsafe)?,
