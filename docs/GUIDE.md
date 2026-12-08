@@ -583,11 +583,10 @@ minutes. Then, on this machine, choose **Settings → Profiles → Join a profil
 It lists the profiles open for joining on the local network; **Look again**
 searches again.
 
-Choose the profile. Both machines then show the same six-digit number. Check
-that a machine of the profile shows this number for this machine, then choose
-**The numbers match**. The owner approves the request on a machine of the
-profile after comparing the number there too. Nothing joins until both sides
-have checked it.
+Choose the profile. This machine then shows its fingerprint, which starts with
+`SHA256:`, and waits for approval. On a machine of the profile, check that the
+request shows the same fingerprint before approving it. Nothing joins until it
+is approved there.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with

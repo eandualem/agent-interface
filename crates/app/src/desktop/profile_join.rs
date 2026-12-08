@@ -1,8 +1,7 @@
 //! Settings › Profiles › Join a profile: this machine joins a profile another
 //! machine is home to. It lists the profiles open for joining on the local
-//! network; once one is chosen, both machines show the same six-digit number,
-//! the person here confirms it, and the owner approves on a machine of the
-//! profile.
+//! network; once one is chosen, this machine shows its fingerprint, and an
+//! approver checks it on a machine of the profile and approves.
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -11,7 +10,7 @@ use super::{
 };
 use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
-    joining::{self, Machine, Step},
+    joining::Step,
     profiles::setup::join::{Action, Announced, Event, Outcome, Pending, Request, Start},
 };
 use futures::{StreamExt, channel::mpsc};
@@ -49,13 +48,11 @@ enum Stage {
     Looking,
     Found(Vec<Announced>),
     LookFailed(SharedString),
-    /// The join has no number yet; `name` is the profile's.
+    /// The join isn't waiting for approval yet; `name` is the profile's.
     Joining {
         name: SharedString,
     },
-    /// The number to compare and confirm here.
-    Confirm(Pending),
-    /// Confirmed; the owner compares the number and answers.
+    /// An approver checks the fingerprint and answers.
     Waiting(Pending),
     /// The join ended, or can't go on.
     Ended {
@@ -69,7 +66,6 @@ enum Stage {
 enum Update {
     Looked(Result<Vec<Announced>, SharedString>),
     Ran(Result<Box<Event>, SharedString>),
-    Confirmed(Result<(), joining::Error>),
     /// The join changed on this machine's service to this step and
     /// exchange, or, from a timer, may have changed.
     Changed(Option<(Step, Option<String>)>),
@@ -79,9 +75,9 @@ pub(super) struct Pane {
     client: Client,
     stage: Stage,
     join: Option<Arc<Join>>,
-    /// A note under the current stage, such as a refused confirmation.
+    /// A note under the current stage, such as a failed request.
     note: Option<SharedString>,
-    /// A request or confirmation is running.
+    /// A request is running.
     busy: bool,
     /// Counts the searches and joins this page started; a worker's update
     /// for an earlier one changes nothing.
@@ -95,9 +91,6 @@ pub(super) struct Pane {
     leaving: bool,
     /// False once the join being followed ends or is left.
     following: Arc<AtomicBool>,
-    /// False once the person gave the join up: a confirmation not yet sent
-    /// is then not sent.
-    confirmable: Arc<AtomicBool>,
     /// The one pending ask after a request that got no answer.
     retry: Option<gpui::Task<()>>,
     /// False once the page closes: workers stop.
@@ -147,7 +140,6 @@ impl Pane {
             cancelling: false,
             leaving: false,
             following: Arc::new(AtomicBool::new(false)),
-            confirmable: Arc::new(AtomicBool::new(true)),
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
             sender,
@@ -166,7 +158,6 @@ impl Pane {
     /// Stop this page's workers and give a join in progress up from a
     /// thread of its own, once.
     fn give_up_in_background(&mut self) {
-        self.confirmable.store(false, Ordering::Release);
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         if self.join_live()
@@ -213,9 +204,10 @@ impl Pane {
             return;
         }
         let id = uuid::Uuid::now_v7().simple().to_string();
-        let start = Start::Number {
+        let start = Start::Headless {
             profile_id: profile.profile_id.clone(),
             home: profile.home.clone(),
+            addresses: profile.addresses.clone(),
         };
         let Ok(request) = Request::join(&id, &start) else {
             self.note = Some("This profile can't be joined from here.".into());
@@ -229,10 +221,6 @@ impl Pane {
     fn begin(&mut self, request: Request, name: SharedString, cx: &mut Context<Self>) {
         self.generation += 1;
         self.code = None;
-        // A flag of its own, so a page that gave up an earlier join can
-        // confirm this one, and that join's workers still see false.
-        self.confirmable.store(false, Ordering::Release);
-        self.confirmable = Arc::new(AtomicBool::new(true));
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -265,7 +253,7 @@ impl Pane {
     }
 
     /// Join with the code typed: the code approves the join, so there is no
-    /// number to compare.
+    /// fingerprint to check.
     fn start_code(&mut self, cx: &mut Context<Self>) {
         if !code_allowed(&self.stage) || self.join_live() || self.busy {
             return;
@@ -375,38 +363,11 @@ impl Pane {
         });
     }
 
-    fn confirm(&mut self, pending: &Pending, cx: &mut Context<Self>) {
-        if self.busy || self.cancelling {
-            return;
-        }
-        let Some(machine) = self.join.as_ref().and_then(|join| join.machine()) else {
-            self.note = Some("Couldn't find Agent Backbone on this machine.".into());
-            cx.notify();
-            return;
-        };
-        self.busy = true;
-        self.note = None;
-        let shown = pending.clone();
-        let (sender, generation, confirmable) = (
-            self.sender.clone(),
-            self.generation,
-            self.confirmable.clone(),
-        );
-        cx.background_executor()
-            .spawn(async move {
-                let confirmed = confirm(&machine, &shown, &|| confirmable.load(Ordering::Acquire));
-                let _ = sender.unbounded_send((generation, Update::Confirmed(confirmed)));
-            })
-            .detach();
-        cx.notify();
-    }
-
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if !self.join_live() {
             return;
         }
         self.cancelling = true;
-        self.confirmable.store(false, Ordering::Release);
         self.note = Some("Cancelling…".into());
         self.ask(cx);
     }
@@ -425,7 +386,6 @@ impl Pane {
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.retry = None;
-        self.confirmable.store(false, Ordering::Release);
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         cx.emit(Back);
@@ -471,37 +431,10 @@ impl Pane {
                     self.ask(cx);
                 }
             }
-            Update::Confirmed(confirmed) => {
-                self.busy = false;
-                match confirmed {
-                    // The person gave the join up meanwhile: the
-                    // cancellation goes on, whatever the confirmation said.
-                    _ if self.cancelling => self.ask(cx),
-                    // Ask the join where it stands now: waiting for the owner,
-                    // or a new number when this one was replaced.
-                    Ok(())
-                    | Err(joining::Error::NotAwaitingConfirmation | joining::Error::UnknownJoin) => {
-                        self.ask(cx)
-                    }
-                    Err(joining::Error::Forbidden) => {
-                        self.note = Some(
-                            "Agent Backbone takes this only from Agent Interface opened as usual, not from an agent's terminal."
-                                .into(),
-                        )
-                    }
-                    Err(_) => self.note = Some("Couldn't confirm. Try again.".into()),
-                }
-                if self.busy {
-                    // `ask` is running.
-                } else if self.changed {
-                    self.ask(cx);
-                }
-            }
             Update::Changed(seen) => {
                 // A step the page already shows needs no new ask.
                 let shown = match (&self.stage, &seen) {
-                    (Stage::Confirm(pending), Some((Step::AwaitingConfirmation, exchange)))
-                    | (Stage::Waiting(pending), Some((Step::WaitingForApproval, exchange))) => {
+                    (Stage::Waiting(pending), Some((Step::WaitingForApproval, exchange))) => {
                         exchange.as_deref() == Some(pending.exchange.as_str())
                     }
                     _ => false,
@@ -551,37 +484,10 @@ impl Pane {
     fn profile_name(&self) -> String {
         match &self.stage {
             Stage::Joining { name } => name.to_string(),
-            Stage::Confirm(pending) | Stage::Waiting(pending) => pending.profile_name.clone(),
+            Stage::Waiting(pending) => pending.profile_name.clone(),
             _ => "the profile".into(),
         }
     }
-}
-
-/// Confirm `shown` only while this machine's service still waits for that
-/// very number of that exchange and profile, and while `confirmable`;
-/// otherwise ask the join again.
-fn confirm(
-    machine: &Machine,
-    shown: &Pending,
-    confirmable: &dyn Fn() -> bool,
-) -> Result<(), joining::Error> {
-    let progress = machine.progress(&shown.join_id)?;
-    if !confirmable() {
-        return Err(joining::Error::NotAwaitingConfirmation);
-    }
-    if progress.step != Step::AwaitingConfirmation
-        || progress.profile_id.as_deref() != Some(&shown.profile_id)
-        || progress.number.as_deref() != Some(&shown.number)
-        || progress.exchange.as_deref() != Some(&shown.exchange)
-    {
-        return Err(joining::Error::NotAwaitingConfirmation);
-    }
-    let id = uuid::Uuid::now_v7().simple().to_string();
-    // Checked again the moment the request would go out, so Cancel, Back
-    // or closing the page during the read sends nothing.
-    machine
-        .confirm_if(&shown.join_id, &shown.exchange, &id, confirmable)
-        .map(|_| ())
 }
 
 /// Give `join` up for a page that closed: send the cancellation until it is
@@ -705,46 +611,16 @@ impl Render for Pane {
                         ),
                 );
             }
-            Stage::Confirm(pending) => {
-                let confirm = pending.clone();
-                page = page
-                    .child(ui::group_title(
-                        format!("Joining {}", pending.profile_name),
-                        format!(
-                            "Check that a machine of {} shows this number for this machine, then confirm.",
-                            pending.profile_name
-                        ),
-                    ))
-                    .child(number(&pending.number))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(t.space.s8))
-                            .child(
-                                ui::button("join-confirm", "The numbers match", ui::Button::Primary)
-                                    .when(self.busy || self.cancelling, |button| {
-                                        button.opacity(0.5)
-                                    })
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        pane.confirm(&confirm, cx)
-                                    })),
-                            )
-                            .child(
-                                ui::button("join-cancel", "Cancel", ui::Button::Secondary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                            ),
-                    )
-            }
             Stage::Waiting(pending) => {
                 page = page
                     .child(ui::group_title(
                         format!("Joining {}", pending.profile_name),
                         format!(
-                            "Waiting for the owner to approve on a machine of {}, where the same number shows.",
+                            "Waiting for approval on a machine of {}. Before approving, check that it shows this fingerprint for this machine.",
                             pending.profile_name
                         ),
                     ))
-                    .child(number(&pending.number))
+                    .child(fingerprint(&pending.fingerprint))
                     .child(
                         div().flex().child(
                             ui::button("join-cancel", "Cancel", ui::Button::Secondary)
@@ -768,7 +644,7 @@ impl Render for Pane {
                 }
             }
         }
-        if self.busy && matches!(self.stage, Stage::Confirm(_) | Stage::Waiting(_)) {
+        if self.busy && matches!(self.stage, Stage::Waiting(_)) {
             page = page.child(ui::group_note("Working…"));
         }
         if code_allowed(&self.stage) {
@@ -836,7 +712,6 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         })
     };
     match event.outcome {
-        Some(Outcome::ConfirmNumber(pending)) => Ok(Stage::Confirm(pending)),
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
         Some(Outcome::Joined { served: true }) => ended(
             "Joined",
@@ -855,7 +730,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         ),
         Some(Outcome::Expired) => ended(
             "The request lapsed",
-            "It lapsed before both machines finished. Start again to get a new number.".into(),
+            "It lapsed before it was approved. Start again.".into(),
             false,
         ),
         Some(Outcome::Cancelled) => ended(
@@ -908,15 +783,12 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
     }
 }
 
-/// The six digits, in two groups of three, large enough to compare across
-/// the room.
-fn number(digits: &str) -> impl IntoElement {
-    let (head, tail) = digits.split_at(digits.len().min(3));
+/// The fingerprint, whole and large enough to compare with the approver's
+/// screen.
+fn fingerprint(value: &str) -> impl IntoElement {
     div()
-        .text_size(px(32.))
+        .font_family(tokens().font.mono.clone())
+        .text_size(px(18.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(format!("{head} {tail}"))
+        .child(value.to_owned())
 }
-
-#[cfg(test)]
-mod tests;

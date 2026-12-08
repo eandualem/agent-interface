@@ -37,9 +37,10 @@ fn result(action: &str, status: &str, code: &str, retry: &str, data: serde_json:
 }
 
 fn join(client: &Client) -> Join {
-    let start = Start::Number {
+    let start = Start::Headless {
         profile_id: "1a2b3c4d5e6f".into(),
         home: HOME.into(),
+        addresses: Vec::new(),
     };
     Join::new(client, Request::join(JOIN, &start).unwrap())
 }
