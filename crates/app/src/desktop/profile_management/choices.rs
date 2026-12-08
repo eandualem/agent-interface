@@ -585,6 +585,22 @@ impl Form {
         cx.notify();
     }
 
+    /// Check the tools again after one was installed outside the app. Its
+    /// installer may have added a folder to the PATH, so read that first.
+    fn recheck_tools(&mut self, cx: &mut Context<Self>) {
+        let work = cx
+            .background_executor()
+            .spawn(async { probe::login_path() });
+        cx.spawn(async move |this, cx| {
+            let path_env = work.await;
+            let _ = this.update(cx, |form, cx| {
+                form.client = form.client.with_path(path_env.into());
+                form.load(true, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Install or update a tool with its official installer, using the PATH a
     /// terminal would have, then read the profile's tools again and pick it.
     fn install(&mut self, runtime: String, cx: &mut Context<Self>) {
