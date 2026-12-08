@@ -265,7 +265,6 @@ panel_min = 140.0
 panel_max = 600.0
 workspace_tile = 30.0       # icon tile in the workspace block
 row = 30.0                  # tab, agent, menu item and Settings rows
-section_label = 32.0
 jump_field = 30.0
 slot = 32.0                 # workspace switcher slot
 slot_row = 52.0

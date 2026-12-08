@@ -1,7 +1,8 @@
 //! Machines asking to join a profile: one list per verified profile
 //! connection, read again whenever the push stream says a request opened or
-//! closed, and the approval or denial of each. Waiting on You and the
-//! navigation panel draw the same requests with [`card`].
+//! closed, and the approval or denial of each. Waiting on You draws them
+//! with [`card`]; the navigation panel only marks the slot of a workspace
+//! whose profile has one waiting.
 use super::{
     components as ui,
     design::{colors, tokens},

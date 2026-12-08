@@ -821,11 +821,11 @@ creating, saving or cancelling a new browser, adding a browser user or giver,
 or confirming a browser deletion — the form or selection stays intact with the
 refusal shown inline (and open repository and folder drafts are preserved
 across navigation until confirmed or cancelled). Refusals say why in plain
-words: which capability is missing, that the agent is outside the scope or is
-yourself, a peer or higher role, that a folder is outside the Dedicated
-Workspace Root, that a machine is unreachable or gone, or that the agent
-changed underneath the edit, with what changed; the agent is then shown as it
-is now. If Agent Backbone reports a role, confinement mode, scope, grant,
+words: which capability is missing, that the agent is outside the scope, that
+an agent can't change its own access or manage one of its own role or above,
+that a folder is outside the Dedicated Workspace Root, that a machine is
+unreachable or gone, or that the agent changed underneath the edit, with what
+changed; the agent is then shown as it is now. If Agent Backbone reports a role, confinement mode, scope, grant,
 status, capability, repository reach or access level that this version
 doesn't recognize, or an access record of a newer kind, Access displays it
 read-only (with unrecognized grants listed under **OTHER ACCESS**) rather than
