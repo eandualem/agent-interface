@@ -2,9 +2,9 @@
 # It builds and tests only; it never publishes.
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
 #
-# Each job stays under five minutes: lints, tests and each part of the Linux
-# graphical checks run on runners of their own, in parallel. The graphical
-# parts run the debug app that the Linux test job built, so they compile nothing.
+# Each job stays under five minutes: lints, tests and the Linux graphical
+# checks run on runners of their own, in parallel. The graphical checks run
+# the debug app that the Linux test job built, so they compile nothing.
 name: CI
 
 on:
@@ -120,16 +120,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        # Parts of scripts/test-linux-desktop.py, grouped to about two
-        # minutes each on the slower arm64 runner.
+        # The window check, and Documents at four interface zooms and
+        # display DPIs (zoom:dpi), split across two runners each.
         shard:
-          - { name: window, parts: desktop onboarding-100 onboarding-150 }
-          - { name: connections, parts: connections interactions }
-          - { name: access, parts: access agents }
-          - { name: inboxes, parts: waiting responses }
-          - { name: lists, parts: lists reorder }
-          - { name: documents-a, parts: documents-100-96 documents-150-96 }
-          - { name: documents-b, parts: documents-100-144 documents-100-192 }
+          - { name: window-documents-a, desktop: true, documents: "100:96 150:96" }
+          - { name: documents-b, desktop: false, documents: "100:144 100:192" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -160,10 +155,19 @@ jobs:
           path: target/debug
 
       - name: Graphical regression checks
+        env:
+          DESKTOP: ${{ matrix.shard.desktop }}
+          DOCUMENTS: ${{ matrix.shard.documents }}
         run: |
           chmod +x target/debug/agent-interface
           ldd target/debug/agent-interface | grep 'not found' && exit 1
-          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py --only ${{ matrix.shard.parts }}
+          if [ "$DESKTOP" = true ]; then
+            xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py
+          fi
+          for setting in $DOCUMENTS; do
+            DOCUMENT_TEST_SCALE=${setting%:*} DOCUMENT_TEST_DPI=${setting#*:} \
+              xvfb-run -a -s '-screen 0 2560x1800x24' dbus-run-session -- python3 scripts/test-linux-documents.py
+          done
 
       - name: Keep graphical evidence
         if: always()
