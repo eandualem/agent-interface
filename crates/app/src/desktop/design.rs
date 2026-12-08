@@ -235,7 +235,7 @@ group!(
         panel_width: f32 = number,
         panel_min: f32 = number,
         panel_max: f32 = number, workspace_tile: f32 = number, row: f32 = number,
-        section_label: f32 = number, jump_field: f32 = number, slot: f32 = number,
+        jump_field: f32 = number, slot: f32 = number,
         slot_row: f32 = number, icon_button: f32 = number, icon: f32 = number,
         icon_large: f32 = number, pane_header: f32 = number, pane_gap: f32 = number,
         window_inset: f32 = number, status_row: f32 = number,

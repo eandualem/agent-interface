@@ -30,9 +30,9 @@
         "youtube.com",
         "google.com"
       ],
-      "state": "asked",
+      "state": "nobody",
       "agents": 0,
-      "asks": 1,
+      "asks": 0,
       "holder": null,
       "signed_in_since": "2026-11-20T14:00:00Z",
       "checked_at": "2026-11-27T10:30:00Z"
@@ -50,22 +50,6 @@
       "holder": null,
       "signed_in_since": null,
       "checked_at": "2026-11-27T10:30:00Z"
-    }
-  ],
-  "wanted": [
-    {
-      "browser": "telegram",
-      "machine": "5f2c9e0d1b7a4e38",
-      "machine_name": "laptop",
-      "requests": [
-        {
-          "id": 18,
-          "agent": "uploader",
-          "reason": "Post the launch note.",
-          "requested_at": "2026-11-27T10:19:00Z",
-          "waits_on": null
-        }
-      ]
     }
   ]
 }

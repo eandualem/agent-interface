@@ -13,11 +13,6 @@ fn text(name: &str) -> &'static str {
         "browser-save" => include_str!("../browsers/fixtures/browser-save.json"),
         "browser-policies" => include_str!("../browsers/fixtures/browser-policies.json"),
         "agent-grant-browser" => include_str!("../browsers/fixtures/agent-grant-browser.json"),
-        "access-request-browser" => {
-            include_str!("../browsers/fixtures/access-request-browser.json")
-        }
-        "agent-access" => include_str!("../access/fixtures/agent-access.json"),
-        "refusal-conflict" => include_str!("../access/fixtures/refusal-conflict.json"),
         _ => unreachable!("no fixture {name}"),
     }
 }
@@ -35,7 +30,7 @@ fn the_browsers_their_detail_and_older_use_are_read() {
         vec![
             (200, identity),
             (200, fixture("browsers")),
-            (200, json!({"items":[{"id":"x"}],"wanted":[{"browser":1}]})),
+            (200, json!({"items":[{"id":"x"}]})),
             (200, fixture("browser")),
             (200, fixture("browser-sessions")),
             (200, fixture("browser-sessions")),
@@ -44,16 +39,14 @@ fn the_browsers_their_detail_and_older_use_are_read() {
     let c = profile.connect().unwrap();
     let list = c.browsers(None).unwrap();
     let states: Vec<_> = list.items.iter().map(|b| b.state).collect();
-    assert_eq!(states, [State::InUse, State::Asked, State::SignedOut]);
+    assert_eq!(states, [State::InUse, State::Nobody, State::SignedOut]);
     let instagram = &list.items[0];
     assert_eq!(instagram.machine_name.as_deref(), Some("laptop"));
     assert_eq!(instagram.holder.as_ref().unwrap().tabs, 3);
     assert_eq!(list.items[2].signed_in_since, None);
-    assert_eq!(list.wanted[0].browser, "telegram");
-    assert_eq!(list.wanted[0].requests[0].agent, "uploader");
     // An item that cannot be read is left out.
     let unread = c.browsers(Some("5f2c9e0d1b7a4e38")).unwrap();
-    assert!(unread.items.is_empty() && unread.wanted.is_empty());
+    assert!(unread.items.is_empty());
 
     let detail = c.browser("youtube").unwrap();
     let holder = detail.holder.as_ref().unwrap();
@@ -71,7 +64,6 @@ fn the_browsers_their_detail_and_older_use_are_read() {
     assert_eq!(detail.grants[0].given_by, None);
     assert_eq!(detail.grants[0].uses, 14);
     assert_eq!(detail.givers[0].role, Role::Coordinator);
-    assert_eq!(detail.requests[0].id, 17);
     assert!(detail.signed_in_to[0].note.is_some());
     assert_eq!(detail.signed_in_to[1].note, None);
     assert!(detail.policies.keep_on_sites && detail.policies.stop_before_last_button);

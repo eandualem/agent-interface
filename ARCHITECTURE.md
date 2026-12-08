@@ -649,23 +649,47 @@ refresh must not present an old agent state as current. The core does not
 depend on Backbone. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes. `roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
-place, confinement, grants and GitHub reach from the agents endpoint, and the
-requests for access, and sends the Access pane's changes on the same binding:
-grants, revocations, ceilings, confinement and placement, and decisions on
-requests. `roster::profiles::browsers` reads and changes Backbone's named
-browsers (separate Chrome profiles the owner signs in to once and gives to
-agents through grants and ceilings naming them) on the `/api/browsers` routes,
-and follows their `browser.changed` events on the push stream on a worker of
-the pane's own while it lives. The pane applies each reply as Backbone returns
+place and per-agent access record (its execution grants, each with an ID and
+a status, its repository reach, target scope and capabilities, at a schema
+version and revision) from the agents endpoint, and sends the Access pane's
+changes on the same binding, each through its own route: a grant, a
+revocation by grant ID, a capability, the target scope, confinement and its
+skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
+edit of several agents (`POST /api/access/bulk`, answered per agent). The
+selected agent's own record (`GET /api/agents/{name}/access`) adds what the
+list omits: Backbone's sentence for each capability and the mode's warning.
+The pane reads it on selection, on an `agent.access` event with a newer
+revision on its push stream, and after a resync. Switching mode first reads
+its preflight, and choosing a role first reads that role's defaults. Every
+write returns the agent's record, which the pane applies unless the one it
+shows has a newer revision; at the same revision, a record without sentences
+keeps those shown. Revisions belong to a registration: a name the list shows
+registered anew takes the list's record whole, and the forms open for it
+close. A record missing a part it needs, or holding one of the wrong type, is
+shown and never written. A record that changed underneath a write comes back with
+the refusal and is shown as it is now, with what changed. One function turns
+Backbone's refusal codes (`outside_authority` with its reason,
+`outside_workspace_root`, `invalid_request`, `secret_exists`,
+`machine_unreachable`, `mode_incompatible`, a stale revision) into sentences;
+any other refusal shows Backbone's message. A secret's value is wiped from the
+form once sent. `roster::profiles::browsers` reads and
+changes Backbone's named browsers (separate Chrome profiles the owner signs in
+to once and gives to agents through grants naming them, while the
+`named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
+and follows their `browser.changed` events, with `agent.access`, on the push
+stream on a worker of the pane's own while it lives. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
 fails closed to read-only display for unrecognized roles, modes, reaches,
-grants or access levels (never sending unknown values back). Its agent list
+grants or access levels, and for a whole record at a schema version it does
+not know (never sending unknown values back). Role and placement are offered
+for change only while the agents read is fresh, as placing sends the
+superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
-agents list puts agents with waiting requests first, then those the workspace's
-live roster shows running, so neither is folded away. Jump opens it in the
+agents list puts the agents the workspace's live roster shows running first,
+so none of them is folded away. Jump opens it in the
 workspace's Access pane, a visible empty pane, or a new tab; unlike Connections
 it never splits beside a pane. Each Unix request owns a short-lived runtime and
 connection so timeouts cancel all associated work; long-lived SSE streams use
@@ -2878,9 +2902,10 @@ crate's `profiles::join_requests` module reads them on the profile socket
 /api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
 request ID, and follows the push stream's `join.request`,
 `join.request.closed` and `resync` frames, each a moment to read the list
-again; a closure frame also says how the request closed. Backbone answers
-only the operator, never a caller inside an agent's terminal, and the app
-says so when the list is refused that way. `crates/app/src/desktop/join_requests.rs` keeps one list per
+again; a closure frame also says how the request closed. Backbone lists
+the requests to any authenticated caller and marks each with `can_approve`,
+true for the owner and for an agent with the Machines capability; the app
+says so when the list is refused. `crates/app/src/desktop/join_requests.rs` keeps one list per
 verified profile connection, shared by every window, on a stream thread that
 reconnects after a growing wait while the service refuses it and stops for a
 service without the route. A failed read keeps the list shown and is tried
@@ -2890,9 +2915,13 @@ was lost keeps its request ID: pressing it again repeats the same request,
 and once its request is no longer listed it is sent again by itself, up to
 five times, which gets the first answer and so its outcome. A success reply
 that can't be read counts as lost. The other answer takes a new ID. A
-refusal shows Backbone's reason under the request. The sidebar draws the
-oldest two requests for the current workspace's profile, says how many more
-wait, and marks the workspace's slot while one waits.
+refusal shows Backbone's reason under the request. Each request carries the
+asking machine's fingerprint, the agent that started the join, if one did,
+and `can_approve`: the app offers Approve and Deny only where Backbone says
+this caller may answer. Waiting on You draws the requests of its pane's
+profile above the decisions, from the same shared list, so an answer given
+in one window shows in all. The sidebar only marks a workspace's slot while
+a request for its profile waits.
 
 ### Verified profile selection
 
