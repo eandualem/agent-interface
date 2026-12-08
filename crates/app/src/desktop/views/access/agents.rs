@@ -920,11 +920,15 @@ impl Pane {
             };
             card = card
                 .child(labelled(false, "Skip prompts").child(control))
-                .child(attention(
-                    "With it on, its CLI runs commands without asking, and neither OS \
-                     confinement nor permission prompts protect this machine."
-                        .into(),
-                ));
+                .child(attention(match model::agent_machine_label(agent) {
+                    Some(machine) => format!(
+                        "With it on, its CLI runs commands without asking, and neither OS \
+                         confinement nor permission prompts protect {machine}."
+                    ),
+                    None => "With it on, its CLI runs commands without asking, and neither \
+                             OS confinement nor permission prompts protect its machine."
+                        .to_owned(),
+                }));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(warning.clone()));
