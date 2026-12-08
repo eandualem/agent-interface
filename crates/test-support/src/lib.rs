@@ -92,28 +92,16 @@ impl TmuxServer {
         SWEPT.is_completed()
     }
 
-    /// Let product startup create the first session on this fixture's socket.
+    /// Let product startup create the first session on this fixture's socket,
+    /// without first stopping stale fixture servers in `/tmp`: for a
+    /// long-running harness that must touch no server it did not start itself.
     /// The private parent exists before `start` runs; the callback must use this
     /// exact socket and must not start any other server. Normal cleanup and
     /// interrupt tracking own it before the callback begins.
-    pub fn start_on_socket(start: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Self> {
-        Self::start_on_socket_by(true, start)
-    }
-
-    /// Starts a server as [`Self::start_on_socket`] does, but without first
-    /// stopping stale fixture servers in `/tmp`: for a long-running harness
-    /// that must touch no server it did not start itself.
     pub fn start_on_socket_unswept(
         start: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::start_on_socket_by(false, start)
-    }
-
-    fn start_on_socket_by(
-        sweep: bool,
-        start: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<Self> {
-        Self::start_by(sweep, |tmpdir, name| {
+        Self::start_by(false, |tmpdir, name| {
             let tmpdir = tmpdir.canonicalize()?;
             let parent = tmpdir.join(format!("tmux-{}", tmpdir.metadata()?.uid()));
             std::fs::DirBuilder::new().mode(0o700).create(&parent)?;
@@ -815,70 +803,6 @@ fn control(tmpdir: &Path, socket_name: &str, args: &[&str]) -> io::Result<Child>
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-}
-
-/// Environment guards for ignored live-service trial tests.
-pub mod trial {
-    use std::ffi::OsString;
-    use std::path::{Component, Path, PathBuf};
-
-    /// Whether `path` lies inside `/tmp` (never `/tmp` itself, where tmux
-    /// keeps its default server). A path that does not exist yet is checked
-    /// via its deepest existing ancestor so a symlink on the way cannot escape.
-    pub fn is_temporary(path: &Path) -> bool {
-        let inside = |path: &Path| {
-            ["/tmp", "/private/tmp"].iter().any(|root| {
-                path.strip_prefix(root)
-                    .is_ok_and(|rest| rest.components().next().is_some())
-            })
-        };
-        path.components().all(|part| part != Component::ParentDir)
-            && path
-                .ancestors()
-                .find(|ancestor| ancestor.exists())
-                .and_then(|existing| existing.canonicalize().ok())
-                .is_some_and(|existing| inside(&existing))
-    }
-
-    /// Asserts that the current process runs inside an isolated disposable
-    /// trial environment and returns `(backbone_executable, PATH)`.
-    pub fn backbone_from_env() -> (PathBuf, OsString) {
-        for (name, required) in [
-            ("HOME", true),
-            ("BACKBONE_DIR", true),
-            ("TMUX_TMPDIR", true),
-            ("XDG_CACHE_HOME", false),
-            ("XDG_CONFIG_HOME", false),
-            ("XDG_DATA_HOME", false),
-            ("XDG_STATE_HOME", false),
-            ("XDG_RUNTIME_DIR", false),
-        ] {
-            let Some(place) = std::env::var_os(name) else {
-                assert!(!required, "{name} must be set");
-                continue;
-            };
-            // The three a trial is made of exist already.
-            assert!(!required || Path::new(&place).exists(), "{name} must exist");
-            assert!(
-                is_temporary(Path::new(&place)),
-                "{name} must be a disposable folder inside the temporary one"
-            );
-        }
-        assert!(std::env::var_os("TMUX").is_none(), "TMUX must be unset");
-        // A shell an agent runs in carries more of its own Backbone than the
-        // directory, so nothing else of that kind may be set.
-        let own: Vec<_> = std::env::vars_os()
-            .filter_map(|(name, _)| name.into_string().ok())
-            .filter(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
-            .collect();
-        assert!(own.is_empty(), "these must be unset: {own:?}");
-        let path = std::env::var_os("PATH").unwrap();
-        let executable = std::env::split_paths(&path)
-            .map(|directory| directory.join("backbone"))
-            .find(|candidate| candidate.is_file())
-            .expect("backbone on PATH");
-        (executable, path)
-    }
 }
 
 #[cfg(test)]
