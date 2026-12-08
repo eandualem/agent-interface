@@ -5,10 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{
-    App, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    point, prelude::*, px, size,
-};
+use gpui::{App, Context, SharedString, Window, div, prelude::*, px, size};
 
 use super::{
     components as ui,
@@ -57,28 +54,13 @@ pub fn show(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = tokens();
-    let options = WindowOptions {
-        app_id: Some(super::APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(t.size.window_width), px(t.size.window_height)),
-            cx,
-        ))),
-        window_min_size: Some(size(
-            px(t.size.window_min_width),
-            px(t.size.window_min_height),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Agent Interface".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(t.size.window_controls_x),
-                px(t.size.window_controls_y),
-            )),
-        }),
-        ..Default::default()
-    };
+    let options = super::window_options(
+        "Agent Interface",
+        size(px(t.size.window_width), px(t.size.window_height)),
+        size(px(t.size.window_min_width), px(t.size.window_min_height)),
+        t.size.window_controls_y,
+        cx,
+    );
     PENDING.store(true, Ordering::Relaxed);
     cx.open_window(options, |window, cx| {
         // The first window on a new computer: its spinner, too, holds still

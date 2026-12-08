@@ -379,6 +379,34 @@ pub(super) fn open_browser(
     )
 }
 
+/// The options every window opens with: centred at `initial`, no smaller
+/// than `min`, titled `title`, with its window controls `controls_y` from the
+/// top. On Linux the app draws the window's decorations itself.
+pub(super) fn window_options(
+    title: &'static str,
+    initial: gpui::Size<gpui::Pixels>,
+    min: gpui::Size<gpui::Pixels>,
+    controls_y: f32,
+    cx: &App,
+) -> WindowOptions {
+    WindowOptions {
+        app_id: Some(APP_ID.into()),
+        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+        window_min_size: Some(min),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            // The window controls sit in the panel's top strip.
+            appears_transparent: true,
+            traffic_light_position: Some(point(
+                px(design::tokens().size.window_controls_x),
+                px(controls_y),
+            )),
+        }),
+        ..Default::default()
+    }
+}
+
 /// Open a native window. Another window takes the originating window's verified
 /// profile connections and profile client, without resolving a different
 /// provider during creation.
@@ -389,32 +417,14 @@ pub(super) fn open_browser_with_status(
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     cx: &mut App,
 ) -> Result<(), String> {
-    let options = WindowOptions {
-        app_id: Some(APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(
-                px(design::tokens().size.window_width),
-                px(design::tokens().size.window_height),
-            ),
-            cx,
-        ))),
-        window_min_size: Some(size(
-            px(design::tokens().size.window_min_width),
-            px(design::tokens().size.window_min_height),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Agent Interface".into()),
-            // The window controls sit in the panel's top strip.
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(design::tokens().size.window_controls_x),
-                px(design::tokens().size.controls_row_y),
-            )),
-        }),
-        ..Default::default()
-    };
+    let t = design::tokens();
+    let options = window_options(
+        "Agent Interface",
+        size(px(t.size.window_width), px(t.size.window_height)),
+        size(px(t.size.window_min_width), px(t.size.window_min_height)),
+        t.size.controls_row_y,
+        cx,
+    );
     cx.open_window(options, |window, cx| {
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
