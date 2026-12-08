@@ -269,9 +269,6 @@ fn landing_at(
     })
 }
 
-/// How many join requests the panel shows at once.
-const JOIN_REQUESTS_SHOWN: usize = 2;
-
 impl Browser {
     /// Apply a drop now, or once the save that is running finishes.
     pub(super) fn drop_reorder(&mut self, reorder: Reorder, cx: &mut Context<Self>) {
@@ -562,7 +559,6 @@ impl Browser {
             .child(self.workspace_block(cx))
             .child(self.tab_list(cx))
             .children(self.agents_block(window, cx))
-            .children(self.join_requests_block(cx))
             .children(self.connections_block(cx))
             .child(self.switcher(width, cx))
             .child(

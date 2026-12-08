@@ -592,17 +592,19 @@ another.
 
 ### Approve a machine that asks to join
 
-While a machine asks to join the profile of the current workspace, the sidebar
-shows a **JOIN REQUESTS** section above **CONNECTIONS**, and the workspace's
-slot is marked as needing you. Each request names the machine, the time it
-lapses and its six-digit number. Check that the asking machine shows the same
-number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
-profile shows the request, and it goes away on all of them once it is answered,
-lapses or the machine gives it up. The section then says briefly how it ended,
-unless the app was out of touch with Agent Backbone at the time.
-The oldest two requests show at a time, with a count of the rest. Agent
-Backbone shows join requests only to an app you opened yourself, not one
-started from an agent's terminal; such an app says so instead.
+While a machine asks to join a workspace's profile, the workspace's slot in
+the sidebar is marked as needing you, and **Waiting on You** lists the request
+above the decisions. Each request names the machine, the time it lapses, its
+fingerprint (`SHA256:` and groups of four characters) and, when an agent
+started the join, that agent. Check that the asking machine shows the same
+fingerprint, then choose **Approve**, or **Deny** to refuse it. A request this
+app may not answer says that only an approver with the Machines capability
+can, and has no buttons. Every machine of the profile shows the request, and it
+goes away on all of them once it is answered, lapses or the machine gives it
+up. Waiting on You then says briefly how it ended, unless the app was out of
+touch with Agent Backbone at the time. Agent Backbone shows join requests only
+to an app you opened yourself, not one started from an agent's terminal; such
+an app says so instead.
 
 On another network, use a join code instead. On a machine of the profile,
 choose **Get a join code** under **Machines** and copy the code; it works once,
@@ -883,8 +885,10 @@ responses** reads further back.
 ### Waiting on You
 
 **Waiting on You** holds the decisions your orchestrators put to you, oldest
-first, as one queue. Each card says who asks and what it is about, the
-question and a short outline, and the options; the recommended one says so.
+first, as one queue, under any machines asking to join the profile (see
+[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join)).
+Each card says who asks and what it is about, the question and a short
+outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan

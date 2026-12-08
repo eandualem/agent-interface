@@ -1,12 +1,19 @@
 //! Machines asking to join a profile: one list per verified profile
 //! connection, read again whenever the push stream says a request opened or
-//! closed, and the owner's approval or denial of each.
+//! closed, and the approval or denial of each. Waiting on You and the
+//! navigation panel draw the same requests with [`card`].
+use super::{
+    components as ui,
+    design::{colors, tokens},
+};
 use agent_interface_roster::profiles::{
     AddError, Connection, ConnectionKey, Error,
     join_requests::{Closed, Outcome, Request},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{
+    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
+};
 use std::{collections::HashMap, time::Duration};
 
 /// Quarter seconds between attempts to open the stream, and the most they
@@ -278,10 +285,11 @@ impl Requests {
         self.answering.get(id).is_some_and(|a| a.sending)
     }
 
-    /// Approve or deny request `id`. An answer whose reply was lost is sent
-    /// again under the same request ID, so it is never applied twice.
+    /// Approve or deny request `id`, if Backbone lets this app answer it.
+    /// An answer whose reply was lost is sent again under the same request
+    /// ID, so it is never applied twice.
     pub fn answer(&mut self, id: &str, approve: bool, cx: &mut Context<Self>) {
-        let Some(request) = self.waiting.iter().find(|r| r.id == id) else {
+        let Some(request) = self.waiting.iter().find(|r| r.id == id && r.can_approve) else {
             return;
         };
         let machine = request.machine_name.clone();
@@ -428,13 +436,82 @@ fn failure(error: AddError) -> String {
     }
 }
 
-/// The six digits in two groups of three, as the joining machine shows them.
-pub(super) fn spaced(number: &str) -> String {
-    if number.len() == 6 && number.is_ascii() {
-        format!("{} {}", &number[..3], &number[3..])
+/// A machine's request to join: who asks, until when, the fingerprint to
+/// compare, the agent that started it, why the last answer failed, and
+/// Approve and Deny when Backbone lets this app answer it.
+pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Div {
+    let (t, c) = (tokens(), colors());
+    let requests = entity.read(cx);
+    let sending = requests.sending(&request.id);
+    let answer = |approve: bool| {
+        let (entity, id) = (entity.clone(), request.id.clone());
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |requests, cx| requests.answer(&id, approve, cx));
+        }
+    };
+    let until = lapses(&request.expires_at)
+        .map(|at| format!("until {at}"))
+        .unwrap_or_default();
+    let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
+    let answers = if request.can_approve {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(t.space.s8))
+            .when(sending, |el| el.opacity(0.5))
+            .child(
+                ui::button(
+                    SharedString::from(format!("join-deny-{}", request.id)),
+                    "Deny",
+                    ui::Button::Secondary,
+                )
+                .when(!sending, |el| el.on_click(answer(false))),
+            )
+            .child(
+                ui::button(
+                    SharedString::from(format!("join-approve-{}", request.id)),
+                    "Approve",
+                    ui::Button::Primary,
+                )
+                .when(!sending, |el| el.on_click(answer(true))),
+            )
     } else {
-        number.to_owned()
-    }
+        meta("Only an approver with the Machines capability can answer it.".into())
+    };
+    ui::info_card()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(t.space.s8))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(c.text)
+                        .child(format!("{} wants to join", request.machine_name)),
+                )
+                .child(
+                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(until),
+                ),
+        )
+        .child(ui::mono(request.fingerprint.clone()))
+        .child(meta(
+            "Approve only if the joining machine shows this fingerprint.".into(),
+        ))
+        .children(
+            request
+                .initiated_by
+                .as_ref()
+                .map(|agent| meta(format!("Started by {agent}."))),
+        )
+        .children(requests.notes.get(&request.id).map(|note| {
+            ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
+        }))
+        .child(answers)
 }
 
 /// When a request lapses, on this machine's clock.

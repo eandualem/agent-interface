@@ -96,6 +96,12 @@ pub(super) struct State {
     rendered: HashMap<String, u32>,
     /// Counts links chosen, so only the last one chosen opens.
     links: u64,
+    /// Machines asking to join the pane's profile, answered here, and what
+    /// redraws the pane when they change.
+    joins: Option<(
+        Entity<crate::desktop::join_requests::Requests>,
+        Subscription,
+    )>,
     /// Each note field's subscription, dropped with its field.
     _fields: HashMap<String, Subscription>,
     _find: Option<Subscription>,

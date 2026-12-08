@@ -1,7 +1,8 @@
 //! Machines asking to join the profile, on the profile's socket: the requests
-//! waiting for the owner, the owner's approval or denial of one, and word of
-//! each request that opens or closes. Every machine of the profile hears
-//! them; the service answers only the operator, outside an agent's terminal.
+//! waiting for approval, the approval or denial of one, and word of each
+//! request that opens or closes. Every machine of the profile hears them;
+//! the service answers only the operator, outside an agent's terminal, and
+//! says of each request whether this caller may answer it.
 
 use serde::Deserialize;
 
@@ -19,8 +20,15 @@ pub struct Request {
     pub machine_id: String,
     /// The name the asking machine gave itself.
     pub machine_name: String,
-    /// Six digits, as text, that the asking machine shows too.
-    pub number: String,
+    /// The asking machine's node fingerprint (`SHA256:...`), which it shows
+    /// too.
+    pub fingerprint: String,
+    /// The agent that started the join, if one did.
+    #[serde(default)]
+    pub initiated_by: Option<String>,
+    /// Whether this app may approve or deny it.
+    #[serde(default)]
+    pub can_approve: bool,
     /// When the request lapses.
     pub expires_at: String,
 }

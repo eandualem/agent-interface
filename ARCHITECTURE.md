@@ -2898,9 +2898,13 @@ was lost keeps its request ID: pressing it again repeats the same request,
 and once its request is no longer listed it is sent again by itself, up to
 five times, which gets the first answer and so its outcome. A success reply
 that can't be read counts as lost. The other answer takes a new ID. A
-refusal shows Backbone's reason under the request. The sidebar draws the
-oldest two requests for the current workspace's profile, says how many more
-wait, and marks the workspace's slot while one waits.
+refusal shows Backbone's reason under the request. Each request carries the
+asking machine's fingerprint, the agent that started the join, if one did,
+and `can_approve`: the app offers Approve and Deny only where Backbone says
+this caller may answer. Waiting on You draws the requests of its pane's
+profile above the decisions, from the same shared list, so an answer given
+in one window shows in all. The sidebar only marks a workspace's slot while
+a request for its profile waits.
 
 ### Verified profile selection
 
