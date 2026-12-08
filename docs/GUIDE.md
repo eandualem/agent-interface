@@ -791,7 +791,10 @@ capabilities it starts with; **Make it ROLE** confirms it.
   Dedicated Workspace Root. **Add a secret** takes a name, a value and the
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
-  keeps the name and machine and asks for the value again.
+  keeps the name and machine and asks for the value again. **Grant an
+  existing secret** lists the variables and files other agents hold, with
+  their machines, and gives the chosen one to this agent without its value
+  being typed again.
 
 Each grant shows its status: active in the agent's launch, configured for its
 next launch, path missing, revocation pending, or recorded only because the

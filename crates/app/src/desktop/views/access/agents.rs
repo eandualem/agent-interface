@@ -473,7 +473,7 @@ impl Pane {
                     .child(self.github(agent, cx))
                     .child(self.browsers_section(agent, model, cx))
                     .child(self.folders(agent, cx))
-                    .child(self.secrets_and_docker(agent, cx))
+                    .child(self.secrets_and_docker(agent, model, cx))
                     .children(self.other_access(agent, model))
                     .child(part("MANAGEMENT SCOPE & CAPABILITIES"))
                     .child(self.scope(agent, model, cx))
@@ -1699,7 +1699,12 @@ impl Pane {
         section("FOLDERS", Some("beyond its own folder".into()), card)
     }
 
-    fn secrets_and_docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
+    fn secrets_and_docker(
+        &self,
+        agent: &Agent,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (t, c) = (tokens(), colors());
         let mut rows: Vec<AnyElement> = Vec::new();
         for entry in model::grants(agent) {
@@ -1861,12 +1866,91 @@ impl Pane {
                     }
                 },
             );
+            card = card.child(self.existing_secret(agent, model, cx));
         }
         section(
             "SECRETS AND DOCKER",
             model::agent_machine_label(agent).map(|m| format!("on {m}")),
             card,
         )
+    }
+
+    /// A menu of the secrets other agents hold, each granted to `agent` as
+    /// it is chosen; dimmed when there is none to give.
+    fn existing_secret(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let choices = model::existing_secrets(&model.overview.agents, agent);
+        let button = ui::text(
+            div()
+                .id("access-existing-secret")
+                .flex()
+                .items_center()
+                .gap(px(t.space.s10))
+                .h(px(t.size.group_row))
+                .pl(px(t.space.s12))
+                .text_color(c.muted),
+            &t.text.row,
+        )
+        .child(ui::icon("plus", t.size.icon, c.muted))
+        .child("Grant an existing secret");
+        let name = agent.name.clone();
+        div()
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .child(self.with_menu(
+                Menu::ExistingSecret,
+                button,
+                !choices.is_empty(),
+                |cx| {
+                    choices
+                        .into_iter()
+                        .map(|grant| {
+                            let (machine, machine_name) = match &grant {
+                                Grant::SecretVariable {
+                                    machine,
+                                    machine_name,
+                                    ..
+                                }
+                                | Grant::SecretFile {
+                                    machine,
+                                    machine_name,
+                                    ..
+                                } => (machine.clone(), machine_name.clone()),
+                                _ => (None, None),
+                            };
+                            let label = model::secret_label(&grant).to_owned();
+                            // The key of the row the grant becomes, dimmed while it is sent.
+                            let key = format!(
+                                "access-secret-{}-{label}",
+                                machine.as_deref().unwrap_or_default()
+                            );
+                            let name = name.clone();
+                            ui::menu_item(
+                                SharedString::from(format!("access-existing-{key}")),
+                                None,
+                                label,
+                                model::machine_label(
+                                    machine.as_deref(),
+                                    machine_name.as_deref(),
+                                    None,
+                                ),
+                            )
+                            .font_family(t.font.mono.clone())
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.menu = None;
+                                    pane.send(
+                                        key.clone(),
+                                        Change::Grant(name.clone(), grant.clone()),
+                                        cx,
+                                    );
+                                },
+                            ))
+                        })
+                        .collect()
+                },
+                cx,
+            ))
     }
 
     /// Open the form that stores a secret variable for `agent`, on its own

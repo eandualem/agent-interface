@@ -61,6 +61,8 @@ enum Menu {
     BrowserAnother,
     /// The machines a new secret can be stored on.
     SecretMachine,
+    /// The secrets other agents hold, which can be granted to this one.
+    ExistingSecret,
     /// The agents that can be added to a team scope.
     ScopeAgent,
     /// The capability a bulk edit sets.

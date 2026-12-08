@@ -233,6 +233,76 @@ pub(super) fn secrets(agent: &Agent) -> usize {
         .count()
 }
 
+/// The secrets, variables and files, that other agents hold on a known
+/// machine and `agent` does not, each once and by name: each a grant that
+/// gives `agent` the same secret.
+pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
+    let held = |grant: &Grant| {
+        grants(agent)
+            .iter()
+            .any(|entry| same_secret(&entry.grant, grant))
+    };
+    let mut found: Vec<Grant> = Vec::new();
+    for entry in agents
+        .iter()
+        .filter(|other| other.name != agent.name)
+        .flat_map(grants)
+    {
+        let known = match &entry.grant {
+            Grant::SecretVariable { machine, .. } | Grant::SecretFile { machine, .. } => {
+                non_empty(machine.as_deref()).is_some()
+            }
+            _ => false,
+        };
+        if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
+            found.push(entry.grant.clone());
+        }
+    }
+    found.sort_by_key(|grant| secret_label(grant).to_owned());
+    found
+}
+
+/// A secret grant's variable name or file path.
+pub(super) fn secret_label(grant: &Grant) -> &str {
+    match grant {
+        Grant::SecretVariable { name, .. } => name,
+        Grant::SecretFile { path, .. } => path,
+        _ => "",
+    }
+}
+
+/// Whether two grants give the same secret: of one kind, on one machine,
+/// by one name or path.
+fn same_secret(a: &Grant, b: &Grant) -> bool {
+    match (a, b) {
+        (
+            Grant::SecretVariable {
+                machine: m1,
+                name: n1,
+                ..
+            },
+            Grant::SecretVariable {
+                machine: m2,
+                name: n2,
+                ..
+            },
+        )
+        | (
+            Grant::SecretFile {
+                machine: m1,
+                path: n1,
+                ..
+            },
+            Grant::SecretFile {
+                machine: m2,
+                path: n2,
+                ..
+            },
+        ) => m1 == m2 && n1 == n2,
+        _ => false,
+    }
+}
+
 /// What an agent's GitHub line says beside its choice: whom it acts as,
 /// and whether that is the profile's default.
 pub(super) fn acts_as_label(github: AgentGitHub) -> String {
