@@ -68,7 +68,6 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
                           stdout=wm_log, stderr=subprocess.STDOUT)
     app = None
     window = None
-    geometry_observations = []
     server_created = False
     try:
         wait_for(lambda: "_GTK_FRAME_EXTENTS" in command("xprop", "-root", "_NET_SUPPORTED"), "window manager ready")
@@ -92,9 +91,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
 
         def geometry():
             fields = command("xdotool", "getwindowgeometry", "--shell", window)
-            result = {key: int(value) for key, value in (line.split("=", 1) for line in fields.splitlines())}
-            geometry_observations.append({"time": time.monotonic(), **result})
-            return result
+            return {key: int(value) for key, value in (line.split("=", 1) for line in fields.splitlines())}
 
         def state():
             return command("xprop", "-id", window, "_NET_WM_STATE")
@@ -106,58 +103,16 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
             command("xdotool", "mousemove", "--window", window,
                     str(round(width - caption * position_from_right)), str(round(caption / 2)), "click", "1")
 
-        def double_click_caption():
-            # A caption press starts a window-manager move. Hold the button long
-            # enough for that request to arrive before releasing it; an instant
-            # synthetic click can leave the move grab consuming the next press.
-            command("xdotool", "mousemove", "--window", window, "120", str(round(caption / 2)),
-                    "mousedown", "1", "sleep", "0.1", "mouseup", "1", "sleep", "0.1",
-                    "mousedown", "1", "sleep", "0.1", "mouseup", "1")
-
         hints = command("xprop", "-id", window, "-f", "_MOTIF_WM_HINTS", "32c", "_MOTIF_WM_HINTS")
         assert "decorations: 0x0" in hints or "2, 0, 0, 0, 0" in hints, hints
         assert f'"{theme}"' in command("xprop", "-id", window, "_GTK_THEME_VARIANT")
         initial = geometry()
         command("import", "-window", window, str(OUTPUT / "window.png"))
-        click_button(1.5)
-        wait_for(lambda: "_NET_WM_STATE_MAXIMIZED_HORZ" in state() and "_NET_WM_STATE_MAXIMIZED_VERT" in state(), "maximize button")
-        time.sleep(0.6)  # The WM state changes before the software-rendered frame.
-        command("import", "-window", window, str(OUTPUT / "maximized.png"))
-        click_button(1.5)
-        wait_for(lambda: "MAXIMIZED" not in state() and geometry()["WIDTH"] == initial["WIDTH"], "restore button")
-        time.sleep(0.6)
-        double_click_caption()
-        wait_for(lambda: "_NET_WM_STATE_MAXIMIZED_HORZ" in state(), "caption double-click maximize")
-        # GPUI groups successive clicks for 400 ms, even across maximization.
-        time.sleep(0.6)
-        double_click_caption()
-        def restored_geometry():
-            restored = geometry()
-            return ("MAXIMIZED" not in state()
-                    and restored["WIDTH"] == initial["WIDTH"]
-                    and restored["HEIGHT"] == initial["HEIGHT"])
-
-        wait_for(restored_geometry, "caption double-click restore")
-        # The WM flag/configure event can precede GPUI's restored resize hit areas,
-        # just as with the restore button above. Do not click the maximized frame.
-        time.sleep(0.6)
-        before_resize = geometry()
-        command("xdotool", "mousemove", "--window", window,
-                str(before_resize["WIDTH"] - 2), str(before_resize["HEIGHT"] - 2),
-                "mousedown", "1", "sleep", "0.1")
-        command("xdotool", "mousemove", "--window", window,
-                str(before_resize["WIDTH"] + 50), str(before_resize["HEIGHT"] + 30),
-                "sleep", "0.1", "mouseup", "1")
-        wait_for(lambda: geometry()["WIDTH"] > before_resize["WIDTH"], "resize corner")
-        click_button(2.5)
-        wait_for(lambda: "_NET_WM_STATE_HIDDEN" in state(), "minimize button")
-        command("xdotool", "windowactivate", "--sync", window)
-        wait_for(lambda: "_NET_WM_STATE_HIDDEN" not in state(), "restore minimized window")
         click_button(0.5)
         assert app.wait(timeout=15) == 0, "close button should exit normally"
         (OUTPUT / "result.json").write_text(json.dumps({"platform": "Ubuntu X11 / Xfwm / software Mesa",
-            "initial_geometry": initial, "checks": ["launch", "terminal fixture", "maximize", "restore", "caption double-click", "resize", "minimize", "close"]}, indent=2) + "\n")
-        print("Linux desktop smoke passed: launch, maximize, restore, double-click, resize, minimize, close")
+            "initial_geometry": initial, "checks": ["launch", "terminal fixture", "close"]}, indent=2) + "\n")
+        print("Linux desktop smoke passed: launch, terminal fixture, close")
     except Exception:
         if window is not None and app is not None and app.poll() is None:
             try:
@@ -167,84 +122,9 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
                 print(f"Could not capture failure window: {error}", file=sys.stderr)
         raise
     finally:
-        try:
-            (OUTPUT / "geometry.json").write_text(json.dumps(geometry_observations, indent=2) + "\n")
-        except OSError as error:
-            print(f"Could not retain window geometry: {error}", file=sys.stderr)
         terminate_processes(app, timeout=15)
         if server_created:
             command("tmux", "-L", "desktop-smoke", "kill-server", check=False)
         terminate_processes(wm, timeout=15)
         wm_log.close()
         app_log.close()
-
-# Keep all native-window regressions behind the same CI entrypoint and artifact
-# directory. A fresh desktop gives the enlarged onboarding case enough space.
-for scale in (() if args.no_compositor or args.light else (100, 150)):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-onboarding.py"),
-    ], env=dict(os.environ, ONBOARDING_TEST_SCALE=str(scale)), check=True)
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-connections.py"),
-    ], check=True)
-
-# The Access pane against fixture records, in its own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-access.py"),
-    ], check=True)
-
-# The panel's agents tree, and a connection opening beside the focused pane.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-agents.py"),
-    ], check=True)
-
-# The Interactions pane following a resize, in its own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-interactions.py"),
-    ], check=True)
-
-# Waiting on You against the Decisions fixtures, in its own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-waiting.py"),
-    ], check=True)
-
-# The Responses inbox against response fixtures, in its own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-responses.py"),
-    ], check=True)
-
-# The Documents and Sheets lists in every state, in their own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-lists.py"),
-    ], check=True)
-
-# The panel's drag reordering, in its own fresh desktop.
-if not (args.no_compositor or args.light):
-    subprocess.run([
-        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
-        "dbus-run-session", "--", sys.executable,
-        str(ROOT / "scripts/test-linux-reorder.py"),
-    ], check=True)

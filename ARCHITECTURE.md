@@ -1901,8 +1901,9 @@ variant hints follow the selected appearance. A failed X11 connection retains
 GPUI’s decoration fallback; window-manager ownership and functions are unchanged. macOS retains the native traffic lights. Linux uses
 DejaVu Sans Mono (the documented runtime font) for terminal cells, avoiding a
 proportional fallback for the macOS-only Menlo family. Graphical Ubuntu CI checks
-ASCII font metrics and exercises the actual window controls on a private X11
-desktop, retaining screenshots; this does not establish WSLg hardware compatibility.
+ASCII font metrics and launches the real window with a terminal fixture on a
+private X11 desktop, verifying decoration hints and clean close while
+retaining a screenshot; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Hash-pinned native notices supplement Cargo's graph for Ghostty,

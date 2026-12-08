@@ -90,14 +90,14 @@ uses with `cargo install cargo-deny --version 0.20.2 --locked`.
 
 The CI workflow defines the same checks with `--locked` for macOS
 (`macos-15`, arm64) and Linux (`ubuntu-24.04`, x86-64 and
-`ubuntu-24.04-arm`, arm64). Linux graphical checks include Documents under
-software Mesa and Xvfb, with interface zoom, display DPI, keyboard input,
-window teardown and process-isolation checks. The first-run check
-(`scripts/test-linux-onboarding.py`) clicks a fresh install through its first
-profile and orchestrator at 100 % and 150 % against a stand-in Agent Backbone
-(`scripts/tests/fixtures/fake_backbone.py`), in a private home with its own
-tmux server. Record local verification in the
-pull request alongside hosted CI.
+`ubuntu-24.04-arm`, arm64). Linux graphical checks run under software Mesa and
+Xvfb: terminal ASCII font metrics (`linux_terminal_font_has_uniform_ascii_cells`),
+a real window smoke check with a private terminal fixture
+(`scripts/test-linux-desktop.py`), and Documents
+(`scripts/test-linux-documents.py`) across interface zoom and display DPI
+settings, checking WebRTC and network isolation, the WebKit process sandbox,
+file-chooser, navigation and popup denial, and fail-closed sandbox override
+refusal. Record local verification in the pull request alongside hosted CI.
 
 ## The terminal engine's native build
 

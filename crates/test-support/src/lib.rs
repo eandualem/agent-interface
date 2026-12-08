@@ -47,6 +47,9 @@ pub struct TmuxServer {
     _owned: std::fs::File,
 }
 
+/// Set once this process has swept stale fixture servers in `/tmp`.
+static SWEPT: Once = Once::new();
+
 impl TmuxServer {
     /// The detached session every server starts with.
     pub const SESSION: &str = "fixture";
@@ -81,6 +84,12 @@ impl TmuxServer {
             launch(&shell_command(tmpdir, socket_name, &[], &START))?;
             run(tmpdir, socket_name, &["has-session", "-t", Self::SESSION]).map(drop)
         })
+    }
+
+    /// Whether this process has swept stale fixture servers in `/tmp`: the
+    /// first start that sweeps does so, once per process.
+    pub fn swept() -> bool {
+        SWEPT.is_completed()
     }
 
     /// Let product startup create the first session on this fixture's socket.
@@ -121,7 +130,6 @@ impl TmuxServer {
         start: impl FnOnce(&Path, &str) -> io::Result<()>,
     ) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        static SWEPT: Once = Once::new();
         // Outside the lock, so that an interrupt does not wait for it.
         if sweep {
             SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
