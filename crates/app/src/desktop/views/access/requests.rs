@@ -75,7 +75,9 @@ impl Pane {
                     column = column.child(ui::group_note("Nothing has been decided yet."));
                 }
                 for request in decided {
-                    column = column.child(decided_card(request, &now));
+                    let agent_machine =
+                        model.agent(&request.agent).and_then(|a| a.machine.as_ref());
+                    column = column.child(decided_card(request, agent_machine, &now));
                 }
                 if let Some(before) = self.decided_before {
                     column = column.child(
@@ -123,16 +125,15 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let (on_you, on_agent) = model::waiting(&model.pending);
         let count = on_you.len() + on_agent.len();
-        let filter = ui::chip(
-            "access-agent-filter",
-            self.agent_filter
-                .clone()
-                .unwrap_or_else(|| "All agents".into()),
-            false,
-        )
-        .gap(px(t.space.s6))
-        .text_color(c.text_2)
-        .child(ui::icon("chevron-down", t.size.icon - 3.0, c.muted));
+        let filter_label = match self.agent_filter.as_deref() {
+            None => "All agents".to_owned(),
+            Some(name) if name.trim().is_empty() => "Unknown agent".to_owned(),
+            Some(name) => name.to_owned(),
+        };
+        let filter = ui::chip("access-agent-filter", filter_label, false)
+            .gap(px(t.space.s6))
+            .text_color(c.text_2)
+            .child(ui::icon("chevron-down", t.size.icon - 3.0, c.muted));
         ui::view_toolbar()
             .child(
                 ui::segments()
@@ -143,14 +144,20 @@ impl Pane {
                             self.tab == Tab::Waiting,
                         )
                         .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.tab = Tab::Waiting;
+                            if pane.tab != Tab::Waiting {
+                                pane.tab = Tab::Waiting;
+                                pane.restore_note_draft(cx);
+                            }
                             cx.notify();
                         })),
                     )
                     .child(
                         ui::segment("access-tab-decided", "Decided", self.tab == Tab::Decided)
-                            .on_click(cx.listener(|pane, _, _, cx| {
+                            .on_click(cx.listener(|pane, _, window, cx| {
                                 if pane.tab != Tab::Decided {
+                                    pane.save_note_draft(cx);
+                                    pane.noting = None;
+                                    pane.leave_field(window, cx);
                                     pane.tab = Tab::Decided;
                                     pane.read_decided(None, cx);
                                 }
@@ -174,20 +181,43 @@ impl Pane {
                     std::iter::once(None)
                         .chain(asking.into_iter().map(|name| Some(name.to_owned())))
                         .map(|choice| {
-                            let label = choice.clone().unwrap_or_else(|| "All agents".into());
+                            let (item_id, label, mono) = match choice.as_deref() {
+                                None => (
+                                    "access-agent-filter-All agents".to_owned(),
+                                    "All agents".to_owned(),
+                                    false,
+                                ),
+                                Some("") => (
+                                    "access-agent-filter-unknown".to_owned(),
+                                    "Unknown agent".to_owned(),
+                                    false,
+                                ),
+                                Some(name) if name.trim().is_empty() => (
+                                    format!("access-agent-filter-unknown-{}", name.len()),
+                                    "Unknown agent".to_owned(),
+                                    false,
+                                ),
+                                Some(name) => {
+                                    (format!("access-agent-filter-{name}"), name.to_owned(), true)
+                                }
+                            };
                             let current = choice == self.agent_filter;
                             ui::menu_item(
-                                SharedString::from(format!("access-agent-filter-{label}")),
+                                SharedString::from(item_id),
                                 current.then(|| ui::icon("check", t.size.icon, c.accent)),
                                 label,
                                 None,
                             )
-                            .when(choice.is_some(), |el| el.font_family(t.font.mono.clone()))
+                            .when(mono, |el| el.font_family(t.font.mono.clone()))
                             .on_click(cx.listener(
-                                move |pane, _, _, cx| {
+                                move |pane, _, window, cx| {
+                                    pane.save_note_draft(cx);
+                                    pane.noting = None;
+                                    pane.leave_field(window, cx);
                                     pane.agent_filter = choice.clone();
                                     pane.menu = None;
                                     pane.card = None;
+                                    pane.restore_note_draft(cx);
                                     cx.notify();
                                 },
                             ))
@@ -259,6 +289,11 @@ impl Pane {
             )
         });
         let (verb, object) = model::phrase(card);
+        let agent_display = if first.agent.trim().is_empty() {
+            "Unknown agent".to_owned()
+        } else {
+            first.agent.clone()
+        };
         let who = ui::text(
             div()
                 .flex()
@@ -269,14 +304,20 @@ impl Pane {
                 .whitespace_nowrap(),
             &t.text.row,
         )
-        .child(ui::agent_mark(&first.agent, t.size.icon_large + t.space.s4))
+        .child(ui::agent_mark(
+            &agent_display,
+            t.size.icon_large + t.space.s4,
+        ))
         .child(ui::text(
-            ui::mono(first.agent.clone()).text_color(c.text),
+            ui::mono(agent_display).text_color(c.text),
             &t.text.status,
         ))
         .child(div().text_color(c.muted).child(verb))
         .children(object.map(object_chip))
-        .children(self.grant_machine(&first.grant))
+        .children(grant_machine(
+            &first.grant,
+            model.agent(&first.agent).and_then(|a| a.machine.as_ref()),
+        ))
         .when(!on_you, |el| {
             el.child(div().flex_1())
                 .child(
@@ -321,18 +362,36 @@ impl Pane {
         let warnings = warnings
             .into_iter()
             .map(|warning| note_line("triangle-alert", c.accent_text, warning).pl(px(indent)));
-        let reach = not_needed
-            .clone()
+        let unreadable = card.iter().any(|r| !model::request_actionable(r));
+        let stale = !model.pending_fresh;
+        let actionable = !unreadable && !stale;
+        let reach = (!unreadable)
+            .then_some(not_needed.clone())
+            .flatten()
             .map(|note| note_line("info", c.muted, note).pl(px(indent)));
         // A browser asked for on this machine that is not there yet is made
         // from here, as new browsers are made on this machine.
         let missing = match &first.grant {
             Grant::Browser {
-                browser: Some(id),
-                machine,
-                ..
-            } if !model.browsers.items.iter().any(|b| &b.id == id)
-                && self.on_this_machine(machine.as_ref()) =>
+                browser: Some(id), ..
+            } if actionable
+                && model.browsers_read
+                && !model.browsers.items.iter().any(|b| &b.id == id)
+                && card.iter().all(|r| {
+                    matches!(
+                        &r.grant,
+                        Grant::Browser {
+                            machine,
+                            machine_name,
+                            ..
+                        } if self.request_on_this_machine(
+                            machine.as_deref(),
+                            machine_name.as_deref(),
+                            model.agent(&r.agent).and_then(|a| a.machine.as_ref()),
+                            model.overview_fresh,
+                        )
+                    )
+                }) =>
             {
                 Some(id.clone())
             }
@@ -346,7 +405,7 @@ impl Pane {
             )
             .pl(px(indent))
         });
-        let note = (self.noting == Some(key)).then(|| {
+        let note = (actionable && self.noting == Some(key)).then(|| {
             div()
                 .pl(px(indent))
                 .pr(px(t.space.s14))
@@ -357,6 +416,16 @@ impl Pane {
                     cx,
                 )))
         });
+        let error = self
+            .note_drafts
+            .get(&key)
+            .and_then(|draft| draft.error.as_ref())
+            .map(|message| {
+                super::inline_error(message.clone())
+                    .pl(px(indent))
+                    .pr(px(t.space.s14))
+                    .pt(px(t.space.s8))
+            });
         let approve = |label: &'static str, kind: Button| {
             let ids = ids.clone();
             ui::button(
@@ -388,8 +457,18 @@ impl Pane {
                 .whitespace_nowrap(),
             &t.text.row,
         );
-        if let Some(id) = missing {
-            let agents: Vec<String> = card.iter().map(|r| r.agent.clone()).collect();
+        if unreadable {
+            actions = actions.child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("This version can't change this."),
+            );
+        } else if stale {
+            actions = actions.child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("Waiting for a fresh read before deciding."),
+            );
+        } else if let Some(id) = missing {
+            let agents: Vec<(String, i64)> = card.iter().map(|r| (r.agent.clone(), r.id)).collect();
             actions = actions
                 .child(
                     ui::button(
@@ -420,17 +499,27 @@ impl Pane {
                     .h(px(t.size.button - t.space.s2))
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.leave_field(window, cx);
-                        pane.decide_with(closed.clone(), false, NOT_NEEDED.into(), cx);
+                        pane.decide_with(closed.clone(), false, NOT_NEEDED.into(), None, cx);
                     })),
                 )
                 .child(approve("Approve anyway", Button::Secondary).bg(gpui::transparent_black()))
                 .child(refuse);
         } else if on_you {
+            let note_label = if self.noting != Some(key)
+                && self
+                    .note_drafts
+                    .get(&key)
+                    .is_some_and(|draft| !draft.text.is_empty())
+            {
+                "Edit note"
+            } else {
+                "Add a note"
+            };
             actions = actions
                 .child(approve("Approve", Button::Primary))
                 .child(refuse)
                 .child(
-                    text_button(format!("access-note-{key}"), "Add a note")
+                    text_button(format!("access-note-{key}"), note_label)
                         .text_color(c.muted)
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.open_note(key, window, cx);
@@ -449,17 +538,16 @@ impl Pane {
             .children(reach)
             .children(absent)
             .children(note)
+            .children(error)
             .child(actions)
     }
 }
 
-impl Pane {
-    /// The chip for the machine a request's grant is on, as board A names
-    /// it; none for a repository.
-    fn grant_machine(&self, grant: &Grant) -> Option<Div> {
-        let (id, name) = model::machine(grant)?;
-        Some(self.machine_chip(id, name))
-    }
+/// The chip for the machine a request's grant is on; none for a repository
+/// or when Backbone reported no machine.
+fn grant_machine(grant: &Grant, fallback: Option<&agent_interface_roster::Machine>) -> Option<Div> {
+    let (id, name) = model::machine(grant)?;
+    model::machine_label(id, name, fallback).map(ui::machine_chip)
 }
 
 /// Where a card's lines start, under the agent's name.
@@ -549,7 +637,11 @@ fn text_button(id: String, label: &'static str) -> Stateful<Div> {
 }
 
 /// A decided request: who asked for what, how it ended and when.
-fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
+fn decided_card(
+    request: &Request,
+    agent_machine: Option<&agent_interface_roster::Machine>,
+    now: &DateTime<FixedOffset>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     let (verb, object) = model::phrase(&[request]);
     let when = model::decided_at(request, now)
@@ -559,6 +651,12 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
         c.ok
     } else {
         c.muted
+    };
+    let unreadable = !model::request_readable(request);
+    let agent_display = if request.agent.trim().is_empty() {
+        "Unknown agent".to_owned()
+    } else {
+        request.agent.clone()
     };
     div()
         .w_full()
@@ -582,15 +680,16 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
                 &t.text.row,
             )
             .child(ui::agent_mark(
-                &request.agent,
+                &agent_display,
                 t.size.icon_large + t.space.s4,
             ))
             .child(ui::text(
-                ui::mono(request.agent.clone()).text_color(c.text),
+                ui::mono(agent_display).text_color(c.text),
                 &t.text.status,
             ))
             .child(div().text_color(c.muted).child(verb))
             .children(object.map(object_chip))
+            .children(grant_machine(&request.grant, agent_machine))
             .child(div().flex_1())
             .child(
                 ui::text(div().text_color(tint), &t.text.meta)
@@ -598,6 +697,12 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
             ),
         )
         .child(quoted(&request.reason).pl(px(indent())).pt(px(t.space.s8)))
+        .when(unreadable, |card| {
+            card.child(
+                note_line("info", c.muted, "This version can't change this.".into())
+                    .pl(px(indent())),
+            )
+        })
         .when(!request.note.trim().is_empty(), |card| {
             card.child(note_line("message-square", c.muted, request.note.clone()).pl(px(indent())))
         })

@@ -110,6 +110,8 @@ pub struct Browsers {
     pub items: Vec<Browser>,
     /// The browsers agents ask for that are not there.
     pub wanted: Vec<Wanted>,
+    /// Whether any browser entry in `items` could not be decoded.
+    pub incomplete: bool,
 }
 
 /// A browser agents ask for that is not there: creating one with its ID shows
@@ -533,9 +535,12 @@ fn decode_browsers(body: &[u8]) -> Option<Browsers> {
         wanted: Vec<&'a RawValue>,
     }
     let document: Document = serde_json::from_slice(body).ok()?;
+    let decoded_items = items(&document.items);
+    let incomplete = decoded_items.len() != document.items.len();
     Some(Browsers {
-        items: items(&document.items),
+        items: decoded_items,
         wanted: items(&document.wanted),
+        incomplete,
     })
 }
 

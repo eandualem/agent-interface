@@ -37,10 +37,16 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("get /api/agents "));
     assert!(requests[2].starts_with("get /api/swarms "));
-    // An unregistered session and one Backbone does not manage are left out.
+    // Configured agents without a role are kept; one Backbone does not manage is left out.
     let names: Vec<_> = overview.agents.iter().map(|a| a.name.as_str()).collect();
-    assert!(!names.contains(&"scratch") && !names.contains(&"stray"));
-    assert_eq!(names.len(), 10);
+    assert!(names.contains(&"scratch") && !names.contains(&"stray"));
+    assert_eq!(names.len(), 11);
+    let scratch = overview
+        .agents
+        .iter()
+        .find(|a| a.name == "scratch")
+        .unwrap();
+    assert_eq!(scratch.role, None);
     let lead = &overview.agents[0];
     assert_eq!(
         (lead.role, lead.superior.as_deref()),

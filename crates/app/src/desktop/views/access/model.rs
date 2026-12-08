@@ -2,13 +2,16 @@
 //! grouped by role and swarm, each row's words, the filters' counts, the
 //! chain of agents above one, and the requests split by who they wait on.
 //! Replies to changes are applied here as Backbone returned them.
-use agent_interface_roster::profiles::{
-    access::{
-        Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request, RequestState,
-        Role, Source,
+use agent_interface_roster::{
+    Machine,
+    profiles::{
+        access::{
+            Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request,
+            RequestState, Role, Source,
+        },
+        browsers::{Browser, Browsers, Session},
+        github_identity::AgentGitHub,
     },
-    browsers::{Browser, Browsers, Session},
-    github_identity::AgentGitHub,
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -16,8 +19,14 @@ use chrono::{DateTime, FixedOffset};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Model {
     pub overview: Overview,
+    /// Whether `overview` came from the latest read rather than cached rows
+    /// kept after a failed read.
+    pub overview_fresh: bool,
     /// Every waiting request, the newest first.
     pub pending: Vec<Request>,
+    /// Whether `pending` came from the latest read rather than cached rows
+    /// kept after a failed read.
+    pub pending_fresh: bool,
     /// Decided requests read so far, the newest first; none until read.
     pub decided: Option<Vec<Request>>,
     /// The named browsers, as last read or changed.
@@ -35,6 +44,7 @@ pub(super) struct Groups<'a> {
     pub orchestrators: Vec<&'a Agent>,
     pub coordinators: Vec<&'a Agent>,
     pub main: Vec<&'a Agent>,
+    pub reviewers: Vec<&'a Agent>,
     pub swarms: Vec<SwarmGroup<'a>>,
 }
 
@@ -102,9 +112,10 @@ fn swarm_of<'a>(
         .or_else(|| member_to_swarm.get(agent.name.as_str()).copied())
 }
 
-/// Group the agents `filter` keeps, by role; swarm agents by their swarm, in
-/// the order each swarm is first met. A swarm agent whose swarm is not known,
-/// or an agent of a role this version does not know, is listed with the main
+/// Group the agents `filter` keeps, by role; reviewers get their own group,
+/// and swarm agents are grouped by their swarm in the order each swarm is
+/// first met. A swarm agent whose swarm is not known, a role-less agent, or an
+/// agent with a role this version does not know is listed with the main
 /// agents, so no agent is hidden.
 pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
     matching(overview, filter, "")
@@ -137,6 +148,7 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
         match agent.role {
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
             Some(Role::Coordinator) => groups.coordinators.push(agent),
+            Some(Role::Reviewer) => groups.reviewers.push(agent),
             Some(Role::SwarmCoordinator | Role::SwarmMember) => {
                 match swarm_of(agent, &member_to_swarm) {
                     Some(name) => {
@@ -259,6 +271,10 @@ pub(super) fn asks_by_agent(pending: &[Request]) -> std::collections::HashMap<&s
     counts
 }
 
+fn is_waiting_state(state: RequestState) -> bool {
+    matches!(state, RequestState::Pending | RequestState::Unknown)
+}
+
 /// `agents` in the order the list shows them: those with a waiting request
 /// first, then those `running`, then the rest, each part in the served
 /// order; with how many come before the rest, which the list never hides.
@@ -269,7 +285,7 @@ pub(super) fn by_attention<'a>(
 ) -> (Vec<&'a Agent>, usize) {
     let asking: std::collections::HashSet<&str> = pending
         .iter()
-        .filter(|r| r.state == RequestState::Pending)
+        .filter(|r| is_waiting_state(r.state))
         .map(|r| r.agent.as_str())
         .collect();
     // Each rank is worked out once, so the sort sees one order.
@@ -295,7 +311,7 @@ pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Re
         .iter()
         .filter(|request| {
             request.agent == name
-                && request.state == RequestState::Pending
+                && is_waiting_state(request.state)
                 && matches!(request.grant, Grant::Browser { .. })
         })
         .collect()
@@ -306,7 +322,7 @@ pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Re
 pub(super) fn waiting(pending: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
     pending
         .iter()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .partition(|request| request.waits_on.is_none())
 }
 
@@ -315,7 +331,7 @@ pub(super) fn waiting_refs<'a>(pending: &[&'a Request]) -> (Vec<&'a Request>, Ve
     pending
         .iter()
         .copied()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .partition(|request| request.waits_on.is_none())
 }
 
@@ -354,7 +370,7 @@ pub(super) fn age(at: &DateTime<FixedOffset>, now: &DateTime<FixedOffset>) -> St
 pub(super) fn oldest_wait(pending: &[Request], now: &DateTime<FixedOffset>) -> Option<String> {
     let oldest = pending
         .iter()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .filter_map(|request| time(&request.requested_at, now))
         .min()?;
     Some(format!("The oldest has waited {}.", age(&oldest, now)))
@@ -384,10 +400,10 @@ pub(super) fn decided_label(request: &Request) -> String {
         RequestState::Approved => "approved",
         RequestState::Refused => "refused",
         RequestState::Pending => "waiting",
-        RequestState::Unknown => "decided",
+        RequestState::Unknown => "state not known",
     };
     match (&request.decided_by, request.state) {
-        (_, RequestState::Pending) => state.into(),
+        (_, RequestState::Pending | RequestState::Unknown) => state.into(),
         (None, _) => format!("{state} by you"),
         (Some(by), _) => format!("{state} by {by}"),
     }
@@ -404,7 +420,7 @@ pub(super) fn decided_at(request: &Request, now: &DateTime<FixedOffset>) -> Opti
 type Kind<'a> = (
     std::mem::Discriminant<Grant>,
     Option<Access>,
-    Option<&'a str>,
+    Option<(Option<&'a str>, Option<&'a str>)>,
     Option<&'a str>,
 );
 
@@ -420,27 +436,118 @@ fn kind(grant: &Grant) -> Kind<'_> {
     (
         std::mem::discriminant(grant),
         access,
-        machine_id(grant),
+        machine(grant),
         browser,
     )
 }
 
-/// What a grant's machine chip says: `this` for this app's own machine
-/// (`local`, or none named), the name Backbone serves for another, or
-/// "another machine" once Backbone names it no longer. Machine IDs are
-/// never shown.
+/// Whether a grant can be fully understood and sent back safely by this
+/// version.
+pub(super) fn grant_readable(grant: &Grant) -> bool {
+    !matches!(
+        grant,
+        Grant::Unknown
+            | Grant::Browser { browser: None, .. }
+            | Grant::Folder {
+                access: Access::Unknown,
+                ..
+            }
+            | Grant::Repository {
+                access: Access::Unknown,
+                ..
+            }
+    )
+}
+
+/// Whether every grant in an agent's ceiling can be read and sent back safely.
+pub(super) fn ceiling_readable(ceiling: &[Grant]) -> bool {
+    ceiling.iter().all(grant_readable)
+}
+
+/// Whether a request's identity, grant, and state can be read and acted on
+/// by this version.
+pub(super) fn request_readable(request: &Request) -> bool {
+    request.id > 0
+        && !request.agent.trim().is_empty()
+        && grant_readable(&request.grant)
+        && request.state != RequestState::Unknown
+}
+
+/// Whether a request is still waiting and readable enough for this version
+/// to act on or preselect.
+pub(super) fn request_actionable(request: &Request) -> bool {
+    request.state == RequestState::Pending && request_readable(request)
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The machine label Backbone reported for `agent`: its trimmed non-empty
+/// name, else its trimmed non-empty ID, else none.
+pub(super) fn agent_machine_label(agent: &Agent) -> Option<String> {
+    let machine = agent.machine.as_ref()?;
+    non_empty(Some(&machine.name)).or_else(|| non_empty(Some(&machine.id)))
+}
+
+/// What a machine chip says from Backbone's fields: trimmed non-empty `name`;
+/// else if `id` is non-empty, `fallback`'s non-empty name when `fallback.id`
+/// matches `id`, else `id`; else `fallback`'s non-empty name or ID.
 pub(super) fn machine_label(
-    this: &str,
-    local: &str,
     id: Option<&str>,
     name: Option<&str>,
-) -> String {
-    match (id, name) {
-        (Some(id), _) if id == local => this.into(),
-        (None, None) => this.into(),
-        (_, Some(name)) => name.into(),
-        (Some(_), None) => "another machine".into(),
+    fallback: Option<&Machine>,
+) -> Option<String> {
+    if let Some(name) = non_empty(name) {
+        return Some(name);
     }
+    if let Some(id) = non_empty(id) {
+        if let Some(fallback) = fallback
+            && fallback.id.trim() == id
+            && let Some(fallback_name) = non_empty(Some(&fallback.name))
+        {
+            return Some(fallback_name);
+        }
+        return Some(id);
+    }
+    fallback.and_then(|m| non_empty(Some(&m.name)).or_else(|| non_empty(Some(&m.id))))
+}
+
+/// Whether a grant's reported machine differs from `agent_machine`, or the
+/// agent has no machine reported while the grant names one.
+pub(super) fn differs_from_agent_machine(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent_machine: Option<&Machine>,
+) -> bool {
+    if let Some(id) = non_empty(grant_id) {
+        return agent_machine.is_none_or(|m| m.id.trim() != id);
+    }
+    if let Some(name) = non_empty(grant_name) {
+        return agent_machine.is_none_or(|m| m.name.trim() != name);
+    }
+    false
+}
+
+/// The machine chip label to show for a grant beside `agent`'s section:
+/// shown whenever the grant names a machine that differs from `agent.machine`,
+/// or when its resolved label differs from `agent_machine_label(agent)` (for
+/// instance, when the agent only reports an ID while the grant names it).
+pub(super) fn grant_machine_chip_label(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent: &Agent,
+) -> Option<String> {
+    if non_empty(grant_id).is_none() && non_empty(grant_name).is_none() {
+        return None;
+    }
+    let label = machine_label(grant_id, grant_name, agent.machine.as_ref())?;
+    let differs = differs_from_agent_machine(grant_id, grant_name, agent.machine.as_ref())
+        || agent_machine_label(agent).as_deref() != Some(label.as_str());
+    differs.then_some(label)
 }
 
 /// The machine a grant is on, by ID and by the name the reply gives it,
@@ -475,11 +582,6 @@ pub(super) fn machine(grant: &Grant) -> Option<(Option<&str>, Option<&str>)> {
     }
 }
 
-/// The machine a grant is on, by ID; none for a repository.
-pub(super) fn machine_id(grant: &Grant) -> Option<&str> {
-    machine(grant).and_then(|(id, _)| id)
-}
-
 /// Waiting requests as the board draws them: one card for an agent's
 /// requests of the same kind and access that wait on the same decider, in
 /// the order the first of them is met.
@@ -489,7 +591,7 @@ pub(super) fn cards<'a>(requests: &[&'a Request]) -> Vec<Vec<&'a Request>> {
     let mut index: std::collections::HashMap<CardKey<'a>, usize> =
         std::collections::HashMap::with_capacity(requests.len());
     for &request in requests {
-        if request.grant == Grant::Unknown {
+        if !request_readable(request) {
             cards.push(vec![request]);
             continue;
         }
@@ -538,6 +640,7 @@ pub(super) fn phrase(card: &[&Request]) -> (String, Option<String>) {
     let reads = |access: &Access| match access {
         Access::Read => "asks to read",
         Access::Write => "asks to write",
+        Access::Unknown => "asks for access to",
     };
     let (verb, many) = match &first.grant {
         Grant::Repository { access, .. } => (reads(access), plural("", "repositories")),
@@ -563,22 +666,34 @@ pub(super) fn phrase(card: &[&Request]) -> (String, Option<String>) {
 }
 
 /// Why approving a card changes nothing, when Backbone's records say so:
-/// the agent reads every repository, or already reaches what it asks for.
+/// the agent's reach already covers what it asks for.
 pub(super) fn not_needed(agent: &Agent, card: &[&Request]) -> Option<String> {
+    if card.is_empty() {
+        return None;
+    }
     let mut asked = Vec::new();
     for request in card {
         let Grant::Repository { repo, access } = &request.grant else {
             return None;
         };
+        if *access == Access::Unknown {
+            return None;
+        }
         asked.push((repo, *access));
     }
     let reaches = |repo: &str, access: Access| -> bool {
+        if access == Access::Unknown {
+            return false;
+        }
         let items = match &agent.reach {
             Reach::Profile { .. } if access == Access::Read => return true,
             Reach::Profile { items } | Reach::Repositories { items } => items,
             Reach::Unknown => return false,
         };
         items.iter().any(|item| {
+            if item.access == Access::Unknown {
+                return false;
+            }
             // Backbone compares repository names without case.
             item.repo.eq_ignore_ascii_case(repo)
                 && (item.access == Access::Write || access == Access::Read)
@@ -588,18 +703,10 @@ pub(super) fn not_needed(agent: &Agent, card: &[&Request]) -> Option<String> {
         return None;
     }
     let name = &agent.name;
-    Some(match (&agent.reach, agent.role) {
-        (Reach::Profile { .. }, Some(Role::Orchestrator))
-            if asked.iter().all(|(_, access)| *access == Access::Read) =>
-        {
-            format!(
-                "{name} is an orchestrator now, and orchestrators read every repository. Approving changes nothing."
-            )
-        }
-        _ if asked.len() == 1 => {
-            format!("{name} already reaches this repository. Approving changes nothing.")
-        }
-        _ => format!("{name} already reaches these repositories. Approving changes nothing."),
+    Some(if asked.len() == 1 {
+        format!("{name} already reaches this repository. Approving changes nothing.")
+    } else {
+        format!("{name} already reaches these repositories. Approving changes nothing.")
     })
 }
 
@@ -614,10 +721,9 @@ pub(super) struct GithubRow {
 }
 
 /// The agent's GITHUB lines: what it reaches, each with the repository grant
-/// on it when it holds one, then the grants its reach leaves out, such as a
-/// top-level orchestrator's reads. Backbone folds grants into reach and
-/// compares names without case, so every grant appears once and can be
-/// taken away.
+/// on it when it holds one, then the grants its reach leaves out, such as
+/// profile-wide read reach. Backbone folds grants into reach and compares
+/// names without case, so every grant appears once and can be taken away.
 pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
     let items = match &agent.reach {
         Reach::Profile { items } | Reach::Repositories { items } => &items[..],

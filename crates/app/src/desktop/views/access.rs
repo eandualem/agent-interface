@@ -6,8 +6,8 @@ use super::{NameEvent, NameField, colors, tokens, ui};
 use agent_interface_roster::profiles::{
     Connection, Error,
     access::{
-        Access, AgentAccess, Failure, Grant, Mode, Overview, Placed, Request, RequestPage,
-        RequestState, Requests, Role,
+        Access, AgentAccess, Failure, Grant, Mode, Overview, Placed, Reach, Request, RequestPage,
+        RequestState, Requests, Role, Source,
     },
     browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
     github_identity::{AgentGitHub, Mode as GitHubMode},
@@ -31,7 +31,12 @@ const EVERY: Duration = Duration::from_secs(3);
 
 /// What one read of the pane returns: the agents, the waiting requests, the
 /// browsers and the shown browser's detail.
-type Read = (Overview, RequestPage, Option<Browsers>, Option<Detail>);
+type Read = (
+    Result<Overview, Error>,
+    Result<RequestPage, Error>,
+    Option<Browsers>,
+    Option<Detail>,
+);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +56,7 @@ enum Menu {
     BrowserMore,
     /// The agents a browser can be given to.
     BrowserUser,
-    /// The orchestrators and coordinators that can be let give it out.
+    /// The agents that can be let give it out.
     BrowserGiver,
     /// The agents a new browser's sheet can offer besides its chips.
     BrowserAnother,
@@ -116,6 +121,44 @@ struct Notice {
     refused: bool,
 }
 
+/// An in-flight add-repository/folder request, bound to the draft generation
+/// that submitted it and the raw text the user typed.
+struct AddPending {
+    agent: String,
+    adding: Adding,
+    sent_value: String,
+    raw_value: String,
+    submit_gen: u64,
+}
+
+/// A saved add-repository/folder draft, bound to the generation that created
+/// or submitted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AddDraft {
+    access: Access,
+    text: String,
+    error: Option<String>,
+    generation: u64,
+}
+
+/// An in-flight request decision, bound to the note generation that submitted it.
+struct DecidePending {
+    card_key: i64,
+    sent_ids: Vec<i64>,
+    user_note: Option<String>,
+    submit_gen: u64,
+}
+
+/// A saved request-note draft and/or inline refusal, together with the
+/// request IDs that belonged to its card so a poll shifting the oldest ID
+/// can migrate the draft cleanly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct NoteDraft {
+    pub ids: Vec<i64>,
+    pub text: String,
+    pub error: Option<String>,
+}
+
 pub(super) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
@@ -152,6 +195,18 @@ pub(super) struct Pane {
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
+    /// Inline refusal for the open add-repository/folder form.
+    add_error: Option<String>,
+    /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
+    add_drafts: HashMap<(String, bool), AddDraft>,
+    /// The in-flight add change.
+    add_pending: Option<AddPending>,
+    /// Monotonic counter distinguishing add submissions and explicit cancels.
+    add_generation: u64,
+    /// Generation of the currently open add-repository/folder draft (0 when closed).
+    pub(super) active_add_gen: u64,
+    /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
+    add_cancelled_gen: HashMap<(String, bool), u64>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     notice: Option<Notice>,
@@ -165,6 +220,18 @@ pub(super) struct Pane {
     /// The request card whose note is open.
     noting: Option<i64>,
     note_field: Entity<NameField>,
+    /// Saved note drafts and inline refusals per waiting card key.
+    note_drafts: HashMap<i64, NoteDraft>,
+    /// Monotonic counter distinguishing decision submissions and explicit note cancels.
+    note_generation: u64,
+    /// Last explicit cancel generation per individual request ID.
+    note_cancelled_gen: HashMap<i64, u64>,
+    /// The in-flight request decision.
+    decide_pending: Option<DecidePending>,
+    /// Counters suppressing async `NameEvent::Changed` from programmatic `set_value`.
+    suppress_add_changes: usize,
+    suppress_note_changes: usize,
+    suppress_browser_changes: usize,
     /// What had focus before the add or note field took it, to give it back.
     return_focus: Option<gpui::FocusHandle>,
     /// The menu a press outside just closed, so the press on its own button
@@ -232,10 +299,18 @@ impl Pane {
                     }
                 }
                 NameEvent::Cancel => {
-                    pane.adding = None;
-                    pane.leave_field(window, cx);
+                    pane.cancel_add(window, cx);
                 }
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    if pane.suppress_add_changes > 0 {
+                        pane.suppress_add_changes -= 1;
+                        cx.notify();
+                        return;
+                    }
+                    pane.add_error = None;
+                    pane.save_add_draft(cx);
+                    cx.notify();
+                }
             },
         );
         // Enter keeps the note for Approve or Refuse; Escape drops it.
@@ -244,11 +319,36 @@ impl Pane {
             window,
             |pane, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Cancel => {
-                    pane.noting = None;
+                    pane.cancel_note(window, cx);
+                }
+                NameEvent::Save => {
+                    pane.save_note_draft(cx);
                     pane.leave_field(window, cx);
                 }
-                NameEvent::Save => pane.leave_field(window, cx),
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    if pane.suppress_note_changes > 0 {
+                        pane.suppress_note_changes -= 1;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(key) = pane.noting {
+                        let text = pane.note_field.read(cx).value().to_owned();
+                        if text.is_empty() {
+                            pane.note_drafts.remove(&key);
+                        } else {
+                            let ids = pane.ids_for_card_key(key);
+                            pane.note_drafts.insert(
+                                key,
+                                NoteDraft {
+                                    ids,
+                                    text,
+                                    error: None,
+                                },
+                            );
+                        }
+                    }
+                    cx.notify();
+                }
             },
         );
         // Enter in the new browser's fields opens it, or keeps a new name;
@@ -273,7 +373,17 @@ impl Pane {
                         pane.leave_field(window, cx);
                     }
                     NameEvent::Cancel => pane.escape_new(window, cx),
-                    NameEvent::Changed(_) => cx.notify(),
+                    NameEvent::Changed(_) => {
+                        if pane.suppress_browser_changes > 0 {
+                            pane.suppress_browser_changes -= 1;
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = None;
+                        }
+                        cx.notify();
+                    }
                 },
             )
         };
@@ -302,6 +412,12 @@ impl Pane {
             menu: None,
             adding: None,
             add_field,
+            add_error: None,
+            add_drafts: HashMap::new(),
+            add_pending: None,
+            add_generation: 0,
+            active_add_gen: 0,
+            add_cancelled_gen: HashMap::new(),
             sending: None,
             notice: None,
             tab: requests::Tab::Waiting,
@@ -310,6 +426,13 @@ impl Pane {
             card: None,
             noting: None,
             note_field,
+            note_drafts: HashMap::new(),
+            note_generation: 0,
+            note_cancelled_gen: HashMap::new(),
+            decide_pending: None,
+            suppress_add_changes: 0,
+            suppress_note_changes: 0,
+            suppress_browser_changes: 0,
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
@@ -399,19 +522,20 @@ impl Pane {
         let writes = self.writes;
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
+        let requested_detail = shown.is_some();
         let read = cx.background_executor().spawn(async move {
-            let overview = connection.access_overview()?;
-            let pending = connection.access_requests(Requests::Pending)?;
+            let overview = connection.access_overview();
+            let pending = connection.access_requests(Requests::Pending);
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
             // The poll never checks a browser: a check closes a sign-in
             // window first, so only the person's Save or check does that.
             let detail = shown.and_then(|id| connection.browser(&id).ok());
-            Ok::<Read, Error>((overview, pending, browsers, detail))
+            (overview, pending, browsers, detail)
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (overview, pending, browsers, detail): Read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -427,27 +551,95 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                match result {
+                if pane.writes != writes {
                     // Read before a change's reply was applied: the read that
                     // follows the change shows the newer state.
-                    Ok(_) if pane.writes != writes => pane.again = true,
-                    Ok((overview, pending, browsers, detail)) => {
-                        changed |= pane.model.is_none();
-                        let model = pane.model.get_or_insert_with(Default::default);
-                        changed |= replace(&mut model.overview, overview);
-                        changed |= replace(&mut model.pending, pending.items);
-                        if let Some(browsers) = browsers {
-                            changed |= replace(&mut model.browsers, browsers);
-                            changed |= replace(&mut model.browsers_read, true);
+                    pane.again = true;
+                } else if pane.model.is_none() {
+                    match (overview, pending) {
+                        (Ok(overview), Ok(pending)) => {
+                            changed = true;
+                            let model = pane.model.get_or_insert_with(Default::default);
+                            model.overview = overview;
+                            model.overview_fresh = true;
+                            model.pending = pending.items;
+                            model.pending_fresh = true;
+                            if let Some(browsers) = browsers {
+                                let complete = !browsers.incomplete;
+                                model.browsers = browsers;
+                                model.browsers_read = complete;
+                            } else {
+                                model.browsers_read = false;
+                            }
+                            if detail.is_some() {
+                                changed |= pane.browsing.read(detail);
+                            } else if requested_detail {
+                                changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            }
+                            pane.keep_new(cx);
+                            pane.keep_browser();
+                            pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                            pane.error = None;
+                            pane.keep_selection(cx);
+                            pane.prune_note_drafts(cx);
                         }
-                        changed |= pane.browsing.read(detail);
-                        pane.keep_new();
-                        pane.keep_browser();
-                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                        pane.error = None;
-                        pane.keep_selection();
+                        (Err(error), _) | (_, Err(error)) => {
+                            changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            pane.error = Some(failure(error));
+                        }
                     }
-                    Err(error) => pane.error = Some(failure(error)),
+                } else {
+                    let mut read_error: Option<Error> = None;
+                    let overview_ok = overview.is_ok();
+                    let pending_ok = pending.is_ok();
+                    if let Some(model) = pane.model.as_mut() {
+                        match overview {
+                            Ok(overview) => {
+                                changed |= replace(&mut model.overview, overview);
+                                changed |= replace(&mut model.overview_fresh, true);
+                            }
+                            Err(error) => {
+                                changed |= replace(&mut model.overview_fresh, false);
+                                read_error = Some(error);
+                            }
+                        }
+                        match pending {
+                            Ok(pending) => {
+                                changed |= replace(&mut model.pending, pending.items);
+                                changed |= replace(&mut model.pending_fresh, true);
+                            }
+                            Err(error) => {
+                                changed |= replace(&mut model.pending_fresh, false);
+                                if read_error.is_none() {
+                                    read_error = Some(error);
+                                }
+                            }
+                        }
+                        if let Some(browsers) = browsers {
+                            let complete = !browsers.incomplete;
+                            changed |= replace(&mut model.browsers, browsers);
+                            changed |= replace(&mut model.browsers_read, complete);
+                        } else {
+                            changed |= replace(&mut model.browsers_read, false);
+                        }
+                    }
+                    if detail.is_some() {
+                        changed |= pane.browsing.read(detail);
+                    } else if requested_detail || (!overview_ok && !pending_ok) {
+                        changed |= replace(&mut pane.browsing.detail_fresh, false);
+                    }
+                    if overview_ok || pending_ok {
+                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                    }
+                    pane.error = read_error.map(failure);
+                    pane.keep_new(cx);
+                    pane.keep_browser();
+                    if overview_ok {
+                        pane.keep_selection(cx);
+                    }
+                    if pending_ok {
+                        pane.prune_note_drafts(cx);
+                    }
                 }
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
@@ -536,8 +728,20 @@ impl Pane {
                         match (&mut model.decided, before) {
                             // A request decided here may already lead the list.
                             (Some(read), Some(_)) => {
+                                let mut next_placeholder =
+                                    read.iter().map(|r| r.id).min().unwrap_or(0).min(0);
                                 let older: Vec<Request> = decided
-                                    .filter(|r| read.iter().all(|shown| shown.id != r.id))
+                                    .filter_map(|mut r| {
+                                        if r.id <= 0 {
+                                            next_placeholder = next_placeholder.saturating_sub(1);
+                                            r.id = next_placeholder;
+                                            Some(r)
+                                        } else if read.iter().all(|shown| shown.id != r.id) {
+                                            Some(r)
+                                        } else {
+                                            None
+                                        }
+                                    })
                                     .collect();
                                 read.extend(older);
                             }
@@ -557,7 +761,7 @@ impl Pane {
 
     /// Keep the chosen agent while it is listed; otherwise choose the first
     /// one the list shows.
-    fn keep_selection(&mut self) {
+    fn keep_selection(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         if self
             .selected
@@ -577,9 +781,16 @@ impl Pane {
             .iter()
             .chain(&groups.coordinators)
             .chain(&main)
+            .chain(&groups.reviewers)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.adding = None;
+        self.active_add_gen = 0;
+        self.add_error = None;
+        if self.shown == Shown::Agents {
+            self.restore_add_draft_for_agent(cx);
+        }
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -655,31 +866,401 @@ impl Pane {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
-                if matches!(result, Ok(Applied::Decided(..))) {
-                    pane.noting = None;
-                }
-                if result.is_ok() {
-                    pane.writes += 1;
-                }
+                let pending_draft = matches!(
+                    key.as_str(),
+                    "access-browser-create"
+                        | "access-browser-save"
+                        | "access-browser-cancel"
+                        | "access-browser-window"
+                )
+                .then(|| pane.browsing.pending_browser_draft.take())
+                .flatten();
                 // A browser cancelled that is gone already is as good as
                 // deleted.
                 let result = match result {
                     Err(Failure::Refused { code, .. })
                         if key == "access-browser-cancel" && code == "not_found" =>
                     {
-                        let gone = pane.browsing.new.as_ref().and_then(|new| new.id.clone());
+                        let gone = pane
+                            .browsing
+                            .new
+                            .as_ref()
+                            .filter(|new| Some(new.draft_id) == pending_draft)
+                            .and_then(|new| new.id.clone());
                         Ok(Applied::Released(gone.unwrap_or_default(), true))
                     }
                     other => other,
                 };
+                if result.is_ok() {
+                    pane.writes += 1;
+                }
+                if key == "access-add" {
+                    let pending = pane.add_pending.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                submit_gen,
+                                ..
+                            }) = pending
+                            {
+                                let (is_repo, sent_access) = match sent_adding {
+                                    Adding::Repository(access) => (true, access),
+                                    Adding::Folder(access) => (false, access),
+                                };
+                                let cancelled = pane
+                                    .add_cancelled_gen
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                if !cancelled {
+                                    let active_matches = pane.selected.as_deref()
+                                        == Some(agent.as_str())
+                                        && pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
+                                        && pane.add_field.read(cx).value().trim() == sent_value;
+                                    if active_matches {
+                                        pane.adding = None;
+                                        pane.active_add_gen = 0;
+                                        pane.add_field.update(cx, |field, cx| field.clear(cx));
+                                        pane.add_error = None;
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    } else if pane
+                                        .add_drafts
+                                        .get(&(agent.clone(), is_repo))
+                                        .is_some_and(|draft| {
+                                            draft.generation == submit_gen
+                                                && draft.access == sent_access
+                                                && draft.text.trim() == sent_value
+                                        })
+                                    {
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    }
+                                }
+                            }
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                raw_value,
+                                submit_gen,
+                            }) = pending
+                            {
+                                let (is_repo, sent_access) = match sent_adding {
+                                    Adding::Repository(access) => (true, access),
+                                    Adding::Folder(access) => (false, access),
+                                };
+                                let cancelled = pane
+                                    .add_cancelled_gen
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                let active_same_slot = pane.shown == Shown::Agents
+                                    && pane.selected.as_deref() == Some(agent.as_str())
+                                    && pane.adding.is_some_and(|a| {
+                                        matches!(a, Adding::Repository(_)) == is_repo
+                                    });
+                                if cancelled {
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                } else if active_same_slot {
+                                    let current_text = pane.add_field.read(cx).value().to_owned();
+                                    if pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
+                                        && current_text.trim() == sent_value
+                                    {
+                                        pane.add_error = Some(message.clone());
+                                        pane.add_drafts.insert(
+                                            (agent, is_repo),
+                                            AddDraft {
+                                                access: sent_access,
+                                                text: current_text,
+                                                error: Some(message),
+                                                generation: submit_gen,
+                                            },
+                                        );
+                                        pane.notice = None;
+                                    } else {
+                                        pane.notice = Some(Notice {
+                                            text: message,
+                                            refused: true,
+                                        });
+                                    }
+                                } else {
+                                    let preserved =
+                                        match pane.add_drafts.get(&(agent.clone(), is_repo)) {
+                                            None => Some(raw_value),
+                                            Some(draft)
+                                                if draft.generation == submit_gen
+                                                    && draft.access == sent_access
+                                                    && draft.text.trim() == sent_value =>
+                                            {
+                                                Some(draft.text.clone())
+                                            }
+                                            Some(_) => None,
+                                        };
+                                    if let Some(kept_raw) = preserved {
+                                        pane.add_drafts.insert(
+                                            (agent, is_repo),
+                                            AddDraft {
+                                                access: sent_access,
+                                                text: kept_raw,
+                                                error: Some(message.clone()),
+                                                generation: submit_gen,
+                                            },
+                                        );
+                                    }
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                }
+                            } else {
+                                pane.notice = Some(Notice {
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(card_key) = key
+                    .strip_prefix("access-decide-")
+                    .and_then(|id| id.parse::<i64>().ok())
+                {
+                    let (sent_ids, user_note, submit_gen) = pane
+                        .decide_pending
+                        .take()
+                        .filter(|pending| pending.card_key == card_key)
+                        .map(|pending| (pending.sent_ids, pending.user_note, pending.submit_gen))
+                        .unwrap_or_else(|| (vec![card_key], None, 0));
+                    match result {
+                        Ok(Applied::Decided(replies, None)) => {
+                            pane.notice = pane.model.as_mut().and_then(|model| {
+                                settle(model, Ok(Applied::Decided(replies, None)))
+                            });
+                            let remaining_on_card = pane.model.as_ref().is_some_and(|model| {
+                                model::card_order(&model.pending, None).iter().any(|ids| {
+                                    model::card_key(ids) == card_key
+                                        || sent_ids.iter().any(|id| ids.contains(id))
+                                        || pane.note_drafts.get(&card_key).is_some_and(|draft| {
+                                            draft.ids.iter().any(|id| ids.contains(id))
+                                        })
+                                })
+                            });
+                            if !remaining_on_card {
+                                pane.note_drafts.remove(&card_key);
+                                if pane.noting == Some(card_key) {
+                                    pane.noting = None;
+                                    pane.note_field.update(cx, |field, cx| field.clear(cx));
+                                }
+                            } else if let Some(draft) = pane.note_drafts.get_mut(&card_key) {
+                                draft.error = None;
+                                if draft.text.is_empty() {
+                                    pane.note_drafts.remove(&card_key);
+                                }
+                            }
+                            pane.prune_note_drafts(cx);
+                        }
+                        Ok(Applied::Decided(replies, Some(failure))) => {
+                            if let Some(model) = pane.model.as_mut() {
+                                for reply in replies {
+                                    model.apply_decided(reply);
+                                }
+                            }
+                            pane.record_decide_failure(
+                                card_key,
+                                sent_ids,
+                                user_note,
+                                submit_gen,
+                                refusal(failure),
+                                cx,
+                            );
+                        }
+                        Err(failure) => {
+                            pane.record_decide_failure(
+                                card_key,
+                                sent_ids,
+                                user_note,
+                                submit_gen,
+                                refusal(failure),
+                                cx,
+                            );
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key.starts_with("access-browser-user-add-") {
+                    let pending = pane.browsing.pending_browser_user.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            if let Some((browser_id, _)) = pending {
+                                pane.browsing.user_add_error.remove(&browser_id);
+                            }
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some((browser_id, agent_name)) = pending {
+                                let inline = pane.shown == Shown::Browsers
+                                    && pane.browsing.new.is_none()
+                                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
+                                pane.browsing
+                                    .user_add_error
+                                    .insert(browser_id, (agent_name, message.clone()));
+                                if inline {
+                                    pane.notice = None;
+                                } else {
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                }
+                            } else {
+                                pane.notice = Some(Notice {
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key.starts_with("access-browser-giver-add-") {
+                    let pending = pane.browsing.pending_browser_giver.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            if let Some((browser_id, _)) = pending {
+                                pane.browsing.giver_add_error.remove(&browser_id);
+                            }
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some((browser_id, agent_name)) = pending {
+                                let inline = pane.shown == Shown::Browsers
+                                    && pane.browsing.new.is_none()
+                                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
+                                pane.browsing
+                                    .giver_add_error
+                                    .insert(browser_id, (agent_name, message.clone()));
+                                if inline {
+                                    pane.notice = None;
+                                } else {
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                }
+                            } else {
+                                pane.notice = Some(Notice {
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                let deleted_id = (key == "access-browser-delete")
+                    .then(|| pane.browsing.pending_browser_delete.take())
+                    .flatten();
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
-                        pane.browsed(&key, *detail);
+                        pane.browsed(&key, *detail, pending_draft, cx);
                         None
                     }
                     Ok(Applied::Released(id, deleted)) => {
-                        pane.released(&id, deleted);
+                        pane.released(&id, deleted, pending_draft, cx);
+                        None
+                    }
+                    Err(failure) if key == "access-browser-delete" => {
+                        let message = refusal(failure);
+                        if let Some(deleted_id) = deleted_id {
+                            if let Some(slot) = pane.browsing.deleting.get_mut(&deleted_id) {
+                                *slot = Some(message.clone());
+                            }
+                            let inline = pane.shown == Shown::Browsers
+                                && pane.browsing.new.is_none()
+                                && pane.browsing.chosen.as_deref() == Some(deleted_id.as_str())
+                                && pane.browsing.deleting.contains_key(&deleted_id);
+                            if inline {
+                                None
+                            } else {
+                                Some(Err(Failure::Refused {
+                                    code: String::new(),
+                                    message,
+                                }))
+                            }
+                        } else {
+                            Some(Err(Failure::Refused {
+                                code: String::new(),
+                                message,
+                            }))
+                        }
+                    }
+                    Err(failure)
+                        if matches!(
+                            key.as_str(),
+                            "access-browser-create"
+                                | "access-browser-save"
+                                | "access-browser-cancel"
+                                | "access-browser-window"
+                        ) && pending_draft.is_some()
+                            && pane.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft =>
+                    {
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = Some(refusal(failure));
+                        }
                         None
                     }
                     other => Some(other),
@@ -698,31 +1279,482 @@ impl Pane {
         cx.notify();
     }
 
+    /// Programmatically set `add_field` without letting its async `Changed`
+    /// event clear a restored inline error.
+    fn set_add_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_add_changes += 1;
+        self.add_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Programmatically set `note_field` without letting its async `Changed`
+    /// event clear a restored inline error.
+    fn set_note_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_note_changes += 1;
+        self.note_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Programmatically set `name_field` without clearing sheet errors.
+    pub(super) fn set_browser_name_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_browser_changes += 1;
+        self.name_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Programmatically set `opens_field` without clearing sheet errors.
+    pub(super) fn set_browser_opens_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_browser_changes += 1;
+        self.opens_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Save the currently open add-repository/folder draft under `(agent, is_repo)`.
+    fn save_add_draft(&mut self, cx: &gpui::App) {
+        let (Some(adding), Some(agent)) = (self.adding, self.selected.clone()) else {
+            return;
+        };
+        let (is_repo, access) = match adding {
+            Adding::Repository(access) => (true, access),
+            Adding::Folder(access) => (false, access),
+        };
+        let text = self.add_field.read(cx).value().to_owned();
+        if !text.is_empty() || self.add_error.is_some() {
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
+            self.add_drafts.insert(
+                (agent, is_repo),
+                AddDraft {
+                    access,
+                    text,
+                    error: self.add_error.clone(),
+                    generation: self.active_add_gen,
+                },
+            );
+        } else {
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+    }
+
+    /// Restore any saved add-repository/folder draft for the selected agent,
+    /// preferring a draft with an inline error so failed submissions reappear
+    /// immediately on return.
+    fn restore_add_draft_for_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.selected.clone() else {
+            return;
+        };
+        let repo = self.add_drafts.get(&(agent.clone(), true)).cloned();
+        let folder = self.add_drafts.get(&(agent, false)).cloned();
+        let chosen = match (repo, folder) {
+            (Some(r), Some(f)) => {
+                if f.error.is_some() && r.error.is_none() {
+                    Some((false, f))
+                } else {
+                    Some((true, r))
+                }
+            }
+            (Some(r), None) => Some((true, r)),
+            (None, Some(f)) => Some((false, f)),
+            (None, None) => None,
+        };
+        if let Some((is_repo, draft)) = chosen {
+            self.adding = Some(if is_repo {
+                Adding::Repository(draft.access)
+            } else {
+                Adding::Folder(draft.access)
+            });
+            self.active_add_gen = draft.generation;
+            self.set_add_field(&draft.text, cx);
+            self.add_error = draft.error;
+        }
+    }
+
+    fn next_add_generation(&mut self) -> u64 {
+        self.add_generation = self.add_generation.wrapping_add(1);
+        self.add_generation
+    }
+
+    fn next_note_generation(&mut self) -> u64 {
+        self.note_generation = self.note_generation.wrapping_add(1);
+        self.note_generation
+    }
+
+    /// Explicitly drop the currently open add-repository/folder draft.
+    fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
+            let is_repo = matches!(adding, Adding::Repository(_));
+            let cancel_gen = self.next_add_generation();
+            self.add_cancelled_gen
+                .insert((agent.clone(), is_repo), cancel_gen);
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+        self.active_add_gen = 0;
+        self.add_error = None;
+        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.leave_field(window, cx);
+    }
+
+    fn ids_for_card_key(&self, key: i64) -> Vec<i64> {
+        let Some(model) = &self.model else {
+            return vec![key];
+        };
+        model::card_order(&model.pending, None)
+            .into_iter()
+            .find(|ids| model::card_key(ids) == key)
+            .unwrap_or_else(|| vec![key])
+    }
+
+    /// Save the currently open request note draft under its card key.
+    fn save_note_draft(&mut self, cx: &gpui::App) {
+        let Some(key) = self.noting else { return };
+        let text = self.note_field.read(cx).value().to_owned();
+        let existing_err = self.note_drafts.get(&key).and_then(|d| d.error.clone());
+        let ids = self.ids_for_card_key(key);
+        if !text.is_empty() || existing_err.is_some() {
+            self.note_drafts.insert(
+                key,
+                NoteDraft {
+                    ids,
+                    text,
+                    error: existing_err,
+                },
+            );
+        } else {
+            self.note_drafts.remove(&key);
+        }
+    }
+
+    /// Record a failed or partially failed request decision, migrating the
+    /// target card key if any surviving request ID moved to a new oldest ID,
+    /// without overwriting a newer or separately saved note draft or
+    /// resurrecting a deliberately cancelled note.
+    fn record_decide_failure(
+        &mut self,
+        card_key: i64,
+        sent_ids: Vec<i64>,
+        user_note: Option<String>,
+        submit_gen: u64,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let cancelled = sent_ids.iter().any(|id| {
+            self.note_cancelled_gen
+                .get(id)
+                .is_some_and(|&g| g > submit_gen)
+        });
+        let current_cards = self
+            .model
+            .as_ref()
+            .map(|m| model::card_order(&m.pending, None))
+            .unwrap_or_default();
+        let matched = current_cards.iter().find(|ids| {
+            model::card_key(ids) == card_key || sent_ids.iter().any(|id| ids.contains(id))
+        });
+        let (target_key, target_ids) = match matched {
+            Some(ids) => (model::card_key(ids), ids.clone()),
+            None => (card_key, sent_ids),
+        };
+        let existing = self.note_drafts.get(&target_key).cloned().or_else(|| {
+            (target_key != card_key)
+                .then(|| self.note_drafts.get(&card_key).cloned())
+                .flatten()
+        });
+        if self.noting == Some(card_key) && target_key != card_key {
+            self.noting = Some(target_key);
+        }
+        if self.card == Some(card_key) && target_key != card_key {
+            self.card = Some(target_key);
+        }
+        if target_key != card_key {
+            self.note_drafts.remove(&card_key);
+        }
+        let mut attached_inline = true;
+        if self.noting == Some(target_key) {
+            let live_text = self.note_field.read(cx).value().to_owned();
+            if (cancelled && !live_text.is_empty())
+                || matches!(&user_note, Some(sent) if live_text != *sent)
+            {
+                if let Some(mut draft) = existing {
+                    draft.ids = target_ids;
+                    draft.text = live_text;
+                    self.note_drafts.insert(target_key, draft);
+                }
+                attached_inline = false;
+            } else {
+                self.note_drafts.insert(
+                    target_key,
+                    NoteDraft {
+                        ids: target_ids,
+                        text: live_text,
+                        error: Some(message.clone()),
+                    },
+                );
+            }
+        } else if let Some(mut draft) = existing {
+            draft.ids = target_ids;
+            if (cancelled && !draft.text.is_empty())
+                || matches!(&user_note, Some(sent) if draft.text != *sent)
+            {
+                self.note_drafts.insert(target_key, draft);
+                attached_inline = false;
+            } else {
+                draft.error = Some(message.clone());
+                self.note_drafts.insert(target_key, draft);
+            }
+        } else {
+            self.note_drafts.insert(
+                target_key,
+                NoteDraft {
+                    ids: target_ids,
+                    text: if cancelled {
+                        String::new()
+                    } else {
+                        user_note.unwrap_or_default()
+                    },
+                    error: Some(message.clone()),
+                },
+            );
+        }
+        self.prune_note_drafts(cx);
+        let inline = attached_inline
+            && self.shown == Shown::Requests
+            && self.tab == requests::Tab::Waiting
+            && self
+                .card_order()
+                .iter()
+                .any(|ids| model::card_key(ids) == target_key);
+        if inline {
+            self.notice = None;
+        } else {
+            self.notice = Some(Notice {
+                text: message,
+                refused: true,
+            });
+        }
+    }
+
+    /// Migrate saved note drafts when a grouped card's oldest ID shifts, and
+    /// drop entries whose request IDs are all gone from `model.pending`.
+    fn prune_note_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        let current_cards = model::card_order(&model.pending, None);
+        let previous = std::mem::take(&mut self.note_drafts);
+        let mut migrated: HashMap<i64, NoteDraft> = HashMap::with_capacity(previous.len());
+        for (old_key, mut draft) in previous {
+            let matched = current_cards
+                .iter()
+                .find(|ids| model::card_key(ids) == old_key)
+                .or_else(|| {
+                    current_cards.iter().find(|ids| {
+                        ids.contains(&old_key) || draft.ids.iter().any(|id| ids.contains(id))
+                    })
+                });
+            if let Some(card_ids) = matched {
+                let new_key = model::card_key(card_ids);
+                draft.ids = card_ids.clone();
+                if self.noting == Some(old_key) {
+                    self.noting = Some(new_key);
+                }
+                if self.card == Some(old_key) {
+                    self.card = Some(new_key);
+                }
+                migrated
+                    .entry(new_key)
+                    .and_modify(|existing| {
+                        if existing.text.is_empty() && !draft.text.is_empty() {
+                            existing.text = draft.text.clone();
+                        }
+                        if existing.error.is_none() && draft.error.is_some() {
+                            existing.error = draft.error.clone();
+                        }
+                    })
+                    .or_insert(draft);
+            } else if self.noting == Some(old_key) {
+                self.noting = None;
+                self.note_field.update(cx, |field, cx| field.clear(cx));
+            }
+        }
+        self.note_drafts = migrated;
+        if let Some(open_key) = self.noting
+            && !current_cards
+                .iter()
+                .any(|ids| model::card_key(ids) == open_key)
+        {
+            self.noting = None;
+            self.note_field.update(cx, |field, cx| field.clear(cx));
+        }
+    }
+
+    /// Restore an open note field on Requests -> Waiting when returning to a
+    /// visible card with non-empty saved user text. Error-only entries render
+    /// inline without opening a note input.
+    fn restore_note_draft(&mut self, cx: &mut Context<Self>) {
+        if self.noting.is_some()
+            || self.shown != Shown::Requests
+            || self.tab != requests::Tab::Waiting
+        {
+            return;
+        }
+        let visible: Vec<i64> = self
+            .card_order()
+            .iter()
+            .map(|ids| model::card_key(ids))
+            .collect();
+        let chosen = visible
+            .iter()
+            .copied()
+            .find(|key| {
+                self.note_drafts
+                    .get(key)
+                    .is_some_and(|d| !d.text.is_empty() && d.error.is_some())
+            })
+            .or_else(|| {
+                visible.iter().copied().find(|key| {
+                    self.note_drafts
+                        .get(key)
+                        .is_some_and(|d| !d.text.is_empty())
+                })
+            });
+        if let Some(key) = chosen
+            && let Some(text) = self.note_drafts.get(&key).map(|d| d.text.clone())
+        {
+            self.noting = Some(key);
+            self.set_note_field(&text, cx);
+        }
+    }
+
+    /// Explicitly drop the currently open request note draft.
+    fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.noting.take() {
+            let cancel_gen = self.next_note_generation();
+            let mut ids = self.ids_for_card_key(key);
+            if let Some(draft) = self.note_drafts.remove(&key) {
+                ids.extend(draft.ids);
+            }
+            ids.push(key);
+            for id in ids {
+                self.note_cancelled_gen.insert(id, cancel_gen);
+            }
+        }
+        self.note_field.update(cx, |field, cx| field.clear(cx));
+        self.leave_field(window, cx);
+    }
+
     /// Add what the add field names to the chosen agent.
-    /// Says whether it was sent: an empty field, or one while another change
-    /// is under way, stays open with its text.
+    /// Says whether it was sent: an empty field, one targeting an existing
+    /// read-only grant, or one while another change is under way stays open
+    /// with its text.
     fn submit_add(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(adding), Some(name)) = (self.adding, self.selected.clone()) else {
             return false;
         };
-        let value = self.add_field.read(cx).value().trim().to_owned();
+        let raw_value = self.add_field.read(cx).value().to_owned();
+        let value = raw_value.trim().to_owned();
         if value.is_empty() || self.sending.is_some() {
             return false;
         }
+        if let Some((model, agent)) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
+        {
+            let local_error: Option<&'static str> = if agent
+                .grants
+                .iter()
+                .any(|grant| matches!(grant, Grant::Unknown))
+            {
+                Some("This version can't change this.")
+            } else {
+                match adding {
+                    Adding::Repository(_) => {
+                        let readonly = agent.reach == Reach::Unknown
+                            || agent.grants.iter().any(|grant| {
+                                matches!(
+                                    grant,
+                                    Grant::Repository {
+                                        repo,
+                                        access: Access::Unknown,
+                                    } if repo.eq_ignore_ascii_case(&value)
+                                )
+                            })
+                            || model::github_rows(agent).iter().any(|row| {
+                                row.repo.eq_ignore_ascii_case(&value)
+                                    && (row.access == Access::Unknown
+                                        || row.source == Source::Unknown)
+                            });
+                        readonly.then_some("This version can't change this.")
+                    }
+                    Adding::Folder(_) => {
+                        let agent_id = agent
+                            .machine
+                            .as_ref()
+                            .map(|m| m.id.trim())
+                            .filter(|s| !s.is_empty());
+                        let mut has_matching_unknown = false;
+                        let mut has_unproven_different = false;
+                        for grant in &agent.grants {
+                            let Grant::Folder {
+                                path,
+                                machine,
+                                access: Access::Unknown,
+                                ..
+                            } = grant
+                            else {
+                                continue;
+                            };
+                            if path != &value {
+                                continue;
+                            }
+                            has_matching_unknown = true;
+                            let grant_id =
+                                machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                            let proven_different_machine = model.overview_fresh
+                                && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+                            if !proven_different_machine {
+                                has_unproven_different = true;
+                            }
+                        }
+                        if has_matching_unknown && !model.overview_fresh {
+                            Some("Waiting for a fresh read.")
+                        } else if has_unproven_different {
+                            Some("This version can't change this.")
+                        } else {
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(message) = local_error {
+                self.add_error = Some(message.into());
+                self.save_add_draft(cx);
+                cx.notify();
+                return false;
+            }
+        }
         let grant = match adding {
             Adding::Repository(access) => Grant::Repository {
-                repo: value,
+                repo: value.clone(),
                 access,
             },
             Adding::Folder(access) => Grant::Folder {
                 machine: None,
                 machine_name: None,
-                path: value,
+                path: value.clone(),
                 access,
             },
         };
-        self.adding = None;
-        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.add_error = None;
+        let submit_gen = self.next_add_generation();
+        self.active_add_gen = submit_gen;
+        self.save_add_draft(cx);
+        self.add_pending = Some(AddPending {
+            agent: name.clone(),
+            adding,
+            sent_value: value,
+            raw_value,
+            submit_gen,
+        });
         self.send("access-add".into(), Change::Grant(name, grant), cx);
         true
     }
@@ -734,10 +1766,34 @@ impl Pane {
             (Some(Adding::Repository(_)), Adding::Repository(_))
                 | (Some(Adding::Folder(_)), Adding::Folder(_))
         );
-        if !same_kind {
-            self.add_field.update(cx, |field, cx| field.clear(cx));
+        if same_kind {
+            self.add_error = None;
+            self.adding = Some(adding);
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
+            self.save_add_draft(cx);
+        } else {
+            self.save_add_draft(cx);
+            let is_repo = matches!(adding, Adding::Repository(_));
+            if let Some(agent) = self.selected.clone()
+                && let Some(draft) = self.add_drafts.get(&(agent, is_repo)).cloned()
+            {
+                self.adding = Some(if is_repo {
+                    Adding::Repository(draft.access)
+                } else {
+                    Adding::Folder(draft.access)
+                });
+                self.active_add_gen = draft.generation;
+                self.set_add_field(&draft.text, cx);
+                self.add_error = draft.error;
+            } else {
+                self.adding = Some(adding);
+                self.active_add_gen = self.next_add_generation();
+                self.add_field.update(cx, |field, cx| field.clear(cx));
+                self.add_error = None;
+            }
         }
-        self.adding = Some(adding);
         let field = self.add_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
     }
@@ -781,14 +1837,22 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show one of the pane's views, closing what was open in it or the
-    /// last; the view already shown is drawn again with what changed.
+    /// Show one of the pane's views, saving any open drafts before switching;
+    /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_add_draft(cx);
+        self.save_note_draft(cx);
         self.shown = shown;
-        self.browsing.deleting = None;
         self.menu = None;
         self.noting = None;
         self.adding = None;
+        self.active_add_gen = 0;
+        self.add_error = None;
+        match shown {
+            Shown::Agents => self.restore_add_draft_for_agent(cx),
+            Shown::Requests => self.restore_note_draft(cx),
+            Shown::Browsers => {}
+        }
         self.leave_field(window, cx);
         self.read(cx);
     }
@@ -811,27 +1875,38 @@ impl Pane {
             && self.shown == Shown::Browsers
             && self.browsing.confirming()
         {
-            self.browsing.deleting = None;
+            if let Some(id) = self.browsing.chosen.clone() {
+                self.browsing.deleting.remove(&id);
+            }
             cx.notify();
             return true;
         }
         if key.key == "escape" {
-            let closed = self.menu.take().is_some()
-                || self.adding.take().is_some()
-                || self.noting.take().is_some();
-            if !closed {
-                match self.shown {
-                    Shown::Agents => return false,
-                    Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                    Shown::Requests | Shown::Browsers => self.shown = Shown::Agents,
+            if self.menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            if self.adding.is_some() {
+                self.cancel_add(window, cx);
+                return true;
+            }
+            if self.noting.is_some() {
+                self.cancel_note(window, cx);
+                return true;
+            }
+            match self.shown {
+                Shown::Agents => return false,
+                Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
+                Shown::Requests | Shown::Browsers => {
+                    self.show(Shown::Agents, window, cx);
                 }
             }
             cx.notify();
             return true;
         }
-        let typing = [&self.query, &self.add_field, &self.note_field]
-            .iter()
-            .any(|field| field.read(cx).focus.is_focused(window));
+        let typing = self.query.read(cx).focus.is_focused(window)
+            || (self.adding.is_some() && self.add_field.read(cx).focus.is_focused(window))
+            || (self.noting.is_some() && self.note_field.read(cx).focus.is_focused(window));
         if typing || self.shown != Shown::Requests || self.tab != requests::Tab::Waiting {
             return false;
         }
@@ -852,21 +1927,43 @@ impl Pane {
                 let Some(ids) = at.and_then(|at| cards.get(at)).cloned() else {
                     return false;
                 };
+                if self.card_unreadable(&ids) {
+                    return false;
+                }
                 self.decide(ids, key.key == "a", window, cx);
             }
             "n" => {
-                let Some(first) = at
-                    .and_then(|at| cards.get(at))
-                    .map(|ids| model::card_key(ids))
-                else {
+                let Some(ids) = at.and_then(|at| cards.get(at)) else {
                     return false;
                 };
-                self.open_note(first, window, cx);
+                if self.card_unreadable(ids) {
+                    return false;
+                }
+                self.open_note(model::card_key(ids), window, cx);
             }
             _ => return false,
         }
         cx.notify();
         true
+    }
+
+    /// Whether `ids` fails to verify against fresh, actionable pending
+    /// requests: true if the model is unread, the pending list is stale,
+    /// `ids` is empty, or any ID is non-positive, missing from
+    /// `model.pending`, or not actionable.
+    fn card_unreadable(&self, ids: &[i64]) -> bool {
+        let Some(model) = &self.model else {
+            return true;
+        };
+        !model.pending_fresh
+            || ids.is_empty()
+            || ids.iter().any(|id| {
+                *id <= 0
+                    || !model
+                        .pending
+                        .iter()
+                        .any(|r| r.id == *id && model::request_actionable(r))
+            })
     }
 
     /// The waiting requests the requests view lists, for its agent filter.
@@ -885,7 +1982,7 @@ impl Pane {
         model::card_order(pending, self.agent_filter.as_deref())
     }
 
-    /// Approve or refuse a card's requests, with its note when one is open.
+    /// Approve or refuse a card's requests, with its open or saved note.
     fn decide(
         &mut self,
         ids: Vec<i64>,
@@ -895,17 +1992,49 @@ impl Pane {
     ) {
         self.leave_field(window, cx);
         let first = model::card_key(&ids);
-        let note = if self.noting == Some(first) {
-            self.note_field.read(cx).value().trim().to_owned()
+        let (note, user_note) = if self.noting == Some(first) {
+            let raw = self.note_field.read(cx).value().to_owned();
+            let trimmed = raw.trim().to_owned();
+            (trimmed, (!raw.is_empty()).then_some(raw))
         } else {
-            String::new()
+            let raw = self
+                .note_drafts
+                .get(&first)
+                .map(|d| d.text.clone())
+                .unwrap_or_default();
+            let trimmed = raw.trim().to_owned();
+            (trimmed, (!raw.is_empty()).then_some(raw))
         };
-        self.decide_with(ids, approve, note, cx);
+        self.decide_with(ids, approve, note, user_note, cx);
     }
 
-    fn decide_with(&mut self, ids: Vec<i64>, approve: bool, note: String, cx: &mut Context<Self>) {
+    fn decide_with(
+        &mut self,
+        ids: Vec<i64>,
+        approve: bool,
+        note: String,
+        user_note: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending.is_some() || self.card_unreadable(&ids) {
+            return;
+        }
         let first = model::card_key(&ids);
         self.card = Some(first);
+        if let Some(draft) = self.note_drafts.get_mut(&first) {
+            draft.error = None;
+            draft.ids = ids.clone();
+            if draft.text.is_empty() {
+                self.note_drafts.remove(&first);
+            }
+        }
+        let submit_gen = self.next_note_generation();
+        self.decide_pending = Some(DecidePending {
+            card_key: first,
+            sent_ids: ids.clone(),
+            user_note,
+            submit_gen,
+        });
         self.send(
             format!("access-decide-{first}"),
             Change::Decide(ids, approve, note),
@@ -916,7 +2045,13 @@ impl Pane {
     /// Open the note under the card whose first request is `first`.
     fn open_note(&mut self, first: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.noting != Some(first) {
-            self.note_field.update(cx, |field, cx| field.clear(cx));
+            self.save_note_draft(cx);
+            let saved = self
+                .note_drafts
+                .get(&first)
+                .map(|d| d.text.clone())
+                .unwrap_or_default();
+            self.set_note_field(&saved, cx);
         }
         self.noting = Some(first);
         self.card = Some(first);
@@ -1146,7 +2281,7 @@ impl BrowserStream {
                         }
                     }
                     pane.newest_due = true;
-                    pane.keep_new();
+                    pane.keep_new(cx);
                     pane.read(cx);
                     // Kept while hidden and drawn on show.
                     if pane.visible.get() {
@@ -1252,6 +2387,21 @@ fn line(first: bool) -> Div {
             }),
         &t.text.row,
     )
+}
+
+/// An inline refusal message inside a form or card.
+fn inline_error(message: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s6))
+            .text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .child(ui::icon("triangle-alert", t.size.icon - 2.0, c.attention_text).mt(px(t.space.s2)))
+    .child(div().flex_1().min_w_0().child(message))
 }
 
 fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
