@@ -8,11 +8,11 @@
 # renewed from the network; if that fails, its own lists come back and it
 # still installs offline. A set with no entry of its own takes this week's
 # lists from another set's entry, if there is one. Updating and downloading
-# stop within 60 s and 120 s, and an entry is saved only with lists that
-# every source served in that run. When a download fails, what it fetched is
-# saved with them anyway, unless an older entry of the set still installs,
-# so a slow mirror fills a new entry over a few runs. Two sets with the same packages should
-# share one name.
+# stop within 60 s and 120 s. An entry is saved only with lists that every
+# source served this week. When a download fails, what it fetched is saved
+# anyway, with lists renewed in that run, unless an older entry of the set
+# still installs, so a slow mirror fills a new entry over a few runs. Two sets
+# with the same packages should share one name.
 name: Install Linux packages
 description: apt-get install from package lists and archives kept in the Actions cache
 inputs:
