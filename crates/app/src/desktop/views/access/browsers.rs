@@ -391,6 +391,31 @@ impl Pane {
             cx.notify();
             return;
         };
+        // A recipient no longer listed, or whose record this version can't
+        // write, is named rather than left out, so the person decides.
+        let held: Vec<&str> = new
+            .chosen
+            .iter()
+            .filter(|name| {
+                !self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent(name))
+                    .is_some_and(|agent| agent.access.writable())
+            })
+            .map(String::as_str)
+            .collect();
+        if !held.is_empty() {
+            let error = format!(
+                "This version can't give it to {} now. Leave them out, or wait for a fresh read.",
+                held.join(", ")
+            );
+            if let Some(new) = &mut self.browsing.new {
+                new.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
         let save = Save {
             // An emptied field keeps what Backbone has.
             name: Some(self.name_field.read(cx).value().trim().to_owned())
@@ -399,18 +424,7 @@ impl Pane {
             // person did not change is not sent again.
             opens_at: Some(self.opens_field.read(cx).value().trim().to_owned())
                 .filter(|opens| !opens.is_empty() && *opens != new.opens_given),
-            // Only agents whose records this version writes are sent.
-            grants: new
-                .chosen
-                .iter()
-                .filter(|name| {
-                    self.model
-                        .as_ref()
-                        .and_then(|model| model.agent(name))
-                        .is_some_and(|agent| agent.access.writable())
-                })
-                .cloned()
-                .collect(),
+            grants: new.chosen.clone(),
             policies: Some(Policies {
                 keep_on_sites: new.keep_on_sites,
                 ..policies

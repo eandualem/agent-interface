@@ -50,6 +50,8 @@ pub(super) struct Bulk {
     pub target: Entity<NameField>,
     /// Each agent's result of the last edit sent.
     pub results: Vec<BulkResult>,
+    /// The agents chosen that the last edit was not sent to, with why.
+    pub skipped: Vec<(String, &'static str)>,
     pub error: Option<String>,
 }
 
@@ -66,6 +68,7 @@ impl Pane {
             every: false,
             target: cx.new(|cx| NameField::bare("", window, cx)),
             results: Vec::new(),
+            skipped: Vec::new(),
             error: None,
         });
         cx.notify();
@@ -95,40 +98,54 @@ impl Pane {
             .is_some_and(|agent| agent.access.writable())
     }
 
-    /// Send the bulk edit as the form describes it.
+    /// Send the bulk edit as the form describes it, to each chosen agent
+    /// it may go to; the others are listed as not sent, with why.
     fn apply_bulk(&mut self, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
         }
-        // An agent chosen whose record has since become one this version
-        // can't write is not sent.
-        let agents: Vec<String> = match &self.bulk {
-            Some(bulk) => bulk
-                .agents
-                .iter()
-                .filter(|name| self.writable(name))
-                .cloned()
-                .collect(),
-            None => return,
-        };
-        let Some(bulk) = self.bulk.as_mut() else {
+        let Some(bulk) = self.bulk.as_ref() else {
             return;
         };
-        if agents.is_empty() {
-            bulk.error = Some("None of the agents chosen can be changed by this version.".into());
-            cx.notify();
-            return;
-        }
         let target = bulk.target.read(cx).value().trim().to_owned();
-        let grant = |access_kind: Kind| match access_kind {
+        // An agent has one Docker grant, so revoking it is revoking them all.
+        let every = bulk.edit == Edit::Revoke && (bulk.every || bulk.kind == Kind::Docker);
+        let named = bulk.edit != Edit::Capability && bulk.kind != Kind::Docker && !every;
+        if named && target.is_empty() {
+            return self.bulk_error("Type the repository or folder.", cx);
+        }
+        let adding = bulk.edit == Edit::Add && bulk.kind != Kind::Docker;
+        let mut agents = Vec::new();
+        let mut skipped = Vec::new();
+        for name in &bulk.agents {
+            let agent = self
+                .model
+                .as_ref()
+                .and_then(|model| model.agent(name).map(|agent| (model, agent)));
+            let why = match agent {
+                None => Some("No longer listed."),
+                Some((_, agent)) if !agent.access.writable() => {
+                    Some("This version can't change this agent.")
+                }
+                Some((model, agent)) if adding => {
+                    model.add_held(agent, bulk.kind == Kind::Repository, &target)
+                }
+                Some(_) => None,
+            };
+            match why {
+                Some(why) => skipped.push((name.clone(), why)),
+                None => agents.push(name.clone()),
+            }
+        }
+        let grant = match bulk.kind {
             Kind::Repository => Grant::Repository {
-                repo: target.clone(),
+                repo: target,
                 access: bulk.repository,
             },
             Kind::Folder => Grant::Folder {
                 machine: None,
                 machine_name: None,
-                path: target.clone(),
+                path: target,
                 access: bulk.folder,
                 external_read_only: false,
             },
@@ -141,29 +158,36 @@ impl Pane {
             agents,
             ..BulkEdit::default()
         };
-        // An agent has one Docker grant, so revoking it is revoking them all.
-        let every = bulk.edit == Edit::Revoke && (bulk.every || bulk.kind == Kind::Docker);
-        if bulk.edit != Edit::Capability && !every && bulk.kind != Kind::Docker && target.is_empty()
-        {
-            bulk.error = Some("Type the repository or folder.".into());
-            cx.notify();
-            return;
-        }
         match bulk.edit {
-            Edit::Add => edit.add_grants.push(grant(bulk.kind)),
+            Edit::Add => edit.add_grants.push(grant),
             Edit::Revoke if every => edit.revoke.push(BulkRevoke::All {
                 grant_kind: Some(kind_key(bulk.kind).into()),
             }),
-            Edit::Revoke => edit.revoke.push(BulkRevoke::Grant {
-                grant: grant(bulk.kind),
-            }),
+            Edit::Revoke => edit.revoke.push(BulkRevoke::Grant { grant }),
             Edit::Capability => {
                 edit.set_capabilities
                     .insert(bulk.capability.key().into(), bulk.enable);
             }
         }
-        bulk.error = None;
+        let none = edit.agents.is_empty();
+        if let Some(bulk) = self.bulk.as_mut() {
+            bulk.results.clear();
+            bulk.skipped = skipped;
+        }
+        if none {
+            return self.bulk_error("None of the agents chosen can be sent this change.", cx);
+        }
+        if let Some(bulk) = self.bulk.as_mut() {
+            bulk.error = None;
+        }
         self.send("access-bulk".into(), Change::Bulk(edit), cx);
+    }
+
+    fn bulk_error(&mut self, error: &str, cx: &mut Context<Self>) {
+        if let Some(bulk) = self.bulk.as_mut() {
+            bulk.error = Some(error.into());
+        }
+        cx.notify();
     }
 
     /// The bulk edit in place of an agent's detail.
@@ -319,33 +343,41 @@ impl Pane {
                 )
                 .children(bulk.error.clone().map(super::inline_error)),
         );
-        let mut results = ui::group_card();
-        for (at, result) in bulk.results.iter().enumerate() {
-            let outcome = match (&result.error, &result.revocation) {
-                (Some(refused), _) => super::refused_words(refused.clone()),
-                (None, _) if !result.ok => "Not done.".to_owned(),
-                (None, Some(revocation)) if revocation.status == RevocationStatus::Pending => {
-                    match &revocation.reason {
-                        Some(reason) => format!("Revocation pending: {reason}"),
-                        None => "Revocation pending.".to_owned(),
+        // Each agent's result, then the agents it was not sent to.
+        let outcomes = bulk
+            .results
+            .iter()
+            .map(|result| {
+                let outcome = match (&result.error, &result.revocation) {
+                    (Some(refused), _) => super::refused_words(refused.clone()),
+                    (None, _) if !result.ok => "Not done.".to_owned(),
+                    (None, Some(revocation)) if revocation.status == RevocationStatus::Pending => {
+                        match &revocation.reason {
+                            Some(reason) => format!("Revocation pending: {reason}"),
+                            None => "Revocation pending.".to_owned(),
+                        }
                     }
-                }
-                (None, _) => "Done.".to_owned(),
-            };
+                    (None, _) => "Done.".to_owned(),
+                };
+                (&result.agent, outcome, result.error.is_some())
+            })
+            .chain(
+                bulk.skipped
+                    .iter()
+                    .map(|(agent, why)| (agent, format!("Not sent: {why}"), true)),
+            );
+        let mut results = ui::group_card();
+        for (at, (agent, outcome, attention)) in outcomes.enumerate() {
             results = results.child(
                 line(at == 0)
                     .child(ui::text(
-                        ui::mono(result.agent.clone()).text_color(c.text),
+                        ui::mono(agent.clone()).text_color(c.text),
                         &t.text.status,
                     ))
                     .child(div().flex_1())
                     .child(
                         ui::text(
-                            div().text_color(if result.error.is_some() {
-                                c.attention_text
-                            } else {
-                                c.muted
-                            }),
+                            div().text_color(if attention { c.attention_text } else { c.muted }),
                             &t.text.meta,
                         )
                         .child(outcome),
@@ -366,7 +398,7 @@ impl Pane {
                 Some("one change to every agent chosen".into()),
                 card,
             ))
-            .when(!bulk.results.is_empty(), |el| {
+            .when(!bulk.results.is_empty() || !bulk.skipped.is_empty(), |el| {
                 el.child(section("RESULTS", None, results))
             })
     }

@@ -14,8 +14,8 @@ use agent_interface_roster::{
     MachineState,
     profiles::{
         access::{
-            Access, Agent, Failure, Grant, GrantEntry, GrantStatus, Mode, NewSecret, Reach,
-            RepositoryAccess, Role, Source,
+            Access, Agent, Capability, Failure, Grant, GrantEntry, GrantStatus, Mode, NewSecret,
+            Reach, RepositoryAccess, Role, ScopeKind, Source,
         },
         github_identity::{self as identity, AgentGitHub},
     },
@@ -787,6 +787,17 @@ impl Pane {
         match &placing.defaults {
             None => panel = panel.child(meta(format!("Reading what a {role} starts with…"))),
             Some(Err(message)) => panel = panel.child(super::inline_error(message.clone())),
+            // Confirmed only on what it shows in full.
+            Some(Ok(defaults))
+                if defaults.target_scope == ScopeKind::Unknown
+                    || !Capability::ALL
+                        .iter()
+                        .all(|capability| defaults.capabilities.contains_key(capability.key())) =>
+            {
+                panel = panel.child(meta(format!(
+                    "This version can't show what a {role} starts with, so it can't be set here."
+                )));
+            }
             Some(Ok(defaults)) => {
                 panel = panel.child(meta(format!(
                     "As {role}, it manages {} and starts with these capabilities:",
@@ -1352,18 +1363,24 @@ impl Pane {
                 access,
                 source,
                 grant,
+                beyond,
             } = row;
             let key = format!("access-repo-{repo}");
-            let unknown_access = *access == RepositoryAccess::Unknown
+            // A grant's segments show and set the grant's own level; without
+            // one, they show what the agent reaches, which follows from what
+            // it is.
+            let shown = match grant.as_ref().map(|entry| &entry.grant) {
+                Some(Grant::Repository { access, .. }) => *access,
+                Some(_) => RepositoryAccess::Unknown,
+                None => *access,
+            };
+            let unknown_access = shown == RepositoryAccess::Unknown
                 || grant
                     .as_ref()
                     .is_some_and(|g| !model::grant_readable(&g.grant));
-            let unknown_source = *source == Source::Unknown;
+            let unknown_source = grant.is_none() && *source == Source::Unknown;
             let read_only = reach_unknown || unknown_access || unknown_source;
-            // Only a granted access can be changed here; its own repository's
-            // and its role's follow from what the agent is.
             let changeable = (!read_only
-                && *source == Source::Grant
                 && grant
                     .as_ref()
                     .is_some_and(|entry| model::changeable(agent, entry)))
@@ -1385,11 +1402,15 @@ impl Pane {
                         if unknown_access {
                             RepositoryAccess::Unknown
                         } else {
-                            *access
+                            shown
                         },
                         changeable,
                         cx,
                     ))
+                    .children(beyond.filter(|_| !read_only).map(|(access, through)| {
+                        ui::text(div().text_color(c.muted), &t.text.meta)
+                            .child(format!("Reaches {} {through}", repository_label(access)))
+                    }))
                     .when(!unknown_access && (reach_unknown || unknown_source), |el| {
                         el.child(
                             ui::text(div().text_color(c.muted), &t.text.meta)
@@ -1865,6 +1886,7 @@ impl Pane {
                     NameEvent::Changed(_) => {
                         if let Some(form) = &mut pane.secret {
                             form.error = None;
+                            form.sent = false;
                             form.exists = false;
                             form.replace = false;
                         }
@@ -1889,6 +1911,7 @@ impl Pane {
             replace: false,
             exists: false,
             error: None,
+            sent: false,
             _events: [named, valued],
         });
         if !matches!(self.machines, Some(Ok(_))) {
@@ -1933,6 +1956,7 @@ impl Pane {
             field.take()
         });
         form.error = None;
+        form.sent = true;
         let secret = NewSecret {
             name,
             value,
@@ -1997,6 +2021,7 @@ impl Pane {
                             {
                                 form.machine = Some(id.clone());
                                 form.error = None;
+                                form.sent = false;
                                 form.exists = false;
                                 form.replace = false;
                             }
@@ -2257,7 +2282,16 @@ pub(super) fn meta(text: String) -> Div {
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)
 }
 
-/// A note at the end of a labelled line.
+/// A repository access level in words.
+fn repository_label(access: RepositoryAccess) -> &'static str {
+    match access {
+        RepositoryAccess::Read => "Read",
+        RepositoryAccess::ReadIssues => "Read + issues",
+        RepositoryAccess::Write => "Write",
+        RepositoryAccess::Unknown => "Unknown",
+    }
+}
+
 /// A warning line across a card, in the attention tone.
 fn attention(text: String) -> Div {
     let (t, c) = (tokens(), colors());
@@ -2273,6 +2307,7 @@ fn attention(text: String) -> Div {
     .child(text)
 }
 
+/// A note at the end of a labelled line.
 fn end_meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(

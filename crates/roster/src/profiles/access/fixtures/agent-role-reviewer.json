@@ -1,0 +1,5 @@
+{
+  "name": "sec-reviewer",
+  "role": "reviewer",
+  "superior": "team-lead"
+}

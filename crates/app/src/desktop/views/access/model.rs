@@ -302,7 +302,7 @@ pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
 pub(super) fn status_label(status: GrantStatus) -> &'static str {
     match status {
         GrantStatus::ActiveInLaunch => "Active in launch",
-        GrantStatus::Configured => "Configured (not running)",
+        GrantStatus::Configured => "Configured (next launch)",
         GrantStatus::PathMissing => "Path missing",
         GrantStatus::RevocationPending => "Revocation pending",
         GrantStatus::RecordedOnly => "Recorded only (unsandboxed)",
@@ -476,10 +476,53 @@ pub(super) fn grant_machine_chip_label(
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GithubRow {
     pub repo: String,
+    /// What the agent reaches on it, and through what.
     pub access: RepositoryAccess,
     pub source: Source,
-    /// The repository grant on it, which its remove mark takes away.
+    /// The repository grant on it, which its segments set and its remove
+    /// mark takes away.
     pub grant: Option<GrantEntry>,
+    /// With a grant, what the agent reaches beyond the grant's own level,
+    /// and through what, in words.
+    pub beyond: Option<(RepositoryAccess, &'static str)>,
+}
+
+/// Where a repository access ranks, lowest first; none when unknown.
+fn rank(access: RepositoryAccess) -> Option<u8> {
+    match access {
+        RepositoryAccess::Read => Some(0),
+        RepositoryAccess::ReadIssues => Some(1),
+        RepositoryAccess::Write => Some(2),
+        RepositoryAccess::Unknown => None,
+    }
+}
+
+/// The highest of what the grant `granted` gives, what the reach item gives
+/// through `source`, and, under profile-wide reach, reading and writing
+/// issues, when it is above the grant's own level.
+fn beyond(
+    granted: RepositoryAccess,
+    reached: Option<(RepositoryAccess, Source)>,
+    profile: bool,
+) -> Option<(RepositoryAccess, &'static str)> {
+    let mut best = (granted, "");
+    let through = [
+        reached.and_then(|(access, source)| match source {
+            Source::OwnRepository => Some((access, "as its own repository")),
+            Source::Role => Some((access, "through its role")),
+            Source::Grant | Source::Unknown => None,
+        }),
+        profile.then_some((
+            RepositoryAccess::ReadIssues,
+            "through the profile-wide reach",
+        )),
+    ];
+    for (access, words) in through.into_iter().flatten() {
+        if rank(access)? > rank(best.0)? {
+            best = (access, words);
+        }
+    }
+    (best.0 != granted).then_some(best)
 }
 
 /// The agent's GITHUB lines: what it reaches, each with the repository grant
@@ -487,10 +530,12 @@ pub(super) struct GithubRow {
 /// profile-wide read reach. Backbone folds grants into reach and compares
 /// names without case, so every grant appears once and can be taken away.
 pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
-    let items = match &agent.access.execution_access.reach {
+    let reach = &agent.access.execution_access.reach;
+    let items = match reach {
         Reach::Profile { items } | Reach::Repositories { items } => &items[..],
         Reach::Unknown => &[],
     };
+    let profile = matches!(reach, Reach::Profile { .. });
     let grants: Vec<(&String, RepositoryAccess, &GrantEntry)> = grants(agent)
         .iter()
         .filter_map(|entry| match &entry.grant {
@@ -500,14 +545,19 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
         .collect();
     let mut rows: Vec<GithubRow> = items
         .iter()
-        .map(|item| GithubRow {
-            repo: item.repo.clone(),
-            access: item.access,
-            source: item.source,
-            grant: grants
+        .map(|item| {
+            let grant = grants
                 .iter()
-                .find(|(repo, _, _)| repo.eq_ignore_ascii_case(&item.repo))
-                .map(|(_, _, entry)| (*entry).clone()),
+                .find(|(repo, _, _)| repo.eq_ignore_ascii_case(&item.repo));
+            GithubRow {
+                repo: item.repo.clone(),
+                access: item.access,
+                source: item.source,
+                beyond: grant.and_then(|(_, granted, _)| {
+                    beyond(*granted, Some((item.access, item.source)), profile)
+                }),
+                grant: grant.map(|(_, _, entry)| (*entry).clone()),
+            }
         })
         .collect();
     for (repo, access, entry) in &grants {
@@ -520,6 +570,7 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
                 access: *access,
                 source: Source::Grant,
                 grant: Some((*entry).clone()),
+                beyond: beyond(*access, None, profile),
             });
         }
     }
@@ -527,6 +578,64 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
 }
 
 impl Model {
+    /// Why adding the repository, or else the folder, `value` to `agent` is
+    /// held: it holds one there already at a level this version can't read,
+    /// so an add would overwrite what it can't show. None when it may be
+    /// sent.
+    pub fn add_held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
+        let grants = grants(agent);
+        if repository {
+            let readonly = grants.iter().any(|entry| {
+                matches!(
+                    &entry.grant,
+                    Grant::Repository {
+                        repo,
+                        access: RepositoryAccess::Unknown,
+                    } if repo.eq_ignore_ascii_case(value)
+                )
+            }) || github_rows(agent).iter().any(|row| {
+                row.repo.eq_ignore_ascii_case(value)
+                    && (row.access == RepositoryAccess::Unknown || row.source == Source::Unknown)
+            });
+            return readonly.then_some("This version can't change this.");
+        }
+        let agent_id = agent
+            .machine
+            .as_ref()
+            .map(|m| m.id.trim())
+            .filter(|s| !s.is_empty());
+        let mut has_matching_unknown = false;
+        let mut has_unproven_different = false;
+        for entry in grants {
+            let Grant::Folder {
+                path,
+                machine,
+                access: Access::Unknown,
+                ..
+            } = &entry.grant
+            else {
+                continue;
+            };
+            if path != value {
+                continue;
+            }
+            has_matching_unknown = true;
+            let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let proven_different_machine =
+                self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+            if !proven_different_machine {
+                has_unproven_different = true;
+            }
+        }
+        if has_matching_unknown && !self.overview_fresh {
+            Some("Waiting for a fresh read.")
+        } else if has_unproven_different {
+            Some("This version can't change this.")
+        } else {
+            None
+        }
+    }
+
     /// The agent named `name`.
     pub fn agent(&self, name: &str) -> Option<&Agent> {
         self.overview.agents.iter().find(|agent| agent.name == name)
@@ -549,18 +658,26 @@ impl Model {
     }
 
     /// Take a read of the agents list, keeping each record shown that is
-    /// newer than the list's. Says whether anything changed.
-    pub fn read_overview(&mut self, mut overview: Overview) -> bool {
+    /// newer than the list's. A name now registered anew takes the list's
+    /// record whole, as its revisions start again. Says whether anything
+    /// changed, and which names are registered anew.
+    pub fn read_overview(&mut self, mut overview: Overview) -> (bool, Vec<String>) {
+        let mut anew = Vec::new();
         for agent in &mut overview.agents {
-            if let Some(shown) = self.agent(&agent.name) {
-                let mut access = shown.access.clone();
-                merge(&mut access, std::mem::take(&mut agent.access));
-                agent.access = access;
+            let Some(shown) = self.agent(&agent.name) else {
+                continue;
+            };
+            if shown.registration_id != agent.registration_id {
+                anew.push(agent.name.clone());
+                continue;
             }
+            let mut access = shown.access.clone();
+            merge(&mut access, std::mem::take(&mut agent.access));
+            agent.access = access;
         }
         let changed = self.overview != overview;
         self.overview = overview;
-        changed
+        (changed, anew)
     }
 
     /// Show a browser as Backbone returned it, in its place or after the

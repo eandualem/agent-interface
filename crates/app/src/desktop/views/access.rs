@@ -11,7 +11,7 @@ use agent_interface_roster::{
         access::{
             Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
             Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess,
-            RevocationStatus, Role, RoleDefaults, ScopeKind, Source,
+            RevocationStatus, Role, RoleDefaults, ScopeKind,
         },
         browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
         github_identity::{AgentGitHub, Mode as GitHubMode},
@@ -166,6 +166,9 @@ pub(super) struct SecretForm {
     /// Whether Backbone said one already exists, which offers Replace.
     pub exists: bool,
     pub error: Option<String>,
+    /// Whether an add from this form is in flight, for the name and machine
+    /// it still shows: only then does its reply settle the form.
+    pub sent: bool,
     _events: [Subscription; 2],
 }
 
@@ -532,7 +535,7 @@ impl Pane {
                         Ok(overview) => {
                             changed = true;
                             let model = pane.model.get_or_insert_with(Default::default);
-                            model.read_overview(overview);
+                            let _ = model.read_overview(overview);
                             model.overview_fresh = true;
                             if let Some(browsers) = browsers {
                                 let complete = !browsers.incomplete;
@@ -560,12 +563,15 @@ impl Pane {
                     }
                 } else {
                     let mut read_error: Option<Error> = None;
+                    let mut replaced = Vec::new();
                     let overview_ok = overview.is_ok();
                     if let Some(model) = pane.model.as_mut() {
                         match overview {
                             Ok(overview) => {
-                                changed |= model.read_overview(overview);
+                                let (read, anew) = model.read_overview(overview);
+                                changed |= read;
                                 changed |= replace(&mut model.overview_fresh, true);
+                                replaced = anew;
                             }
                             Err(error) => {
                                 changed |= replace(&mut model.overview_fresh, false);
@@ -579,6 +585,10 @@ impl Pane {
                         } else {
                             changed |= replace(&mut model.browsers_read, false);
                         }
+                    }
+                    for name in &replaced {
+                        pane.forget_forms(name);
+                        changed = true;
                     }
                     if detail.is_some() {
                         changed |= pane.browsing.read(detail);
@@ -698,6 +708,24 @@ impl Pane {
             .map(|agent| agent.name.clone());
         if let Some(name) = unread {
             self.read_record(name, cx);
+        }
+    }
+
+    /// Drop every form and panel open for the agent `name`, which is now
+    /// another registration than the one they were opened for.
+    fn forget_forms(&mut self, name: &str) {
+        let other = |agent: &String| agent != name;
+        self.switching = self.switching.take().filter(|s| other(&s.agent));
+        self.placing = self.placing.take().filter(|p| other(&p.agent));
+        self.secret = self.secret.take().filter(|f| other(&f.agent));
+        self.add_drafts.retain(|(agent, _), _| other(agent));
+        if let Some(bulk) = &mut self.bulk {
+            bulk.agents.retain(other);
+        }
+        if self.selected.as_deref() == Some(name) {
+            self.adding = None;
+            self.active_add_gen = 0;
+            self.add_error = None;
         }
     }
 
@@ -868,7 +896,11 @@ impl Pane {
                 let sent_for = |agent: &str| target.as_deref() == Some(agent);
                 let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
                 let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
-                let secret = pane.secret.as_ref().is_some_and(|f| sent_for(&f.agent));
+                let secret = key == "access-secret-add"
+                    && pane
+                        .secret
+                        .as_mut()
+                        .is_some_and(|f| std::mem::take(&mut f.sent) && sent_for(&f.agent));
                 match (key.as_str(), &result) {
                     ("access-mode", Ok(_)) if switching => pane.switching = None,
                     ("access-role", Ok(_)) if placing => pane.placing = None,
@@ -1319,66 +1351,10 @@ impl Pane {
             .as_ref()
             .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
         {
-            let grants = model::grants(agent);
             let local_error: Option<&'static str> = if !agent.access.writable() {
                 Some("This version can't change this.")
             } else {
-                match adding {
-                    Adding::Repository(_) => {
-                        let readonly = grants.iter().any(|entry| {
-                            matches!(
-                                &entry.grant,
-                                Grant::Repository {
-                                    repo,
-                                    access: RepositoryAccess::Unknown,
-                                } if repo.eq_ignore_ascii_case(&value)
-                            )
-                        }) || model::github_rows(agent).iter().any(|row| {
-                            row.repo.eq_ignore_ascii_case(&value)
-                                && (row.access == RepositoryAccess::Unknown
-                                    || row.source == Source::Unknown)
-                        });
-                        readonly.then_some("This version can't change this.")
-                    }
-                    Adding::Folder(_) | Adding::ExternalFolder => {
-                        let agent_id = agent
-                            .machine
-                            .as_ref()
-                            .map(|m| m.id.trim())
-                            .filter(|s| !s.is_empty());
-                        let mut has_matching_unknown = false;
-                        let mut has_unproven_different = false;
-                        for entry in grants {
-                            let Grant::Folder {
-                                path,
-                                machine,
-                                access: Access::Unknown,
-                                ..
-                            } = &entry.grant
-                            else {
-                                continue;
-                            };
-                            if path != &value {
-                                continue;
-                            }
-                            has_matching_unknown = true;
-                            let grant_id =
-                                machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                            let proven_different_machine = model.overview_fresh
-                                && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
-                            if !proven_different_machine {
-                                has_unproven_different = true;
-                            }
-                        }
-                        if has_matching_unknown && !model.overview_fresh {
-                            Some("Waiting for a fresh read.")
-                        } else if has_unproven_different {
-                            Some("This version can't change this.")
-                        } else {
-                            None
-                        }
-                    }
-                }
+                model.add_held(agent, matches!(adding, Adding::Repository(_)), &value)
             };
             if let Some(message) = local_error {
                 self.add_error = Some(message.into());

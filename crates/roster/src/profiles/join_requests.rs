@@ -1,8 +1,8 @@
 //! Machines asking to join the profile, on the profile's socket: the requests
 //! waiting for approval, the approval or denial of one, and word of each
 //! request that opens or closes. Every machine of the profile hears them;
-//! the service answers only the operator, outside an agent's terminal, and
-//! says of each request whether this caller may answer it.
+//! the service lists them to any authenticated caller and says of each
+//! whether this caller may answer it.
 
 use serde::Deserialize;
 

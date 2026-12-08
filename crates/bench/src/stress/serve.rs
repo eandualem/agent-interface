@@ -528,9 +528,19 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
         "background": {"running": running, "queued": queued},
         "machine": {"id": machine_id, "name": machine_name},
         "role": served.roles[index],
+        "superior": null,
+        "access_schema_version": 1,
+        "access_revision": 1,
         "mode": "sandboxed",
-        "grants": [],
-        "ceilings": [],
+        "unsandboxed_skip_prompts": false,
+        "execution_access": {"grants": [], "reach": {"kind": "repositories", "items": []}},
+        "target_scope": {"kind": "none", "agents": []},
+        "capabilities": {
+            "folders": false, "repos": false, "agents": false, "revoke": false,
+            "profile_settings": false, "secrets": false, "named_browsers": false,
+            "docker": false, "unsandbox_subordinates": false, "unsandboxed_prompts": false,
+            "machines": false,
+        },
     })
 }
 

@@ -393,9 +393,11 @@ impl Capability {
 
 /// One agent's access record, as Backbone holds it: the reply to reading it
 /// and to every change of it. Read from `GET /api/agents`, it has no
-/// consequence sentences and no warning.
+/// consequence sentences and no warning. Each part is read leniently, so a
+/// record is always shown; one missing a part it needs, or holding one of
+/// the wrong type, is shown and never written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct AgentAccess {
     /// The record's schema; see [`SCHEMA_VERSION`].
     #[serde(alias = "access_schema_version", deserialize_with = "or_default")]
@@ -428,14 +430,55 @@ pub struct AgentAccess {
     /// that a change waits for a restart, written for the person.
     #[serde(deserialize_with = "crate::lenient")]
     pub warning: Option<String>,
+    /// Whether every part the record needs was read, of its own type.
+    #[serde(skip)]
+    complete: bool,
+}
+
+impl<'de> Deserialize<'de> for AgentAccess {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The parts a record needs, with their types; values of a kind this
+        /// version does not know are left to the lenient read.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Required {
+            #[serde(alias = "access_schema_version")]
+            schema_version: u32,
+            #[serde(alias = "access_revision")]
+            revision: u64,
+            mode: String,
+            unsandboxed_skip_prompts: bool,
+            execution_access: Execution,
+            target_scope: Scope,
+            capabilities: BTreeMap<String, bool>,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Execution {
+            grants: Vec<Value>,
+            reach: serde_json::Map<String, Value>,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Scope {
+            kind: String,
+            agents: Vec<String>,
+        }
+        let value = Value::deserialize(deserializer)?;
+        let complete = Required::deserialize(&value).is_ok();
+        let mut access = AgentAccess::deserialize(value).map_err(serde::de::Error::custom)?;
+        access.complete = complete;
+        Ok(access)
+    }
 }
 
 impl AgentAccess {
-    /// Whether this version may change the record: it reads its schema and
-    /// mode and finds every capability. Otherwise it is shown and nothing is
-    /// sent.
+    /// Whether this version may change the record: every part it needs was
+    /// read, at a schema and mode it knows, with every capability.
+    /// Otherwise it is shown and nothing is sent.
     pub fn writable(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION
+        self.complete
+            && self.schema_version == SCHEMA_VERSION
             && self.mode != Mode::Unknown
             && Capability::ALL
                 .iter()
@@ -456,6 +499,10 @@ impl AgentAccess {
 pub struct Agent {
     /// Its name.
     pub name: String,
+    /// The registration it is: an agent forgotten and registered again
+    /// under its name is another, whose revisions start again.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub registration_id: Option<String>,
     /// The repository it owns, or empty.
     #[serde(default, deserialize_with = "crate::lenient_string")]
     pub repo: String,

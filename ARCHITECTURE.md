@@ -663,7 +663,10 @@ revision on its push stream, and after a resync. Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Every
 write returns the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences
-keeps those shown. A record that changed underneath a write comes back with
+keeps those shown. Revisions belong to a registration: a name the list shows
+registered anew takes the list's record whole, and the forms open for it
+close. A record missing a part it needs, or holding one of the wrong type, is
+shown and never written. A record that changed underneath a write comes back with
 the refusal and is shown as it is now, with what changed. One function turns
 Backbone's refusal codes (`outside_authority` with its reason,
 `outside_workspace_root`, `invalid_request`, `secret_exists`,
@@ -2899,9 +2902,10 @@ crate's `profiles::join_requests` module reads them on the profile socket
 /api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
 request ID, and follows the push stream's `join.request`,
 `join.request.closed` and `resync` frames, each a moment to read the list
-again; a closure frame also says how the request closed. Backbone answers
-only the operator, never a caller inside an agent's terminal, and the app
-says so when the list is refused that way. `crates/app/src/desktop/join_requests.rs` keeps one list per
+again; a closure frame also says how the request closed. Backbone lists
+the requests to any authenticated caller and marks each with `can_approve`,
+true for the owner and for an agent with the Machines capability; the app
+says so when the list is refused. `crates/app/src/desktop/join_requests.rs` keeps one list per
 verified profile connection, shared by every window, on a stream thread that
 reconnects after a growing wait while the service refuses it and stops for a
 service without the route. A failed read keeps the list shown and is tried

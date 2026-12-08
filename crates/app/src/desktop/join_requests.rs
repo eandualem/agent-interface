@@ -31,9 +31,8 @@ const REPLAYS: u32 = 5;
 /// How many machine names are kept for closures still to come.
 const NAMES: usize = 64;
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
-/// Backbone answers join requests only outside an agent's terminal.
-const OPERATOR_ONLY: &str = "Join requests can\u{2019}t be read here: open Agent Interface \
-                             yourself, not from an agent\u{2019}s terminal.";
+/// Backbone refused this caller the list.
+const REFUSED: &str = "Agent Backbone doesn\u{2019}t let this app read join requests.";
 
 #[derive(Default)]
 struct Sources(HashMap<ConnectionKey, WeakEntity<Requests>>);
@@ -201,7 +200,7 @@ impl Requests {
                 if self.refused.is_none() || !self.waiting.is_empty() {
                     self.waiting.clear();
                     self.notes.clear();
-                    self.refused = Some(OPERATOR_ONLY);
+                    self.refused = Some(REFUSED);
                     cx.notify();
                 }
                 return;

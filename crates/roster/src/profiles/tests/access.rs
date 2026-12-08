@@ -1,6 +1,6 @@
 use super::*;
 use crate::profiles::access::{
-    Access, Capability, Grant, GrantStatus, Mode, Reach, Reached, RepositoryAccess, Role,
+    Access, Capability, Grant, GrantStatus, Mode, Placed, Reach, Reached, RepositoryAccess, Role,
     ScopeKind, Source,
 };
 
@@ -79,4 +79,38 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     assert_eq!(overview.swarms[0].name, "app-squad");
     assert_eq!(overview.swarms[0].initiator, "builder");
     assert_eq!(overview.swarms[0].members.len(), 3);
+    // Every role Backbone places an agent in, as its placing reply says it.
+    let placed = [
+        (
+            include_str!("../access/fixtures/agent-role-orchestrator.json"),
+            Role::Orchestrator,
+        ),
+        (
+            include_str!("../access/fixtures/agent-role-coordinator.json"),
+            Role::Coordinator,
+        ),
+        (
+            include_str!("../access/fixtures/agent-role-main.json"),
+            Role::Main,
+        ),
+        (
+            include_str!("../access/fixtures/agent-role-reviewer.json"),
+            Role::Reviewer,
+        ),
+        (
+            include_str!("../access/fixtures/agent-role-swarm-coordinator.json"),
+            Role::SwarmCoordinator,
+        ),
+        (
+            include_str!("../access/fixtures/agent-role-swarm-member.json"),
+            Role::SwarmMember,
+        ),
+    ];
+    for (text, role) in placed {
+        assert_eq!(serde_json::from_str::<Placed>(text).unwrap().role, role);
+    }
+    assert_eq!(Role::ALL.to_vec(), placed.map(|(_, role)| role).to_vec());
+    let later: Placed =
+        serde_json::from_str(r#"{"name":"a","role":"auditor","superior":null}"#).unwrap();
+    assert_eq!(later.role, Role::Unknown);
 }

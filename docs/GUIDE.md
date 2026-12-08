@@ -607,9 +607,10 @@ app may not answer says that only an approver with the Machines capability
 can, and has no buttons. Every machine of the profile shows the request, and it
 goes away on all of them once it is answered, lapses or the machine gives it
 up. Waiting on You then says briefly how it ended, unless the app was out of
-touch with Agent Backbone at the time. Agent Backbone shows join requests only
-to an app you opened yourself, not one started from an agent's terminal; such
-an app says so instead.
+touch with Agent Backbone at the time. Agent Backbone lists join requests to
+the owner and the profile's agents, and only the owner or an agent with the
+Machines capability may answer them. If it refuses this app the list, Waiting
+on You says so instead.
 
 On another network, use a join code instead. On a machine of the profile,
 choose **Get a join code** under **Machines** and copy the code; it works once,
@@ -781,8 +782,10 @@ capabilities it starts with; **Make it ROLE** confirms it.
   neither OS confinement nor permission prompts protect the machine.
 - **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
-  as recommended for collaboration, and an existing repository moves to
-  another level in one click.
+  as recommended for collaboration, and a granted repository moves to
+  another level in one click. When the agent reaches more on it through its
+  role, as its own repository or through profile-wide reach, the row says so
+  beside the grant's level.
 - **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
   read, write, or **External, read-only** for one outside the profile's
   Dedicated Workspace Root. **Add a secret** takes a name, a value and the
@@ -790,9 +793,9 @@ capabilities it starts with; **Make it ROLE** confirms it.
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again.
 
-Each grant shows its status: active in the agent's launch, configured but not
-running, path missing, revocation pending, or recorded only because the agent
-runs unsandboxed. A revocation Agent Backbone can't complete at once shows
+Each grant shows its status: active in the agent's launch, configured for its
+next launch, path missing, revocation pending, or recorded only because the
+agent runs unsandboxed. A revocation Agent Backbone can't complete at once shows
 **Revocation pending** with its reason.
 
 **MANAGEMENT SCOPE & CAPABILITIES** is what the agent may do for others:
@@ -804,8 +807,8 @@ only once that sentence has been read.
 **Bulk edit**, in the agent list's toolbar, makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability.
-**Apply** shows each agent's result. Agents this version can't change can't be
-chosen.
+**Apply** shows each agent's result, and lists any chosen agent it was not
+sent to, with why. Agents this version can't change can't be chosen.
 
 Its **BROWSERS** section has a switch for each named browser. A named browser is a separate
 Chrome profile that you sign in to once; an agent holding a browser can act in
