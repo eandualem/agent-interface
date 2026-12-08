@@ -2395,7 +2395,7 @@ pub(super) fn rolls_in(seconds: f64) {
 
 /// [`ago`] for an age that grows with the clock, noting when its text
 /// changes: each second under a minute, then each minute, hour or day.
-pub(super) fn ago_now(seconds: f64) -> String {
+pub(in crate::desktop) fn ago_now(seconds: f64) -> String {
     let age = seconds.max(0.0);
     // A time still ahead reads 0s until it is a second past.
     if seconds < 0.0 {
@@ -2461,7 +2461,7 @@ pub(super) fn quiet_members<'a>(members: impl IntoIterator<Item = &'a mut views:
 
 /// A read as it arrives, after `previous`, keeping only what the pane
 /// draws, so a read that changes nothing drawn compares equal.
-fn settle(data: &mut Data, previous: Option<&Data>) {
+pub(super) fn settle(data: &mut Data, previous: Option<&Data>) {
     match data {
         Data::Team(team) => quiet_members(&mut team.members),
         Data::Activity(activity) => quiet_members(&mut activity.members),
@@ -2543,7 +2543,7 @@ pub(super) fn ago(seconds: f64) -> String {
 }
 
 /// How long ago an epoch time was.
-fn since(at: Option<f64>) -> String {
+pub(super) fn since(at: Option<f64>) -> String {
     at.map(|at| ago_now(views::now() as f64 - at))
         .unwrap_or_default()
 }
