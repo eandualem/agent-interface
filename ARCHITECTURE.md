@@ -663,8 +663,11 @@ edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Backbone's sentence for each capability and the mode's warning.
 The pane reads it on selection, on an `agent.access` event with a newer
-revision on its push stream, and after a resync, alongside a three-second poll
-while visible. Switching mode first reads
+revision on its push stream, and after a resync. Separately, while visible,
+the pane polls every three seconds for the agents list and browsers (plus the
+selected browser's detail when the Browsers tab is open), reading the selected
+agent's own record after a poll only while its consequence sentences are still
+missing. Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences

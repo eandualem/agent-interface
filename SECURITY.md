@@ -20,8 +20,9 @@ access. Use a supported setup and remove private data from examples. If you
 cannot safely reproduce a suspected defect, report the evidence and uncertainty;
 a complete exploit is not required.
 
-Agent actions that their CLI harness already permits are not by themselves an
-Interface defect. Reports of defects in Interface's own handling or capabilities
+Agent actions that Agent Backbone or their CLI harness already permits are not
+by themselves an Interface defect. Reports of defects in Interface's own
+handling or capabilities
 are still welcome, including when an agent or terminal output triggers them.
 Reports are handled in their private advisory thread. Confirmed security fixes
 are included in a subsequent release, with credit unless you request otherwise.
@@ -33,15 +34,18 @@ Only the latest release receives security fixes.
 execution mode:
 
 - **Sandboxed:** Agent Backbone enforces OS-level confinement to the agent's
-  workspace and grants, and handles credential custody (see Agent Backbone's
-  `assets/docs/security.md` and `contributing/security.md`). Folder grants
+  workspace and grants, and handles credential custody (see
+  `assets/docs/security.md` and `contributing/security.md` in the Agent
+  Backbone repository). Folder grants
   outside the profile's Dedicated Workspace Root are limited to owner-approved
   **External, read-only** folders.
 - **Unsandboxed:** The native CLI harness (such as Claude Code, Codex, OpenCode
   or Antigravity) mediates local actions under your OS account through its own
-  permission prompts, unless the profile's owner enables the unsandboxed
-  **Skip prompts** switch (shown only on unsandboxed agents with an upfront
-  warning, never on sandboxed agents or as a management capability).
+  permission prompts—answered by you, or by a managing agent granted the
+  **Unsandboxed prompts** capability (explicit delegated trust, not an OS
+  boundary)—unless the profile's owner enables the unsandboxed **Skip prompts**
+  switch (shown only on unsandboxed agents with an upfront warning, never on
+  sandboxed agents and never assignable to an agent as a capability).
 
 Interface itself does not provide a general containment boundary for an agent
 running under your account. Other programs with the same account permissions
@@ -75,33 +79,43 @@ document capabilities. It opens no network listener and runs no daemon of its ow
   account and Interface labels recorded grants as
   `Recorded only (unsandboxed)`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
-  Interface displays each agent's single authoritative access record from Agent
-  Backbone (separating **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE &
-  CAPABILITIES**), sends atomic per-capability and per-grant mutations rather
-  than overwriting whole records (and handles stale-revision refusals by
-  showing what changed and refreshing without losing drafts), fails closed to
-  read-only display for unknown schema versions, unrecognized permission
-  fields, incomplete records, or unreadable/uncertain (`outcome_unknown` /
-  `internal`) write replies, displays Backbone-reported machine names or IDs
-  and upfront preflight notices (including native-session reset and **Skip
-  prompts** clear notices) before mode switches, surfaces **Skip prompts** only
-  on unsandboxed agents (never on sandboxed agents or as a management
-  capability) with a plain upfront warning and Agent Backbone's owner-only
-  enforcement, shows one-click **Approve** and **Deny** controls in **Waiting
-  on You** for profile join requests authorized by Agent Backbone (displaying
-  the asking machine's name, expiry time and `SHA256:` fingerprint to verify
-  against the joining machine), routes terminal input only from interactive
-  desktop events to the selected pane (refusing input on watch-only remote
-  terminals and exposing no terminal-input API to agents), and preserves failed
-  Access form drafts with inline refusals while wiping secret values once sent.
+  - *Access record and fail-closed display:* Interface displays each agent's
+    single authoritative access record from Agent Backbone (separating
+    **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE & CAPABILITIES**),
+    sends atomic per-capability and per-grant mutations rather than overwriting
+    whole records (handling stale-revision refusals by showing what changed and
+    refreshing without losing drafts), and fails closed to read-only display
+    for unknown schema versions, unrecognized permission fields, incomplete
+    records, or unreadable/uncertain (`outcome_unknown` / `internal`) write
+    replies.
+  - *Machine identity, mode switches and Skip prompts:* Interface displays
+    Backbone-reported machine names or IDs, runs a preflight check before mode
+    switches (showing incompatibility reasons, upfront native-session reset and
+    **Skip prompts** clear notices, and warnings before confirmation), and
+    enforces the unsandboxed-only **Skip prompts** placement and upfront
+    warning described above while Agent Backbone enforces owner-only authority.
+  - *Machine join requests:* **Waiting on You** shows one-click **Approve** and
+    **Deny** controls for profile join requests authorized by Agent Backbone
+    (displaying the asking machine's name, expiry time and `SHA256:`
+    fingerprint to verify against the joining machine).
+  - *Terminal input routing:* Terminal input comes only from interactive
+    desktop keyboard, paste and drag-and-drop events routed to the selected
+    pane; watch-only remote terminals refuse input, and Interface exposes no
+    terminal-input API to agents.
+  - *Drafts and secrets:* Failed Access form drafts stay intact with inline
+    refusals, while secret values are wiped once sent and never kept or shown
+    back.
 - **Intended by design, real security defects, and non-goals:** Security
-  reviews of Agent Interface follow the same boundaries as Agent Backbone's
-  `assets/docs/security.md` and `contributing/security.md`:
-  - *Intended by design:* Running an agent **Unsandboxed** without OS
-    confinement, setting an agent or profile to act on GitHub as **You** (using
-    your `GITHUB_TOKEN` with its documented API scope caveats), and granting an
-    owner-approved **External, read-only** folder outside the Dedicated
-    Workspace Root are explicit user choices, not Interface defects. See Agent
+  reviews of Agent Interface follow the same boundaries as
+  `assets/docs/security.md` and `contributing/security.md` in the Agent
+  Backbone repository:
+  - *Intended by design:* Running an agent **Unsandboxed** (by you, or by a
+    manager you gave **Unsandbox agents**), allowing a manager you gave
+    **Unsandboxed prompts** to answer an unsandboxed agent's prompts, setting
+    an agent or profile to act on GitHub as **You** (using your `GITHUB_TOKEN`
+    with its documented API scope caveats), and granting an owner-approved
+    **External, read-only** folder outside the Dedicated Workspace Root are
+    explicitly authorized behaviors, not Interface defects. See Agent
     Backbone's security documentation for Backbone-owned defaults (such as
     role defaults, delegation separated from personal access, and network
     reach).

@@ -787,7 +787,7 @@ capabilities it starts with; **Make it ROLE** confirms it.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
   Agent Backbone), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,
-  neither OS confinement nor permission prompts protect this machine.
+  neither OS confinement nor permission prompts protect the machine it runs on.
 - **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
   as recommended for collaboration, and a granted repository moves to
@@ -827,6 +827,20 @@ sent to, with why. Agents this version can't change can't be chosen.
 Its **BROWSERS** section has a switch for each named browser. A named browser is a separate
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
+
+In **Browsers**, **New browser** opens a setup sheet to **Name it**, choose the
+site it opens at and **Open it**, sign in inside that Chrome window, choose who
+may use it, and **Save browser** (**Cancel** signs out and deletes that Chrome;
+a browser left in **Signing in** offers **Finish signing in** later). Each
+browser shows **Signed in** or **Signed out**, **Open it yourself** (and
+**Watch** while it runs on this machine), and **Delete** under **⋯** to remove
+it and its sign-ins after confirmation. Only one agent drives a browser at a
+time; while one holds it, **Take it back** ends its hold, and taking a browser
+away closes the agent's tabs at once. Below the header, **WHO MAY USE IT**
+offers **Let another agent use it**, **WHO MAY GIVE IT OUT** offers **Let an
+agent give named browsers out**, **SIGNED IN TO** lists its signed-in sites
+with **Keep agents on these sites** and **Stop before the last button**
+switches, and **RECENT USE** lists its sessions.
 
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
