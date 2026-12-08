@@ -216,30 +216,30 @@ fn id(kind: u8, n: u64) -> String {
     format!("{kind:02x}{n:030x}")
 }
 
-pub fn sheet_id(workbook: usize) -> String {
+fn sheet_id(workbook: usize) -> String {
     id(0x51, workbook as u64)
 }
 
-pub fn revision_id(workbook: usize, revision: usize) -> String {
+fn revision_id(workbook: usize, revision: usize) -> String {
     id(0x52, ((workbook as u64) << 8) | revision as u64)
 }
 
-pub fn tab_id(workbook: usize, tab: usize) -> String {
+fn tab_id(workbook: usize, tab: usize) -> String {
     id(0x53, ((workbook as u64) << 8) | tab as u64)
 }
 
 /// Row and column identities depend only on the canonical index, so they
 /// stay the same across sorting and revisions.
-pub fn row_id(index: usize) -> String {
+fn row_id(index: usize) -> String {
     id(0x54, index as u64)
 }
 
-pub fn column_id(index: usize) -> String {
+fn column_id(index: usize) -> String {
     id(0x55, index as u64)
 }
 
 /// A dense cell's number: spread over 0..1000 so sorting reorders rows.
-pub fn dense_value(row: usize, column: usize) -> f64 {
+fn dense_value(row: usize, column: usize) -> f64 {
     ((row * 7919 + column * 104_729) % 1000) as f64
 }
 

@@ -54,7 +54,7 @@ impl Color {
 
 impl Bgra<'_> {
     /// Returns the part of `rect` that lies inside the image.
-    pub fn clip(&self, rect: Rect) -> Rect {
+    fn clip(&self, rect: Rect) -> Rect {
         let x = rect.x.min(self.width);
         let y = rect.y.min(self.height);
         Rect {

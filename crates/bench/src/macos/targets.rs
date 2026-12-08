@@ -538,7 +538,7 @@ fn on_main_display(pid: i32, window: &WindowInfo) -> Result<(), String> {
 /// Returns Ghostty's configuration: the shared appearance, settings that keep
 /// the screen still apart from the output measured, the window's size and
 /// place, and the script to run.
-pub fn ghostty_config(origin: (i32, i32), script: &Path) -> String {
+fn ghostty_config(origin: (i32, i32), script: &Path) -> String {
     format!(
         "{APPEARANCE}\
 window-width = 200

@@ -4,7 +4,7 @@
 //! tmux writes a capture's text into the control connection unchanged, and a
 //! line of it can match the line that ends tmux's reply. Recovery therefore
 //! captures into named tmux buffers inside its command line, lists them there
-//! with [`list_command`], and a separate tmux client reads and deletes them
+//! with `list_command`, and a separate tmux client reads and deletes them
 //! here (`ARCHITECTURE.md`). Only the exact names one line created are
 //! read or deleted, never any other buffer.
 
@@ -38,7 +38,7 @@ pub fn prefix() -> String {
 /// The command that lists the buffers named with `prefix`, for a line to
 /// run after its captures; [`sizes_in`] reads its reply. Listing in the line
 /// saves running another tmux client.
-pub fn list_command(prefix: &str) -> String {
+pub(crate) fn list_command(prefix: &str) -> String {
     format!("list-buffers -F '{FORMAT}' -f '#{{m:{prefix}*,#{{buffer_name}}}}'")
 }
 
@@ -120,7 +120,7 @@ fn sizes(socket: &Path, names: &[String], timeout: Duration) -> io::Result<Vec<O
 
 /// Returns the size of each buffer named in `names` from the lines of a
 /// listing made by [`list_command`], or `None` for a name with no buffer.
-pub fn sizes_in<'a>(
+pub(crate) fn sizes_in<'a>(
     names: &[String],
     lines: impl IntoIterator<Item = &'a [u8]>,
 ) -> io::Result<Vec<Option<usize>>> {

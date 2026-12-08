@@ -214,7 +214,7 @@ fn in_title_bar(window: Bounds, bounds: Bounds) -> bool {
 
 impl Bounds {
     /// Returns whether this rectangle and `other` share any area.
-    pub fn overlaps(self, other: Bounds) -> bool {
+    fn overlaps(self, other: Bounds) -> bool {
         let overlap = |start: f64, length: f64, other_start: f64, other_length: f64| {
             start.max(other_start) < (start + length).min(other_start + other_length)
         };
