@@ -37,7 +37,7 @@ use crate::{RESPONSE_LIMIT, Snapshot, transport::local};
 /// A served profile. Display names are not identity.
 /// The Rust service has no installation or generation of its own: for its profiles
 /// both of those fields hold the machine's ID, which stays the same across restarts.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
     /// Stable profile.
     pub profile_id: String,

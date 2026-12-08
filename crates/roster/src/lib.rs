@@ -44,8 +44,7 @@ pub(crate) fn is_uuid(value: &str) -> bool {
 const UNAVAILABLE: &str = "Agent Backbone unavailable; states stale";
 
 /// Presentation metadata from the same observation as an agent's state.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentDetails {
     /// Durable registration from the profile, when reported.
     pub registration_id: Option<String>,
@@ -54,10 +53,8 @@ pub struct AgentDetails {
     /// Whether the provider observes an online agent, including unknown states.
     pub online: Option<bool>,
     /// The CLI it runs in, as the service names it, such as `codex`.
-    #[serde(deserialize_with = "lenient")]
     pub runtime: Option<String>,
     /// How it is confined, when the service says.
-    #[serde(deserialize_with = "lenient")]
     pub mode: Option<profiles::access::Mode>,
     /// The model reported by the service and where that value came from.
     pub model: Option<String>,
@@ -226,8 +223,7 @@ pub struct Waiting {
 }
 
 /// How many runs and processes an agent has in the background.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Background {
     /// Its runs that are running.
     pub running: u64,
