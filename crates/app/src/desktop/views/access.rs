@@ -1654,14 +1654,21 @@ impl Pane {
         if value.is_empty() || self.sending.is_some() {
             return false;
         }
-        if let Some(agent) = self.model.as_ref().and_then(|model| model.agent(&name)) {
-            let overwrites_readonly = agent
+        if let Some((model, agent)) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
+        {
+            let local_error: Option<&'static str> = if agent
                 .grants
                 .iter()
                 .any(|grant| matches!(grant, Grant::Unknown))
-                || match adding {
+            {
+                Some("This version can't change this.")
+            } else {
+                match adding {
                     Adding::Repository(_) => {
-                        agent.reach == Reach::Unknown
+                        let readonly = agent.reach == Reach::Unknown
                             || agent.grants.iter().any(|grant| {
                                 matches!(
                                     grant,
@@ -1675,7 +1682,8 @@ impl Pane {
                                 row.repo.eq_ignore_ascii_case(&value)
                                     && (row.access == Access::Unknown
                                         || row.source == Source::Unknown)
-                            })
+                            });
+                        readonly.then_some("This version can't change this.")
                     }
                     Adding::Folder(_) => {
                         let agent_id = agent
@@ -1683,7 +1691,9 @@ impl Pane {
                             .as_ref()
                             .map(|m| m.id.trim())
                             .filter(|s| !s.is_empty());
-                        agent.grants.iter().any(|grant| {
+                        let mut has_matching_unknown = false;
+                        let mut has_unproven_different = false;
+                        for grant in &agent.grants {
                             let Grant::Folder {
                                 path,
                                 machine,
@@ -1691,23 +1701,32 @@ impl Pane {
                                 ..
                             } = grant
                             else {
-                                return false;
+                                continue;
                             };
                             if path != &value {
-                                return false;
+                                continue;
                             }
+                            has_matching_unknown = true;
                             let grant_id =
                                 machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                            let proven_different_machine = matches!(
-                                (grant_id, agent_id),
-                                (Some(g), Some(a)) if g != a
-                            );
-                            !proven_different_machine
-                        })
+                            let proven_different_machine = model.overview_fresh
+                                && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+                            if !proven_different_machine {
+                                has_unproven_different = true;
+                            }
+                        }
+                        if has_matching_unknown && !model.overview_fresh {
+                            Some("Waiting for a fresh read.")
+                        } else if has_unproven_different {
+                            Some("This version can't change this.")
+                        } else {
+                            None
+                        }
                     }
-                };
-            if overwrites_readonly {
-                self.add_error = Some("This version can't change this.".into());
+                }
+            };
+            if let Some(message) = local_error {
+                self.add_error = Some(message.into());
                 self.save_add_draft(cx);
                 cx.notify();
                 return false;

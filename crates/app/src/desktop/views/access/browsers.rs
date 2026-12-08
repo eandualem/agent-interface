@@ -453,7 +453,6 @@ impl Pane {
         let Some(id) = new.id.clone() else { return };
         let draft_id = new.draft_id;
         let detail = self.browsing.detail.as_ref().filter(|d| d.browser.id == id);
-        let policies = detail.map(|d| d.policies.clone()).unwrap_or_default();
         let has_fresh_detail = self.browsing.detail_fresh && detail.is_some();
         let block_error: Option<&'static str> = match &self.model {
             Some(model) => {
@@ -466,20 +465,22 @@ impl Pane {
                 });
                 let has_stale_chosen = !new.chosen.is_empty()
                     && (!model.pending_fresh
-                        || !has_fresh_detail
                         || new
                             .chosen
                             .iter()
                             .any(|agent| blocks.reason_for(agent) == Some(AskBlock::StaleRead)));
                 if has_unverified_chosen {
                     Some("Uncheck agents whose requests can't be verified before saving.")
-                } else if has_stale_chosen {
+                } else if !has_fresh_detail || has_stale_chosen {
                     Some("Waiting for a fresh read before saving.")
                 } else {
                     None
                 }
             }
-            None if !new.chosen.is_empty() || !new.asking_requests.is_empty() => {
+            None if !has_fresh_detail
+                || !new.chosen.is_empty()
+                || !new.asking_requests.is_empty() =>
+            {
                 Some("Waiting for a fresh read before saving.")
             }
             None => None,
@@ -491,6 +492,13 @@ impl Pane {
             cx.notify();
             return;
         }
+        let Some(policies) = detail.map(|d| d.policies.clone()) else {
+            if let Some(new) = &mut self.browsing.new {
+                new.error = Some("Waiting for a fresh read before saving.".into());
+            }
+            cx.notify();
+            return;
+        };
         let save = Save {
             // An emptied field keeps what Backbone has.
             name: Some(self.name_field.read(cx).value().trim().to_owned())
