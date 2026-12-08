@@ -222,8 +222,6 @@ pub(in crate::desktop) struct Onboarding {
     leaving: Option<Instant>,
     /// A first profile made before the app last closed, to carry on with.
     resume: Option<String>,
-    /// The request making it, when the app closed before it was made.
-    resume_request: Option<(String, Option<(String, String)>)>,
     /// The Git name and email typed for the profile made before.
     resume_identity: Option<(String, String)>,
     /// The service was started once for a first run carried on with; only
@@ -242,16 +240,9 @@ impl Onboarding {
     pub fn new(directory: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let preferences = Settings::current();
         let resume = preferences.setup_profile.clone();
-        let resume_request = preferences
-            .setup_request
-            .clone()
-            .map(|key| (key, preferences.setup_identity.clone()));
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         // A profile made before is carried on with straight away, no scene.
-        let intro = !preferences.intro_seen
-            && resume.is_none()
-            && resume_request.is_none()
-            && !reduce_motion();
+        let intro = !preferences.intro_seen && resume.is_none() && !reduce_motion();
         if !intro {
             // Record now that first run began, so an interrupted one resumes
             // without the scene after other settings create the file.
@@ -274,7 +265,6 @@ impl Onboarding {
             details: false,
             leaving: None,
             resume,
-            resume_request,
             resume_identity,
             repaired: false,
             setup_request: None,
@@ -301,7 +291,6 @@ impl Onboarding {
         remember(|settings| {
             settings.setup_done = true;
             settings.setup_profile = None;
-            settings.setup_request = None;
             settings.setup_identity = None;
         });
         let now = Instant::now();
@@ -388,9 +377,12 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
-        let resuming = self.resume.is_some() || self.resume_request.is_some();
         // Once the profile carried on with answers, it is ready.
-        if !resuming || self.service == Service::Ready {
+        let Some(saved) = self
+            .resume
+            .clone()
+            .filter(|_| self.service != Service::Ready)
+        else {
             self.service = Service::Ready;
             // The flow takes the computer as it is once nothing is missing.
             if self.flow.is_none() && missing(&probe).is_empty() {
@@ -398,7 +390,7 @@ impl Onboarding {
             }
             cx.notify();
             return;
-        }
+        };
         // Repair runs once; if the service still doesn't answer, say so.
         if self.repaired {
             self.service = Service::Failed(match &probe.backbone {
@@ -412,16 +404,8 @@ impl Onboarding {
         self.repaired = true;
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
-        let saved = self.resume.clone();
         let work = cx.background_executor().spawn(async move {
-            let result = match saved {
-                Some(id) => resume_profile(&probe, &mut request, &id),
-                // An earlier version saved a create request rather than a profile.
-                None if probe.backbone == Backbone::Running => Ok(Resume::Ready),
-                None => set_up(&probe, &mut request, None, flow::FIRST_NAME)
-                    .and_then(|first| ready(&probe, None, &first.id))
-                    .map(|()| Resume::Ready),
-            };
+            let result = resume_profile(&probe, &mut request, &saved);
             (result, request)
         });
         cx.spawn(async move |view, cx| {
@@ -492,7 +476,6 @@ impl Onboarding {
                 let (id, typed) = (id.clone(), typed.clone());
                 remember(|settings| {
                     settings.setup_profile = Some(id);
-                    settings.setup_request = None;
                     settings.setup_identity = typed;
                 });
             }
@@ -500,7 +483,6 @@ impl Onboarding {
                 let id = selected.item().profile_id.clone();
                 remember(|settings| {
                     settings.setup_profile = Some(id);
-                    settings.setup_request = None;
                     settings.setup_identity = None;
                 });
                 cx.emit(Event::Bind(Box::new(FirstBind {
@@ -517,17 +499,6 @@ impl Onboarding {
                 cx.emit(Event::Terminal);
                 view.leave(cx);
             }
-            flow::Event::Creating(key, typed) => {
-                let (key, typed) = (key.clone(), typed.clone());
-                remember(|settings| {
-                    // A new request replaces a saved profile that is gone.
-                    settings.setup_profile = None;
-                    settings.setup_request = Some(key);
-                    settings.setup_identity = typed;
-                });
-            }
-            // Nothing brings the forgotten request back after a restart.
-            flow::Event::Forgotten => remember(forget_request),
             // A restart doesn't carry on with a profile that is gone.
             flow::Event::Gone(id) => {
                 let id = id.clone();
@@ -541,8 +512,6 @@ impl Onboarding {
                 flow.carry_identity(typed, cx);
                 flow.resume_saved(id, cx)
             });
-        } else if let Some((key, typed)) = self.resume_request.take() {
-            flow.update(cx, |flow, cx| flow.resume_request(key, typed, cx));
         }
         self.flow = Some((flow, events));
     }
@@ -1081,13 +1050,6 @@ impl Render for Onboarding {
             .child(skip)
             .child(size)
     }
-}
-
-/// Clear the first profile's saved request and the Git name and email typed
-/// for it.
-fn forget_request(settings: &mut Settings) {
-    settings.setup_request = None;
-    settings.setup_identity = None;
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one

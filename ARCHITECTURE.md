@@ -430,8 +430,7 @@ seconds. First run uses only the local list to find the saved ID. Once that
 list shows the ID is gone, first run asks for a name and sends `initialize`
 with the person's choice. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
-Details shows the reason and the service log location. An earlier version's request that the service refused for
-want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
+Details shows the reason and the service log location. Without a `backbone` command nothing has failed: "Agent
 Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s

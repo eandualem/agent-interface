@@ -50,7 +50,6 @@ static PANE_HEADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 static INTRO_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_PROFILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-static SETUP_REQUEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static SETUP_IDENTITY: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 static PEER_LISTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static TERMS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
@@ -89,8 +88,6 @@ pub struct Settings {
     pub setup_done: bool,
     /// The first profile first run made, until its guide starts.
     pub setup_profile: Option<String>,
-    /// The request that makes first run's profile, until it is made.
-    pub setup_request: Option<String>,
     /// The Git name and email typed for that request, set once it is made.
     pub setup_identity: Option<(String, String)>,
     /// The workspaces whose Connections peer list was minimised, each by
@@ -115,7 +112,6 @@ impl Default for Settings {
             intro_seen: false,
             setup_done: false,
             setup_profile: None,
-            setup_request: None,
             setup_identity: None,
             minimised_peer_lists: Vec::new(),
             terms: None,
@@ -199,21 +195,17 @@ impl Settings {
             let flag = |key| setup.get(key).and_then(toml::Value::as_bool) == Some(true);
             settings.intro_seen = flag("intro_seen");
             settings.setup_done = flag("done");
-            let id = |key| {
-                setup
-                    .get(key)
-                    .and_then(toml::Value::as_str)
-                    .filter(|id| {
-                        !id.is_empty()
-                            && id.len() <= 128
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
-                    .map(str::to_owned)
-            };
-            settings.setup_profile = id("profile");
-            settings.setup_request = id("request");
+            settings.setup_profile = setup
+                .get("profile")
+                .and_then(toml::Value::as_str)
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+                .map(str::to_owned);
             let text = |key| {
                 setup
                     .get(key)
@@ -295,7 +287,6 @@ impl Settings {
         if self.intro_seen
             || self.setup_done
             || self.setup_profile.is_some()
-            || self.setup_request.is_some()
             || self.setup_identity.is_some()
         {
             text.push_str(&format!(
@@ -306,12 +297,6 @@ impl Settings {
                 text.push_str(&format!(
                     "profile = {}\n",
                     toml::Value::String(profile.clone())
-                ));
-            }
-            if let Some(request) = &self.setup_request {
-                text.push_str(&format!(
-                    "request = {}\n",
-                    toml::Value::String(request.clone())
                 ));
             }
             if let Some((name, email)) = &self.setup_identity {
@@ -363,9 +348,6 @@ impl Settings {
         *SETUP_PROFILE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_profile.clone();
-        *SETUP_REQUEST
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_request.clone();
         *SETUP_IDENTITY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_identity.clone();
@@ -391,10 +373,6 @@ impl Settings {
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
             setup_done: SETUP_DONE.load(Ordering::Relaxed),
             setup_profile: SETUP_PROFILE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
-            setup_request: SETUP_REQUEST
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
