@@ -33,8 +33,6 @@ pub enum State {
     SignedOut,
     /// Someone holds it.
     InUse,
-    /// At least one agent asks for it.
-    Asked,
     /// At least one agent may use it.
     Given,
     /// None of the above.
@@ -89,9 +87,6 @@ pub struct Browser {
     /// How many agents may use it.
     #[serde(default)]
     pub agents: u32,
-    /// How many requests for it wait.
-    #[serde(default)]
-    pub asks: u32,
     /// Who holds it; none when nobody does.
     #[serde(default)]
     pub holder: Option<Holder>,
