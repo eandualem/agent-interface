@@ -894,6 +894,7 @@ impl Pane {
                 .as_ref()
                 .map(|snapshot| &snapshot.summary.overview),
         );
+        let invite = matches!(change, Change::Invite(_));
         self.live.sending = true;
         self.live.form = None;
         let service = self.live.connection.clone();
@@ -928,7 +929,13 @@ impl Pane {
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         } else {
                             pane.live.retry = None;
-                            pane.live.notice = Some(format!("{description}: {}", failure(error)));
+                            pane.live.notice = Some(match (invite, error) {
+                                // The service has no invitation route yet.
+                                (true, Error::Refused(404)) => {
+                                    "This Agent Backbone can\u{2019}t send connection requests yet. Nothing was sent.".into()
+                                }
+                                (_, error) => format!("{description}: {}", failure(error)),
+                            });
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         }
                     }
