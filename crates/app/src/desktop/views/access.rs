@@ -742,6 +742,14 @@ impl Pane {
         self.sending = Some(key);
         self.notice = None;
         self.menu = None;
+        // The agent a form or panel's change is for: its reply settles only
+        // that agent's form, should another be open by then.
+        let target = match &change {
+            Change::Mode(name, _) | Change::Secret(name, _) | Change::Place(name, ..) => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -857,11 +865,15 @@ impl Pane {
                     }
                     (result, _) => result,
                 };
+                let sent_for = |agent: &str| target.as_deref() == Some(agent);
+                let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
+                let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
+                let secret = pane.secret.as_ref().is_some_and(|f| sent_for(&f.agent));
                 match (key.as_str(), &result) {
-                    ("access-mode", Ok(_)) => pane.switching = None,
-                    ("access-role", Ok(_)) => pane.placing = None,
-                    ("access-secret-add", Ok(_)) => pane.secret = None,
-                    ("access-secret-add", Err(Failure::Refused(refused))) => {
+                    ("access-mode", Ok(_)) if switching => pane.switching = None,
+                    ("access-role", Ok(_)) if placing => pane.placing = None,
+                    ("access-secret-add", Ok(_)) if secret => pane.secret = None,
+                    ("access-secret-add", Err(Failure::Refused(refused))) if secret => {
                         if let Some(form) = &mut pane.secret {
                             form.exists = refused.code == "secret_exists";
                         }
@@ -889,26 +901,11 @@ impl Pane {
                     return;
                 }
                 if key == "access-secret-add"
+                    && secret
                     && let Err(failure) = &result
                     && let Some(form) = &mut pane.secret
                 {
-                    // Only a machine the form chose, other than the agent's
-                    // own, can be what is not found.
-                    let own = pane
-                        .model
-                        .as_ref()
-                        .and_then(|model| model.agent(&form.agent))
-                        .and_then(|agent| agent.machine.as_ref())
-                        .map(|machine| machine.id.as_str());
-                    let chosen = form.machine.as_deref().filter(|id| Some(*id) != own);
-                    form.error = Some(match failure {
-                        Failure::Refused(refused)
-                            if refused.code == "not_found" && chosen.is_some() =>
-                        {
-                            "That machine is no longer in this profile. Choose another.".into()
-                        }
-                        failure => refusal(failure.clone()),
-                    });
+                    form.error = Some(refusal(failure.clone()));
                     pane.notice = None;
                     cx.notify();
                     return;
@@ -1748,6 +1745,7 @@ fn refused_words(refused: Refusal) -> String {
              overwrite it, typing the value again."
                 .into()
         }
+        ("machine_not_found", _) => "That machine is no longer in this profile.".into(),
         ("machine_unreachable", _) => {
             "That machine can't be reached now, so nothing was changed. Try again when it is \
              online."

@@ -777,7 +777,8 @@ capabilities it starts with; **Make it ROLE** confirms it.
   that switching starts a fresh CLI session and turns **Skip prompts** off,
   with Agent Backbone's warning, before **Switch to MODE** confirms it.
   **Skip prompts**, offered only unsandboxed, lets its CLI run commands
-  without asking for permission.
+  without asking for permission; a warning beside it says that, with it on,
+  neither OS confinement nor permission prompts protect the machine.
 - **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
   as recommended for collaboration, and an existing repository moves to

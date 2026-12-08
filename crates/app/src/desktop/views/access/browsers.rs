@@ -399,7 +399,18 @@ impl Pane {
             // person did not change is not sent again.
             opens_at: Some(self.opens_field.read(cx).value().trim().to_owned())
                 .filter(|opens| !opens.is_empty() && *opens != new.opens_given),
-            grants: new.chosen.clone(),
+            // Only agents whose records this version writes are sent.
+            grants: new
+                .chosen
+                .iter()
+                .filter(|name| {
+                    self.model
+                        .as_ref()
+                        .and_then(|model| model.agent(name))
+                        .is_some_and(|agent| agent.access.writable())
+                })
+                .cloned()
+                .collect(),
             policies: Some(Policies {
                 keep_on_sites: new.keep_on_sites,
                 ..policies
@@ -1153,12 +1164,14 @@ impl Pane {
             let at = model::time(&given.given_at, now)
                 .map(|at| format!(" · {}", at.format("%-d %b")))
                 .unwrap_or_default();
-            // Taken away by its ID, from the agent's own record.
+            // Taken away by its ID, from the agent's own record, where that
+            // record can be changed here.
             let revoked = model
                 .agent(&given.agent)
-                .and_then(|agent| browser_entry(agent, &browser.id))
-                .map(|entry| entry.id.clone())
-                .filter(|id| !id.is_empty());
+                .and_then(|agent| {
+                    browser_entry(agent, &browser.id).filter(|e| model::changeable(agent, e))
+                })
+                .map(|entry| entry.id.clone());
             let agent = given.agent.clone();
             card = card.child(
                 line(first)
@@ -1196,11 +1209,10 @@ impl Pane {
         }
         let given: std::collections::HashSet<&str> =
             detail.grants.iter().map(|g| g.agent.as_str()).collect();
-        let has_choices = model
-            .overview
-            .agents
-            .iter()
-            .any(|agent| !given.contains(agent.name.as_str()));
+        // Only an agent whose record this version writes is given it.
+        let choosable =
+            |agent: &&Agent| agent.access.writable() && !given.contains(agent.name.as_str());
+        let has_choices = model.overview.agents.iter().any(|agent| choosable(&agent));
         let browser_id = browser.id.clone();
         card = card.child(self.with_menu(
             Menu::BrowserUser,
@@ -1211,7 +1223,7 @@ impl Pane {
                     .overview
                     .agents
                     .iter()
-                    .filter(|agent| !given.contains(agent.name.as_str()))
+                    .filter(choosable)
                     .map(|agent| {
                         let grant = browser_grant(browser);
                         let name = agent.name.clone();
@@ -1244,6 +1256,9 @@ impl Pane {
             cx,
         ));
         if let Some((agent_name, err)) = self.browsing.user_add_error.get(&browser.id) {
+            let retry = model
+                .agent(agent_name)
+                .is_some_and(|agent| agent.access.writable());
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
             let dismiss_browser = browser.id.clone();
@@ -1260,26 +1275,28 @@ impl Pane {
                     .border_t(px(t.size.hairline))
                     .border_color(c.line)
                     .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
-                    .child(
-                        self.busy(
-                            &busy_key,
-                            ui::text_action("access-browser-user-add-retry", "Retry")
-                                .text_color(c.accent_text)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    pane.browsing.user_add_error.remove(&retry_browser);
-                                    pane.browsing.pending_browser_user =
-                                        Some((retry_browser.clone(), retry_agent.clone()));
-                                    pane.send(
-                                        retry_key.clone(),
-                                        Change::Grant(retry_agent.clone(), retry_grant.clone()),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                    )
+                    .when(retry, |el| {
+                        el.child(
+                            self.busy(
+                                &busy_key,
+                                ui::text_action("access-browser-user-add-retry", "Retry")
+                                    .text_color(c.accent_text)
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        if pane.sending.is_some() {
+                                            return;
+                                        }
+                                        pane.browsing.user_add_error.remove(&retry_browser);
+                                        pane.browsing.pending_browser_user =
+                                            Some((retry_browser.clone(), retry_agent.clone()));
+                                        pane.send(
+                                            retry_key.clone(),
+                                            Change::Grant(retry_agent.clone(), retry_grant.clone()),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                        )
+                    })
                     .child(
                         ui::text_action("access-browser-user-add-dismiss", "Dismiss").on_click(
                             cx.listener(move |pane, _, _, cx| {
@@ -2025,11 +2042,9 @@ impl Pane {
         }
         let offered: std::collections::HashSet<&str> =
             new.offered.iter().map(String::as_str).collect();
-        let has_others = model
-            .overview
-            .agents
-            .iter()
-            .any(|agent| !offered.contains(agent.name.as_str()));
+        let other =
+            |agent: &&Agent| agent.access.writable() && !offered.contains(agent.name.as_str());
+        let has_others = model.overview.agents.iter().any(|agent| other(&agent));
         chips = chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -2058,7 +2073,7 @@ impl Pane {
                         .overview
                         .agents
                         .iter()
-                        .filter(|agent| !offered.contains(agent.name.as_str()))
+                        .filter(other)
                         .map(|agent| {
                             let name = agent.name.clone();
                             ui::menu_item(
@@ -2236,17 +2251,18 @@ pub(super) fn browser_entry<'a>(agent: &'a Agent, id: &str) -> Option<&'a GrantE
 }
 
 /// The agents a new browser's sheet offers: those already given another
-/// browser.
+/// browser, whose records this version writes.
 pub(super) fn offered(agents: &[Agent]) -> Vec<String> {
     agents
         .iter()
         .filter(|agent| {
-            agent
-                .access
-                .execution_access
-                .grants
-                .iter()
-                .any(|entry| matches!(entry.grant, Grant::Browser { .. }))
+            agent.access.writable()
+                && agent
+                    .access
+                    .execution_access
+                    .grants
+                    .iter()
+                    .any(|entry| matches!(entry.grant, Grant::Browser { .. }))
         })
         .map(|agent| agent.name.clone())
         .collect()

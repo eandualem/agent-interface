@@ -72,21 +72,27 @@ impl Pane {
     }
 
     /// Choose the agent `name` for the bulk edit, or leave it out again.
-    /// Only an agent whose record this version writes can be chosen.
+    /// Only an agent whose record this version writes can be chosen; any
+    /// can be left out.
     pub(super) fn toggle_bulk(&mut self, name: &str, cx: &mut Context<Self>) {
-        let writable = self
-            .model
+        let writable = self.writable(name);
+        let Some(bulk) = self.bulk.as_mut() else {
+            return;
+        };
+        if bulk.agents.iter().any(|chosen| chosen == name) {
+            bulk.agents.retain(|chosen| chosen != name);
+        } else if writable {
+            bulk.agents.push(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Whether the record of agent `name` is one this version writes.
+    fn writable(&self, name: &str) -> bool {
+        self.model
             .as_ref()
             .and_then(|model| model.agent(name))
-            .is_some_and(|agent| agent.access.writable());
-        if let Some(bulk) = self.bulk.as_mut().filter(|_| writable) {
-            if bulk.agents.iter().any(|chosen| chosen == name) {
-                bulk.agents.retain(|chosen| chosen != name);
-            } else {
-                bulk.agents.push(name.to_owned());
-            }
-            cx.notify();
-        }
+            .is_some_and(|agent| agent.access.writable())
     }
 
     /// Send the bulk edit as the form describes it.
@@ -94,9 +100,25 @@ impl Pane {
         if self.sending.is_some() {
             return;
         }
+        // An agent chosen whose record has since become one this version
+        // can't write is not sent.
+        let agents: Vec<String> = match &self.bulk {
+            Some(bulk) => bulk
+                .agents
+                .iter()
+                .filter(|name| self.writable(name))
+                .cloned()
+                .collect(),
+            None => return,
+        };
         let Some(bulk) = self.bulk.as_mut() else {
             return;
         };
+        if agents.is_empty() {
+            bulk.error = Some("None of the agents chosen can be changed by this version.".into());
+            cx.notify();
+            return;
+        }
         let target = bulk.target.read(cx).value().trim().to_owned();
         let grant = |access_kind: Kind| match access_kind {
             Kind::Repository => Grant::Repository {
@@ -116,7 +138,7 @@ impl Pane {
             },
         };
         let mut edit = BulkEdit {
-            agents: bulk.agents.clone(),
+            agents,
             ..BulkEdit::default()
         };
         // An agent has one Docker grant, so revoking it is revoking them all.

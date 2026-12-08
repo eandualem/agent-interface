@@ -841,7 +841,6 @@ impl Pane {
     /// Backbone has said what switching does, and whether an unsandboxed
     /// agent skips its CLI's permission prompts.
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
         let access = &agent.access;
         let mode = access.mode;
         let reaches = match mode {
@@ -852,7 +851,8 @@ impl Pane {
             },
             Mode::Unknown => "This version can't change this.".to_owned(),
         };
-        let control: AnyElement = if mode == Mode::Unknown || !access.writable() {
+        let switchable = mode != Mode::Unknown && access.writable();
+        let control: AnyElement = if !switchable {
             ui::tag(mode_label(mode), Tone::Quiet).into_any_element()
         } else {
             let segment = |choice: Mode| {
@@ -882,11 +882,9 @@ impl Pane {
                 .child(control)
                 .child(end_meta(reaches)),
         );
-        if let Some(switching) = self
-            .switching
-            .as_ref()
-            .filter(|switching| switching.agent == agent.name && switching.mode != mode)
-        {
+        if let Some(switching) = self.switching.as_ref().filter(|switching| {
+            switchable && switching.agent == agent.name && switching.mode != mode
+        }) {
             card = card.child(self.switch_panel(switching, cx));
         }
         if mode == Mode::Unsandboxed {
@@ -909,27 +907,16 @@ impl Pane {
             } else {
                 ui::tag(if on { "On" } else { "Off" }, Tone::Quiet).into_any_element()
             };
-            card = card.child(
-                labelled(false, "Skip prompts")
-                    .child(control)
-                    .child(end_meta(
-                        "Its CLI runs commands without asking for permission.".into(),
-                    )),
-            );
+            card = card
+                .child(labelled(false, "Skip prompts").child(control))
+                .child(attention(
+                    "With it on, its CLI runs commands without asking, and neither OS \
+                     confinement nor permission prompts protect this machine."
+                        .into(),
+                ));
         }
         if let Some(warning) = &access.warning {
-            card = card.child(
-                ui::text(
-                    div()
-                        .px(px(t.space.s12))
-                        .py(px(t.space.s8))
-                        .border_t(px(t.size.hairline))
-                        .border_color(c.line)
-                        .text_color(c.attention_text),
-                    &t.text.meta,
-                )
-                .child(warning.clone()),
-            );
+            card = card.child(attention(warning.clone()));
         }
         section(
             "CONFINEMENT",
@@ -1510,9 +1497,8 @@ impl Pane {
             )
     }
 
-    /// The agent's waiting requests for a browser, each with the way to
-    /// answer it, then one row per named browser, its switch giving it to
-    /// the agent or taking it away; with neither, the way to make one.
+    /// One row per named browser, its switch giving it to the agent or
+    /// taking it away; with none, the way to make one.
     fn browsers_section(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let items = &model.browsers.items;
@@ -2272,6 +2258,21 @@ pub(super) fn meta(text: String) -> Div {
 }
 
 /// A note at the end of a labelled line.
+/// A warning line across a card, in the attention tone.
+fn attention(text: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .px(px(t.space.s12))
+            .py(px(t.space.s8))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .child(text)
+}
+
 fn end_meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
