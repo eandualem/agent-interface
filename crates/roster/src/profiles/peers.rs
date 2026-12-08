@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 mod shares;
 pub use shares::{
-    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Share, ShareContent, ShareDetail, ShareKind,
-    SharePage, ShareReason, ShareSource, ShareState, Shared, Verdict,
+    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Share, ShareKind, SharePage, ShareReason,
+    ShareSource, ShareState, Shared, Verdict,
 };
 
 const ROOT: &str = "/api/peer-connections";
@@ -328,15 +328,7 @@ fn page_path(path: String, before: Option<&str>) -> String {
 
 impl Connection {
     fn read_peer<T: DeserializeOwned>(&self, path: String) -> Result<T, Error> {
-        self.read_peer_within(path, RESPONSE_LIMIT)
-    }
-
-    fn read_peer_within<T: DeserializeOwned>(
-        &self,
-        path: String,
-        limit: usize,
-    ) -> Result<T, Error> {
-        let response = self.response(&path, None, limit)?;
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
         successful(&response)?;
         serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
