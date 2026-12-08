@@ -1770,7 +1770,7 @@ build-time advisory exception are described below.
   app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
   image staging) for atomic writes and staging, by `test-support` and the
   benchmark for private tmux and work directories, and as a dev-dependency by
-  `tmux` and `roster`.
+  `roster`.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
