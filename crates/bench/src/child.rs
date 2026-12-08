@@ -1,10 +1,11 @@
 //! A replay child: a process that replays one recording through the engine,
 //! so that its timings and peak memory are its own.
 //!
-//! The child writes `revision <the revision it was built from>`, then one
-//! `run <nanoseconds>` line per timed replay, then `pane_bytes`, `reads`,
-//! `copied` and `history` (lines kept at the end) for one replay and
-//! `peak_rss` in bytes, to its standard output. It writes the last replay's
+//! The child writes `engine <name>` and `revision <the revision it was built
+//! from>`, then one `run <nanoseconds>` line per
+//! timed replay, then `pane_bytes`, `reads`, `copied` and `history` (lines
+//! kept at the end) for one replay and `peak_rss` in bytes, to its standard
+//! output. It writes the last replay's
 //! final screen, in the comparison format, to the `--screen` file.
 
 use std::fs;
@@ -13,7 +14,7 @@ use agent_interface_tmux::control::PaneId;
 
 use crate::display::Screen;
 use crate::dump::dump;
-use crate::engine::GRID;
+use crate::engine::{GRID, NAME};
 use crate::memory;
 use crate::options::Options;
 use crate::replay::{self, Schedule};
@@ -37,6 +38,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         return Err("--runs must be above zero".to_owned());
     }
 
+    println!("engine {NAME}");
     println!("revision {}", env!("BENCH_REVISION"));
     let mut screen = Screen::default();
     let mut last = None;

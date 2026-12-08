@@ -24,7 +24,7 @@ use crate::record::{self, Recording};
 use crate::stats::{self, Summary};
 
 /// The engine the pass or fail decision is about.
-const LEADING: &str = crate::engine::NAME;
+const LEADING: &str = "libghostty-vt";
 /// The rate the ASCII payload must reach, in MB/s.
 const ASCII_TARGET: f64 = 200.0;
 /// How many times tmux's own rate every payload must reach.
@@ -133,6 +133,17 @@ pub fn run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs a replay child for the engine this program measures, as `run`
+/// starts it.
+pub fn replay_child(options: &Options) -> Result<(), String> {
+    use crate::child;
+
+    match options.required("engine")? {
+        "libghostty-vt" => child::run(options),
+        other => Err(format!("this program does not measure {other}")),
+    }
+}
+
 fn list(options: &Options, name: &str, default: &[&str]) -> Vec<String> {
     match options.required(name) {
         Ok(value) => value.split(',').map(str::to_owned).collect(),
@@ -225,7 +236,7 @@ fn replay(
 ) -> Result<EngineResult, String> {
     let this = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(&this);
-    command.arg("replay");
+    command.args(["replay", "--engine", engine]);
     let output = command
         .arg("--wire")
         .arg(wire)
@@ -264,6 +275,7 @@ fn replay(
                 .map_err(|_| format!("{engine}: unexpected line {line:?}"))
         };
         match key {
+            "engine" => {}
             // A replay program built from other code would measure that code.
             "revision" if value != env!("BENCH_REVISION") => {
                 return Err(format!(

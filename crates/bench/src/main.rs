@@ -208,7 +208,9 @@ fn main() -> ExitCode {
     }
     let result = match args.first().map(String::as_str) {
         Some("gate1") => Options::parse(&args[1..]).and_then(|options| gate1::run(&options)),
-        Some("replay") => Options::parse(&args[1..]).and_then(|options| child::run(&options)),
+        Some("replay") => {
+            Options::parse(&args[1..]).and_then(|options| gate1::replay_child(&options))
+        }
         Some("gate5") => Options::parse(&args[1..]).and_then(|options| gate5::run(&options)),
         Some("count") => Options::parse(&args[1..]).and_then(|options| producers::count(&options)),
         Some("fire") => Options::parse(&args[1..]).and_then(|options| producers::fire(&options)),
