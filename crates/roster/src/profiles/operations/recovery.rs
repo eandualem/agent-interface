@@ -1,6 +1,6 @@
 //! Private consumer checkpoints, distinct from provider wire contracts.
 
-use super::{Action, Error, Identity, Prepared, Receipt, Status};
+use super::{Error, Identity, Prepared, Receipt, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -98,7 +98,6 @@ impl Prepared {
             }
             prepared.record(Receipt {
                 request_id: prepared.request_id.clone(),
-                action: prepared.action,
                 identity: observation.identity.map(|profile| Identity {
                     profile_id: profile.profile_id,
                     installation_id: profile.machine_id.clone(),
@@ -118,7 +117,7 @@ impl Prepared {
         let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
         let field = |name: &str| body.get(name).and_then(Value::as_str).ok_or(Error::Invalid);
         let id = field("request_id")?;
-        if field("action")? != Action::Create.name() {
+        if field("action")? != "create" {
             return Err(Error::Invalid);
         }
         let name = field("display_name")?;

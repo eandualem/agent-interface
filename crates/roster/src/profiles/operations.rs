@@ -13,21 +13,6 @@ use serde_json::json;
 /// takes as one command argument.
 pub const REQUEST_ID_LIMIT: usize = 1024;
 
-/// What a request asks of the service. No action is inferred from an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// Make a new profile, which the service serves at once.
-    Create,
-}
-impl Action {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-        }
-    }
-}
-
 /// The result of one original request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,8 +28,6 @@ pub enum Status {
 pub struct Receipt {
     /// The original idempotency key.
     pub request_id: String,
-    /// The original action.
-    pub action: Action,
     /// The new profile's identity; absent when nothing was made.
     pub identity: Option<Identity>,
     /// The terminal result.
@@ -58,7 +41,6 @@ pub struct Receipt {
 /// uncertain delivery and ask again under its original request ID.
 pub struct Prepared {
     request_id: String,
-    action: Action,
     body: Vec<u8>,
     identity: Option<Identity>,
     terminal: Option<Receipt>,
@@ -99,10 +81,10 @@ impl Prepared {
         if copy_git_identity {
             body["git_identity"] = json!("copy");
         }
-        Self::prepare(request_id, Action::Create, body)
+        Self::prepare(request_id, body)
     }
 
-    fn prepare(request_id: &str, action: Action, body: serde_json::Value) -> Result<Self, Error> {
+    fn prepare(request_id: &str, body: serde_json::Value) -> Result<Self, Error> {
         if request_id.len() > REQUEST_ID_LIMIT {
             return Err(Error::Invalid);
         }
@@ -112,7 +94,6 @@ impl Prepared {
         }
         Ok(Self {
             request_id: request_id.into(),
-            action,
             body,
             identity: None,
             terminal: None,
@@ -123,11 +104,6 @@ impl Prepared {
     pub fn bytes(&self) -> &[u8] {
         &self.body
     }
-    /// Original action, retained independently of later selection or receipts.
-    pub fn action(&self) -> Action {
-        self.action
-    }
-
     /// The original idempotency key; a timeout must not allocate a new one.
     pub fn request_id(&self) -> &str {
         &self.request_id
@@ -160,7 +136,6 @@ impl Prepared {
     pub fn observe_created(&mut self, profile: &Profile) -> Result<Receipt, Error> {
         self.record(Receipt {
             request_id: self.request_id.clone(),
-            action: self.action,
             identity: Some(profile.expected_identity()?),
             status: Status::Succeeded,
             error_code: None,
@@ -175,7 +150,6 @@ impl Prepared {
         }
         self.record(Receipt {
             request_id: self.request_id.clone(),
-            action: self.action,
             identity: None,
             status: Status::Failed,
             error_code: Some(code.to_owned()),

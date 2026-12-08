@@ -57,8 +57,6 @@ pub struct Snapshot {
     pub revision: u64,
     /// Whether submission might already have occurred.
     pub phase: Phase,
-    /// The action retained by the exact original request.
-    pub action: agent_interface_roster::profiles::operations::Action,
     /// The name in the saved create request.
     pub display_name: Option<String>,
     /// The original provider idempotency key.
@@ -90,7 +88,6 @@ impl Stored {
             key: self.record.id().into(),
             revision: self.record.revision(),
             phase: self.phase,
-            action: self.operation.action(),
             request_id: self.operation.request_id().into(),
             display_name: self.operation.display_name(),
             identity: self.operation.identity().cloned(),

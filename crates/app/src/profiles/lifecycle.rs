@@ -64,11 +64,6 @@ impl Operation {
         })
     }
 
-    /// Original action for recovery presentation; never inferred from selection.
-    pub fn action(&self) -> profiles::operations::Action {
-        self.prepared.action()
-    }
-
     /// The name the owner entered in this create request.
     pub fn display_name(&self) -> Option<String> {
         self.prepared.display_name()
