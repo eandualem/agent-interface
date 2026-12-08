@@ -885,7 +885,6 @@ impl Pane {
                         (Err(failure), Some(bulk)) => bulk.error = Some(refusal(failure)),
                         _ => {}
                     }
-                    pane.read(cx);
                     cx.notify();
                     return;
                 }

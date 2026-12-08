@@ -1,6 +1,7 @@
 //! One edit made to several agents at once: the agents are chosen in the
-//! list, then a grant is added, a grant or every grant of a kind is
-//! revoked, or a capability is set, with each agent's result shown.
+//! list, then a grant is added, one grant or, chosen as such, every grant
+//! of a kind is revoked, or a capability is set, with each agent's result
+//! shown.
 use super::{
     Change, Menu, Pane,
     agents::{labelled, meta},
@@ -43,6 +44,8 @@ pub(super) struct Bulk {
     pub folder: Access,
     pub capability: Capability,
     pub enable: bool,
+    /// Whether Revoke takes every grant of the kind, not the one named.
+    pub every: bool,
     /// The repository or folder it names.
     pub target: Entity<NameField>,
     /// Each agent's result of the last edit sent.
@@ -60,6 +63,7 @@ impl Pane {
             folder: Access::Read,
             capability: Capability::Folders,
             enable: true,
+            every: false,
             target: cx.new(|cx| NameField::bare("", window, cx)),
             results: Vec::new(),
             error: None,
@@ -115,20 +119,19 @@ impl Pane {
             agents: bulk.agents.clone(),
             ..BulkEdit::default()
         };
-        let named = bulk.kind == Kind::Docker || !target.is_empty();
+        // An agent has one Docker grant, so revoking it is revoking them all.
+        let every = bulk.edit == Edit::Revoke && (bulk.every || bulk.kind == Kind::Docker);
+        if bulk.edit != Edit::Capability && !every && bulk.kind != Kind::Docker && target.is_empty()
+        {
+            bulk.error = Some("Type the repository or folder.".into());
+            cx.notify();
+            return;
+        }
         match bulk.edit {
-            Edit::Add if named => edit.add_grants.push(grant(bulk.kind)),
-            Edit::Add => {
-                bulk.error = Some("Type the repository or folder to add.".into());
-                cx.notify();
-                return;
-            }
-            // Without a name, every grant of the kind goes.
-            Edit::Revoke if bulk.kind == Kind::Docker || target.is_empty() => {
-                edit.revoke.push(BulkRevoke::All {
-                    grant_kind: Some(kind_key(bulk.kind).into()),
-                })
-            }
+            Edit::Add => edit.add_grants.push(grant(bulk.kind)),
+            Edit::Revoke if every => edit.revoke.push(BulkRevoke::All {
+                grant_kind: Some(kind_key(bulk.kind).into()),
+            }),
             Edit::Revoke => edit.revoke.push(BulkRevoke::Grant {
                 grant: grant(bulk.kind),
             }),
@@ -233,12 +236,19 @@ impl Pane {
                 |bulk, kind| bulk.kind = kind,
                 cx,
             )));
-            if bulk.kind != Kind::Docker {
-                let hint = match (bulk.kind, bulk.edit) {
-                    (Kind::Repository, Edit::Add) => "owner/name",
-                    (Kind::Repository, _) => "owner/name, or none for every repository",
-                    (_, Edit::Add) => "/absolute/path",
-                    _ => "/absolute/path, or none for every folder",
+            if bulk.edit == Edit::Revoke && bulk.kind != Kind::Docker {
+                card = card.child(labelled(false, "Revoke").child(segments(
+                    [(false, "One grant"), (true, "Every grant of this kind")],
+                    bulk.every,
+                    "access-bulk-every",
+                    |bulk, every| bulk.every = every,
+                    cx,
+                )));
+            }
+            if bulk.kind != Kind::Docker && !(bulk.edit == Edit::Revoke && bulk.every) {
+                let hint = match bulk.kind {
+                    Kind::Repository => "owner/name",
+                    _ => "/absolute/path",
                 };
                 let mut row = line(false).child(
                     ui::field_frame(true)
