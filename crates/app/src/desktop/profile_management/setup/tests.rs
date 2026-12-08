@@ -55,6 +55,25 @@ fn unknown_cancel_never_offers_setup_or_a_new_cancel() {
     }
     assert!(Command::Read.allowed(Some(&s)));
 }
+#[test]
+fn a_machine_that_cannot_sandbox_the_tool_says_why_and_is_not_sent_again() {
+    let mut s = snapshot();
+    let mut refused = event(&s);
+    refused.status = "action_required".into();
+    refused.code = Some("sandbox_unavailable".into());
+    refused.retry = Some("new_request".into());
+    refused.message =
+        Some("the agent's machine cannot sandbox codex: Landlock is not supported".into());
+    s.first_result = Some(refused);
+    assert!(!Command::Retry.allowed(Some(&s)));
+    let (said, code) = outcome(&s).unwrap();
+    assert_eq!(code, "sandbox_unavailable");
+    assert!(
+        said.contains("cannot sandbox codex: Landlock is not supported"),
+        "{said}"
+    );
+    assert!(said.contains("Only a new request can follow"), "{said}");
+}
 /// A Rust-service profile socket that answers each connection in turn and
 /// returns the requests it read, lower-cased.
 pub(in crate::desktop::profile_management) fn served_socket(

@@ -12,8 +12,8 @@ tabs and split layouts. Each leaf in a layout either opens an ordinary shell
 on the library's persistent tmux server, attaches to a local session, or opens a profile agent terminal stream.
 An empty leaf starts no shell.
 
-An ordinary shell that is zsh, bash or fish also defines `claude`, `codex` and
-`agy` as shell functions, loaded after the person's own start-up files from
+An ordinary shell that is zsh, bash or fish also defines `claude`, `codex`,
+`opencode` and `agy` as shell functions, loaded after the person's own start-up files from
 `shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
 asks whether to start an Agent Backbone agent (`backbone agent start`) instead of an
 unmanaged session; inside an agent's session (`BACKBONE_AGENT`), from a script
@@ -471,7 +471,9 @@ signed in in the profile, will ask for sign-in when it starts, or needs installi
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. The first choice is a signed-in tool, else an installed one.
+start, is not offered. While Claude Code or Codex shows as not installed, Check again
+reads the login shell's PATH again and reloads the tools, so one installed
+outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
 orchestrator switch starts on for a profile's first agent. The
 orchestrator starts as `orchestrator`, working in `~/Agents/orchestrator`, which setup creates
@@ -3382,7 +3384,8 @@ go no further (`new_request` or `none`). One setup says can be
 sent again (`outcome_unknown` or `setup_failed` with `same_request`), or whose
 retry the app doesn't know, stays open. The recovery view shows the result's code
 with the app's own words where it can point to a remedy (`cancellation_unsafe`,
-`agent_conflict`, `runtime_missing`, `invalid_request`, `service_unavailable`),
+`agent_conflict`, `runtime_missing`, `sandbox_unavailable` with setup's reason,
+`invalid_request`, `service_unavailable`),
 else setup's kept message, then a next step taken from the same retry and open
 or closed state that offers its buttons. It never says the agent wasn't added:
 the answer to a request sent again may describe only that send. Forgetting a request removes only the app's saved record; it

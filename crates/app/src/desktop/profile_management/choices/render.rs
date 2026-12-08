@@ -740,6 +740,25 @@ impl Form {
                 ),
             );
         }
+        // A tool a card shows as not installed, once installed outside the
+        // app (as in a terminal), is found here. Not during a start: its own
+        // open record would read as an earlier one.
+        if let State::Ready { catalog, .. } = &self.state
+            && !busy
+            && guide_tools(catalog).any(|runtime| {
+                !runtime.available && probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
+            })
+        {
+            body = body.child(div().flex().justify_end().child(
+                ui::text_action("recheck-tools", "Check again").on_click(cx.listener(
+                    |form, _, _, cx| {
+                        if !form.finished && !form.busy(cx) {
+                            form.recheck_tools(cx);
+                        }
+                    },
+                )),
+            ));
+        }
         if matches!(self.state, State::Unchecked(_)) {
             body = body.child(
                 div()

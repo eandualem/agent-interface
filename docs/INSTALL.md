@@ -196,9 +196,9 @@ WSL with `"$HOME/.local/bin/agent-interface"`.
 Use **Interface size** at the bottom right during first run (or **Settings →
 Appearance → Interface size** afterwards) if WSL draws text too small on a
 high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
-WSL directly. After installing a tool yourself inside WSL, reopen the app so
-setup finds it; if setup says it could not read the profile's tools, choose
-**Check again**.
+WSL directly. After installing a tool yourself inside WSL, choose **Check again**
+under the tools so setup finds it; it is there while Claude Code or Codex
+shows as not installed, and when setup could not read the profile's tools.
 
 After setup, add a tab with Ctrl+Shift+T, choose **Open terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal

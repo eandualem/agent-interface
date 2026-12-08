@@ -433,14 +433,14 @@ choose Open terminal again when returning. Exited shells retain their output and
 are not restarted by this action.
 
 In a zsh, bash or fish terminal of a workspace without a profile, typing
-`claude`, `codex` or `agy` first asks
+`claude`, `codex`, `opencode` or `agy` first asks
 whether to start an Agent Backbone agent instead, since a session started by hand has
 no Agent Backbone skills, policies or messaging. Press Enter (or Y) and give the
 agent a name, by default the folder's, to start it with `backbone agent start`
 in that folder; it starts in the background, without the arguments you typed,
 and appears among the agents. Answer n to run the program as typed. Shells
 started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Backbone are
-never asked, and a `claude`, `codex` or `agy` function of your own is kept.
+never asked, and a `claude`, `codex`, `opencode` or `agy` function of your own is kept.
 
 Ordinary shells use the library's persistent tmux shell server; attachments use
 their saved source socket, or the source resolved from the launch environment.
