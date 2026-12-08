@@ -1033,8 +1033,9 @@ opens nothing, shows as a plain label rather than a control, its relation read
 as "From a progress report". A record target of kind
 `report` whose own kind is `response` still opens that answer. Waiting on You
 is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
-it, and it reads the Decisions routes, even while another section such as
-Plans is shown over it. Pagination follows each feed's cursor; Refresh starts
+it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
+like the other record feeds while Plans, Sheets or Interactions is shown over
+it and reading at once when you return to it. Pagination follows each feed's cursor; Refresh starts
 at the newest page. An optional agent filter is sent to the feed and retained
 across view changes and pagination; choosing another agent restarts at the
 newest page. The picker reads configured agents, with page authors as a

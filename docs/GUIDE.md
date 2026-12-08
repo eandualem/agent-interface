@@ -620,7 +620,7 @@ choose **Get a join code** under **Machines** and copy the code; it works once,
 for 15 minutes, and also opens the profile for joining on that machine's
 network for as long. On this machine, choose **Join with a code** on the **Join
 a profile** page, enter the code and choose **Join**. The code approves the
-join, so there is no number to compare. The **Machines** section also lists
+join, so there is no fingerprint to compare. The **Machines** section also lists
 the profile's machines, which is home and whether each is online;
 **Refresh** reads them again.
 
