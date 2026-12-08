@@ -51,8 +51,6 @@ pub struct Frame<'a> {
 /// What a capture delivered, counted when it stops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CaptureStats {
-    /// Every sample ScreenCaptureKit delivered.
-    pub delivered: u64,
     /// Complete frames, the ones passed to the callback.
     pub complete: u64,
     /// Samples saying the window had not changed since the last frame.
@@ -109,7 +107,6 @@ impl Output {
 
     fn receive(&self, sample: &CMSampleBuffer) {
         let mut stats = lock(&self.ivars().stats);
-        stats.delivered += 1;
         let (status, display_time) = frame_info(sample);
         match (status, display_time) {
             (Some(SCFrameStatus::Complete), Some(_)) => {}

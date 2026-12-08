@@ -9,8 +9,8 @@ use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGCursorWindowLevel, kCGNullWindowID,
-    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerPID,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowNumber,
+    kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
@@ -28,8 +28,6 @@ pub struct WindowInfo {
     pub layer: i32,
     /// Whether the window is on screen now.
     pub on_screen: bool,
-    /// The window's title, if the window server reveals it.
-    pub title: Option<String>,
 }
 
 /// A rectangle in points.
@@ -76,14 +74,13 @@ fn owned_windows(
     let list: &NSArray<NSDictionary<NSString, AnyObject>> =
         unsafe { &*(&*list as *const CFArray).cast() };
     // SAFETY: the keys are constant strings that Core Graphics exports.
-    let (owner_key, number_key, bounds_key, layer_key, on_screen_key, name_key) = unsafe {
+    let (owner_key, number_key, bounds_key, layer_key, on_screen_key) = unsafe {
         (
             kCGWindowOwnerPID,
             kCGWindowNumber,
             kCGWindowBounds,
             kCGWindowLayer,
             kCGWindowIsOnscreen,
-            kCGWindowName,
         )
     };
     let mut windows = Vec::new();
@@ -101,9 +98,6 @@ fn owned_windows(
             bounds,
             layer: number(&window, layer_key).map_or(0, |layer| layer.intValue()),
             on_screen: number(&window, on_screen_key).is_some_and(|flag| flag.boolValue()),
-            title: entry(&window, name_key)
-                .and_then(|title| title.downcast::<NSString>().ok())
-                .map(|title| title.to_string()),
         });
     }
     Ok(windows)
