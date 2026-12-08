@@ -615,4 +615,112 @@ mod tests {
         assert_eq!(history.items[0].state, DecisionState::Withdrawn);
         assert!(history.items[0].closed_at().is_some());
     }
+
+    #[test]
+    fn decision_fitting_and_submit_enforce_limits_and_distinguish_refused_from_unknown() {
+        let draft = |id: &str, note: Option<String>| AnswerDraft {
+            decision_id: id.into(),
+            revision: 1,
+            option_id: Some("opt-1".into()),
+            note,
+        };
+
+        // fitting caps at MOST_ANSWERS and at BODY_LIMIT bytes.
+        let many: Vec<AnswerDraft> = (0..MOST_ANSWERS + 5)
+            .map(|i| draft(&format!("d-{i}"), None))
+            .collect();
+        assert_eq!(fitting(&many), MOST_ANSWERS);
+
+        let huge_note = "x".repeat(BODY_LIMIT);
+        assert_eq!(fitting(&[draft("d-big", Some(huge_note))]), 0);
+
+        // Empty submission is refused locally without hitting the wire.
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        assert!(matches!(
+            submit(&conn, &[], "req-0"),
+            Err(SubmitError::Refused(_))
+        ));
+
+        let queue = page(include_str!("fixtures/decisions.json"));
+        let sample_decision: serde_json::Value =
+            serde_json::from_str::<serde_json::Value>(include_str!("fixtures/decisions.json"))
+                .unwrap()["items"][0]
+                .clone();
+
+        let reply = |status: u16, body: serde_json::Value| {
+            let text = body.to_string();
+            format!(
+                "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+        };
+        let replies = vec![
+            // 1. Mixed 200 results: one accepted, one refused with reason.
+            reply(
+                200,
+                serde_json::json!({
+                    "results": [
+                        {"result": "accepted", "decision": sample_decision},
+                        {"result": "refused", "reason": "revised", "decision": null}
+                    ]
+                }),
+            ),
+            // 2. 200 where accepted lacks its decision -> SubmitError::Unknown.
+            reply(
+                200,
+                serde_json::json!({"results": [{"result": "accepted", "decision": null}]}),
+            ),
+            // 3. 413 with no detail message -> Refused("These answers are too long...")
+            reply(413, serde_json::json!({})),
+            // 4. 503 refuses before storing -> Refused with server message.
+            reply(
+                503,
+                serde_json::json!({"detail": {"message": "Temporarily unavailable"}}),
+            ),
+            // 5. 500 server error -> SubmitError::Unknown (safe to retry under same request_id).
+            reply(500, serde_json::json!({"detail": {"message": "boom"}})),
+        ];
+        let server = std::thread::spawn(move || {
+            for r in replies {
+                crate::transport::tests::serve_on(
+                    listener.try_clone().unwrap(),
+                    None,
+                    r,
+                    std::time::Duration::ZERO,
+                )
+                .join()
+                .unwrap();
+            }
+        });
+
+        let pair = [draft(&queue.items[0].decision_id, None), draft("d-2", None)];
+        let judged = submit(&conn, &pair, "req-1").unwrap();
+        assert_eq!(judged.len(), 2);
+        assert!(
+            matches!(&judged[0], Judged::Accepted(d) if d.decision_id == queue.items[0].decision_id)
+        );
+        assert!(
+            matches!(&judged[1], Judged::Refused { reason, decision: None } if reason == "revised")
+        );
+        assert_eq!(
+            refusal_text("revised"),
+            "The question changed since you read it. Read it again and answer."
+        );
+
+        let one = [draft("d-1", None)];
+        assert_eq!(submit(&conn, &one, "req-2"), Err(SubmitError::Unknown));
+        assert_eq!(
+            submit(&conn, &one, "req-3"),
+            Err(SubmitError::Refused(
+                "These answers are too long to send together.".into()
+            ))
+        );
+        assert_eq!(
+            submit(&conn, &one, "req-4"),
+            Err(SubmitError::Refused("Temporarily unavailable".into()))
+        );
+        assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
+
+        server.join().unwrap();
+    }
 }

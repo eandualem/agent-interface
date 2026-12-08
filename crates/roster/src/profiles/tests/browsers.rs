@@ -90,3 +90,111 @@ fn the_browsers_their_detail_and_older_use_are_read() {
     }
     assert_eq!(requests.len(), 1 + routes.len());
 }
+
+#[test]
+fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
+    use crate::profiles::{
+        access::Failure,
+        browsers::{Create, Policies, Save},
+    };
+
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, fixture("browser")),
+            (200, fixture("browser")),
+            (200, fixture("browser")),
+            (200, fixture("browser")),
+            (200, fixture("browser")),
+            (200, json!({})),
+            (200, json!({})),
+            (
+                409,
+                json!({"detail": {"code": "browser_in_use", "message": "Close the browser before deleting."}}),
+            ),
+            (500, json!({})),
+        ],
+    );
+    let c = profile.connect().unwrap();
+
+    // Empty browser ID is rejected client-side before sending a request.
+    assert_eq!(c.browser(""), Err(Failure::Connection(Error::Invalid)));
+    assert_eq!(
+        c.take_back_browser(""),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        c.delete_browser(""),
+        Err(Failure::Connection(Error::Invalid))
+    );
+
+    let created = c
+        .create_browser(&Create {
+            name: "YouTube".into(),
+            opens_at: "https://youtube.com".into(),
+            machine: Some("laptop".into()),
+        })
+        .unwrap();
+    assert!(!created.browser.id.is_empty());
+
+    assert_eq!(c.show_browser("youtube").unwrap().browser.id, "youtube");
+    let saved = c
+        .save_browser(
+            "youtube",
+            &Save {
+                name: Some("YouTube".into()),
+                grants: vec!["poster".into()],
+                ..Save::default()
+            },
+        )
+        .unwrap();
+    assert!(!saved.browser.id.is_empty());
+
+    assert_eq!(c.check_browser("youtube").unwrap().browser.id, "youtube");
+    let pol = c
+        .set_browser_policies(
+            "youtube",
+            &Policies {
+                keep_on_sites: true,
+                sites: vec!["youtube.com".into()],
+                stop_before_last_button: true,
+            },
+        )
+        .unwrap();
+    assert!(pol.policies.keep_on_sites);
+
+    c.take_back_browser("youtube").unwrap();
+    c.delete_browser("youtube").unwrap();
+
+    match c.delete_browser("youtube").unwrap_err() {
+        Failure::Refused(refusal) => {
+            assert_eq!(refusal.code, "browser_in_use");
+            assert!(refusal.message.contains("Close the browser"));
+        }
+        other => panic!("expected refusal, got {other:?}"),
+    }
+    assert_eq!(
+        c.check_browser("youtube").unwrap_err(),
+        Failure::Connection(Error::Refused(500))
+    );
+
+    let requests = server.join().unwrap();
+    let expected = [
+        "post /api/browsers ",
+        "post /api/browsers/youtube/window ",
+        "post /api/browsers/youtube/save ",
+        "post /api/browsers/youtube/check ",
+        "put /api/browsers/youtube/policies ",
+        "delete /api/browsers/youtube/hold ",
+        "delete /api/browsers/youtube ",
+        "delete /api/browsers/youtube ",
+        "post /api/browsers/youtube/check ",
+    ];
+    assert_eq!(requests.len(), 1 + expected.len());
+    for (req, route) in requests[1..].iter().zip(expected) {
+        assert!(req.starts_with(route), "{req}");
+    }
+}

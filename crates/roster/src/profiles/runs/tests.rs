@@ -119,3 +119,150 @@ fn a_run_that_is_not_the_one_asked_for_or_does_not_decode_is_refused() {
     assert_eq!(connection.runs(), Err(Error::Invalid));
     server.join().unwrap();
 }
+
+#[test]
+fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs() {
+    let make_run = |id: &str,
+                    agent_id: &str,
+                    state: &str,
+                    finished_at: Option<&str>,
+                    session: Option<&str>| Run {
+        run_id: id.into(),
+        agent_id: Some(agent_id.into()),
+        agent: Some("worker".into()),
+        kind: "build".into(),
+        label: "cargo test".into(),
+        state: state.into(),
+        waiting_on: None,
+        queued_at: None,
+        started_at: None,
+        finished_at: finished_at.map(str::to_owned),
+        exit_code: (state == "finished").then_some(0),
+        progress: None,
+        session: session.map(str::to_owned),
+        review: None,
+    };
+
+    // Run::view only accepts `run-<own_run_id>` (rejecting other IDs or non-view sessions).
+    let own_view = make_run(
+        REVIEW,
+        "reg-a",
+        "running",
+        None,
+        Some(&format!("run-{REVIEW}")),
+    );
+    let other_view = make_run(
+        REVIEW,
+        "reg-a",
+        "running",
+        None,
+        Some(&format!("run-{BUILD}")),
+    );
+    assert_eq!(own_view.view(), Some(format!("run-{REVIEW}")).as_deref());
+    assert_eq!(other_view.view(), None);
+    assert!(is_view(&format!("run-{REVIEW}")));
+    assert!(!is_view("run-not-32-hex"));
+
+    // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on set_active/clear_active,
+    // and hides active runs while keeping finished runs when stale.
+    let mut many_active = Vec::new();
+    for i in 0..40u32 {
+        let id = format!("{i:032x}");
+        let reg = if i % 2 == 0 { "reg-a" } else { "reg-b" };
+        many_active.push(make_run(&id, reg, "running", None, None));
+    }
+    let finished_a = make_run(
+        THIRD,
+        "reg-a",
+        "finished",
+        Some("2026-11-10T10:15:00Z"),
+        None,
+    );
+    let mut runs = Runs::new(many_active, vec![finished_a], false);
+    assert_eq!(runs.of("reg-a").active().len(), 20);
+    assert_eq!(runs.of("reg-a").finished().len(), 1);
+    runs.stale = true;
+    assert!(runs.of("reg-a").active().is_empty());
+    assert_eq!(runs.of("reg-a").finished().len(), 1);
+
+    runs.stale = false;
+    runs.set_active(vec![make_run(REVIEW, "reg-b", "running", None, None)]);
+    assert!(runs.of("reg-a").active().is_empty());
+    assert_eq!(runs.of("reg-b").active().len(), 1);
+    runs.clear_active();
+    assert!(runs.of("reg-b").active().is_empty());
+
+    // Book::recalling filters invalid/duplicate IDs and preserves recall order in finished_ids.
+    let mut book = Book::recalling(vec![
+        BUILD.into(),
+        "not-a-uuid".into(),
+        BUILD.into(),
+        THIRD.into(),
+    ]);
+    assert_eq!(book.finished_ids(), vec![BUILD, THIRD]);
+
+    // Book lifecycle:
+    // 1. list_for_at records active REVIEW;
+    // 2. second list_for_at sees REVIEW depart -> Gone contains REVIEW;
+    // 3. settle reads REVIEW (now finished), recalls BUILD (finished with view) and THIRD (404 -> dropped);
+    // 4. failed list_for_at after STALE marks missed=true and runs.stale=true;
+    // 5. review_views drops BUILD's session on 404 once VIEWS interval has passed.
+    let mut active_review = fixture("run");
+    active_review["state"] = json!("running");
+    let mut ended_review = fixture("run");
+    ended_review["state"] = json!("finished");
+    ended_review["finished_at"] = json!("2026-11-10T10:20:00Z");
+    let mut ended_build = fixture("run");
+    ended_build["run_id"] = json!(BUILD);
+    ended_build["state"] = json!("finished");
+    ended_build["finished_at"] = json!("2026-11-10T10:10:00Z");
+    ended_build["session"] = json!(format!("run-{BUILD}"));
+
+    let (connection, server) = served(vec![
+        // 1. list_for_at -> [REVIEW]
+        (200, json!({"items": [active_review.clone()]})),
+        // 2. list_for_at -> [] (REVIEW departed)
+        (200, json!({"items": []})),
+        // 3. settle: lookup departed REVIEW -> finished
+        (200, ended_review),
+        // 4. settle: recall BUILD -> finished with view
+        (200, ended_build),
+        // 5. settle: recall THIRD -> 404 (dropped permanently)
+        (404, json!({})),
+        // 6. list_for_at -> [active_review]
+        (200, json!({"items": [active_review]})),
+        // 7. failed list_for_at -> 500 (missed=true, stale=true once STALE elapsed)
+        (500, json!({})),
+        // 8. review_views: BUILD -> 404 (clears session)
+        (404, json!({})),
+    ]);
+
+    let t0 = Instant::now();
+    let gone1 = book.list_for_at(&connection, Some(t0), true, t0);
+    assert!(!gone1.missed());
+    assert_eq!(book.runs().active().len(), 1);
+
+    let gone2 = book.list_for_at(&connection, Some(t0), false, t0);
+    assert!(!gone2.missed());
+    assert!(book.runs().active().is_empty());
+    book.settle(&connection, gone2, &|| true);
+    // REVIEW (newest finished_at) precedes recalled BUILD; THIRD was dropped on 404.
+    assert_eq!(ids(book.runs().finished()), vec![REVIEW, BUILD]);
+    assert_eq!(book.finished_ids(), vec![REVIEW, BUILD]);
+
+    let _ = book.list_for_at(&connection, Some(t0), true, t0);
+    let missed = book.list_for_at(&connection, Some(t0), true, t0 + STALE);
+    assert!(missed.missed());
+    assert!(book.runs().stale);
+
+    // review_views clears BUILD's session when 404 arrives after VIEWS elapsed.
+    assert!(book.runs().finished()[1].view().is_some());
+    book.review_views(
+        &connection,
+        Instant::now() + VIEWS + Duration::from_secs(1),
+        &|| true,
+    );
+    assert_eq!(book.runs().finished()[1].view(), None);
+
+    server.join().unwrap();
+}

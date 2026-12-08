@@ -85,3 +85,120 @@ fn provider_endpoint_fixtures_decode_without_losing_revision_or_delivery_identit
     assert!(!feedback.delivery.ok);
     assert_eq!(feedback.delivery.outcome, "queued");
 }
+
+#[test]
+fn sheet_inputs_views_records_grids_and_feedback_enforce_validation_bounds() {
+    // Input validation: leap-year dates, non-finite numbers, formulas must start with `=` and have body.
+    assert!(Input::Date("2024-02-29".into()).valid());
+    assert!(!Input::Date("2023-02-29".into()).valid());
+    assert!(!Input::Date("1899-12-31".into()).valid());
+    assert!(!Input::Date("2024/02/29".into()).valid());
+    assert!(Input::Number(42.5).valid());
+    assert!(!Input::Number(f64::NAN).valid());
+    assert!(!Input::Number(f64::INFINITY).valid());
+    assert!(Input::Formula("=SUM(A1:A2)".into()).valid());
+    assert!(!Input::Formula("=   ".into()).valid());
+    assert!(!Input::Formula("SUM(A1:A2)".into()).valid());
+
+    // View filter validation: IsBlank/IsNotBlank forbid value, Contains requires Text, Formula forbidden.
+    let col = id(10);
+    let view_with = |operator: Operator, value: Option<Input>| View {
+        header_row_id: None,
+        sort: Vec::new(),
+        filters: vec![Filter {
+            column_id: col.clone(),
+            operator,
+            value,
+        }],
+    };
+    assert!(view_with(Operator::IsBlank, None).valid());
+    assert!(!view_with(Operator::IsBlank, Some(Input::Text("x".into()))).valid());
+    assert!(view_with(Operator::Contains, Some(Input::Text("abc".into()))).valid());
+    assert!(!view_with(Operator::Contains, Some(Input::Number(1.0))).valid());
+    assert!(!view_with(Operator::Eq, Some(Input::Formula("=1+1".into()))).valid());
+
+    // Grid::valid rejects duplicate coordinates, out-of-range indices, and control characters in number_format;
+    // Grid::cell looks up coordinates accurately and returns None for blank cells.
+    let r1 = id(20);
+    let c1 = id(30);
+    let c2 = id(31);
+    let make_grid = |cells: serde_json::Value| -> Grid {
+        serde_json::from_value(json!({
+            "sheet_id": id(1),
+            "revision_id": id(2),
+            "tab_id": id(4),
+            "order": "canonical",
+            "total_rows": 1,
+            "total_columns": 2,
+            "rows": [{"row_id": r1, "index": 1}],
+            "columns": [{"column_id": c1, "index": 1}, {"column_id": c2, "index": 2}],
+            "cells": cells,
+            "next_row_offset": null
+        }))
+        .unwrap()
+    };
+    let good_grid = make_grid(json!([{
+        "row_id": r1,
+        "column_id": c1,
+        "input": {"kind": "number", "value": 7.0},
+        "value": {"kind": "number", "value": 7.0},
+        "display": "7",
+        "number_format": "0.00"
+    }]));
+    assert!(good_grid.valid());
+    assert_eq!(good_grid.cell(&r1, &c1).unwrap().display, "7");
+    assert!(good_grid.cell(&r1, &c2).is_none());
+
+    let dup_grid = make_grid(json!([
+        {"row_id": r1, "column_id": c1, "input": null, "value": {"kind": "blank", "value": null}, "display": "", "number_format": null},
+        {"row_id": r1, "column_id": c1, "input": null, "value": {"kind": "blank", "value": null}, "display": "", "number_format": null}
+    ]));
+    assert!(!dup_grid.valid());
+
+    let bad_fmt_grid = make_grid(json!([{
+        "row_id": r1,
+        "column_id": c1,
+        "input": null,
+        "value": {"kind": "blank", "value": null},
+        "display": "",
+        "number_format": "0\n0"
+    }]));
+    assert!(!bad_fmt_grid.valid());
+
+    // Record::valid rejects duplicate tab IDs and blank titles.
+    let mut rec: Record = serde_json::from_value(record(2)).unwrap();
+    assert!(rec.valid());
+    let dup_tab = rec.tabs[0].clone();
+    rec.tabs.push(dup_tab);
+    assert!(!rec.valid());
+
+    // Feedback::valid rejects blank text, empty anchors, and anchors exceeding 100 cells.
+    let ok_fb = Feedback::operator(
+        id(50),
+        id(2),
+        FeedbackKind::Question,
+        "Check total?".into(),
+        Some(Anchor {
+            tab_id: id(4),
+            row_ids: (1..=10).map(id).collect(),
+            column_ids: (11..=20).map(id).collect(),
+        }),
+    );
+    assert!(ok_fb.valid());
+
+    let blank_fb = Feedback::operator(id(51), id(2), FeedbackKind::Feedback, "   ".into(), None);
+    assert!(!blank_fb.valid());
+
+    let oversized_fb = Feedback::operator(
+        id(52),
+        id(2),
+        FeedbackKind::Feedback,
+        "Too wide".into(),
+        Some(Anchor {
+            tab_id: id(4),
+            row_ids: (1..=11).map(id).collect(),
+            column_ids: (12..=21).map(id).collect(), // 11 * 10 = 110 > 100
+        }),
+    );
+    assert!(!oversized_fb.valid());
+}

@@ -417,3 +417,140 @@ impl Reading {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn serving(profile_id: &str) -> serde_json::Value {
+        json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": "0.3.0",
+            "profile_id": profile_id,
+            "display_name": "Work",
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+            "socket": "/run/profile/api.sock",
+            "tmux_socket": "/run/profile/tmux.sock",
+            "credential_reference": {"type": "socket"}
+        })
+    }
+
+    #[test]
+    fn served_list_and_verify_classify_states_detect_earlier_schema_and_reject_mismatches() {
+        // list handles serving, inactive(pro_required -> Locked), inactive(other -> Failed),
+        // failed(with sanitized/dropped control reason), and skips unknown states.
+        let catalog = json!({
+            "profiles": [
+                serving("p-ready"),
+                {"state": "inactive", "profile_id": "p-locked", "display_name": "Extra", "code": "pro_required", "reason": "Needs Pro"},
+                {"state": "inactive", "profile_id": "p-inact", "display_name": null, "code": "paused", "reason": "bad\nline"},
+                {"state": "failed", "profile_id": "p-fail", "display_name": "Broken", "reason": "Socket missing"},
+                {"state": "future_state", "profile_id": "p-future"}
+            ]
+        });
+        let items = list(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].state, State::Ready);
+        assert_eq!(items[1].state, State::Locked);
+        assert_eq!(items[1].reason.as_deref(), Some("Needs Pro"));
+        assert_eq!(items[2].state, State::Failed);
+        assert_eq!(items[2].display_name, "p-inact");
+        assert_eq!(items[2].reason, None); // control chars dropped
+        assert_eq!(items[3].state, State::Failed);
+        assert_eq!(items[3].reason.as_deref(), Some("Socket missing"));
+
+        // Duplicate profile IDs in catalog are rejected.
+        let dup = json!({"profiles": [serving("p-dup"), serving("p-dup")]});
+        assert_eq!(
+            list(&serde_json::to_vec(&dup).unwrap()).err(),
+            Some(Error::Invalid)
+        );
+
+        // Legacy schema (`schema_version` + `items`) reports Error::Earlier; positional arrays are rejected.
+        assert_eq!(
+            list(br#"{"schema_version": 1, "items": []}"#).err(),
+            Some(Error::Earlier)
+        );
+        assert_eq!(list(br#"[]"#).err(), Some(Error::Invalid));
+
+        // show rejects unknown state as Unsupported and relative sockets as Invalid.
+        assert_eq!(
+            show(br#"{"state":"future_state"}"#).err(),
+            Some(Error::Unsupported)
+        );
+        let mut rel = serving("p-rel");
+        rel["socket"] = json!("relative.sock");
+        assert_eq!(
+            show(&serde_json::to_vec(&rel).unwrap()).err(),
+            Some(Error::Invalid)
+        );
+
+        // verify checks protocol_version, profile_id, machine.id, optional instance_id, and sanitizes machine name.
+        let expected = Identity {
+            profile_id: "p-ready".into(),
+            installation_id: "5f2c9e0d1b7a4e38".into(),
+            lifecycle_id: "5f2c9e0d1b7a4e38".into(),
+        };
+        let reply = json!({
+            "protocol_version": 2,
+            "profile_id": "p-ready",
+            "instance_id": "inst-1",
+            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "My\nLaptop"}
+        });
+        let local = verify(
+            &serde_json::to_vec(&reply).unwrap(),
+            &expected,
+            Some("inst-1"),
+        )
+        .unwrap();
+        assert_eq!(local.name.as_deref(), Some("My Laptop"));
+        assert_eq!(
+            verify(
+                &serde_json::to_vec(&reply).unwrap(),
+                &expected,
+                Some("inst-other")
+            ),
+            Err(Error::BindingMismatch)
+        );
+        // Without instance pin (later reconnect), a new instance_id is accepted.
+        assert!(verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).is_ok());
+    }
+
+    #[test]
+    fn skill_reads_sorted_regular_files_skips_git_and_symlinks_and_enforces_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("my-skill");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join(".git/config"), b"ignored").unwrap();
+        std::fs::write(root.join("b.txt"), b"second").unwrap();
+        std::fs::write(root.join("sub/a.txt"), b"first").unwrap();
+        std::os::unix::fs::symlink(root.join("b.txt"), root.join("link.txt")).unwrap();
+
+        let payload = skill(&root).unwrap();
+        assert_eq!(payload["name"], "my-skill");
+        let files = payload["files"].as_array().unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, vec!["b.txt", "sub/a.txt"]);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(files[0]["content_base64"].as_str().unwrap())
+                .unwrap(),
+            b"second"
+        );
+
+        // Nesting beyond SKILL_DEPTH (16) is refused.
+        let mut deep = dir.path().join("too-deep");
+        for i in 0..=SKILL_DEPTH {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(matches!(
+            skill(&dir.path().join("too-deep")),
+            Err(AddError::Refused(msg)) if msg.contains("nested too deeply")
+        ));
+    }
+}

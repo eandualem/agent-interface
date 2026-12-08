@@ -250,3 +250,54 @@ pub fn members(
         None => result.map_err(Error::Content),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::Error as ProfileError;
+    use serde_json::json;
+
+    #[test]
+    fn content_read_reports_cancellation_transport_refusal_and_invalid_agent_part() {
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let mismatch = json!({"detail": {"code": "binding_mismatch"}}).to_string();
+        let server = crate::transport::tests::serve_on(
+            listener,
+            None,
+            format!(
+                "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{mismatch}",
+                mismatch.len()
+            ),
+            std::time::Duration::ZERO,
+        );
+
+        // Cancelled read returns Error::Cancelled without issuing a request.
+        let cancelled = read(&conn, &Request::Response(1), &|| false);
+        assert_eq!(cancelled.result, Err(Error::Cancelled));
+        assert_eq!(cancelled.identity, *conn.identity());
+
+        // Binding refusal propagates as Error::Connection(BindingMismatch).
+        let refused = read(&conn, &Request::Response(1), &|| true);
+        assert_eq!(
+            refused.result,
+            Err(Error::Connection(ProfileError::BindingMismatch))
+        );
+
+        // agent_part rejects invalid agent name before touching the connection.
+        let mut bad_agent = super::super::Agent {
+            name: "../escape".into(),
+            ..super::super::Agent::default()
+        };
+        assert_eq!(
+            agent_part(
+                &conn,
+                &super::super::Part::Policies,
+                &mut bad_agent,
+                &|| true
+            ),
+            Err(Error::Content(super::super::UNREADABLE))
+        );
+
+        server.join().unwrap();
+    }
+}

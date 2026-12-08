@@ -831,4 +831,90 @@ mod tests {
             shadowed_html_depth_129.as_bytes(),
         );
     }
+
+    #[test]
+    fn document_validation_openable_limit_paging_guards_and_newest_head_enforce_invariants() {
+        let mut meta: DocumentMetadata = serde_json::from_value(record("hello")).unwrap();
+        assert!(meta.valid());
+        assert!(meta.openable());
+        assert_eq!(meta.author(), "worker");
+
+        // Oversized document stays valid metadata (so it can still be listed) but is not openable,
+        // and decode drops its HTML payload while keeping checked metadata.
+        meta.content_bytes = DOCUMENT_HTML_LIMIT + 1;
+        assert!(meta.valid());
+        assert!(!meta.openable());
+
+        // Invalid UUID, bad supersedes ordering (supersedes_id >= id), bad superseded_by (<= id), or bad hex fail valid().
+        let mut bad_sup = meta.clone();
+        bad_sup.supersedes_id = Some(meta.id);
+        assert!(!bad_sup.valid());
+        let mut bad_next = meta.clone();
+        bad_next.superseded_by = Some(meta.id);
+        assert!(!bad_next.valid());
+        let mut bad_uuid = meta.clone();
+        bad_uuid.document_id = "not-a-uuid".into();
+        assert!(!bad_uuid.valid());
+
+        // read_list rejects non-monotonic cursor pages (item.id >= before) and invalid author UUIDs.
+        let mut item = record("ok");
+        item["id"] = serde_json::json!(10);
+        item["superseded_by"] = serde_json::json!(null);
+        let page_body =
+            serde_json::json!({"items": [item], "has_more": false, "next_before_id": null});
+        let newest_body = serde_json::json!({
+            "items": [{
+                "revision_id": "12",
+                "created_at": "2026-10-26T10:00:00Z",
+                "author_id": "b".repeat(32),
+                "author_name": "worker",
+                "agent_name": "worker-now"
+            }]
+        });
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let ok_reply = |v: serde_json::Value| {
+            let s = v.to_string();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{s}",
+                s.len()
+            )
+        };
+        let replies = vec![
+            ok_reply(page_body),
+            ok_reply(newest_body),
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ];
+        let server = std::thread::spawn(move || {
+            for r in replies {
+                crate::transport::tests::serve_on(
+                    listener.try_clone().unwrap(),
+                    None,
+                    r,
+                    std::time::Duration::ZERO,
+                )
+                .join()
+                .unwrap();
+            }
+        });
+        let api = Api::new(&conn, &|| true);
+        // Invalid author_id rejected before hitting wire.
+        assert_eq!(
+            read_list(&api, None, Some("bad-uuid"), None),
+            Err(UNREADABLE)
+        );
+        // Page with item id 10 when before=10 violates strict monotonicity -> UNREADABLE.
+        assert_eq!(read_list(&api, Some(10), None, None), Err(UNREADABLE));
+        // newest parses head cleanly; 404 returns Ok(None); non-UUID returns Err(UNREADABLE).
+        let doc_uuid = "a".repeat(32);
+        let head = newest(&api, &doc_uuid)
+            .unwrap()
+            .unwrap()
+            .into_head()
+            .unwrap();
+        assert_eq!(head.id, 12);
+        assert_eq!(head.agent_name.as_deref(), Some("worker-now"));
+        assert_eq!(newest(&api, &doc_uuid).unwrap(), None);
+        assert_eq!(newest(&api, "not-a-uuid"), Err(UNREADABLE));
+        server.join().unwrap();
+    }
 }

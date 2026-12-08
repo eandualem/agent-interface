@@ -460,4 +460,59 @@ mod tests {
             "/api/responses?limit=50&before_id=7"
         );
     }
+
+    #[test]
+    fn read_knowing_reuses_unchanged_newest_page_and_waiting_query_is_refused() {
+        let head = json!({
+            "items": [{
+                "id": 7,
+                "author_name": "worker",
+                "agent_name": "worker",
+                "created_at": "2026-10-24T09:00:00Z",
+                "conversation_id": 7,
+                "response": {"question": "Status?", "answer": "Green.", "action": ""},
+                "superseded_by": null
+            }],
+            "has_more": false,
+            "next_before_id": null
+        });
+        let known = decode(&serde_json::to_vec(&head).unwrap()).unwrap();
+        assert_eq!(
+            known.items[0].conversation(),
+            Some((crate::conversations::Kind::Response, "7".into()))
+        );
+        assert_eq!(
+            ReportQuery::Responses(Some(7)).path(Some("a b")),
+            "/api/responses?limit=50&before_id=7&agent=a%20b"
+        );
+
+        let reply = |body: serde_json::Value| {
+            let s = body.to_string();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{s}",
+                s.len()
+            )
+        };
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let server = crate::transport::tests::serve_on(
+            listener,
+            None,
+            reply(head),
+            std::time::Duration::ZERO,
+        );
+        let api = Api::new(&conn, &|| true);
+
+        // Waiting query is refused immediately without a network call.
+        assert_eq!(
+            read_knowing(&api, &ReportQuery::Waiting, None, None),
+            Err(UNREADABLE)
+        );
+
+        // read_knowing checks only limit=1 and reuses `known` when newest ID still matches.
+        let reused = read_knowing(&api, &ReportQuery::Responses(None), None, Some(&known)).unwrap();
+        assert_eq!(reused, known);
+
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /api/responses?limit=1 HTTP/1.1\r\n"));
+    }
 }

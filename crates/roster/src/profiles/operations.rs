@@ -170,3 +170,71 @@ impl Prepared {
         Ok(receipt)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn serving_profile(profile_id: &str) -> Profile {
+        let entry = json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": "0.3.0",
+            "profile_id": profile_id,
+            "display_name": "Work",
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+            "home": true,
+            "socket": "/run/profile/api.sock",
+            "tmux_socket": "/run/profile/tmux.sock",
+            "credential_reference": {"type": "socket"}
+        });
+        Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn prepared_create_validates_inputs_pins_first_terminal_receipt_and_rejects_conflicts() {
+        assert!(Prepared::create("", "Work").is_err());
+        assert!(Prepared::create("req-1", "   ").is_err());
+        assert!(Prepared::create("req-1", "Bad\nName").is_err());
+
+        let plain = Prepared::create("req-1", "Work").unwrap();
+        let plain_json: serde_json::Value = serde_json::from_slice(plain.bytes()).unwrap();
+        assert_eq!(plain.display_name().as_deref(), Some("Work"));
+        assert!(plain_json.get("git_identity").is_none());
+
+        let mut with_git = Prepared::create_copying_git_identity("req-2", "Team").unwrap();
+        let git_json: serde_json::Value = serde_json::from_slice(with_git.bytes()).unwrap();
+        assert_eq!(git_json["git_identity"], "copy");
+
+        // observe_created pins the identity and terminal receipt; identical repeat is idempotent,
+        // while a different profile identity or a later refusal is rejected.
+        let p1 = serving_profile("0a1b2c3d4e5f");
+        let p2 = serving_profile("1a2b3c4d5e6f");
+        let first = with_git.observe_created(&p1).unwrap();
+        assert_eq!(first.status, Status::Succeeded);
+        assert_eq!(with_git.identity(), first.identity.as_ref());
+        assert_eq!(with_git.observe_created(&p1).unwrap(), first);
+        assert_eq!(
+            with_git.observe_created(&p2).unwrap_err(),
+            Error::BindingMismatch
+        );
+        assert_eq!(
+            with_git.observe_refused("conflict").unwrap_err(),
+            Error::BindingMismatch
+        );
+
+        // observe_refused rejects invalid codes and pins the failure receipt.
+        let mut refused = Prepared::create("req-3", "Lab").unwrap();
+        assert_eq!(refused.observe_refused("").unwrap_err(), Error::Invalid);
+        let r = refused.observe_refused("quota_exceeded").unwrap();
+        assert_eq!(r.status, Status::Failed);
+        assert_eq!(r.error_code.as_deref(), Some("quota_exceeded"));
+        assert_eq!(refused.observe_refused("quota_exceeded").unwrap(), r);
+        assert_eq!(
+            refused.observe_refused("different_error").unwrap_err(),
+            Error::Invalid
+        );
+        assert_eq!(refused.observe_created(&p1).unwrap_err(), Error::Invalid);
+    }
+}

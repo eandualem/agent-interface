@@ -1097,4 +1097,64 @@ mod tests {
             ..Member::default()
         }
     }
+
+    #[test]
+    fn scope_layer_category_and_reason_classify_policies_and_skills_deterministically() {
+        // Scope parsing and layer ordering.
+        assert_eq!(Scope::of("all").layer(), Layer::Global);
+        assert_eq!(Scope::of("persistent").layer(), Layer::Global);
+        assert_eq!(Scope::of("role:coordinator").layer(), Layer::Role);
+        assert_eq!(Scope::of("swarm").layer(), Layer::Swarm);
+        assert_eq!(Scope::of("swarm-member").layer(), Layer::Swarm);
+        assert_eq!(Scope::of("swarm-role:coder").layer(), Layer::SwarmRole);
+        assert_eq!(Scope::of("security").layer(), Layer::Tag);
+
+        // Category rules: empty -> None; All/Persistent -> Universal; Tag (without All/Persistent) -> Domain;
+        // swarm-only -> Swarm; single role (+ optional swarm) -> Roles; multiple roles -> Universal.
+        assert_eq!(Category::of(&[]), None);
+        assert_eq!(
+            Category::of(&[Scope::All, Scope::Tag("security".into())]),
+            Some(Category::Universal)
+        );
+        assert_eq!(
+            Category::of(&[Scope::Tag("security".into()), Scope::Role("main".into())]),
+            Some(Category::Domain)
+        );
+        assert_eq!(
+            Category::of(&[Scope::Swarm, Scope::SwarmRole("coder".into())]),
+            Some(Category::Swarm)
+        );
+        assert_eq!(
+            Category::of(&[Scope::Role("reviewer".into()), Scope::SwarmMember]),
+            Some(Category::Roles)
+        );
+        assert_eq!(
+            Category::of(&[Scope::Role("main".into()), Scope::Role("reviewer".into())]),
+            Some(Category::Universal)
+        );
+
+        // Reason::of precedence: `all` -> first matching tag in skill order -> case-insensitive `agent:NAME`.
+        let tags = vec!["web".to_owned(), "rust".to_owned()];
+        assert_eq!(
+            Reason::of(&["rust".into(), "all".into()], "Worker", &tags),
+            Some(Reason::All)
+        );
+        assert_eq!(
+            Reason::of(&["rust".into(), "web".into()], "Worker", &tags),
+            Some(Reason::Tag("rust".into()))
+        );
+        assert_eq!(
+            Reason::of(&["agent:worker".into()], "Worker", &tags),
+            Some(Reason::Direct)
+        );
+        assert_eq!(Reason::of(&["other".into()], "Worker", &tags), None);
+
+        // Loadout::decode fills empty store skill path with skill name so skills stay distinguishable.
+        let decoded = Loadout::decode(
+            br#"{"skills":[{"name":"lint","path":""},{"name":"fmt","path":"/store/fmt"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(decoded.skills[0].path, "lint");
+        assert_eq!(decoded.skills[1].path, "/store/fmt");
+    }
 }

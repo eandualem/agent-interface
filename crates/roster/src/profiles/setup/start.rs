@@ -359,3 +359,206 @@ impl Connection {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::secrets::tests::served;
+    use serde_json::json;
+
+    #[test]
+    fn start_validation_place_and_repository_reject_unsafe_inputs() {
+        assert!(repository("owner/repo"));
+        assert!(repository("a-1/b_2.c"));
+        assert!(!repository("../repo"));
+        assert!(!repository("owner/.."));
+        assert!(!repository("noslash"));
+        assert!(!repository("owner/a/b"));
+
+        assert_eq!(
+            place("  org/app "),
+            Some(Place::Repository("org/app".into()))
+        );
+        assert_eq!(place("/srv/work"), Some(Place::Folder("/srv/work".into())));
+        assert_eq!(place("~/work"), Some(Place::Folder("~/work".into())));
+        assert_eq!(place("relative/a/b"), None);
+        assert_eq!(place("/bad\npath"), None);
+
+        // Local Start::new rejects relative dir, "shell" runtime, invalid agent name, invalid watch repo.
+        assert_eq!(
+            Start::new("alpha", Path::new("relative"), "codex", None, None),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            Start::new("alpha", Path::new("/tmp/work"), "shell", None, None),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            Start::new(
+                "alpha",
+                Path::new("/tmp/work"),
+                "codex",
+                None,
+                Some("../bad")
+            ),
+            Err(Error::Invalid)
+        );
+        let ok = Start::new(
+            "alpha",
+            Path::new("/tmp/work"),
+            "codex",
+            Some("gpt-5"),
+            Some("org/app"),
+        )
+        .unwrap();
+        assert_eq!(ok.name(), "alpha");
+
+        // Remote Start::on_machine rejects model without runtime and non-alphanumeric machine IDs.
+        assert_eq!(
+            Start::on_machine("alpha", "m-bad!", "org/app", None, None, None),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            Start::on_machine("alpha", "m1", "org/app", None, Some("gpt-5"), None),
+            Err(Error::Invalid)
+        );
+        let remote = Start::on_machine("alpha", "m1", "~/repo", None, None, None).unwrap();
+        assert_eq!(remote.machine.as_deref(), Some("m1"));
+        assert_eq!(remote.dir.as_deref(), Some("~/repo"));
+        assert_eq!(remote.repo, None);
+    }
+
+    #[test]
+    fn start_first_agent_machines_agent_names_and_machine_tools_handle_refusals_and_older_services()
+    {
+        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
+        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let catalog_row = json!({
+            "id": "codex",
+            "display_name": "Codex",
+            "available": true,
+            "setup_supported": true,
+            "models": ["gpt-5"],
+            "efforts": ["high"],
+            "authentication": "authenticated"
+        });
+        let valid_catalog = json!({
+            "machine": "m1",
+            "checked_at": "2026-01-01T00:00:00Z",
+            "schema_version": 1,
+            "items": [catalog_row]
+        });
+        let wrong_machine_catalog = json!({
+            "machine": "m2",
+            "schema_version": 1,
+            "items": [catalog_row]
+        });
+
+        let (connection, server) = served(vec![
+            // 1. start_first_agent -> success
+            (
+                200,
+                json!({"ok": true, "name": "guide", "ready": "ready", "reason": null, "evidence": []}),
+            ),
+            // 2. start_first_agent -> outcome_unknown maps to Unavailable (safe to retry under same ID)
+            (
+                504,
+                json!({"detail": {"code": "outcome_unknown", "message": "timed out"}}),
+            ),
+            // 3. start_first_agent -> start_refused joins failed check messages
+            (
+                422,
+                json!({"detail": {"code": "start_refused", "message": "Checks failed", "checks": [{"message": "git missing"}, {"message": "dir missing"}]}}),
+            ),
+            // 4. machines -> list of ProfileMachine
+            (
+                200,
+                json!({"machines": [{"id": "m1", "name": "Laptop", "home": true, "state": "online"}]}),
+            ),
+            // 5. agent_names -> keys from /api/agents
+            (
+                200,
+                json!({"items": [{"name": "alpha", "state": "idle"}, {"name": "beta", "state": "busy"}]}),
+            ),
+            // 6. machine_tools -> no_such_route -> NotListed(None)
+            (
+                404,
+                json!({"detail": {"code": "not_found", "message": "the API has no such route"}}),
+            ),
+            // 7. machine_tools -> 503 unavailable naming same machine -> NotListed(Some(reason))
+            (
+                503,
+                json!({"detail": {"code": "unavailable", "machine": "m1", "message": "Upgrade Backbone on m1"}}),
+            ),
+            // 8. machine_tools -> 503 unavailable naming ANOTHER machine stays Refused
+            (
+                503,
+                json!({"detail": {"code": "unavailable", "machine": "other", "message": "Service busy"}}),
+            ),
+            // 9. machine_tools -> mismatched machine in 200 payload -> Error::Invalid
+            (200, wrong_machine_catalog),
+            // 10. machine_tools -> valid catalog for m1
+            (200, valid_catalog),
+        ]);
+
+        // Bad request IDs are rejected before hitting the wire.
+        assert_eq!(
+            connection.start_first_agent(&start, "too-short"),
+            Err(AddError::Connection(Error::Invalid))
+        );
+        assert_eq!(
+            connection.start_first_agent(&start, &req_id.to_uppercase()),
+            Err(AddError::Connection(Error::Invalid))
+        );
+
+        let started = connection.start_first_agent(&start, req_id).unwrap();
+        assert!(started.ok);
+        assert_eq!(started.ready, Readiness::Ready);
+
+        assert_eq!(
+            connection.start_first_agent(&start, req_id),
+            Err(AddError::Connection(Error::Unavailable))
+        );
+        assert_eq!(
+            connection.start_first_agent(&start, req_id),
+            Err(AddError::Refused(
+                "Checks failed (git missing; dir missing)".into()
+            ))
+        );
+
+        let machines = connection.machines().unwrap();
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].id, "m1");
+
+        let mut names = connection.agent_names().unwrap();
+        names.sort();
+        assert_eq!(names, vec!["alpha", "beta"]);
+
+        assert_eq!(
+            connection.machine_tools("bad-id!").unwrap_err(),
+            AddError::Connection(Error::Invalid)
+        );
+        assert!(matches!(
+            connection.machine_tools("m1").unwrap(),
+            Tools::NotListed(None)
+        ));
+        assert!(matches!(
+            connection.machine_tools("m1").unwrap(),
+            Tools::NotListed(Some(reason)) if reason == "Upgrade Backbone on m1"
+        ));
+        assert!(matches!(
+            connection.machine_tools("m1").unwrap_err(),
+            AddError::Refused(reason) if reason == "Service busy"
+        ));
+        assert_eq!(
+            connection.machine_tools("m1").unwrap_err(),
+            AddError::Connection(Error::Invalid)
+        );
+        assert!(matches!(
+            connection.machine_tools("m1").unwrap(),
+            Tools::Listed { checked_at: Some(at), .. } if at == "2026-01-01T00:00:00Z"
+        ));
+
+        server.join().unwrap();
+    }
+}
