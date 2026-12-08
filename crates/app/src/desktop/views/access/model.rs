@@ -21,6 +21,9 @@ pub(super) struct Model {
     pub overview: Overview,
     /// Every waiting request, the newest first.
     pub pending: Vec<Request>,
+    /// Whether `pending` came from the latest read rather than cached rows
+    /// kept after a failed read.
+    pub pending_fresh: bool,
     /// Decided requests read so far, the newest first; none until read.
     pub decided: Option<Vec<Request>>,
     /// The named browsers, as last read or changed.
@@ -397,7 +400,7 @@ pub(super) fn decided_label(request: &Request) -> String {
         RequestState::Unknown => "state not known",
     };
     match (&request.decided_by, request.state) {
-        (_, RequestState::Pending) => state.into(),
+        (_, RequestState::Pending | RequestState::Unknown) => state.into(),
         (None, _) => format!("{state} by you"),
         (Some(by), _) => format!("{state} by {by}"),
     }
@@ -465,6 +468,12 @@ pub(super) fn request_readable(request: &Request) -> bool {
         && !request.agent.trim().is_empty()
         && grant_readable(&request.grant)
         && request.state != RequestState::Unknown
+}
+
+/// Whether a request is still waiting and readable enough for this version
+/// to act on or preselect.
+pub(super) fn request_actionable(request: &Request) -> bool {
+    request.state == RequestState::Pending && request_readable(request)
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {

@@ -64,6 +64,9 @@ pub(super) struct NewBrowser {
     pub chosen: Vec<String>,
     /// The agents offered as chips, in their order.
     pub offered: Vec<String>,
+    /// Request-derived `(agent, request_id)` pairs that must positively verify
+    /// against `model.pending` before saving.
+    pub asking_requests: Vec<(String, i64)>,
     /// Keep agents on its sites.
     pub keep_on_sites: bool,
     /// Inline refusal from the last action on the sheet.
@@ -182,7 +185,7 @@ impl Pane {
     /// exists, switch to it instead of overwriting it.
     pub(super) fn start_new(
         &mut self,
-        wanted: Option<(String, Vec<String>)>,
+        wanted: Option<(String, Vec<(String, i64)>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -203,9 +206,18 @@ impl Pane {
         }
         self.save_add_draft(cx);
         self.save_note_draft(cx);
-        let (name, asking) = match wanted {
-            Some((id, agents)) => (name_for(&id), unique(agents)),
-            None => (String::new(), Vec::new()),
+        let (name, asking, asking_requests) = match wanted {
+            Some((id, requests)) => {
+                let mut deduped: Vec<(String, i64)> = Vec::new();
+                for pair in requests {
+                    if !deduped.contains(&pair) {
+                        deduped.push(pair);
+                    }
+                }
+                let asking = unique(deduped.iter().map(|(agent, _)| agent.clone()).collect());
+                (name_for(&id), asking, deduped)
+            }
+            None => (String::new(), Vec::new(), Vec::new()),
         };
         let agents = self
             .model
@@ -221,6 +233,7 @@ impl Pane {
             opens_given: String::new(),
             offered: offered(&asking, agents),
             chosen: asking,
+            asking_requests,
             keep_on_sites: true,
             error: None,
         });
@@ -258,25 +271,34 @@ impl Pane {
         let Some(detail) = self.browsing.detail.clone() else {
             return;
         };
-        let (asking, blocked_owned): (Vec<String>, std::collections::HashSet<String>) =
-            match &self.model {
-                Some(model) => {
-                    let blocked = blocked_ask_agents(&detail, model);
-                    let asking = unique(
-                        detail
-                            .requests
-                            .iter()
-                            .filter(|a| {
-                                verified_readable_ask(model, &detail.browser.id, a).is_some()
-                                    && !blocked.contains(a.agent.as_str())
-                            })
-                            .map(|a| a.agent.clone())
-                            .collect(),
-                    );
-                    (asking, blocked.into_iter().map(str::to_owned).collect())
+        let (asking, asking_requests, blocked_owned): (
+            Vec<String>,
+            Vec<(String, i64)>,
+            std::collections::HashSet<String>,
+        ) = match &self.model {
+            Some(model) => {
+                let blocked = blocked_ask_agents(None, &detail.browser.id, Some(&detail), model);
+                let mut asking_requests: Vec<(String, i64)> = Vec::new();
+                for ask in &detail.requests {
+                    if verified_readable_ask(model, &detail.browser.id, ask).is_some()
+                        && !blocked.contains(ask.agent.as_str())
+                    {
+                        let pair = (ask.agent.clone(), ask.id);
+                        if !asking_requests.contains(&pair) {
+                            asking_requests.push(pair);
+                        }
+                    }
                 }
-                None => (Vec::new(), std::collections::HashSet::new()),
-            };
+                let asking = unique(
+                    asking_requests
+                        .iter()
+                        .map(|(agent, _)| agent.clone())
+                        .collect(),
+                );
+                (asking, asking_requests, blocked)
+            }
+            None => (Vec::new(), Vec::new(), std::collections::HashSet::new()),
+        };
         let agents = self
             .model
             .as_ref()
@@ -293,6 +315,7 @@ impl Pane {
             opens_given: String::new(),
             offered: offered_agents,
             chosen: asking,
+            asking_requests,
             keep_on_sites: true,
             error: None,
         });
@@ -410,9 +433,13 @@ impl Pane {
         let draft_id = new.draft_id;
         let detail = self.browsing.detail.as_ref().filter(|d| d.browser.id == id);
         let policies = detail.map(|d| d.policies.clone()).unwrap_or_default();
-        let blocked: std::collections::HashSet<&str> = match (detail, &self.model) {
-            (Some(detail), Some(model)) => blocked_ask_agents(detail, model),
-            _ => std::collections::HashSet::new(),
+        let blocked: std::collections::HashSet<String> = match &self.model {
+            Some(model) => blocked_ask_agents(Some(new), &id, detail, model),
+            None => new
+                .asking_requests
+                .iter()
+                .map(|(agent, _)| agent.clone())
+                .collect(),
         };
         let save = Save {
             // An emptied field keeps what Backbone has.
@@ -510,24 +537,28 @@ impl Pane {
                     new.id = Some(id.clone());
                     new.renaming = false;
                     new.error = None;
-                    // Only agents with verified readable requests are preselected;
+                    // Only agents with verified actionable requests are preselected;
                     // agents with unreadable/unverified requests are excluded.
                     if let Some(model) = &self.model {
-                        let blocked = blocked_ask_agents(&detail, model);
+                        let blocked =
+                            blocked_ask_agents(Some(new), &detail.browser.id, Some(&detail), model);
                         new.offered
                             .retain(|agent| !blocked.contains(agent.as_str()));
                         new.chosen.retain(|agent| !blocked.contains(agent.as_str()));
-                        let asking = unique(
-                            detail
-                                .requests
-                                .iter()
-                                .filter(|a| {
-                                    verified_readable_ask(model, &detail.browser.id, a).is_some()
-                                        && !blocked.contains(a.agent.as_str())
-                                })
-                                .map(|a| a.agent.clone())
-                                .collect(),
-                        );
+                        let mut asking: Vec<String> = Vec::new();
+                        for ask in &detail.requests {
+                            if verified_readable_ask(model, &detail.browser.id, ask).is_some()
+                                && !blocked.contains(ask.agent.as_str())
+                            {
+                                let pair = (ask.agent.clone(), ask.id);
+                                if !new.asking_requests.contains(&pair) {
+                                    new.asking_requests.push(pair);
+                                }
+                                if !asking.contains(&ask.agent) {
+                                    asking.push(ask.agent.clone());
+                                }
+                            }
+                        }
                         for agent in asking.iter().rev() {
                             new.offered.retain(|offered| offered != agent);
                             new.offered.insert(0, agent.clone());
@@ -1267,7 +1298,21 @@ impl Pane {
                 ask.agent.clone()
             };
             let trailing: AnyElement = if !readable {
-                meta("This version can't change this.".into()).into_any_element()
+                let note = if !model.pending_fresh
+                    && model.pending.iter().any(|r| {
+                        r.id == ask.id
+                            && r.agent == ask.agent
+                            && model::request_actionable(r)
+                            && matches!(
+                                &r.grant,
+                                Grant::Browser { browser: Some(b), .. } if b == &browser.id
+                            )
+                    }) {
+                    "Waiting for a fresh read."
+                } else {
+                    "This version can't change this."
+                };
+                meta(note.into()).into_any_element()
             } else {
                 self.busy(
                     &key,
@@ -2115,7 +2160,7 @@ impl Pane {
     ) -> Div {
         let (t, c) = (tokens(), colors());
         let now = chrono::Local::now().fixed_offset();
-        let blocked = blocked_ask_agents(detail, model);
+        let blocked = blocked_ask_agents(Some(new), &detail.browser.id, Some(detail), model);
         let mut chips = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         for agent in new
             .offered
@@ -2223,19 +2268,30 @@ impl Pane {
                     ask.agent
                 ))
             });
+        let blocked_note_text = |agent: &str| {
+            let who = if agent.trim().is_empty() {
+                "An agent"
+            } else {
+                agent
+            };
+            if !model.pending_fresh {
+                format!("{who}'s request is waiting for a fresh read.")
+            } else {
+                format!("{who}'s request can't be changed by this version.")
+            }
+        };
         let blocked_notes = unique(
             detail
                 .requests
                 .iter()
                 .filter(|ask| verified_readable_ask(model, &detail.browser.id, ask).is_none())
-                .map(|ask| {
-                    let who = if ask.agent.trim().is_empty() {
-                        "An agent"
-                    } else {
-                        ask.agent.as_str()
-                    };
-                    format!("{who}'s request can't be changed by this version.")
-                })
+                .map(|ask| blocked_note_text(&ask.agent))
+                .chain(
+                    new.asking_requests
+                        .iter()
+                        .filter(|(agent, _)| blocked.contains(agent.as_str()))
+                        .map(|(agent, _)| blocked_note_text(agent)),
+                )
                 .collect(),
         )
         .into_iter()
@@ -2304,32 +2360,56 @@ impl Pane {
     }
 }
 
-/// Whether `ask` on `browser_id` matches a verified readable pending request
+/// Whether `ask` on `browser_id` matches a fresh, actionable pending request
 /// for the same ID, agent, and browser.
 fn verified_readable_ask<'a>(
     model: &'a model::Model,
     browser_id: &str,
     ask: &Ask,
 ) -> Option<&'a Request> {
+    if !model.pending_fresh {
+        return None;
+    }
     model.pending.iter().find(|r| {
         r.id == ask.id
             && r.agent == ask.agent
-            && model::request_readable(r)
+            && model::request_actionable(r)
             && matches!(&r.grant, Grant::Browser { browser: Some(b), .. } if b == browser_id)
     })
 }
 
-/// Agents that have at least one unverified or unreadable ask on `detail`.
-fn blocked_ask_agents<'a>(
-    detail: &'a Detail,
+/// Agents that have at least one unverified, unreadable, or stale ask on
+/// `detail` or in `new.asking_requests`.
+fn blocked_ask_agents(
+    new: Option<&NewBrowser>,
+    browser_id: &str,
+    detail: Option<&Detail>,
     model: &model::Model,
-) -> std::collections::HashSet<&'a str> {
-    detail
-        .requests
-        .iter()
-        .filter(|ask| verified_readable_ask(model, &detail.browser.id, ask).is_none())
-        .map(|ask| ask.agent.as_str())
-        .collect()
+) -> std::collections::HashSet<String> {
+    let mut blocked: std::collections::HashSet<String> = detail
+        .into_iter()
+        .flat_map(|detail| &detail.requests)
+        .filter(|ask| verified_readable_ask(model, browser_id, ask).is_none())
+        .map(|ask| ask.agent.clone())
+        .collect();
+    if let Some(new) = new {
+        for (agent, req_id) in &new.asking_requests {
+            let verified = model.pending_fresh
+                && model.pending.iter().any(|r| {
+                    r.id == *req_id
+                        && r.agent == *agent
+                        && model::request_actionable(r)
+                        && matches!(
+                            &r.grant,
+                            Grant::Browser { browser: Some(b), .. } if b == browser_id
+                        )
+                });
+            if !verified {
+                blocked.insert(agent.clone());
+            }
+        }
+    }
+    blocked
 }
 
 /// How a state label is coloured.

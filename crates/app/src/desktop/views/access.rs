@@ -6,8 +6,8 @@ use super::{NameEvent, NameField, colors, tokens, ui};
 use agent_interface_roster::profiles::{
     Connection, Error,
     access::{
-        Access, AgentAccess, Failure, Grant, Mode, Overview, Placed, Request, RequestPage,
-        RequestState, Requests, Role,
+        Access, AgentAccess, Failure, Grant, Mode, Overview, Placed, Reach, Request, RequestPage,
+        RequestState, Requests, Role, Source,
     },
     browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
     github_identity::{AgentGitHub, Mode as GitHubMode},
@@ -116,6 +116,16 @@ struct Notice {
     refused: bool,
 }
 
+/// An in-flight add-repository/folder request, bound to the draft generation
+/// that submitted it and the raw text the user typed.
+struct AddPending {
+    agent: String,
+    adding: Adding,
+    sent_value: String,
+    raw_value: String,
+    submit_gen: u64,
+}
+
 /// A saved request-note draft and/or inline refusal, together with the
 /// request IDs that belonged to its card so a poll shifting the oldest ID
 /// can migrate the draft cleanly.
@@ -166,8 +176,12 @@ pub(super) struct Pane {
     add_error: Option<String>,
     /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
     add_drafts: HashMap<(String, bool), (Access, String, Option<String>)>,
-    /// The in-flight add change: `(agent_name, adding, sent_trimmed_value)`.
-    add_pending: Option<(String, Adding, String)>,
+    /// The in-flight add change.
+    add_pending: Option<AddPending>,
+    /// Monotonic counter distinguishing add submissions and explicit cancels.
+    add_generation: u64,
+    /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
+    add_cancelled_gen: HashMap<(String, bool), u64>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     notice: Option<Notice>,
@@ -372,6 +386,8 @@ impl Pane {
             add_error: None,
             add_drafts: HashMap::new(),
             add_pending: None,
+            add_generation: 0,
+            add_cancelled_gen: HashMap::new(),
             sending: None,
             notice: None,
             tab: requests::Tab::Waiting,
@@ -511,9 +527,12 @@ impl Pane {
                         let model = pane.model.get_or_insert_with(Default::default);
                         changed |= replace(&mut model.overview, overview);
                         changed |= replace(&mut model.pending, pending.items);
+                        changed |= replace(&mut model.pending_fresh, true);
                         if let Some(browsers) = browsers {
                             changed |= replace(&mut model.browsers, browsers);
                             changed |= replace(&mut model.browsers_read, true);
+                        } else {
+                            changed |= replace(&mut model.browsers_read, false);
                         }
                         changed |= pane.browsing.read(detail);
                         pane.keep_new(cx);
@@ -523,7 +542,13 @@ impl Pane {
                         pane.keep_selection(cx);
                         pane.prune_note_drafts(cx);
                     }
-                    Err(error) => pane.error = Some(failure(error)),
+                    Err(error) => {
+                        if let Some(model) = pane.model.as_mut() {
+                            changed |= replace(&mut model.pending_fresh, false);
+                            changed |= replace(&mut model.browsers_read, false);
+                        }
+                        pane.error = Some(failure(error));
+                    }
                 }
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
@@ -617,7 +642,7 @@ impl Pane {
                                 let older: Vec<Request> = decided
                                     .filter_map(|mut r| {
                                         if r.id <= 0 {
-                                            next_placeholder -= 1;
+                                            next_placeholder = next_placeholder.saturating_sub(1);
                                             r.id = next_placeholder;
                                             Some(r)
                                         } else if read.iter().all(|shown| shown.id != r.id) {
@@ -781,7 +806,13 @@ impl Pane {
                     let pending = pane.add_pending.take();
                     match result {
                         Ok(Applied::Access(reply)) => {
-                            if let Some((agent, sent_adding, sent_value)) = pending {
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                ..
+                            }) = pending
+                            {
                                 let (is_repo, sent_access) = match sent_adding {
                                     Adding::Repository(access) => (true, access),
                                     Adding::Folder(access) => (false, access),
@@ -812,17 +843,33 @@ impl Pane {
                         }
                         Err(failure) => {
                             let message = refusal(failure);
-                            if let Some((agent, sent_adding, sent_value)) = pending {
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                raw_value,
+                                submit_gen,
+                            }) = pending
+                            {
                                 let (is_repo, sent_access) = match sent_adding {
                                     Adding::Repository(access) => (true, access),
                                     Adding::Folder(access) => (false, access),
                                 };
+                                let cancelled = pane
+                                    .add_cancelled_gen
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
                                 let active_same_slot = pane.shown == Shown::Agents
                                     && pane.selected.as_deref() == Some(agent.as_str())
                                     && pane.adding.is_some_and(|a| {
                                         matches!(a, Adding::Repository(_)) == is_repo
                                     });
-                                if active_same_slot {
+                                if cancelled {
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                } else if active_same_slot {
                                     let current_text = pane.add_field.read(cx).value().to_owned();
                                     if pane.adding == Some(sent_adding)
                                         && current_text.trim() == sent_value
@@ -840,17 +887,21 @@ impl Pane {
                                         });
                                     }
                                 } else {
-                                    let can_attach =
+                                    let preserved =
                                         match pane.add_drafts.get(&(agent.clone(), is_repo)) {
-                                            None => true,
-                                            Some((access, text, _)) => {
-                                                *access == sent_access && text.trim() == sent_value
+                                            None => Some(raw_value),
+                                            Some((access, text, _))
+                                                if *access == sent_access
+                                                    && text.trim() == sent_value =>
+                                            {
+                                                Some(text.clone())
                                             }
+                                            Some(_) => None,
                                         };
-                                    if can_attach {
+                                    if let Some(kept_raw) = preserved {
                                         pane.add_drafts.insert(
                                             (agent, is_repo),
-                                            (sent_access, sent_value, Some(message.clone())),
+                                            (sent_access, kept_raw, Some(message.clone())),
                                         );
                                     }
                                     pane.notice = Some(Notice {
@@ -1175,10 +1226,18 @@ impl Pane {
         }
     }
 
+    fn next_add_generation(&mut self) -> u64 {
+        self.add_generation = self.add_generation.wrapping_add(1);
+        self.add_generation
+    }
+
     /// Explicitly drop the currently open add-repository/folder draft.
     fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
             let is_repo = matches!(adding, Adding::Repository(_));
+            let cancel_gen = self.next_add_generation();
+            self.add_cancelled_gen
+                .insert((agent.clone(), is_repo), cancel_gen);
             self.add_drafts.remove(&(agent, is_repo));
         }
         self.add_error = None;
@@ -1410,15 +1469,70 @@ impl Pane {
     }
 
     /// Add what the add field names to the chosen agent.
-    /// Says whether it was sent: an empty field, or one while another change
-    /// is under way, stays open with its text.
+    /// Says whether it was sent: an empty field, one targeting an existing
+    /// read-only grant, or one while another change is under way stays open
+    /// with its text.
     fn submit_add(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(adding), Some(name)) = (self.adding, self.selected.clone()) else {
             return false;
         };
-        let value = self.add_field.read(cx).value().trim().to_owned();
+        let raw_value = self.add_field.read(cx).value().to_owned();
+        let value = raw_value.trim().to_owned();
         if value.is_empty() || self.sending.is_some() {
             return false;
+        }
+        if let Some(agent) = self.model.as_ref().and_then(|model| model.agent(&name)) {
+            let overwrites_readonly = match adding {
+                Adding::Repository(_) => {
+                    agent.reach == Reach::Unknown
+                        || agent.grants.iter().any(|grant| {
+                            matches!(
+                                grant,
+                                Grant::Repository {
+                                    repo,
+                                    access: Access::Unknown,
+                                } if repo.eq_ignore_ascii_case(&value)
+                            )
+                        })
+                        || model::github_rows(agent).iter().any(|row| {
+                            row.repo.eq_ignore_ascii_case(&value)
+                                && (row.access == Access::Unknown || row.source == Source::Unknown)
+                        })
+                }
+                Adding::Folder(_) => agent.grants.iter().any(|grant| {
+                    let Grant::Folder {
+                        path,
+                        machine,
+                        machine_name,
+                        access: Access::Unknown,
+                    } = grant
+                    else {
+                        return false;
+                    };
+                    if path != &value {
+                        return false;
+                    }
+                    let matches_agent_name_without_id = agent.machine.as_ref().is_some_and(|m| {
+                        m.id.trim().is_empty()
+                            && !m.name.trim().is_empty()
+                            && machine_name
+                                .as_deref()
+                                .map(str::trim)
+                                .is_some_and(|name| name == m.name.trim())
+                    });
+                    !model::differs_from_agent_machine(
+                        machine.as_deref(),
+                        machine_name.as_deref(),
+                        agent.machine.as_ref(),
+                    ) || matches_agent_name_without_id
+                }),
+            };
+            if overwrites_readonly {
+                self.add_error = Some("This version can't change this.".into());
+                self.save_add_draft(cx);
+                cx.notify();
+                return false;
+            }
         }
         let grant = match adding {
             Adding::Repository(access) => Grant::Repository {
@@ -1434,7 +1548,14 @@ impl Pane {
         };
         self.add_error = None;
         self.save_add_draft(cx);
-        self.add_pending = Some((name.clone(), adding, value));
+        let submit_gen = self.next_add_generation();
+        self.add_pending = Some(AddPending {
+            agent: name.clone(),
+            adding,
+            sent_value: value,
+            raw_value,
+            submit_gen,
+        });
         self.send("access-add".into(), Change::Grant(name, grant), cx);
         true
     }
@@ -1622,20 +1743,22 @@ impl Pane {
         true
     }
 
-    /// Whether `ids` fails to verify against readable pending requests: true
-    /// if the model is unread, `ids` is empty, or any ID is non-positive,
-    /// missing from `model.pending`, or unreadable.
+    /// Whether `ids` fails to verify against fresh, actionable pending
+    /// requests: true if the model is unread, the pending list is stale,
+    /// `ids` is empty, or any ID is non-positive, missing from
+    /// `model.pending`, or not actionable.
     fn card_unreadable(&self, ids: &[i64]) -> bool {
         let Some(model) = &self.model else {
             return true;
         };
-        ids.is_empty()
+        !model.pending_fresh
+            || ids.is_empty()
             || ids.iter().any(|id| {
                 *id <= 0
                     || !model
                         .pending
                         .iter()
-                        .any(|r| r.id == *id && model::request_readable(r))
+                        .any(|r| r.id == *id && model::request_actionable(r))
             })
     }
 

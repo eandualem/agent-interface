@@ -238,7 +238,7 @@ pub struct Agent {
     pub reach: Reach,
     /// Who it acts as on GitHub; none while the profile has no GitHub
     /// credential.
-    #[serde(deserialize_with = "crate::lenient_object")]
+    #[serde(deserialize_with = "agent_github")]
     pub github: Option<super::github_identity::AgentGitHub>,
 }
 
@@ -324,7 +324,7 @@ pub struct Request {
     #[serde(default, deserialize_with = "state")]
     pub state: RequestState,
     /// While it waits, the agent it waits on; none for the owner.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default, deserialize_with = "waits_on")]
     pub waits_on: Option<String>,
     /// When it was decided, in RFC 3339.
     #[serde(default, deserialize_with = "crate::lenient")]
@@ -596,19 +596,28 @@ fn decode_requests(body: &[u8]) -> Option<RequestPage> {
             .into_iter()
             .enumerate()
             .map(|(index, raw)| {
-                serde_json::from_str(raw.get()).unwrap_or_else(|_| Request {
-                    id: -(index as i64 + 1),
-                    agent: String::new(),
-                    grant: Grant::Unknown,
-                    reason: String::new(),
-                    requested_at: String::new(),
-                    state: RequestState::Unknown,
-                    waits_on: None,
-                    decided_at: None,
-                    decided_by: None,
-                    note: String::new(),
-                    warning: None,
-                })
+                let placeholder = -(index as i64 + 1);
+                match serde_json::from_str::<Request>(raw.get()) {
+                    Ok(mut request) => {
+                        if request.id <= 0 {
+                            request.id = placeholder;
+                        }
+                        request
+                    }
+                    Err(_) => Request {
+                        id: placeholder,
+                        agent: String::new(),
+                        grant: Grant::Unknown,
+                        reason: String::new(),
+                        requested_at: String::new(),
+                        state: RequestState::Unknown,
+                        waits_on: None,
+                        decided_at: None,
+                        decided_by: None,
+                        note: String::new(),
+                        warning: None,
+                    },
+                }
             })
             .collect(),
         has_more: document.has_more,
@@ -624,6 +633,35 @@ fn role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Role
     Ok(Some(
         serde_json::from_str(raw.get()).unwrap_or(Role::Unknown),
     ))
+}
+
+/// Present malformed `Agent.github` fails closed to unknown mode/source so
+/// the UI renders it read-only instead of hiding it.
+fn agent_github<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<super::github_identity::AgentGitHub>, D::Error> {
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    if raw.get().trim() == "null" {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(raw.get()).unwrap_or(
+        super::github_identity::AgentGitHub {
+            mode: super::github_identity::Mode::Unknown,
+            source: super::github_identity::Source::Unknown,
+        },
+    )))
+}
+
+/// Present non-null, non-string `Request.waits_on` fails decoding so
+/// `decode_requests` turns the row into an unreadable placeholder.
+fn waits_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    if raw.get().trim() == "null" {
+        return Ok(None);
+    }
+    serde_json::from_str::<String>(raw.get())
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 /// Grants, each read on its own: one that cannot be read is `Unknown`.

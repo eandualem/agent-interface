@@ -125,16 +125,15 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let (on_you, on_agent) = model::waiting(&model.pending);
         let count = on_you.len() + on_agent.len();
-        let filter = ui::chip(
-            "access-agent-filter",
-            self.agent_filter
-                .clone()
-                .unwrap_or_else(|| "All agents".into()),
-            false,
-        )
-        .gap(px(t.space.s6))
-        .text_color(c.text_2)
-        .child(ui::icon("chevron-down", t.size.icon - 3.0, c.muted));
+        let filter_label = match self.agent_filter.as_deref() {
+            None => "All agents".to_owned(),
+            Some(name) if name.trim().is_empty() => "Unknown agent".to_owned(),
+            Some(name) => name.to_owned(),
+        };
+        let filter = ui::chip("access-agent-filter", filter_label, false)
+            .gap(px(t.space.s6))
+            .text_color(c.text_2)
+            .child(ui::icon("chevron-down", t.size.icon - 3.0, c.muted));
         ui::view_toolbar()
             .child(
                 ui::segments()
@@ -182,15 +181,34 @@ impl Pane {
                     std::iter::once(None)
                         .chain(asking.into_iter().map(|name| Some(name.to_owned())))
                         .map(|choice| {
-                            let label = choice.clone().unwrap_or_else(|| "All agents".into());
+                            let (item_id, label, mono) = match choice.as_deref() {
+                                None => (
+                                    "access-agent-filter-All agents".to_owned(),
+                                    "All agents".to_owned(),
+                                    false,
+                                ),
+                                Some("") => (
+                                    "access-agent-filter-unknown".to_owned(),
+                                    "Unknown agent".to_owned(),
+                                    false,
+                                ),
+                                Some(name) if name.trim().is_empty() => (
+                                    format!("access-agent-filter-unknown-{}", name.len()),
+                                    "Unknown agent".to_owned(),
+                                    false,
+                                ),
+                                Some(name) => {
+                                    (format!("access-agent-filter-{name}"), name.to_owned(), true)
+                                }
+                            };
                             let current = choice == self.agent_filter;
                             ui::menu_item(
-                                SharedString::from(format!("access-agent-filter-{label}")),
+                                SharedString::from(item_id),
                                 current.then(|| ui::icon("check", t.size.icon, c.accent)),
                                 label,
                                 None,
                             )
-                            .when(choice.is_some(), |el| el.font_family(t.font.mono.clone()))
+                            .when(mono, |el| el.font_family(t.font.mono.clone()))
                             .on_click(cx.listener(
                                 move |pane, _, window, cx| {
                                     pane.save_note_draft(cx);
@@ -344,7 +362,9 @@ impl Pane {
         let warnings = warnings
             .into_iter()
             .map(|warning| note_line("triangle-alert", c.accent_text, warning).pl(px(indent)));
-        let unreadable = card.iter().any(|r| !model::request_readable(r));
+        let unreadable = card.iter().any(|r| !model::request_actionable(r));
+        let stale = !model.pending_fresh;
+        let actionable = !unreadable && !stale;
         let reach = (!unreadable)
             .then_some(not_needed.clone())
             .flatten()
@@ -355,7 +375,7 @@ impl Pane {
         let missing = match &first.grant {
             Grant::Browser {
                 browser: Some(id), ..
-            } if !unreadable
+            } if actionable
                 && model.browsers_read
                 && !model.browsers.items.iter().any(|b| &b.id == id)
                 && card.iter().all(|r| {
@@ -386,7 +406,7 @@ impl Pane {
             )
             .pl(px(indent))
         });
-        let note = (!unreadable && self.noting == Some(key)).then(|| {
+        let note = (actionable && self.noting == Some(key)).then(|| {
             div()
                 .pl(px(indent))
                 .pr(px(t.space.s14))
@@ -443,8 +463,13 @@ impl Pane {
                 ui::text(div().text_color(c.muted), &t.text.meta)
                     .child("This version can't change this."),
             );
+        } else if stale {
+            actions = actions.child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("Waiting for a fresh read before deciding."),
+            );
         } else if let Some(id) = missing {
-            let agents: Vec<String> = card.iter().map(|r| r.agent.clone()).collect();
+            let agents: Vec<(String, i64)> = card.iter().map(|r| (r.agent.clone(), r.id)).collect();
             actions = actions
                 .child(
                     ui::button(

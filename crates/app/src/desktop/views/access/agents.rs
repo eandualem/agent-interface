@@ -972,7 +972,10 @@ impl Pane {
 
     /// Look up this installation's machine name from Backbone's reported records.
     pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
-        let local_id = self.connection.identity().installation_id.as_str();
+        let local_id = self.connection.identity().installation_id.trim();
+        if local_id.is_empty() {
+            return None;
+        }
         model
             .overview
             .agents
@@ -995,9 +998,10 @@ impl Pane {
             })
     }
 
-    /// Whether a request's effective machine is this installation's own
-    /// machine: grant machine ID when present, else grant machine name matched
-    /// against this installation's known name, else agent machine ID.
+    /// Whether a request's effective machine is positively verified to be this
+    /// installation's own machine: grant machine ID when present, else grant
+    /// machine name matched against this installation's known name, else agent
+    /// machine ID or name. Never assumes omitted machines are local.
     pub(super) fn request_on_this_machine(
         &self,
         grant_machine: Option<&str>,
@@ -1005,7 +1009,10 @@ impl Pane {
         agent_machine: Option<&agent_interface_roster::Machine>,
         local_machine_name: Option<&str>,
     ) -> bool {
-        let local_id = self.connection.identity().installation_id.as_str();
+        let local_id = self.connection.identity().installation_id.trim();
+        if local_id.is_empty() {
+            return false;
+        }
         if let Some(id) = grant_machine.map(str::trim).filter(|id| !id.is_empty()) {
             return id == local_id;
         }
@@ -1015,12 +1022,23 @@ impl Pane {
         {
             return local_machine_name
                 .map(str::trim)
+                .filter(|local| !local.is_empty())
                 .is_some_and(|local| local == name);
         }
-        agent_machine.is_none_or(|m| {
+        if let Some(m) = agent_machine {
             let id = m.id.trim();
-            id.is_empty() || id == local_id
-        })
+            if !id.is_empty() {
+                return id == local_id;
+            }
+            let name = m.name.trim();
+            if !name.is_empty() {
+                return local_machine_name
+                    .map(str::trim)
+                    .filter(|local| !local.is_empty())
+                    .is_some_and(|local| local == name);
+            }
+        }
+        false
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1235,7 +1253,8 @@ impl Pane {
             else {
                 continue;
             };
-            let readable = model::request_readable(request);
+            let actionable_req = model::request_actionable(request);
+            let actionable = model.pending_fresh && actionable_req;
             let named = browser
                 .as_ref()
                 .and_then(|id| items.iter().find(|b| &b.id == id));
@@ -1251,7 +1270,7 @@ impl Pane {
             // A browser asked for on this machine that is not there yet is
             // made from here, as the requests view makes it.
             let missing = browser.clone().filter(|_| {
-                readable
+                actionable
                     && model.browsers_read
                     && named.is_none()
                     && self.request_on_this_machine(
@@ -1263,16 +1282,25 @@ impl Pane {
             });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));
             let name = agent.name.clone();
-            let trailing: AnyElement = if !readable {
+            let request_id = request.id;
+            let trailing: AnyElement = if !actionable_req {
                 ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
                     .child("This version can't change this.")
+                    .into_any_element()
+            } else if !model.pending_fresh {
+                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                    .child("Waiting for a fresh read.")
                     .into_any_element()
             } else {
                 match missing {
                     Some(id) => ui::button(key, "Make it", Button::Secondary)
                         .h(px(t.size.icon_button))
                         .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.start_new(Some((id.clone(), vec![name.clone()])), window, cx);
+                            pane.start_new(
+                                Some((id.clone(), vec![(name.clone(), request_id)])),
+                                window,
+                                cx,
+                            );
                         })),
                     None => ui::button(key, "Review", Button::Secondary)
                         .h(px(t.size.icon_button))
