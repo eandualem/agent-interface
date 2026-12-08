@@ -38,7 +38,7 @@ const PAGE_SIZE: usize = 16;
 fn connect_and_load<V, T>(
     profile: Profile,
     load: impl FnOnce(&Connection) -> T + Send + 'static,
-    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>) + 'static,
+    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) where
     V: 'static,
@@ -52,7 +52,7 @@ fn connect_and_load<V, T>(
     cx.spawn(async move |this, cx| {
         let read = work.await;
         let _ = this.update(cx, |section, cx| {
-            apply(section, read);
+            apply(section, read, cx);
             cx.notify();
         });
     })

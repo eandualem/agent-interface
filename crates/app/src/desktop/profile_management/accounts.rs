@@ -101,14 +101,10 @@ impl Section {
     /// Connect to the profile and read each CLI's stored login on an I/O
     /// worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let read = TOOLS.map(|(runtime, ..)| stored(connection.stored_login(runtime)));
-            Ok::<_, Error>((connection, read))
-        });
-        cx.spawn(async move |this, cx| {
-            let opened = work.await;
-            let _ = this.update(cx, |section, cx| {
+        super::connect_and_load(
+            profile,
+            |connection| TOOLS.map(|(runtime, ..)| stored(connection.stored_login(runtime))),
+            |section, opened, cx| {
                 let owed = section.opening.take().unwrap_or_default();
                 let again = owed.rows(opened.is_ok());
                 match opened {
@@ -128,10 +124,9 @@ impl Section {
                         }
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
         Self {
             connection: None,
             opening: Some(Owed::default()),
