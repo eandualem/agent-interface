@@ -999,16 +999,15 @@ impl Pane {
             })
     }
 
-    /// Whether a request's effective machine is positively verified to be this
-    /// installation's own machine: grant machine ID when present, else grant
-    /// machine name matched against this installation's known name, else agent
-    /// machine ID or name. Never assumes omitted machines are local.
+    /// Whether a request's effective machine is positively verified by machine
+    /// ID to be this installation's own machine: grant machine ID when present,
+    /// else false when the grant names only a display name, else agent machine
+    /// ID. Never matches display names or assumes omitted machines are local.
     pub(super) fn request_on_this_machine(
         &self,
         grant_machine: Option<&str>,
         grant_machine_name: Option<&str>,
         agent_machine: Option<&agent_interface_roster::Machine>,
-        local_machine_name: Option<&str>,
     ) -> bool {
         let local_id = self.connection.identity().installation_id.trim();
         if local_id.is_empty() {
@@ -1017,29 +1016,13 @@ impl Pane {
         if let Some(id) = grant_machine.map(str::trim).filter(|id| !id.is_empty()) {
             return id == local_id;
         }
-        if let Some(name) = grant_machine_name
+        if grant_machine_name
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .is_some_and(|name| !name.is_empty())
         {
-            return local_machine_name
-                .map(str::trim)
-                .filter(|local| !local.is_empty())
-                .is_some_and(|local| local == name);
+            return false;
         }
-        if let Some(m) = agent_machine {
-            let id = m.id.trim();
-            if !id.is_empty() {
-                return id == local_id;
-            }
-            let name = m.name.trim();
-            if !name.is_empty() {
-                return local_machine_name
-                    .map(str::trim)
-                    .filter(|local| !local.is_empty())
-                    .is_some_and(|local| local == name);
-            }
-        }
-        false
+        agent_machine.is_some_and(|m| !m.id.trim().is_empty() && m.id.trim() == local_id)
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1278,7 +1261,6 @@ impl Pane {
                         machine.as_deref(),
                         machine_name.as_deref(),
                         agent.machine.as_ref(),
-                        self.local_machine_name(model),
                     )
             });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));

@@ -369,7 +369,6 @@ impl Pane {
             .then_some(not_needed.clone())
             .flatten()
             .map(|note| note_line("info", c.muted, note).pl(px(indent)));
-        let local_name = self.local_machine_name(model);
         // A browser asked for on this machine that is not there yet is made
         // from here, as new browsers are made on this machine.
         let missing = match &first.grant {
@@ -389,7 +388,6 @@ impl Pane {
                             machine.as_deref(),
                             machine_name.as_deref(),
                             model.agent(&r.agent).and_then(|a| a.machine.as_ref()),
-                            local_name,
                         )
                     )
                 }) =>

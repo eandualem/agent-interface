@@ -19,6 +19,9 @@ use chrono::{DateTime, FixedOffset};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Model {
     pub overview: Overview,
+    /// Whether `overview` came from the latest read rather than cached rows
+    /// kept after a failed read.
+    pub overview_fresh: bool,
     /// Every waiting request, the newest first.
     pub pending: Vec<Request>,
     /// Whether `pending` came from the latest read rather than cached rows

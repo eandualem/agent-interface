@@ -153,8 +153,12 @@ impl Browsing {
 
 impl Pane {
     /// Keep the chosen browser while it is listed; otherwise choose the
-    /// first.
+    /// first. Never switches while a new-browser sheet is open so a partial
+    /// browser list cannot clear the draft's detail.
     pub(super) fn keep_browser(&mut self) {
+        if self.browsing.new.is_some() {
+            return;
+        }
         let Some(model) = &self.model else { return };
         let items = &model.browsers.items;
         let listed = |id: &String| items.iter().any(|b| &b.id == id);
@@ -450,9 +454,10 @@ impl Pane {
         let draft_id = new.draft_id;
         let detail = self.browsing.detail.as_ref().filter(|d| d.browser.id == id);
         let policies = detail.map(|d| d.policies.clone()).unwrap_or_default();
+        let has_fresh_detail = self.browsing.detail_fresh && detail.is_some();
         let block_error: Option<&'static str> = match &self.model {
             Some(model) => {
-                let blocks = ask_blocks(Some(new), &id, detail, model, self.browsing.detail_fresh);
+                let blocks = ask_blocks(Some(new), &id, detail, model, has_fresh_detail);
                 let has_unverified_chosen = new.chosen.iter().any(|agent| {
                     matches!(
                         blocks.reason_for(agent),
@@ -461,7 +466,7 @@ impl Pane {
                 });
                 let has_stale_chosen = !new.chosen.is_empty()
                     && (!model.pending_fresh
-                        || !self.browsing.detail_fresh
+                        || !has_fresh_detail
                         || new
                             .chosen
                             .iter()
@@ -1521,12 +1526,14 @@ impl Pane {
             let agent_record = model.agent(&giver.agent);
             let unreadable_ceiling =
                 agent_record.is_some_and(|agent| !model::ceiling_readable(&agent.ceiling));
-            let ceiling = (!unreadable_ceiling)
+            let ceiling = (model.overview_fresh && !unreadable_ceiling)
                 .then(|| agent_record.map(|agent| without(&agent.ceiling, &browser.id)))
                 .flatten();
             let agent = giver.agent.clone();
             let trailing: Option<AnyElement> = if unreadable_ceiling {
                 Some(meta("This version can't change this.".into()).into_any_element())
+            } else if !model.overview_fresh {
+                Some(meta("Waiting for a fresh read.".into()).into_any_element())
             } else {
                 ceiling.map(|ceiling| {
                     self.busy(
@@ -1535,6 +1542,9 @@ impl Pane {
                             cx.listener({
                                 let key = key.clone();
                                 move |pane, _, _, cx| {
+                                    if !pane.model.as_ref().is_some_and(|m| m.overview_fresh) {
+                                        return;
+                                    }
                                     pane.send(
                                         key.clone(),
                                         Change::Browser(BrowserChange::Ceiling(
@@ -1577,13 +1587,18 @@ impl Pane {
             .iter()
             .any(|agent| !givers.contains(agent.name.as_str()));
         let browser_id = browser.id.clone();
+        let add_row = add_line(
+            first,
+            "access-browser-add-giver",
+            "Let an agent give it out",
+        )
+        .when(!model.overview_fresh, |el| {
+            el.child(div().flex_1())
+                .child(meta("Waiting for a fresh read.".into()))
+        });
         card = card.child(self.with_menu(
             Menu::BrowserGiver,
-            add_line(
-                first,
-                "access-browser-add-giver",
-                "Let an agent give it out",
-            ),
+            add_row,
             has_choices,
             |cx| {
                 model
@@ -1605,6 +1620,18 @@ impl Pane {
                             .cursor_default()
                             .hover(|el| el);
                         }
+                        if !model.overview_fresh {
+                            return ui::menu_item(
+                                SharedString::from(format!("access-browser-may-give-{name}")),
+                                None,
+                                name,
+                                Some("Waiting for a fresh read.".to_owned()),
+                            )
+                            .font_family(t.font.mono.clone())
+                            .opacity(c.pane_dim)
+                            .cursor_default()
+                            .hover(|el| el);
+                        }
                         let mut ceiling = agent.ceiling.clone();
                         ceiling.push(browser_grant(None, browser));
                         let browser_id = browser_id.clone();
@@ -1617,7 +1644,9 @@ impl Pane {
                         .font_family(t.font.mono.clone())
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.menu = None;
-                            if pane.sending.is_some() {
+                            if pane.sending.is_some()
+                                || !pane.model.as_ref().is_some_and(|m| m.overview_fresh)
+                            {
                                 cx.notify();
                                 return;
                             }
@@ -1640,13 +1669,18 @@ impl Pane {
         ));
         if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
             let retry_ceiling = model
-                .agent(agent_name)
-                .filter(|agent| model::ceiling_readable(&agent.ceiling))
-                .map(|agent| {
-                    let mut ceiling = agent.ceiling.clone();
-                    ceiling.push(browser_grant(None, browser));
-                    ceiling
-                });
+                .overview_fresh
+                .then(|| {
+                    model
+                        .agent(agent_name)
+                        .filter(|agent| model::ceiling_readable(&agent.ceiling))
+                        .map(|agent| {
+                            let mut ceiling = agent.ceiling.clone();
+                            ceiling.push(browser_grant(None, browser));
+                            ceiling
+                        })
+                })
+                .flatten();
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
             let dismiss_browser = browser.id.clone();
@@ -1662,13 +1696,18 @@ impl Pane {
                     .border_t(px(t.size.hairline))
                     .border_color(c.line)
                     .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
+                    .children(
+                        (!model.overview_fresh).then(|| meta("Waiting for a fresh read.".into())),
+                    )
                     .children(retry_ceiling.map(|ceiling| {
                         self.busy(
                             &busy_key,
                             ui::text_action("access-browser-giver-add-retry", "Retry")
                                 .text_color(c.accent_text)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if pane.sending.is_some() {
+                                    if pane.sending.is_some()
+                                        || !pane.model.as_ref().is_some_and(|m| m.overview_fresh)
+                                    {
                                         return;
                                     }
                                     pane.browsing.giver_add_error.remove(&retry_browser);
@@ -2018,7 +2057,7 @@ impl Pane {
         let mut steps = div().flex().flex_col().child(step(
             "browser-setup-create",
             Step::Done.or(new.id.is_none() || new.renaming),
-            detail.is_some(),
+            new.id.is_some(),
             div()
                 .flex()
                 .flex_col()
@@ -2031,8 +2070,8 @@ impl Pane {
                 )
                 .child(step_name),
         ));
-        if let Some(detail) = detail {
-            let id = detail.browser.id.clone();
+        if let Some(browser_id) = new.id.as_deref() {
+            let id = browser_id.to_owned();
             let mut signing = div().flex().flex_col().gap(px(t.space.s8)).child(
                 div()
                     .flex()
@@ -2090,8 +2129,8 @@ impl Pane {
             signing = signing
                 .children(
                     detail
-                        .signed_in_to
-                        .iter()
+                        .into_iter()
+                        .flat_map(|d| d.signed_in_to.iter())
                         .filter_map(|s| s.note.clone())
                         .map(warning_note),
                 )
@@ -2116,7 +2155,7 @@ impl Pane {
                     Step::Now
                 },
                 false,
-                self.choose_users(new, detail, &name, model, cx),
+                self.choose_users(new, browser_id, detail, &name, model, cx),
             ));
         }
         let saving = self.sending.as_deref() == Some("access-browser-save");
@@ -2196,7 +2235,8 @@ impl Pane {
     fn choose_users(
         &self,
         new: &NewBrowser,
-        detail: &Detail,
+        browser_id: &str,
+        detail: Option<&Detail>,
         name: &str,
         model: &model::Model,
         cx: &mut Context<Self>,
@@ -2205,8 +2245,8 @@ impl Pane {
         let now = chrono::Local::now().fixed_offset();
         let blocks = ask_blocks(
             Some(new),
-            &detail.browser.id,
-            Some(detail),
+            browser_id,
+            detail,
             model,
             self.browsing.detail_fresh,
         );
@@ -2299,12 +2339,12 @@ impl Pane {
                 cx,
             ),
         );
-        let asked = detail
-            .requests
+        let detail_requests: &[Ask] = detail.map(|d| d.requests.as_slice()).unwrap_or(&[]);
+        let asked = detail_requests
             .iter()
             .filter(|ask| {
                 !blocks.stale
-                    && verified_readable_ask(model, &detail.browser.id, ask).is_some()
+                    && verified_readable_ask(model, browser_id, ask).is_some()
                     && blocks.reason_for(&ask.agent).is_none()
                     && new.chosen.contains(&ask.agent)
             })
@@ -2321,8 +2361,7 @@ impl Pane {
         if blocks.all_unreadable {
             raw_notes.push("An agent's request can't be changed by this version.".into());
         }
-        let note_agents = detail
-            .requests
+        let note_agents = detail_requests
             .iter()
             .map(|ask| ask.agent.as_str())
             .chain(new.asking_requests.iter().map(|(agent, _)| agent.as_str()))
@@ -2331,7 +2370,7 @@ impl Pane {
                 model
                     .pending
                     .iter()
-                    .filter(|r| grant_may_affect_browser(&r.grant, &detail.browser.id))
+                    .filter(|r| grant_may_affect_browser(&r.grant, browser_id))
                     .map(|r| r.agent.as_str()),
             );
         for agent in note_agents {
@@ -2354,16 +2393,16 @@ impl Pane {
         }
         if blocks.stale
             && (!new.chosen.is_empty()
-                || !detail.requests.is_empty()
+                || !detail_requests.is_empty()
                 || !new.asking_requests.is_empty())
         {
             raw_notes.push("Waiting for a fresh read before saving.".into());
         }
         let blocked_notes = unique(raw_notes).into_iter().map(meta);
-        let sites = if detail.policies.sites.is_empty() {
-            detail.browser.signed_in_to.join(" · ")
-        } else {
-            detail.policies.sites.join(" · ")
+        let sites = match detail {
+            Some(detail) if !detail.policies.sites.is_empty() => detail.policies.sites.join(" · "),
+            Some(detail) => detail.browser.signed_in_to.join(" · "),
+            None => String::new(),
         };
         div()
             .flex()
@@ -2491,7 +2530,9 @@ fn ask_blocks(
 ) -> AskBlocks {
     let mut by_agent: HashMap<String, AskBlock> = HashMap::new();
     let mut all_unreadable = false;
-    let stale = !model.pending_fresh || !detail_fresh;
+    let detail_for_browser = detail.filter(|d| d.browser.id == browser_id);
+    let has_fresh_detail = detail_fresh && detail_for_browser.is_some();
+    let stale = !model.pending_fresh || !has_fresh_detail;
     if model.pending_fresh {
         for request in &model.pending {
             if !model::request_actionable(request)
@@ -2504,7 +2545,7 @@ fn ask_blocks(
                 }
             }
         }
-        if detail_fresh && let Some(detail) = detail {
+        if has_fresh_detail && let Some(detail) = detail_for_browser {
             for ask in &detail.requests {
                 if verified_readable_ask(model, browser_id, ask).is_none() {
                     if ask.agent.trim().is_empty() {
@@ -2527,7 +2568,19 @@ fn ask_blocks(
                                     browser: Some(b),
                                     ..
                                 } if b == browser_id
-                            ) => {}
+                            ) =>
+                    {
+                        if has_fresh_detail
+                            && let Some(detail) = detail_for_browser
+                            && !detail
+                                .requests
+                                .iter()
+                                .any(|ask| ask.id == *req_id && ask.agent == *agent)
+                            && !all_unreadable
+                        {
+                            by_agent.entry(agent.clone()).or_insert(AskBlock::Decided);
+                        }
+                    }
                     Some(_) => {
                         by_agent
                             .entry(agent.clone())
@@ -2551,7 +2604,7 @@ fn ask_blocks(
                     .chain(n.asking_requests.iter().map(|(a, _)| a))
             })
             .chain(
-                detail
+                detail_for_browser
                     .into_iter()
                     .flat_map(|d| d.requests.iter().map(|a| &a.agent)),
             )

@@ -31,7 +31,12 @@ const EVERY: Duration = Duration::from_secs(3);
 
 /// What one read of the pane returns: the agents, the waiting requests, the
 /// browsers and the shown browser's detail.
-type Read = (Overview, RequestPage, Option<Browsers>, Option<Detail>);
+type Read = (
+    Result<Overview, Error>,
+    Result<RequestPage, Error>,
+    Option<Browsers>,
+    Option<Detail>,
+);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -519,18 +524,18 @@ impl Pane {
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
         let read = cx.background_executor().spawn(async move {
-            let overview = connection.access_overview()?;
-            let pending = connection.access_requests(Requests::Pending)?;
+            let overview = connection.access_overview();
+            let pending = connection.access_requests(Requests::Pending);
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
             // The poll never checks a browser: a check closes a sign-in
             // window first, so only the person's Save or check does that.
             let detail = shown.and_then(|id| connection.browser(&id).ok());
-            Ok::<Read, Error>((overview, pending, browsers, detail))
+            (overview, pending, browsers, detail)
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (overview, pending, browsers, detail): Read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -546,16 +551,70 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                match result {
+                if pane.writes != writes {
                     // Read before a change's reply was applied: the read that
                     // follows the change shows the newer state.
-                    Ok(_) if pane.writes != writes => pane.again = true,
-                    Ok((overview, pending, browsers, detail)) => {
-                        changed |= pane.model.is_none();
-                        let model = pane.model.get_or_insert_with(Default::default);
-                        changed |= replace(&mut model.overview, overview);
-                        changed |= replace(&mut model.pending, pending.items);
-                        changed |= replace(&mut model.pending_fresh, true);
+                    pane.again = true;
+                } else if pane.model.is_none() {
+                    match (overview, pending) {
+                        (Ok(overview), Ok(pending)) => {
+                            changed = true;
+                            let model = pane.model.get_or_insert_with(Default::default);
+                            model.overview = overview;
+                            model.overview_fresh = true;
+                            model.pending = pending.items;
+                            model.pending_fresh = true;
+                            if let Some(browsers) = browsers {
+                                let complete = !browsers.incomplete;
+                                model.browsers = browsers;
+                                model.browsers_read = complete;
+                            } else {
+                                model.browsers_read = false;
+                            }
+                            if detail.is_some() {
+                                changed |= pane.browsing.read(detail);
+                            } else if requested_detail {
+                                changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            }
+                            pane.keep_new(cx);
+                            pane.keep_browser();
+                            pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                            pane.error = None;
+                            pane.keep_selection(cx);
+                            pane.prune_note_drafts(cx);
+                        }
+                        (Err(error), _) | (_, Err(error)) => {
+                            changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            pane.error = Some(failure(error));
+                        }
+                    }
+                } else {
+                    let mut read_error: Option<Error> = None;
+                    let overview_ok = overview.is_ok();
+                    let pending_ok = pending.is_ok();
+                    if let Some(model) = pane.model.as_mut() {
+                        match overview {
+                            Ok(overview) => {
+                                changed |= replace(&mut model.overview, overview);
+                                changed |= replace(&mut model.overview_fresh, true);
+                            }
+                            Err(error) => {
+                                changed |= replace(&mut model.overview_fresh, false);
+                                read_error = Some(error);
+                            }
+                        }
+                        match pending {
+                            Ok(pending) => {
+                                changed |= replace(&mut model.pending, pending.items);
+                                changed |= replace(&mut model.pending_fresh, true);
+                            }
+                            Err(error) => {
+                                changed |= replace(&mut model.pending_fresh, false);
+                                if read_error.is_none() {
+                                    read_error = Some(error);
+                                }
+                            }
+                        }
                         if let Some(browsers) = browsers {
                             let complete = !browsers.incomplete;
                             changed |= replace(&mut model.browsers, browsers);
@@ -563,25 +622,23 @@ impl Pane {
                         } else {
                             changed |= replace(&mut model.browsers_read, false);
                         }
-                        if detail.is_some() {
-                            changed |= pane.browsing.read(detail);
-                        } else if requested_detail {
-                            changed |= replace(&mut pane.browsing.detail_fresh, false);
-                        }
-                        pane.keep_new(cx);
-                        pane.keep_browser();
-                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                        pane.error = None;
-                        pane.keep_selection(cx);
-                        pane.prune_note_drafts(cx);
                     }
-                    Err(error) => {
-                        if let Some(model) = pane.model.as_mut() {
-                            changed |= replace(&mut model.pending_fresh, false);
-                            changed |= replace(&mut model.browsers_read, false);
-                        }
+                    if detail.is_some() {
+                        changed |= pane.browsing.read(detail);
+                    } else if requested_detail || (!overview_ok && !pending_ok) {
                         changed |= replace(&mut pane.browsing.detail_fresh, false);
-                        pane.error = Some(failure(error));
+                    }
+                    if overview_ok || pending_ok {
+                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                    }
+                    pane.error = read_error.map(failure);
+                    pane.keep_new(cx);
+                    pane.keep_browser();
+                    if overview_ok {
+                        pane.keep_selection(cx);
+                    }
+                    if pending_ok {
+                        pane.prune_note_drafts(cx);
                     }
                 }
                 if std::mem::take(&mut pane.again) {
