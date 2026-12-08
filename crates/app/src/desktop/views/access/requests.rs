@@ -144,6 +144,7 @@ impl Pane {
                         )
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.tab = Tab::Waiting;
+                            pane.decide_error = None;
                             cx.notify();
                         })),
                     )
@@ -152,6 +153,7 @@ impl Pane {
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 if pane.tab != Tab::Decided {
                                     pane.tab = Tab::Decided;
+                                    pane.decide_error = None;
                                     pane.read_decided(None, cx);
                                 }
                                 cx.notify();
@@ -188,6 +190,7 @@ impl Pane {
                                     pane.agent_filter = choice.clone();
                                     pane.menu = None;
                                     pane.card = None;
+                                    pane.decide_error = None;
                                     cx.notify();
                                 },
                             ))
@@ -276,7 +279,10 @@ impl Pane {
         ))
         .child(div().text_color(c.muted).child(verb))
         .children(object.map(object_chip))
-        .children(self.grant_machine(&first.grant))
+        .children(grant_machine(
+            &first.grant,
+            model.agent(&first.agent).and_then(|a| a.machine.as_ref()),
+        ))
         .when(!on_you, |el| {
             el.child(div().flex_1())
                 .child(
@@ -346,7 +352,8 @@ impl Pane {
             )
             .pl(px(indent))
         });
-        let note = (self.noting == Some(key)).then(|| {
+        let unreadable = card.iter().any(|r| model::unreadable_grant(&r.grant));
+        let note = (!unreadable && self.noting == Some(key)).then(|| {
             div()
                 .pl(px(indent))
                 .pr(px(t.space.s14))
@@ -357,6 +364,16 @@ impl Pane {
                     cx,
                 )))
         });
+        let error = self
+            .decide_error
+            .as_ref()
+            .filter(|(id, _)| *id == key)
+            .map(|(_, message)| {
+                super::inline_error(message.clone())
+                    .pl(px(indent))
+                    .pr(px(t.space.s14))
+                    .pt(px(t.space.s8))
+            });
         let approve = |label: &'static str, kind: Button| {
             let ids = ids.clone();
             ui::button(
@@ -388,7 +405,12 @@ impl Pane {
                 .whitespace_nowrap(),
             &t.text.row,
         );
-        if let Some(id) = missing {
+        if unreadable {
+            actions = actions.child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("This version can't change this."),
+            );
+        } else if let Some(id) = missing {
             let agents: Vec<String> = card.iter().map(|r| r.agent.clone()).collect();
             actions = actions
                 .child(
@@ -449,17 +471,16 @@ impl Pane {
             .children(reach)
             .children(absent)
             .children(note)
+            .children(error)
             .child(actions)
     }
 }
 
-impl Pane {
-    /// The chip for the machine a request's grant is on, as board A names
-    /// it; none for a repository.
-    fn grant_machine(&self, grant: &Grant) -> Option<Div> {
-        let (id, name) = model::machine(grant)?;
-        Some(self.machine_chip(id, name))
-    }
+/// The chip for the machine a request's grant is on; none for a repository
+/// or when Backbone reported no machine.
+fn grant_machine(grant: &Grant, fallback: Option<&agent_interface_roster::Machine>) -> Option<Div> {
+    let (id, name) = model::machine(grant)?;
+    model::machine_label(id, name, fallback).map(ui::machine_chip)
 }
 
 /// Where a card's lines start, under the agent's name.

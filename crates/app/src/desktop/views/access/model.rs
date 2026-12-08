@@ -2,13 +2,16 @@
 //! grouped by role and swarm, each row's words, the filters' counts, the
 //! chain of agents above one, and the requests split by who they wait on.
 //! Replies to changes are applied here as Backbone returned them.
-use agent_interface_roster::profiles::{
-    access::{
-        Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request, RequestState,
-        Role, Source,
+use agent_interface_roster::{
+    Machine,
+    profiles::{
+        access::{
+            Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request,
+            RequestState, Role, Source,
+        },
+        browsers::{Browser, Browsers, Session},
+        github_identity::AgentGitHub,
     },
-    browsers::{Browser, Browsers, Session},
-    github_identity::AgentGitHub,
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -35,6 +38,7 @@ pub(super) struct Groups<'a> {
     pub orchestrators: Vec<&'a Agent>,
     pub coordinators: Vec<&'a Agent>,
     pub main: Vec<&'a Agent>,
+    pub reviewers: Vec<&'a Agent>,
     pub swarms: Vec<SwarmGroup<'a>>,
 }
 
@@ -102,9 +106,10 @@ fn swarm_of<'a>(
         .or_else(|| member_to_swarm.get(agent.name.as_str()).copied())
 }
 
-/// Group the agents `filter` keeps, by role; swarm agents by their swarm, in
-/// the order each swarm is first met. A swarm agent whose swarm is not known,
-/// or an agent of a role this version does not know, is listed with the main
+/// Group the agents `filter` keeps, by role; reviewers get their own group,
+/// and swarm agents are grouped by their swarm in the order each swarm is
+/// first met. A swarm agent whose swarm is not known, a role-less agent, or an
+/// agent with a role this version does not know is listed with the main
 /// agents, so no agent is hidden.
 pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
     matching(overview, filter, "")
@@ -137,6 +142,7 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
         match agent.role {
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
             Some(Role::Coordinator) => groups.coordinators.push(agent),
+            Some(Role::Reviewer) => groups.reviewers.push(agent),
             Some(Role::SwarmCoordinator | Role::SwarmMember) => {
                 match swarm_of(agent, &member_to_swarm) {
                     Some(name) => {
@@ -425,22 +431,75 @@ fn kind(grant: &Grant) -> Kind<'_> {
     )
 }
 
-/// What a grant's machine chip says: `this` for this app's own machine
-/// (`local`, or none named), the name Backbone serves for another, or
-/// "another machine" once Backbone names it no longer. Machine IDs are
-/// never shown.
+/// Whether a grant cannot be fully understood or sent back safely by this
+/// version.
+pub(super) fn unreadable_grant(grant: &Grant) -> bool {
+    matches!(
+        grant,
+        Grant::Unknown
+            | Grant::Browser { browser: None, .. }
+            | Grant::Folder {
+                access: Access::Unknown,
+                ..
+            }
+            | Grant::Repository {
+                access: Access::Unknown,
+                ..
+            }
+    )
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The machine label Backbone reported for `agent`: its trimmed non-empty
+/// name, else its trimmed non-empty ID, else none.
+pub(super) fn agent_machine_label(agent: &Agent) -> Option<String> {
+    let machine = agent.machine.as_ref()?;
+    non_empty(Some(&machine.name)).or_else(|| non_empty(Some(&machine.id)))
+}
+
+/// What a machine chip says from Backbone's fields: trimmed non-empty `name`;
+/// else if `id` is non-empty, `fallback`'s non-empty name when `fallback.id`
+/// matches `id`, else `id`; else `fallback`'s non-empty name or ID.
 pub(super) fn machine_label(
-    this: &str,
-    local: &str,
     id: Option<&str>,
     name: Option<&str>,
-) -> String {
-    match (id, name) {
-        (Some(id), _) if id == local => this.into(),
-        (None, None) => this.into(),
-        (_, Some(name)) => name.into(),
-        (Some(_), None) => "another machine".into(),
+    fallback: Option<&Machine>,
+) -> Option<String> {
+    if let Some(name) = non_empty(name) {
+        return Some(name);
     }
+    if let Some(id) = non_empty(id) {
+        if let Some(fallback) = fallback
+            && fallback.id.trim() == id
+            && let Some(fallback_name) = non_empty(Some(&fallback.name))
+        {
+            return Some(fallback_name);
+        }
+        return Some(id);
+    }
+    fallback.and_then(|m| non_empty(Some(&m.name)).or_else(|| non_empty(Some(&m.id))))
+}
+
+/// Whether a grant's reported machine differs from `agent_machine`, or the
+/// agent has no machine reported while the grant names one.
+pub(super) fn differs_from_agent_machine(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent_machine: Option<&Machine>,
+) -> bool {
+    if let Some(id) = non_empty(grant_id) {
+        return agent_machine.is_none_or(|m| m.id.trim() != id);
+    }
+    if let Some(name) = non_empty(grant_name) {
+        return agent_machine.is_none_or(|m| m.name.trim() != name);
+    }
+    false
 }
 
 /// The machine a grant is on, by ID and by the name the reply gives it,
@@ -489,7 +548,7 @@ pub(super) fn cards<'a>(requests: &[&'a Request]) -> Vec<Vec<&'a Request>> {
     let mut index: std::collections::HashMap<CardKey<'a>, usize> =
         std::collections::HashMap::with_capacity(requests.len());
     for &request in requests {
-        if request.grant == Grant::Unknown {
+        if unreadable_grant(&request.grant) {
             cards.push(vec![request]);
             continue;
         }
@@ -538,6 +597,7 @@ pub(super) fn phrase(card: &[&Request]) -> (String, Option<String>) {
     let reads = |access: &Access| match access {
         Access::Read => "asks to read",
         Access::Write => "asks to write",
+        Access::Unknown => "asks for access to",
     };
     let (verb, many) = match &first.grant {
         Grant::Repository { access, .. } => (reads(access), plural("", "repositories")),
@@ -563,22 +623,34 @@ pub(super) fn phrase(card: &[&Request]) -> (String, Option<String>) {
 }
 
 /// Why approving a card changes nothing, when Backbone's records say so:
-/// the agent reads every repository, or already reaches what it asks for.
+/// the agent's reach already covers what it asks for.
 pub(super) fn not_needed(agent: &Agent, card: &[&Request]) -> Option<String> {
+    if card.is_empty() {
+        return None;
+    }
     let mut asked = Vec::new();
     for request in card {
         let Grant::Repository { repo, access } = &request.grant else {
             return None;
         };
+        if *access == Access::Unknown {
+            return None;
+        }
         asked.push((repo, *access));
     }
     let reaches = |repo: &str, access: Access| -> bool {
+        if access == Access::Unknown {
+            return false;
+        }
         let items = match &agent.reach {
             Reach::Profile { .. } if access == Access::Read => return true,
             Reach::Profile { items } | Reach::Repositories { items } => items,
             Reach::Unknown => return false,
         };
         items.iter().any(|item| {
+            if item.access == Access::Unknown {
+                return false;
+            }
             // Backbone compares repository names without case.
             item.repo.eq_ignore_ascii_case(repo)
                 && (item.access == Access::Write || access == Access::Read)
@@ -588,18 +660,10 @@ pub(super) fn not_needed(agent: &Agent, card: &[&Request]) -> Option<String> {
         return None;
     }
     let name = &agent.name;
-    Some(match (&agent.reach, agent.role) {
-        (Reach::Profile { .. }, Some(Role::Orchestrator))
-            if asked.iter().all(|(_, access)| *access == Access::Read) =>
-        {
-            format!(
-                "{name} is an orchestrator now, and orchestrators read every repository. Approving changes nothing."
-            )
-        }
-        _ if asked.len() == 1 => {
-            format!("{name} already reaches this repository. Approving changes nothing.")
-        }
-        _ => format!("{name} already reaches these repositories. Approving changes nothing."),
+    Some(if asked.len() == 1 {
+        format!("{name} already reaches this repository. Approving changes nothing.")
+    } else {
+        format!("{name} already reaches these repositories. Approving changes nothing.")
     })
 }
 
@@ -614,10 +678,9 @@ pub(super) struct GithubRow {
 }
 
 /// The agent's GITHUB lines: what it reaches, each with the repository grant
-/// on it when it holds one, then the grants its reach leaves out, such as a
-/// top-level orchestrator's reads. Backbone folds grants into reach and
-/// compares names without case, so every grant appears once and can be
-/// taken away.
+/// on it when it holds one, then the grants its reach leaves out, such as
+/// profile-wide read reach. Backbone folds grants into reach and compares
+/// names without case, so every grant appears once and can be taken away.
 pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
     let items = match &agent.reach {
         Reach::Profile { items } | Reach::Repositories { items } => &items[..],

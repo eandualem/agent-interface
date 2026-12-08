@@ -51,7 +51,7 @@ enum Menu {
     BrowserMore,
     /// The agents a browser can be given to.
     BrowserUser,
-    /// The orchestrators and coordinators that can be let give it out.
+    /// The agents that can be let give it out.
     BrowserGiver,
     /// The agents a new browser's sheet can offer besides its chips.
     BrowserAnother,
@@ -152,6 +152,10 @@ pub(super) struct Pane {
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
+    /// Inline refusal for the open add-repository/folder form.
+    add_error: Option<String>,
+    /// The agent the in-flight add change targets.
+    add_target: Option<String>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     notice: Option<Notice>,
@@ -165,6 +169,8 @@ pub(super) struct Pane {
     /// The request card whose note is open.
     noting: Option<i64>,
     note_field: Entity<NameField>,
+    /// Inline refusal for a waiting request card, keyed by its card key.
+    decide_error: Option<(i64, String)>,
     /// What had focus before the add or note field took it, to give it back.
     return_focus: Option<gpui::FocusHandle>,
     /// The menu a press outside just closed, so the press on its own button
@@ -233,9 +239,14 @@ impl Pane {
                 }
                 NameEvent::Cancel => {
                     pane.adding = None;
+                    pane.add_error = None;
+                    pane.add_target = None;
                     pane.leave_field(window, cx);
                 }
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    pane.add_error = None;
+                    cx.notify();
+                }
             },
         );
         // Enter keeps the note for Approve or Refuse; Escape drops it.
@@ -245,10 +256,14 @@ impl Pane {
             |pane, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Cancel => {
                     pane.noting = None;
+                    pane.decide_error = None;
                     pane.leave_field(window, cx);
                 }
                 NameEvent::Save => pane.leave_field(window, cx),
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    pane.decide_error = None;
+                    cx.notify();
+                }
             },
         );
         // Enter in the new browser's fields opens it, or keeps a new name;
@@ -273,7 +288,12 @@ impl Pane {
                         pane.leave_field(window, cx);
                     }
                     NameEvent::Cancel => pane.escape_new(window, cx),
-                    NameEvent::Changed(_) => cx.notify(),
+                    NameEvent::Changed(_) => {
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = None;
+                        }
+                        cx.notify();
+                    }
                 },
             )
         };
@@ -302,6 +322,8 @@ impl Pane {
             menu: None,
             adding: None,
             add_field,
+            add_error: None,
+            add_target: None,
             sending: None,
             notice: None,
             tab: requests::Tab::Waiting,
@@ -310,6 +332,7 @@ impl Pane {
             card: None,
             noting: None,
             note_field,
+            decide_error: None,
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
@@ -441,7 +464,7 @@ impl Pane {
                             changed |= replace(&mut model.browsers_read, true);
                         }
                         changed |= pane.browsing.read(detail);
-                        pane.keep_new();
+                        pane.keep_new(cx);
                         pane.keep_browser();
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                         pane.error = None;
@@ -577,6 +600,7 @@ impl Pane {
             .iter()
             .chain(&groups.coordinators)
             .chain(&main)
+            .chain(&groups.reviewers)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
@@ -655,12 +679,6 @@ impl Pane {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
-                if matches!(result, Ok(Applied::Decided(..))) {
-                    pane.noting = None;
-                }
-                if result.is_ok() {
-                    pane.writes += 1;
-                }
                 // A browser cancelled that is gone already is as good as
                 // deleted.
                 let result = match result {
@@ -672,14 +690,139 @@ impl Pane {
                     }
                     other => other,
                 };
+                if result.is_ok() {
+                    pane.writes += 1;
+                }
+                if key == "access-add" {
+                    let target = pane.add_target.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            if target.is_some() && pane.selected == target {
+                                pane.adding = None;
+                                pane.add_field.update(cx, |field, cx| field.clear(cx));
+                                pane.add_error = None;
+                            }
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let inline = pane.shown == Shown::Agents
+                                && pane.adding.is_some()
+                                && target.is_some()
+                                && pane.selected == target;
+                            if inline {
+                                pane.add_error = Some(refusal(failure));
+                                pane.notice = None;
+                            } else {
+                                pane.add_error = None;
+                                pane.notice = Some(Notice {
+                                    text: refusal(failure),
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(card_key) = key
+                    .strip_prefix("access-decide-")
+                    .and_then(|id| id.parse::<i64>().ok())
+                {
+                    match result {
+                        Ok(Applied::Decided(replies, None)) => {
+                            if pane.noting.is_none() || pane.noting == Some(card_key) {
+                                pane.noting = None;
+                                pane.note_field.update(cx, |field, cx| field.clear(cx));
+                            }
+                            pane.decide_error = None;
+                            pane.notice = pane.model.as_mut().and_then(|model| {
+                                settle(model, Ok(Applied::Decided(replies, None)))
+                            });
+                        }
+                        Ok(Applied::Decided(replies, Some(failure))) => {
+                            if let Some(model) = pane.model.as_mut() {
+                                for reply in replies {
+                                    model.apply_decided(reply);
+                                }
+                            }
+                            let inline = pane.shown == Shown::Requests
+                                && pane.tab == requests::Tab::Waiting
+                                && pane
+                                    .card_order()
+                                    .iter()
+                                    .any(|ids| model::card_key(ids) == card_key);
+                            if inline {
+                                pane.decide_error = Some((card_key, refusal(failure)));
+                                pane.notice = None;
+                            } else {
+                                pane.decide_error = None;
+                                pane.notice = Some(Notice {
+                                    text: refusal(failure),
+                                    refused: true,
+                                });
+                            }
+                        }
+                        Err(failure) => {
+                            let inline = pane.shown == Shown::Requests
+                                && pane.tab == requests::Tab::Waiting
+                                && pane
+                                    .card_order()
+                                    .iter()
+                                    .any(|ids| model::card_key(ids) == card_key);
+                            if inline {
+                                pane.decide_error = Some((card_key, refusal(failure)));
+                                pane.notice = None;
+                            } else {
+                                pane.decide_error = None;
+                                pane.notice = Some(Notice {
+                                    text: refusal(failure),
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
-                        pane.browsed(&key, *detail);
+                        pane.browsed(&key, *detail, cx);
                         None
                     }
                     Ok(Applied::Released(id, deleted)) => {
-                        pane.released(&id, deleted);
+                        pane.released(&id, deleted, cx);
+                        None
+                    }
+                    Err(failure)
+                        if matches!(
+                            key.as_str(),
+                            "access-browser-create"
+                                | "access-browser-save"
+                                | "access-browser-cancel"
+                                | "access-browser-window"
+                        ) && pane.browsing.new.is_some() =>
+                    {
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = Some(refusal(failure));
+                        }
                         None
                     }
                     other => Some(other),
@@ -721,8 +864,8 @@ impl Pane {
                 access,
             },
         };
-        self.adding = None;
-        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.add_error = None;
+        self.add_target = Some(name.clone());
         self.send("access-add".into(), Change::Grant(name, grant), cx);
         true
     }
@@ -737,6 +880,7 @@ impl Pane {
         if !same_kind {
             self.add_field.update(cx, |field, cx| field.clear(cx));
         }
+        self.add_error = None;
         self.adding = Some(adding);
         let field = self.add_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
@@ -789,6 +933,9 @@ impl Pane {
         self.menu = None;
         self.noting = None;
         self.adding = None;
+        self.add_error = None;
+        self.add_target = None;
+        self.decide_error = None;
         self.leave_field(window, cx);
         self.read(cx);
     }
@@ -816,22 +963,35 @@ impl Pane {
             return true;
         }
         if key.key == "escape" {
-            let closed = self.menu.take().is_some()
-                || self.adding.take().is_some()
-                || self.noting.take().is_some();
-            if !closed {
-                match self.shown {
-                    Shown::Agents => return false,
-                    Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                    Shown::Requests | Shown::Browsers => self.shown = Shown::Agents,
+            if self.menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            if self.adding.take().is_some() {
+                self.add_error = None;
+                self.add_target = None;
+                self.leave_field(window, cx);
+                return true;
+            }
+            if self.noting.take().is_some() {
+                self.decide_error = None;
+                self.leave_field(window, cx);
+                return true;
+            }
+            match self.shown {
+                Shown::Agents => return false,
+                Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
+                Shown::Requests | Shown::Browsers => {
+                    self.shown = Shown::Agents;
+                    self.decide_error = None;
                 }
             }
             cx.notify();
             return true;
         }
-        let typing = [&self.query, &self.add_field, &self.note_field]
-            .iter()
-            .any(|field| field.read(cx).focus.is_focused(window));
+        let typing = self.query.read(cx).focus.is_focused(window)
+            || (self.adding.is_some() && self.add_field.read(cx).focus.is_focused(window))
+            || (self.noting.is_some() && self.note_field.read(cx).focus.is_focused(window));
         if typing || self.shown != Shown::Requests || self.tab != requests::Tab::Waiting {
             return false;
         }
@@ -846,27 +1006,49 @@ impl Pane {
                     (Some(at), "down") => (at + 1).min(cards.len().saturating_sub(1)),
                     (Some(at), _) => at.saturating_sub(1),
                 };
-                self.card = cards.get(next).map(|ids| model::card_key(ids));
+                let next_card = cards.get(next).map(|ids| model::card_key(ids));
+                if next_card != self.card {
+                    self.decide_error = None;
+                }
+                self.card = next_card;
             }
             "a" | "r" => {
                 let Some(ids) = at.and_then(|at| cards.get(at)).cloned() else {
                     return false;
                 };
+                if self.card_unreadable(&ids) {
+                    return false;
+                }
                 self.decide(ids, key.key == "a", window, cx);
             }
             "n" => {
-                let Some(first) = at
-                    .and_then(|at| cards.get(at))
-                    .map(|ids| model::card_key(ids))
-                else {
+                let Some(ids) = at.and_then(|at| cards.get(at)) else {
                     return false;
                 };
-                self.open_note(first, window, cx);
+                if self.card_unreadable(ids) {
+                    return false;
+                }
+                self.open_note(model::card_key(ids), window, cx);
             }
             _ => return false,
         }
         cx.notify();
         true
+    }
+
+    /// Whether any waiting request in `ids` carries a grant this version cannot
+    /// read or send back safely.
+    fn card_unreadable(&self, ids: &[i64]) -> bool {
+        let Some(model) = &self.model else {
+            return false;
+        };
+        ids.iter().any(|id| {
+            model
+                .pending
+                .iter()
+                .find(|r| r.id == *id)
+                .is_some_and(|r| model::unreadable_grant(&r.grant))
+        })
     }
 
     /// The waiting requests the requests view lists, for its agent filter.
@@ -906,6 +1088,7 @@ impl Pane {
     fn decide_with(&mut self, ids: Vec<i64>, approve: bool, note: String, cx: &mut Context<Self>) {
         let first = model::card_key(&ids);
         self.card = Some(first);
+        self.decide_error = None;
         self.send(
             format!("access-decide-{first}"),
             Change::Decide(ids, approve, note),
@@ -917,6 +1100,9 @@ impl Pane {
     fn open_note(&mut self, first: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.noting != Some(first) {
             self.note_field.update(cx, |field, cx| field.clear(cx));
+        }
+        if self.card != Some(first) {
+            self.decide_error = None;
         }
         self.noting = Some(first);
         self.card = Some(first);
@@ -1146,7 +1332,7 @@ impl BrowserStream {
                         }
                     }
                     pane.newest_due = true;
-                    pane.keep_new();
+                    pane.keep_new(cx);
                     pane.read(cx);
                     // Kept while hidden and drawn on show.
                     if pane.visible.get() {
@@ -1252,6 +1438,21 @@ fn line(first: bool) -> Div {
             }),
         &t.text.row,
     )
+}
+
+/// An inline refusal message inside a form or card.
+fn inline_error(message: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s6))
+            .text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .child(ui::icon("triangle-alert", t.size.icon - 2.0, c.attention_text).mt(px(t.space.s2)))
+    .child(div().flex_1().min_w_0().child(message))
 }
 
 fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {

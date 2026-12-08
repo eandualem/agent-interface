@@ -1,17 +1,14 @@
 //! Boards F and F2: the browsers the owner signed in to, a chosen one's
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
-use super::{
-    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::this_machine, line,
-    model, section,
-};
+use super::{super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, line, model, section};
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::{
-    access::{Agent, Grant, Role},
+    access::{Agent, Grant},
     browsers::{Browser, Create, Detail, Policies, Save, Session, State},
 };
 use chrono::{DateTime, FixedOffset};
@@ -52,6 +49,8 @@ pub(super) struct NewBrowser {
     pub offered: Vec<String>,
     /// Keep agents on its sites.
     pub keep_on_sites: bool,
+    /// Inline refusal from the last action on the sheet.
+    pub error: Option<String>,
 }
 
 impl Browsing {
@@ -170,6 +169,7 @@ impl Pane {
             offered: offered(&asking, agents),
             chosen: asking,
             keep_on_sites: true,
+            error: None,
         });
         self.name_field
             .update(cx, |field, cx| field.set_value(&name, cx));
@@ -178,7 +178,10 @@ impl Pane {
         self.shown = Shown::Browsers;
         self.menu = None;
         self.adding = None;
+        self.add_error = None;
+        self.add_target = None;
         self.noting = None;
+        self.decide_error = None;
         self.notice = None;
         let field = if name.is_empty() {
             self.name_field.read(cx).focus.clone()
@@ -209,6 +212,7 @@ impl Pane {
             offered: offered(&asking, agents),
             chosen: asking,
             keep_on_sites: true,
+            error: None,
         });
         let (name, opens) = (
             detail.browser.name.clone(),
@@ -255,6 +259,7 @@ impl Pane {
             return self.cancel_new(window, cx);
         };
         new.renaming = false;
+        new.error = None;
         if let Some((name, opens)) = new.before_rename.take() {
             self.name_field
                 .update(cx, |field, cx| field.set_value(&name, cx));
@@ -266,7 +271,7 @@ impl Pane {
 
     /// Close the new browser sheet once its browser was deleted, or saved,
     /// elsewhere: what the sheet would send no longer applies.
-    pub(super) fn keep_new(&mut self) {
+    pub(super) fn keep_new(&mut self, cx: &mut Context<Self>) {
         let (Some(model), Some(id)) = (
             &self.model,
             self.browsing.new.as_ref().and_then(|new| new.id.as_deref()),
@@ -281,6 +286,8 @@ impl Pane {
             .is_some_and(|b| b.state == State::SigningIn);
         if !signing {
             self.browsing.new = None;
+            self.name_field.update(cx, |field, cx| field.clear(cx));
+            self.opens_field.update(cx, |field, cx| field.clear(cx));
         }
     }
 
@@ -293,6 +300,7 @@ impl Pane {
         };
         if let Some(new) = &mut self.browsing.new {
             new.opens_given = create.opens_at.clone();
+            new.error = None;
         }
         self.send(
             "access-browser-create".into(),
@@ -328,6 +336,9 @@ impl Pane {
                 ..policies
             }),
         };
+        if let Some(new) = &mut self.browsing.new {
+            new.error = None;
+        }
         self.leave_field(window, cx);
         self.send(
             "access-browser-save".into(),
@@ -346,20 +357,27 @@ impl Pane {
         let made = self.browsing.new.as_ref().and_then(|new| new.id.clone());
         self.leave_field(window, cx);
         match made {
-            Some(id) => self.send(
-                "access-browser-cancel".into(),
-                Change::Browser(BrowserChange::Delete(id)),
-                cx,
-            ),
+            Some(id) => {
+                if let Some(new) = &mut self.browsing.new {
+                    new.error = None;
+                }
+                self.send(
+                    "access-browser-cancel".into(),
+                    Change::Browser(BrowserChange::Delete(id)),
+                    cx,
+                );
+            }
             None => {
                 self.browsing.new = None;
+                self.name_field.update(cx, |field, cx| field.clear(cx));
+                self.opens_field.update(cx, |field, cx| field.clear(cx));
                 cx.notify();
             }
         }
     }
 
     /// Show a browser Backbone returned for the change `key`.
-    pub(super) fn browsed(&mut self, key: &str, mut detail: Detail) {
+    pub(super) fn browsed(&mut self, key: &str, mut detail: Detail, cx: &mut Context<Self>) {
         let id = detail.browser.id.clone();
         // Only a read gives the DevTools endpoint, so a change's reply keeps
         // the one read before it; saving closes the sign-in window's Chrome.
@@ -376,6 +394,7 @@ impl Pane {
             ("access-browser-create", Some(new)) => {
                 new.id = Some(id.clone());
                 new.renaming = false;
+                new.error = None;
                 // The agents that asked for it come first, chosen.
                 let asking = unique(detail.requests.iter().map(|a| a.agent.clone()).collect());
                 for agent in asking.iter().rev() {
@@ -387,8 +406,13 @@ impl Pane {
                 }
                 self.browsing.choose(Some(id));
             }
+            ("access-browser-window", Some(new)) => {
+                new.error = None;
+            }
             ("access-browser-save", Some(_)) => {
                 self.browsing.new = None;
+                self.name_field.update(cx, |field, cx| field.clear(cx));
+                self.opens_field.update(cx, |field, cx| field.clear(cx));
                 self.browsing.choose(Some(id));
             }
             _ => {}
@@ -397,15 +421,20 @@ impl Pane {
     }
 
     /// A browser was taken back or, when `deleted`, deleted.
-    pub(super) fn released(&mut self, id: &str, deleted: bool) {
+    pub(super) fn released(&mut self, id: &str, deleted: bool, cx: &mut Context<Self>) {
         if !deleted {
             return;
         }
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
+        if self.browsing.deleting.as_deref() == Some(id) {
+            self.browsing.deleting = None;
+        }
         if self.browsing.new.as_ref().and_then(|new| new.id.as_deref()) == Some(id) {
             self.browsing.new = None;
+            self.name_field.update(cx, |field, cx| field.clear(cx));
+            self.opens_field.update(cx, |field, cx| field.clear(cx));
         }
         if self.browsing.chosen.as_deref() == Some(id) {
             self.browsing.choose(None);
@@ -529,9 +558,9 @@ impl Pane {
                     &t.text.label,
                 )
                 .child(div().flex_1().child("BROWSERS"))
-                .child(
-                    self.machine_chip(Some(machine.as_str()), name.as_deref())
-                        .mr(px(t.space.s4)),
+                .children(
+                    model::machine_label(Some(machine.as_str()), name.as_deref(), None)
+                        .map(|label| ui::machine_chip(label).mr(px(t.space.s4))),
                 )
                 .when(at == 0, |el| {
                     el.child(ui::icon_button("access-browser-new-plus", "plus").on_click(
@@ -604,8 +633,8 @@ impl Pane {
                 &t.text.meta,
             )
             .child(
-                "Each browser is its own Chrome, kept apart from yours and from the others. \
-                 Agents get the signed-in session, never the password.",
+                "Each named browser is a separate Chrome profile. Agents given access use its \
+                 signed-in sessions.",
             ),
         );
         list
@@ -900,7 +929,6 @@ impl Pane {
                     ui::button("access-browser-delete-it", "Delete", Button::Danger)
                         .h(px(t.size.chip + t.space.s4))
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.browsing.deleting = None;
                             pane.send(
                                 "access-browser-delete".into(),
                                 Change::Browser(BrowserChange::Delete(id.clone())),
@@ -1159,12 +1187,41 @@ impl Pane {
         let mut first = true;
         for giver in &detail.givers {
             let key = format!("access-browser-giver-{}", giver.agent);
-            // Its ceiling is replaced whole, so without its record nothing is
+            // Its ceiling is replaced whole, so without its record or when its
+            // ceiling contains a grant this version cannot read, nothing is
             // sent.
-            let ceiling = model
-                .agent(&giver.agent)
-                .map(|agent| without(&agent.ceiling, &browser.id));
+            let agent_record = model.agent(&giver.agent);
+            let unreadable_ceiling =
+                agent_record.is_some_and(|agent| agent.ceiling.iter().any(model::unreadable_grant));
+            let ceiling = (!unreadable_ceiling)
+                .then(|| agent_record.map(|agent| without(&agent.ceiling, &browser.id)))
+                .flatten();
             let agent = giver.agent.clone();
+            let trailing: Option<AnyElement> = if unreadable_ceiling {
+                Some(meta("This version can't change this.".into()).into_any_element())
+            } else {
+                ceiling.map(|ceiling| {
+                    self.busy(
+                        &key,
+                        ui::icon_button(SharedString::from(format!("{key}-remove")), "x").on_click(
+                            cx.listener({
+                                let key = key.clone();
+                                move |pane, _, _, cx| {
+                                    pane.send(
+                                        key.clone(),
+                                        Change::Browser(BrowserChange::Ceiling(
+                                            agent.clone(),
+                                            ceiling.clone(),
+                                        )),
+                                        cx,
+                                    );
+                                }
+                            }),
+                        ),
+                    )
+                    .into_any_element()
+                })
+            };
             card = card.child(
                 line(first)
                     .h(px(t.size.browser_line))
@@ -1175,45 +1232,28 @@ impl Pane {
                     ))
                     .child(ui::pill(model::role_label(giver.role)))
                     .child(meta(format!(
-                        "to the {} agent{} under it, without asking you",
+                        "to the {} agent{} under it",
                         giver.under,
                         if giver.under == 1 { "" } else { "s" }
                     )))
                     .child(div().flex_1())
-                    .children(ceiling.map(|ceiling| {
-                        self.busy(
-                            &key,
-                            ui::icon_button(SharedString::from(format!("{key}-remove")), "x")
-                                .on_click(cx.listener({
-                                    let key = key.clone();
-                                    move |pane, _, _, cx| {
-                                        pane.send(
-                                            key.clone(),
-                                            Change::Browser(BrowserChange::Ceiling(
-                                                agent.clone(),
-                                                ceiling.clone(),
-                                            )),
-                                            cx,
-                                        );
-                                    }
-                                })),
-                        )
-                    })),
+                    .children(trailing),
             );
             first = false;
         }
         let givers: std::collections::HashSet<&str> =
             detail.givers.iter().map(|g| g.agent.as_str()).collect();
-        let has_choices = model.overview.agents.iter().any(|agent| {
-            matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
-                && !givers.contains(agent.name.as_str())
-        });
+        let has_choices = model
+            .overview
+            .agents
+            .iter()
+            .any(|agent| !givers.contains(agent.name.as_str()));
         card = card.child(self.with_menu(
             Menu::BrowserGiver,
             add_line(
                 first,
                 "access-browser-add-giver",
-                "Let an orchestrator or coordinator give it out",
+                "Let an agent give it out",
             ),
             has_choices,
             |cx| {
@@ -1221,14 +1261,23 @@ impl Pane {
                     .overview
                     .agents
                     .iter()
-                    .filter(|agent| {
-                        matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
-                    })
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
+                        let name = agent.name.clone();
+                        if agent.ceiling.iter().any(model::unreadable_grant) {
+                            return ui::menu_item(
+                                SharedString::from(format!("access-browser-may-give-{name}")),
+                                None,
+                                name,
+                                Some("This version can't change this.".to_owned()),
+                            )
+                            .font_family(t.font.mono.clone())
+                            .opacity(c.pane_dim)
+                            .cursor_default()
+                            .hover(|el| el);
+                        }
                         let mut ceiling = agent.ceiling.clone();
                         ceiling.push(browser_grant(None, browser));
-                        let name = agent.name.clone();
                         ui::menu_item(
                             SharedString::from(format!("access-browser-may-give-{name}")),
                             None,
@@ -1252,7 +1301,11 @@ impl Pane {
             },
             cx,
         ));
-        section("WHO MAY GIVE IT OUT", Some("besides you".into()), card)
+        section(
+            "WHO MAY GIVE IT OUT",
+            Some("agents allowed to grant this browser".into()),
+            card,
+        )
     }
 
     fn signed_in_to(
@@ -1470,13 +1523,42 @@ impl Pane {
             .and_then(|id| self.browsing.detail.as_ref().filter(|d| d.browser.id == id));
         let (name, opens) = self.new_name(detail, cx);
         let named = new.id.is_some() && !new.renaming;
-        // A browser made already is on its machine; a new one on this one.
-        let machine = |pane: &Self| match detail {
-            Some(d) => pane.machine_chip(
-                Some(d.browser.machine.as_str()),
-                d.browser.machine_name.as_deref(),
-            ),
-            None => ui::machine_chip(this_machine()),
+        // A browser made already is on its reported machine; before creation,
+        // look up this installation's machine name from Backbone's records,
+        // falling back to its machine ID.
+        let machine = |pane: &Self| -> Option<Div> {
+            match detail {
+                Some(d) => model::machine_label(
+                    Some(d.browser.machine.as_str()),
+                    d.browser.machine_name.as_deref(),
+                    None,
+                )
+                .map(ui::machine_chip),
+                None => {
+                    let local_id = pane.connection.identity().installation_id.as_str();
+                    let name = model
+                        .overview
+                        .agents
+                        .iter()
+                        .filter_map(|a| a.machine.as_ref())
+                        .find(|m| m.id == local_id && !m.name.trim().is_empty())
+                        .map(|m| m.name.as_str())
+                        .or_else(|| {
+                            model
+                                .browsers
+                                .items
+                                .iter()
+                                .find(|b| {
+                                    b.machine == local_id
+                                        && b.machine_name
+                                            .as_deref()
+                                            .is_some_and(|n| !n.trim().is_empty())
+                                })
+                                .and_then(|b| b.machine_name.as_deref())
+                        });
+                    model::machine_label(Some(local_id), name, None).map(ui::machine_chip)
+                }
+            }
         };
         let signed: Vec<&str> = detail
             .map(|d| d.signed_in_to.iter().map(|s| s.domain.as_str()).collect())
@@ -1494,7 +1576,7 @@ impl Pane {
                     .child(div().text_color(c.text).child(shown))
                     .child(meta("opens at".into()))
                     .child(ui::text(ui::mono(opens).text_color(c.text_2), &t.text.meta))
-                    .child(machine(self))
+                    .children(machine(self))
                     .child(div().flex_1())
                     .child(ui::text_action("access-browser-rename", "Change").on_click(
                         cx.listener(|pane, _, window, cx| {
@@ -1505,6 +1587,7 @@ impl Pane {
                             if let Some(new) = &mut pane.browsing.new {
                                 new.renaming = true;
                                 new.before_rename = Some(kept);
+                                new.error = None;
                             }
                             let field = pane.name_field.read(cx).focus.clone();
                             pane.enter_field(field, window, cx);
@@ -1525,7 +1608,7 @@ impl Pane {
                             .h(px(t.size.chip + t.space.s4))
                             .child(hinted(&self.name_field, "Name", cx)),
                     )
-                    .child(machine(self))
+                    .children(machine(self))
                     .when(new.id.is_none(), |el| {
                         el.child(if creating {
                             ui::busy_button("access-browser-create", "Opening")
@@ -1592,6 +1675,9 @@ impl Pane {
                             ui::button("access-browser-show", "Show the window", Button::Secondary)
                                 .h(px(t.size.chip))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
+                                    if let Some(new) = &mut pane.browsing.new {
+                                        new.error = None;
+                                    }
                                     pane.send(
                                         "access-browser-window".into(),
                                         Change::Browser(BrowserChange::Show(id.clone())),
@@ -1718,6 +1804,7 @@ impl Pane {
                         )),
                 )
                 .child(steps)
+                .children(new.error.clone().map(super::inline_error))
                 .child(buttons),
         )
     }
@@ -1751,6 +1838,7 @@ impl Pane {
                         } else {
                             new.chosen.push(name.clone());
                         }
+                        new.error = None;
                     }
                     cx.notify();
                 })),
@@ -1807,6 +1895,7 @@ impl Pane {
                                     if let Some(new) = &mut pane.browsing.new {
                                         new.offered.push(name.clone());
                                         new.chosen.push(name.clone());
+                                        new.error = None;
                                     }
                                     cx.notify();
                                 },
@@ -1883,6 +1972,7 @@ impl Pane {
                         |pane, _, _, cx| {
                             if let Some(new) = &mut pane.browsing.new {
                                 new.keep_on_sites = !new.keep_on_sites;
+                                new.error = None;
                             }
                             cx.notify();
                         },

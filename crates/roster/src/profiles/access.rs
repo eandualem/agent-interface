@@ -51,7 +51,7 @@ pub enum Mode {
     /// In the agent sandbox; every agent starts here.
     #[default]
     Sandboxed,
-    /// With no agent sandbox. Only the owner sets it.
+    /// Runs without OS confinement.
     Unsandboxed,
     /// A mode this version does not know; never sent.
     #[serde(other)]
@@ -66,6 +66,9 @@ pub enum Access {
     Read,
     /// Reading and writing.
     Write,
+    /// An access level this version does not know; never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Something outside its own workspace an agent may reach. Every kind but a
@@ -129,7 +132,7 @@ pub enum Grant {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<String>,
     },
-    /// Control of Docker on the machine. Only the owner grants it.
+    /// Control of Docker on the machine.
     Docker {
         /// The machine Docker runs on, by ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,8 +152,8 @@ pub enum Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reach {
-    /// A top-level orchestrator's: reading every repository the profile's
-    /// GitHub connection reaches; `items` are what it writes.
+    /// Reading every repository the profile's GitHub connection reaches;
+    /// `items` are what it writes.
     Profile {
         /// The repositories it writes.
         #[serde(default, deserialize_with = "reached")]
@@ -215,7 +218,7 @@ pub struct Agent {
     /// The machine it runs on, when reported.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub machine: Option<crate::Machine>,
-    /// Its role; none for a session that is not registered.
+    /// Its role; none when no role is set.
     #[serde(deserialize_with = "crate::lenient")]
     pub role: Option<Role>,
     /// The agent directly above it; none directly under the owner.
@@ -510,10 +513,23 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
     Ok(format!("/api/agents/{}/{action}", encode(name)))
 }
 
-/// A grant as a body carries it; one this version could not read, or a
-/// browser without its ID, is never sent, as it would not be the same grant.
+/// A grant as a body carries it; one this version could not read, a browser
+/// without its ID, or one with an unrecognized access level is never sent, as
+/// it would not be the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
-    if matches!(grant, Grant::Unknown | Grant::Browser { browser: None, .. }) {
+    if matches!(
+        grant,
+        Grant::Unknown
+            | Grant::Browser { browser: None, .. }
+            | Grant::Folder {
+                access: Access::Unknown,
+                ..
+            }
+            | Grant::Repository {
+                access: Access::Unknown,
+                ..
+            }
+    ) {
         return Err(Error::Invalid);
     }
     serde_json::to_value(grant).map_err(|_| Error::Invalid)
@@ -536,9 +552,9 @@ pub(super) fn refusal(response: &local::Response) -> Result<(), Failure> {
     }
 }
 
-/// Registered agents from an agents reply. An item that cannot be read, a
-/// session that is not registered or one Backbone does not manage is left
-/// out; the reply itself must be readable.
+/// Configured agents from an agents reply. An item that cannot be read or
+/// one Backbone does not manage is left out; the reply itself must be
+/// readable.
 fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
     #[derive(Deserialize)]
     struct Document<'a> {
@@ -554,8 +570,7 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
                 let configured = serde_json::from_str::<Value>(raw.get())
                     .is_ok_and(|item| item["configured"] != Value::Bool(false));
                 let agent: Agent = serde_json::from_str(raw.get()).ok()?;
-                (configured && crate::valid_agent(&agent.name) && agent.role.is_some())
-                    .then_some(agent)
+                (configured && crate::valid_agent(&agent.name)).then_some(agent)
             })
             .collect(),
     )
