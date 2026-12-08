@@ -402,11 +402,12 @@ pub enum Category {
     /// Given to every agent, to every agent outside a swarm, or to more than
     /// one role: the base every persistent agent shares.
     Universal,
-    /// Given to one role outside swarms.
+    /// Given to one role, and perhaps to swarm agents too.
     Roles,
     /// Given only to the agents of swarms.
     Swarm,
-    /// Given to a tag, with any other scope but `all` or `persistent`.
+    /// Given to a tag, and not to every agent or every agent outside a
+    /// swarm.
     Domain,
 }
 
@@ -429,11 +430,17 @@ impl Category {
             )
         }) {
             Self::Swarm
-        } else if scopes.len() == 1 {
-            Self::Roles
         } else {
-            // Several roles, or roles and swarm agents both.
-            Self::Universal
+            // One role, with or without swarm scopes, is that role's; more
+            // than one is shared.
+            match scopes
+                .iter()
+                .filter(|scope| matches!(scope, Scope::Role(_)))
+                .count()
+            {
+                1 => Self::Roles,
+                _ => Self::Universal,
+            }
         })
     }
 }

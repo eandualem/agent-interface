@@ -143,7 +143,21 @@ fn index(
                 .when(source.kind == SourceKind::Amendment, |facts| {
                     facts.child("for").child(scope(source))
                 })
-                .children(scopes.iter().map(pill))
+                .children(scopes.iter().map(|scope| match scope {
+                    // A tag says how many agents carry it.
+                    Scope::Tag(tag) => {
+                        let carried = library.carriers.get(tag).copied().unwrap_or(0);
+                        ui::tag(
+                            format!(
+                                "{} · {carried} agent{}",
+                                scope.label(),
+                                if carried == 1 { "" } else { "s" }
+                            ),
+                            Tone::Tag,
+                        )
+                    }
+                    _ => pill(scope),
+                }))
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
                 });
@@ -181,16 +195,17 @@ fn index(
             ),
             Category::Roles => (
                 "Core roles",
-                "For agents outside a swarm, by their one place in the team.",
+                "For one place in the team; a row's pills say when swarm agents get it too.",
             ),
             Category::Swarm => (
                 "Swarms",
                 "For the agents of a swarm only: all of them, all but its coordinator, or one \
-                 role in it.",
+                 role in it. Swarm role worker also reaches any swarm role no policy names.",
             ),
             Category::Domain => (
                 "Coding & domains",
-                "For the agents that carry a tag, with any other scope the policy names.",
+                "For the agents that carry a tag, with any other scope the policy names but \
+                 every agent.",
             ),
         };
         column = column
@@ -226,14 +241,16 @@ fn index(
         .filter(|source| !source.bare())
         .cloned()
         .collect();
-    if !base.is_empty() {
+    if library.base.is_empty() {
         column = column
-            .child(title(
-                "Base brief",
-                "The frame of every agent's brief: it marks where the policies above go. \
-                 Each policy is given to the agents its scopes name; no policy names an agent.",
+            .child(title("Base brief", BASE, cx))
+            .child(ui::group_note(said(
+                "Shown once an agent's brief can be read.",
                 cx,
-            ))
+            )));
+    } else if !base.is_empty() {
+        column = column
+            .child(title("Base brief", BASE, cx))
             .child(card(&base, cx));
     }
     div()
@@ -248,6 +265,10 @@ fn index(
         )))
         .into_any_element()
 }
+
+/// What the Base brief section's note says.
+const BASE: &str = "The frame of every agent's brief: it marks where the policies above go. \
+     Each policy is given to the agents its scopes name; no policy names an agent.";
 
 /// What the Amendments section's note says.
 const AMENDMENTS: &str = "Not policies: each is added after the policies to the brief of every \
