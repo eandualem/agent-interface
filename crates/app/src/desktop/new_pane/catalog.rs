@@ -464,7 +464,7 @@ pub(super) const VIEWS: [ViewChoice; 10] = [
     ViewChoice {
         glyph: "⚷",
         label: "Access",
-        description: "Sandboxing, what each agent may reach, requests and browsers",
+        description: "Sandboxing, what each agent may reach, and browsers",
         opens: Opens::View(ViewKind::Access),
         monitoring: false,
     },
