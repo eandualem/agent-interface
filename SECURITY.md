@@ -22,11 +22,10 @@ a complete exploit is not required.
 
 Agent actions that Agent Backbone or their CLI harness already permits are not
 by themselves an Interface defect. Reports of defects in Interface's own
-handling or capabilities
-are still welcome, including when an agent or terminal output triggers them.
-Reports are handled in their private advisory thread. Confirmed security fixes
-are included in a subsequent release, with credit unless you request otherwise.
-Only the latest release receives security fixes.
+handling or capabilities are still welcome, including when an agent or terminal
+output triggers them. Reports are handled in their private advisory thread.
+Confirmed security fixes are included in a subsequent release, with credit
+unless you request otherwise. Only the latest release receives security fixes.
 
 ## Responsibilities and boundaries
 
@@ -51,11 +50,12 @@ Interface itself does not provide a general containment boundary for an agent
 running under your account. Other programs with the same account permissions
 can access your files and tmux sessions directly.
 
-**Interface owns the behavior it adds.** It must render terminal data faithfully,
-route keyboard and paste input to the focused pane and pointer input to the
-targeted pane, keep terminal data separate from control
-messages, and apply the intended identity and access checks to its Agent Backbone and
-document capabilities. It opens no network listener and runs no daemon of its own.
+**Interface owns the behavior it adds.** It must render terminal data
+faithfully, route keyboard and paste input to the focused pane and pointer
+input to the pane under the pointer (which keeps a mouse or trackpad scroll
+gesture it began), keep terminal data separate from control messages, and apply
+the intended identity and access checks to its Agent Backbone and document
+capabilities. It opens no network listener and runs no daemon of its own.
 
 | Capability | Current behavior |
 | --- | --- |
@@ -111,11 +111,13 @@ document capabilities. It opens no network listener and runs no daemon of its ow
     (displaying the asking machine's name, expiry time and `SHA256:`
     fingerprint to verify against the joining machine).
   - *Terminal input routing:* Keyboard and paste input go to the focused
-    terminal pane, and pointer events (mouse press, motion and wheel) go to the
-    pane under the pointer (with mouse release routed to the pane that started
-    the gesture); watch-only remote terminals allow local selection and
-    scrolling without transmitting input, and Interface exposes no
-    terminal-input API to agents.
+    terminal pane. A mouse press goes to the pane under the pointer, and that
+    pane keeps the drag motion and release of that gesture; hover motion and
+    discrete wheel events go to the pane under the pointer, while a pixel
+    (trackpad) scroll gesture stays with the pane where it began (events over
+    another pane are dropped). Watch-only remote terminals allow local
+    selection and scrolling without transmitting input, and Interface exposes
+    no terminal-input API to agents.
   - *Drafts and secrets:* Failed Access form drafts stay intact with inline
     refusals, while secret values are wiped once sent and never kept or shown
     back.

@@ -75,10 +75,10 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 **2. Open Agent Interface.** Accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
-Agent Backbone installed, native onboarding
-creates your first profile and starts your first agent, its orchestrator (the
-agent's CLI may ask you to sign in). Without it, first run says so and **Continue with terminals**
-opens the workspace.
+Agent Backbone installed, native onboarding creates your first profile and
+starts your first agent, its orchestrator (the agent's CLI may ask you to sign
+in). Without it, first run says so and **Continue with terminals** opens the
+workspace.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
 downloads, Windows 11 / WSL setup, updates and removal.
