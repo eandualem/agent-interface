@@ -119,6 +119,14 @@ pub(super) fn body(
             if open.bound.is_some() {
                 displayed.text = super::skills::text(open);
             }
+            // Only a policy read from the library can be deleted.
+            if open
+                .bound
+                .as_ref()
+                .is_some_and(|bound| bound.artifact.is_some())
+            {
+                displayed.card = displayed.card.children(removal(source, &open.removal, cx));
+            }
             return reader::render(pane, header, displayed, cx);
         }
     }
@@ -274,6 +282,85 @@ fn index(
             "given with backbone templates give POLICY SCOPE",
         )))
         .into_any_element()
+}
+
+/// Deleting the open policy, or restoring its default.
+#[derive(Default)]
+pub(super) struct Removal {
+    /// Whether the person is asked to confirm.
+    pub asking: bool,
+    /// Whether it was sent and is not answered yet.
+    pub sending: bool,
+    /// Why Backbone did not do it.
+    pub error: Option<String>,
+}
+
+/// Delete for a policy of the owner's own, Restore default for a built-in
+/// policy the owner changed, and nothing for one already at its default;
+/// then Keep, the default, and the change, while the person decides.
+fn removal(source: &Source, removal: &Removal, cx: &mut Context<ViewPane>) -> Option<Div> {
+    let (t, c) = (tokens(), colors());
+    if source.kind != SourceKind::Policy || source.built_in {
+        return None;
+    }
+    let (action, question) = if source.has_default {
+        (
+            "Restore default",
+            "Replace this policy's text with Backbone's default? Earlier versions stay readable.",
+        )
+    } else {
+        (
+            "Delete",
+            "Delete this policy? It is given to no one and leaves the list; earlier versions \
+             stay readable.",
+        )
+    };
+    if !removal.asking {
+        return Some(
+            div().flex().child(
+                ui::button("policy-removal", action, ui::Button::Secondary)
+                    .h(px(t.size.chip + t.space.s4))
+                    .on_click(cx.listener(|pane, _, _, cx| pane.ask_removal(true, cx))),
+            ),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .px(px(t.space.s14))
+            .py(px(t.space.s6))
+            .rounded(px(t.radius.row))
+            .bg(c.attention_soft)
+            .text_color(c.text)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(div().flex_1().min_w_0().child(question))
+                    .child(
+                        ui::button("policy-removal-keep", "Keep", ui::Button::Secondary)
+                            .h(px(t.size.chip + t.space.s4))
+                            .on_click(cx.listener(|pane, _, _, cx| pane.ask_removal(false, cx))),
+                    )
+                    .child(
+                        ui::button(
+                            "policy-removal-confirm",
+                            if removal.sending {
+                                "Sending…"
+                            } else {
+                                action
+                            },
+                            ui::Button::Danger,
+                        )
+                        .h(px(t.size.chip + t.space.s4))
+                        .on_click(cx.listener(|pane, _, _, cx| pane.remove_policy(cx))),
+                    ),
+            )
+            .children(removal.error.clone().map(super::access::inline_error)),
+    )
 }
 
 /// What the Base brief section's note says.

@@ -1711,7 +1711,7 @@ fn failure(error: Error) -> String {
 
 /// What the pane says for a change Backbone did not make: its own message,
 /// or what is known when it gave none.
-fn refusal(failure: Failure) -> String {
+pub(super) fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused_words(refused),
         Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
@@ -2019,7 +2019,7 @@ fn line(first: bool) -> Div {
 }
 
 /// An inline refusal message inside a form or card.
-fn inline_error(message: String) -> Div {
+pub(super) fn inline_error(message: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()

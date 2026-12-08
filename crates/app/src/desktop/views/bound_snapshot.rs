@@ -95,6 +95,18 @@ impl Open {
         }
     }
 
+    /// A policy whose default was restored: its text is Backbone's own, and
+    /// neither the snapshot read before then nor one still being read is
+    /// taken, so no discussion is tied to the edited text.
+    pub fn restored(&mut self) {
+        if let Metadata::Policy(source) = &mut self.metadata {
+            source.built_in = true;
+        }
+        self.snapshot = None;
+        self.live.store(false, Ordering::Release);
+        self.live = Arc::new(AtomicBool::new(true));
+    }
+
     pub fn skill(&self) -> Option<&Skill> {
         match &self.metadata {
             Metadata::Skill(record) => record.as_ref(),
