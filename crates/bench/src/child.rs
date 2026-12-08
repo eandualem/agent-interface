@@ -1,11 +1,11 @@
 //! A replay child: a process that replays one recording through the engine,
 //! so that its timings and peak memory are its own.
 //!
-//! The child writes one `run <nanoseconds>` line per timed replay, then
-//! `pane_bytes`, `reads`, `copied` and `history` (lines kept at the end) for
-//! one replay and `peak_rss` in bytes, to its standard output. It writes the
-//! last replay's final screen, in the comparison format, to the `--screen`
-//! file.
+//! The child writes `revision <the revision it was built from>`, then one
+//! `run <nanoseconds>` line per timed replay, then `pane_bytes`, `reads`,
+//! `copied` and `history` (lines kept at the end) for one replay and
+//! `peak_rss` in bytes, to its standard output. It writes the last replay's
+//! final screen, in the comparison format, to the `--screen` file.
 
 use std::fs;
 
@@ -37,6 +37,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         return Err("--runs must be above zero".to_owned());
     }
 
+    println!("revision {}", env!("BENCH_REVISION"));
     let mut screen = Screen::default();
     let mut last = None;
     for run in 0..warmup + runs {
