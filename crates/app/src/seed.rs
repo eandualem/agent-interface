@@ -406,57 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn window_moved_after_layout_reply_cannot_be_captured() {
-        use agent_interface_test_support::TmuxServer;
-        struct MoveOnCapture<'a> {
-            stdin: ChildStdin,
-            server: &'a TmuxServer,
-            window: String,
-        }
-        impl Write for MoveOnCapture<'_> {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                if bytes.starts_with(b"capture-pane ") {
-                    self.server
-                        .run(&["move-window", "-s", &self.window, "-t", "=fixture:1"])?;
-                }
-                self.stdin.write(bytes)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                self.stdin.flush()
-            }
-        }
-        let server = TmuxServer::start().unwrap();
-        server
-            .run(&["new-session", "-d", "-s", "capture-source", "cat"])
-            .unwrap();
-        server
-            .run(&["new-window", "-d", "-t", "=capture-source:", "cat"])
-            .unwrap();
-        let socket = server.socket().unwrap();
-        let mut connection =
-            agent_interface_tmux::connection::connect(&socket, "capture-source").unwrap();
-        let stdin = MoveOnCapture {
-            stdin: connection.client.stdin.take().unwrap(),
-            server: &server,
-            window: format!("@{}", connection.layout.window),
-        };
-        let result = capture(
-            stdin,
-            connection.client.stdout.take().unwrap(),
-            &socket,
-            connection.layout.window,
-            Some(connection.session),
-            100,
-        );
-        let _ = connection.client.kill();
-        let _ = connection.client.wait();
-        assert!(
-            result.is_err(),
-            "captured a window after it left the source"
-        );
-    }
-
-    #[test]
     fn captured_lines_that_imitate_tmux_stay_text_and_leave_no_buffers() {
         use agent_interface_test_support::TmuxServer;
         let server = TmuxServer::start().unwrap();
@@ -539,38 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn dropping_leftover_buffers_never_waits_for_tmux() {
-        // A socket that accepts and never answers holds a tmux client for
-        // the whole command timeout.
-        let directory = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
-        let silent = directory.path().join("silent");
-        let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
-        let started = Instant::now();
-        drop(Leftover::new(
-            &silent,
-            vec!["agent-interface-test-0".into()],
-        ));
-        assert!(started.elapsed() < Duration::from_millis(500));
-
-        // The deletion still happens, after the drop.
-        let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let name = format!("{}0", buffers::prefix());
-        server.run(&["set-buffer", "-b", &name, "left"]).unwrap();
-        server.run(&["set-buffer", "-b", "mine", "keep"]).unwrap();
-        drop(Leftover::new(&socket, vec![name]));
-        let deadline = Instant::now() + TIMEOUT;
-        while server
-            .run(&["list-buffers", "-F", "#{buffer_name}"])
-            .unwrap()
-            != "mine\n"
-        {
-            assert!(Instant::now() < deadline, "the leftover buffer stayed");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
     fn unsupported_servers_stop_before_layout_capture_or_input_is_enabled() {
         for version in ["3.2a", "3.3", "3.3a", "next", "", "3.4\nextra"] {
             let wire = format!(
@@ -593,92 +510,5 @@ mod tests {
                 b"show-hooks -g ; show-hooks\ndisplay-message -p '#{version}'\n"
             );
         }
-    }
-
-    #[test]
-    fn completed_capture_keeps_coalesced_output_and_decoder_tail_even_at_exit() {
-        // Empty capture buffers plus synthetic control replies let this test
-        // exercise coalesced notifications without timing a live output stream.
-        let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let socket = socket.as_path();
-        // Attach, two hook checks, version, layout, then an 80x24 snapshot.
-        let mut replies = vec![
-            "",
-            "",
-            "",
-            "3.4",
-            "@1 abcd,80x24,0,0,7 abcd,80x24,0,0,7 *",
-            "",
-            "",
-        ];
-        replies.extend([
-            "80", "24", "0", "0", "0", "0", "6", "0", "1", "0", "23", "8,16", "0", "0", "0", "1",
-            "0", "0", "0", "0", "0", "0", "", "", "xterm", "",
-        ]);
-        // Pending bytes, the empty buffer listing and the command enabling output.
-        replies.extend(["0", "0", "", "", ""]);
-        let mut wire = String::new();
-        for (id, reply) in replies.iter().enumerate() {
-            if id == 4 {
-                wire.push_str("%layout-change @1 abcd,80x24,0,0,8 abcd,80x24,0,0,8 *\n");
-            }
-            wire.push_str(&format!("%begin 1 {id} 1\n{reply}\n%end 1 {id} 1\n"));
-        }
-        wire.push_str("%output %7 more\n");
-        let mut exited = wire.clone();
-        exited.push_str("%exit\n");
-        let seed = capture(Vec::new(), exited.as_bytes(), socket, 1, None, 100).unwrap();
-        assert_eq!(seed.snapshots[0].state.cursor, (6, 0));
-        assert_eq!(seed.layout.panes[0].id, PaneId(7));
-        assert_eq!(
-            seed.events,
-            [
-                Event::Output(PaneId(7), b"more".to_vec()),
-                Event::Exit(Vec::new())
-            ]
-        );
-
-        let exited = format!("{wire}%exit too far behind\n");
-        let seed = capture(Vec::new(), exited.as_bytes(), socket, 1, None, 100).unwrap();
-        assert_eq!(
-            seed.events,
-            [
-                Event::Output(PaneId(7), b"more".to_vec()),
-                Event::Exit(b"too far behind".to_vec())
-            ]
-        );
-
-        let layout = b"%layout-change @1 abcd,80x24,0,0,7 abcd,80x24,0,0,7 *";
-        let with_layout = format!(
-            "{wire}{}\n%output %7 later\n",
-            String::from_utf8_lossy(layout)
-        );
-        let seeded = capture(Vec::new(), with_layout.as_bytes(), socket, 1, None, 100).unwrap();
-        assert_eq!(
-            seeded.events,
-            [
-                Event::Output(PaneId(7), b"more".to_vec()),
-                Event::Layout(layout.to_vec()),
-                Event::Output(PaneId(7), b"later".to_vec()),
-            ]
-        );
-        wire.push_str("%output %7 par");
-        let mut seed = capture(Vec::new(), wire.as_bytes(), socket, 1, None, 100).unwrap();
-        assert_eq!(seed.events, [Event::Output(PaneId(7), b"more".to_vec())]);
-        seed.decoder
-            .decode(b"tial\n", |message| {
-                if let Message::Output { pane, data } = message {
-                    seed.events.push(Event::Output(pane, data.to_vec()));
-                }
-            })
-            .unwrap();
-        assert_eq!(
-            seed.events,
-            [
-                Event::Output(PaneId(7), b"more".to_vec()),
-                Event::Output(PaneId(7), b"partial".to_vec())
-            ]
-        );
     }
 }

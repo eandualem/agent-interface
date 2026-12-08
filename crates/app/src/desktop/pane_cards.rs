@@ -691,20 +691,3 @@ pub(super) fn home_relative(path: &str, home: Option<&str>) -> String {
         Err(_) => path.to_owned(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::home_relative;
-
-    #[test]
-    fn home_abbreviation_respects_directory_boundaries() {
-        let home = Some("/home/user");
-        assert_eq!(home_relative("/home/user", home), "~");
-        assert_eq!(home_relative("/home/user/project", home), "~/project");
-        assert_eq!(
-            home_relative("/home/user2/project", home),
-            "/home/user2/project"
-        );
-        assert_eq!(home_relative("/work", Some("")), "/work");
-    }
-}

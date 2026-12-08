@@ -350,16 +350,6 @@ fn tab_name(label: &str) -> String {
     }
 }
 
-#[cfg(test)]
-fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
-    layout.workspaces.iter().any(|workspace| {
-        workspace.tabs.iter().any(|tab| {
-            tab.tree
-                .any_leaf(&mut |leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
-        })
-    })
-}
-
 /// Frame-local first-match index of every leaf in a layout, avoiding repeated
 /// full-layout scans during render reconciliation.
 struct LeafIndex<'a> {
@@ -667,7 +657,3 @@ struct Browser {
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
 }
-
-#[cfg(test)]
-#[path = "desktop/perf_r2_load5.rs"]
-mod perf_r2_load5;

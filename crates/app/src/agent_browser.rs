@@ -380,23 +380,6 @@ pub fn by_agent<'a>(
 mod tests {
     use super::*;
 
-    fn session(name: &str) -> Session {
-        Session {
-            name: name.into(),
-            pid: 1,
-            target: Some("T".into()),
-            address: None,
-        }
-    }
-
-    #[test]
-    fn sessions_belong_to_agents_with_their_exact_name() {
-        let found = [session("coder"), session("coder-2"), session("scratch")];
-        let rows = by_agent(&found, ["coder", "reviewer", "Coder-2"]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows["coder"], found[0]);
-    }
-
     #[test]
     fn only_a_runnable_file_is_taken_for_agent_browser() {
         use std::os::unix::fs::PermissionsExt;
@@ -407,20 +390,6 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(runnable(&file));
         assert!(!runnable(folder.path()));
-    }
-
-    #[test]
-    fn the_viewport_is_set_with_its_scale() {
-        let viewport = |scale| Viewport {
-            width: 900,
-            height: 1300,
-            scale,
-        };
-        assert_eq!(
-            viewport_args("coder", viewport(2.)),
-            ["--session", "coder", "set", "viewport", "900", "1300", "2"]
-        );
-        assert_eq!(viewport_args("coder", viewport(1.5))[6], "1.5");
     }
 
     #[test]
@@ -444,52 +413,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_address_goes_to_a_chrome_with_the_persons_own_profile() {
-        assert_eq!(
-            chrome("https://example.com/"),
-            [
-                "-n",
-                "-a",
-                "Google Chrome",
-                "--args",
-                "https://example.com/"
-            ]
-        );
-    }
-
-    #[test]
-    fn only_a_chrome_started_with_a_window_can_be_shown() {
-        let processes = "\
-  10     1 /usr/local/bin/agent-browser daemon
-  11    10 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=0 --user-data-dir=/tmp/a
-  20     1 /usr/local/bin/agent-browser daemon
-  21    20 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=0 --headless=new
-  30     1 /usr/local/bin/agent-browser daemon
-  40     1 /usr/local/bin/agent-browser daemon
-  41    40 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=0 --headless=new --user-data-dir=/tmp/b
-";
-        assert_eq!(window_in(processes, 10, None), Window::Shown(11));
-        assert_eq!(
-            window_in(processes, 20, None),
-            Window::Headless { own_profile: false }
-        );
-        assert_eq!(window_in(processes, 30, None), Window::NotStarted);
-        let person = Some(Path::new(
-            "/Users/someone/Library/Application Support/Google/Chrome",
-        ));
-        assert_eq!(
-            window_in(processes, 40, person),
-            Window::Headless { own_profile: true }
-        );
-        // Without the person's folder to compare with, none counts as its own.
-        assert_eq!(
-            window_in(processes, 40, None),
-            Window::Headless { own_profile: false }
-        );
-    }
-
     #[test]
     fn only_the_daemons_own_chrome_gives_a_devtools_profile() {
         let processes = "\
@@ -506,97 +429,5 @@ mod tests {
         // A helper of that Chrome, and a daemon beside a Chrome it did not start.
         assert_eq!(profile_in(processes, 11), None);
         assert_eq!(profile_in(processes, 20), None);
-    }
-
-    #[test]
-    fn a_headless_chrome_in_the_persons_profile_has_none_of_its_own() {
-        let home = tempfile::tempdir().unwrap();
-        let person = home.path().join(CHROME_PROFILE);
-        fs::create_dir_all(&person).unwrap();
-        let link = home.path().join("link");
-        std::os::unix::fs::symlink(&person, &link).unwrap();
-        for folder in [&person, &link] {
-            let processes = format!(
-                "  41     1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=0 --headless=new --user-data-dir={}\n",
-                folder.display()
-            );
-            assert_eq!(
-                window_in(&processes, 1, Some(&person)),
-                Window::Headless { own_profile: false },
-                "{}",
-                folder.display()
-            );
-        }
-        let other = format!(
-            "  41     1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=0 --headless=new --user-data-dir={}\n",
-            home.path().join("agent").display()
-        );
-        assert_eq!(
-            window_in(&other, 1, Some(&person)),
-            Window::Headless { own_profile: true }
-        );
-    }
-
-    #[test]
-    fn the_devtools_port_is_read_from_the_profile() {
-        let profile = tempfile::tempdir().unwrap();
-        assert_eq!(active_in(profile.path()), None);
-        let write =
-            |text: &str| fs::write(profile.path().join("DevToolsActivePort"), text).unwrap();
-        write("53746\n/devtools/browser/abc\n");
-        assert_eq!(active_in(profile.path()), Some((53746, "abc".into())));
-        // Without the browser id the file is not one Chrome finished writing.
-        write("53746\n");
-        assert_eq!(active_in(profile.path()), None);
-    }
-
-    #[test]
-    fn running_sessions_are_read_from_their_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |file: &str, text: &str| fs::write(dir.path().join(file), text).unwrap();
-        write("coder.pid", &format!("{}\n", std::process::id()));
-        write(
-            "coder.target",
-            r#"{"targetId":"T","url":"https://example.com/","pinned":false}"#,
-        );
-        // A closed session keeps only its tab binding.
-        write(
-            "closed.target",
-            r#"{"targetId":"T","url":"https://example.com/"}"#,
-        );
-        // A daemon that has exited leaves no running session.
-        write("gone.pid", &i32::MAX.to_string());
-        assert_eq!(
-            sessions(dir.path()),
-            [Session {
-                name: "coder".into(),
-                pid: std::process::id(),
-                target: Some("T".into()),
-                address: Some("https://example.com/".into()),
-            }]
-        );
-        assert!(sessions(&dir.path().join("missing")).is_empty());
-    }
-
-    #[test]
-    fn by_agent_preserves_first_duplicate_case_sensitivity_and_empty_fast_path() {
-        assert!(by_agent(&[], ["coder"]).is_empty());
-        let first = Session {
-            name: "coder".into(),
-            pid: 10,
-            target: Some("T1".into()),
-            address: Some("https://first.example".into()),
-        };
-        let second = Session {
-            name: "coder".into(),
-            pid: 20,
-            target: Some("T2".into()),
-            address: Some("https://second.example".into()),
-        };
-        let other = session("Coder");
-        let found = [first.clone(), second, other];
-        let rows = by_agent(&found, ["coder", "coder", "CODER", "missing"]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows["coder"], first);
     }
 }

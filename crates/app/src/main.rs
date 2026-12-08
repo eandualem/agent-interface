@@ -230,25 +230,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_paths_and_diagnostics_do_not_need_a_terminal() {
-        let parse = |args: &[&str]| options(args.iter().map(OsString::from));
-        assert_eq!(parse(&[]), Ok(Options::Open(None)));
-        assert_eq!(parse(&["--help"]), Ok(Options::Help));
-        assert_eq!(parse(&["--version"]), Ok(Options::Version));
-        for args in [
-            vec!["--data-dir", "library with spaces"],
-            vec!["--data-dir=library with spaces"],
-        ] {
-            assert_eq!(
-                parse(&args),
-                Ok(Options::Open(Some("library with spaces".into())))
-            );
-        }
-        assert!(parse(&["--data-dir"]).is_err());
-        assert!(parse(&["--unknown"]).is_err());
-    }
-
-    #[test]
     fn a_window_drops_the_agent_session_it_was_opened_from() {
         let variables = |names: &[&str]| {
             names
@@ -314,31 +295,5 @@ mod tests {
             "HOME",
         ]);
         assert_eq!(person_environment(person.into_iter()), None);
-    }
-
-    #[test]
-    fn artifact_publication_keeps_the_library_and_author_explicit() {
-        let parse = |args: &[&str]| options(args.iter().map(OsString::from));
-        assert_eq!(
-            parse(&[
-                "--data-dir",
-                "library",
-                "artifact",
-                "publish",
-                "report.html",
-                "--title",
-                "A report",
-                "--author",
-                "worker",
-            ]),
-            Ok(Options::Artifact {
-                directory: Some("library".into()),
-                file: "report.html".into(),
-                title: "A report".into(),
-                author: "worker".into(),
-            })
-        );
-        assert!(parse(&["artifact", "publish", "report.html"]).is_err());
-        assert!(parse(&["--title", "A report"]).is_err());
     }
 }

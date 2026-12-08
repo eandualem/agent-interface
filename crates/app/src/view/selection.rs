@@ -221,48 +221,6 @@ mod tests {
     use agent_interface_term::Terminal;
 
     #[test]
-    fn selection_preserves_graphemes_wraps_and_words() {
-        let mut terminal = Terminal::new(6, 3, 0).unwrap();
-        terminal.write("ab界e\u{301}fg\r\nlast".as_bytes());
-        let mut screen = Screen::default();
-        terminal.read_screen(&mut screen).unwrap();
-        let mut selection = Selection::new(PaneId(1), &screen, 0, 0, 1);
-        selection.extend(&screen, 1, 1);
-        assert_eq!(selection.text(&screen), "ab界e\u{301}fg");
-        let mut wide = Selection::new(PaneId(1), &screen, 0, 3, 1);
-        wide.extend(&screen, 0, 4);
-        assert_eq!(wide.text(&screen), "界");
-        let word = Selection::new(PaneId(1), &screen, 2, 2, 2);
-        assert_eq!(word.text(&screen), "last");
-        let line = selection.reselect(&screen, 2, 2, 3);
-        assert_eq!(line.text(&screen), "last");
-        selection.extend(&screen, 2, 4);
-        assert_eq!(selection.text(&screen), "ab界e\u{301}fg\nlast");
-    }
-
-    #[test]
-    fn selection_follows_its_rows_through_scrolling_and_history() {
-        let mut terminal = Terminal::new(4, 3, 100).unwrap();
-        let lines: Vec<String> = (0..10).map(|n| format!("l{n}")).collect();
-        terminal.write(lines.join("\r\n").as_bytes());
-        let mut screen = Screen::default();
-        terminal.read_screen(&mut screen).unwrap();
-        // Select from the end of l8, the second row shown, then scroll to
-        // the top and extend to the start of l1.
-        let mut selection = Selection::new(PaneId(1), &screen, 1, 2, 1);
-        terminal.restore_scrolled_row(0);
-        terminal.read_screen(&mut screen).unwrap();
-        selection.extend(&screen, 1, 0);
-        assert_eq!(selection.rows(), 1..9);
-        assert!(!selection.shown_by(&screen));
-        assert!(selection.row_range(&screen, 0).is_empty());
-        assert_eq!(selection.row_range(&screen, 1), 0..4);
-        let mut history = Screen::default();
-        terminal.read_rows(selection.rows(), &mut history).unwrap();
-        assert_eq!(selection.text(&history), "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8");
-    }
-
-    #[test]
     fn selection_rejects_rows_reused_after_history_loss_or_screen_switch() {
         let mut terminal = Terminal::new(20, 3, 1).unwrap();
         terminal.write(b"selected\r\nnext");

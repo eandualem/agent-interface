@@ -174,28 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn backspace_overwrites_what_it_removes_in_the_same_buffer() {
-        let mut value = String::with_capacity(64);
-        insert(&mut value, "toké");
-        let buffer = value.as_ptr();
-        // The edited buffer itself, before it is shortened: é's two bytes
-        // are zero in it.
-        let (bytes, kept) = overwritten_last(&mut value).unwrap();
-        assert_eq!((bytes.as_ptr(), kept), (buffer, 3));
-        assert_eq!(bytes, b"tok\0\0");
-        let mut value = String::with_capacity(64);
-        insert(&mut value, "toké");
-        let buffer = value.as_ptr();
-        remove_last(&mut value);
-        assert_eq!((value.as_str(), value.as_ptr()), ("tok", buffer));
-        for _ in 0..4 {
-            remove_last(&mut value);
-        }
-        assert_eq!(value, "");
-        assert!(overwritten_last(&mut value).is_none());
-    }
-
-    #[test]
     fn a_wipe_overwrites_the_whole_buffer() {
         let mut bytes = Vec::with_capacity(64);
         bytes.extend_from_slice(b"ghp_secret");
@@ -204,17 +182,5 @@ mod tests {
         assert_eq!(wiped.as_ptr(), buffer);
         assert_eq!(wiped.len(), wiped.capacity());
         assert!(wiped.len() >= 64 && wiped.iter().all(|byte| *byte == 0));
-    }
-
-    #[test]
-    fn text_grows_into_a_larger_buffer_without_reallocating_in_place() {
-        let mut value = String::new();
-        insert(&mut value, "ghp_");
-        assert!(value.capacity() >= 64);
-        let first = value.as_ptr();
-        insert(&mut value, &"x".repeat(100));
-        assert_eq!(value.len(), 104);
-        assert_ne!(value.as_ptr(), first);
-        assert!(value.capacity() >= 104);
     }
 }

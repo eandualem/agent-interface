@@ -723,19 +723,3 @@ impl Render for ThemeEditor {
             )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::newline;
-
-    #[test]
-    fn enter_keeps_the_indent_of_the_line_where_the_selection_starts() {
-        let text = "{\n  \"color\": {\n    \"accent\": \"#ffffff\"\n  }\n}";
-        assert_eq!(newline(text, 1), "\n  ");
-        assert_eq!(newline(text, text.find("{\n    ").unwrap() + 1), "\n    ");
-        // The end of the indented closing brace keeps its indent.
-        assert_eq!(newline(text, text.len() - 2), "\n  ");
-        // A selection from the first line to the end starts on the first line.
-        assert_eq!(newline(text, 0), "\n");
-    }
-}

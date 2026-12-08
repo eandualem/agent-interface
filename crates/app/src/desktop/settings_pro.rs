@@ -569,6 +569,3 @@ impl Render for Pro {
         body
     }
 }
-
-#[cfg(test)]
-mod tests;

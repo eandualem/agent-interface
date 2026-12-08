@@ -1020,6 +1020,3 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

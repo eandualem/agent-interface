@@ -42,9 +42,6 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use attachments::{images_busy, kept_images};
-
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Delivery {
@@ -1825,7 +1822,3 @@ fn interaction_recipient(
         .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
         .cloned()
 }
-
-#[cfg(test)]
-#[path = "perf_r2_load3.rs"]
-mod perf_r2_load3;

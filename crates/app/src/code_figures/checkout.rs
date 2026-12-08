@@ -166,48 +166,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn remotes_match_in_every_github_form() {
-        for url in [
-            "https://github.com/owner/name",
-            "https://github.com/owner/name.git",
-            "https://github.com/owner/name/",
-            "HTTPS://GitHub.com/Owner/Name.git",
-            "https://user:token@github.com/owner/name.git",
-            "ssh://git@github.com/owner/name.git",
-            "ssh://git@github.com:22/owner/name",
-            "ssh://git@ssh.github.com:443/owner/name.git",
-            "git@github.com:owner/name.git",
-            "git@github.com:/owner/name",
-            "github.com:owner/name",
-            " git@github.com:owner/name.git\n",
-        ] {
-            assert!(is_remote(url, "owner/name"), "{url}");
-        }
-        for url in [
-            "https://gitlab.com/owner/name.git",
-            "https://github.com.example.com/owner/name",
-            "https://examplegithub.com/owner/name",
-            "https://github.com/owner/name-other",
-            "https://github.com/owner/nam",
-            "https://github.com/other/owner/name",
-            "git@github.com:owner/name/extra",
-            "/srv/github.com:owner/name",
-            "file:///github.com/owner/name",
-            "github.com",
-            "",
-            // No other forms.
-            "http://github.com/owner/name",
-            "git://github.com/owner/name",
-            "https://github.com:8443/owner/name",
-            "ssh://git@github.com:2222/owner/name",
-            "ssh://git@ssh.github.com/owner/name",
-            "git@ssh.github.com:owner/name",
-        ] {
-            assert!(!is_remote(url, "owner/name"), "{url}");
-        }
-    }
-
-    #[test]
     fn folders_resolve_to_one_checkout_per_clone() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();

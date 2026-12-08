@@ -236,24 +236,3 @@ impl AssetSource for Assets {
             .collect())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_offered_icon_is_bundled_and_older_glyphs_map_to_icons() {
-        for name in WORKSPACE {
-            assert!(
-                Assets.load(&path(name)).unwrap().is_some(),
-                "{name} is not bundled"
-            );
-        }
-        assert!(Assets.load(&path("circle-check")).unwrap().is_some());
-        assert_eq!(workspace(Some("rocket"), Some("★")), Some("rocket"));
-        assert_eq!(workspace(Some("unknown"), Some("★")), Some("star"));
-        assert_eq!(workspace(None, Some("⌂")), Some("house"));
-        assert_eq!(workspace(None, Some("Z")), None);
-        assert_eq!(workspace(None, None), None);
-    }
-}

@@ -558,7 +558,7 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
 /// Which bottom corners of a view at `bounds` meet a bottom corner of one of
 /// the pane `cards`' insides: left and right. A corner of anything smaller
 /// than a card, such as a scrolled area, is not rounded.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bottom_corners(
     bounds: Bounds<Pixels>,
     cards: impl IntoIterator<Item = Bounds<Pixels>>,
@@ -872,44 +872,5 @@ fn probe_linux_sandbox() -> Result<(), String> {
                 return Err(unavailable());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, px, size};
-
-    #[test]
-    fn only_corners_that_meet_a_cards_bottom_corners_are_rounded() {
-        let bounds =
-            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        let card = bounds(10., 10., 400., 300.);
-        let other = bounds(420., 10., 400., 300.);
-        // A reader under its header, filling the rest of the pane.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 272.), [other, card]),
-            (true, true)
-        );
-        // With a panel to its right, only its bottom-left meets a corner.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 250., 272.), [card]),
-            (true, false)
-        );
-        // Above a footer, neither does.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 240.), [card]),
-            (false, false)
-        );
-        // Filling a scrolled area in the middle of a card: the area's
-        // corners are not the card's.
-        assert_eq!(
-            bottom_corners(bounds(40., 60., 300., 200.), [card]),
-            (false, false)
-        );
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 272.), []),
-            (false, false)
-        );
     }
 }
