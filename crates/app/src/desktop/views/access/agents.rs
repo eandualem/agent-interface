@@ -1359,9 +1359,7 @@ impl Pane {
                 None => *access,
             };
             let unknown_access = shown == RepositoryAccess::Unknown
-                || grant
-                    .as_ref()
-                    .is_some_and(|g| !model::grant_readable(&g.grant));
+                || grant.as_ref().is_some_and(|g| !g.grant.readable());
             let unknown_source = grant.is_none() && *source == Source::Unknown;
             let read_only = reach_unknown || unknown_access || unknown_source;
             let changeable = (!read_only

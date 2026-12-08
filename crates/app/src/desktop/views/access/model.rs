@@ -393,7 +393,7 @@ pub(super) fn status_label(status: GrantStatus) -> &'static str {
 pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
     agent.access.writable()
         && !entry.id.is_empty()
-        && grant_readable(&entry.grant)
+        && entry.grant.readable()
         && !matches!(
             entry.status,
             GrantStatus::Unknown | GrantStatus::RevocationPending
@@ -458,23 +458,6 @@ pub(super) fn time(at: &str, now: &DateTime<FixedOffset>) -> Option<DateTime<Fix
     DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|at| at.with_timezone(&now.timezone()))
-}
-
-/// Whether a grant can be fully understood and sent back safely by this
-/// version.
-pub(super) fn grant_readable(grant: &Grant) -> bool {
-    !matches!(
-        grant,
-        Grant::Unknown
-            | Grant::Folder {
-                access: Access::Unknown,
-                ..
-            }
-            | Grant::Repository {
-                access: RepositoryAccess::Unknown,
-                ..
-            }
-    )
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {

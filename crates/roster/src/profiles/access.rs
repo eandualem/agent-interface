@@ -181,6 +181,26 @@ pub enum Grant {
     Unknown,
 }
 
+impl Grant {
+    /// Whether this version understands the grant fully, so it can be sent
+    /// back as the same grant: not one it could not read, nor one with an
+    /// access level it does not know.
+    pub fn readable(&self) -> bool {
+        !matches!(
+            self,
+            Self::Unknown
+                | Self::Folder {
+                    access: Access::Unknown,
+                    ..
+                }
+                | Self::Repository {
+                    access: RepositoryAccess::Unknown,
+                    ..
+                }
+        )
+    }
+}
+
 /// Whether a recorded grant is enforced.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1007,18 +1027,7 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
 /// with an access level it does not know, is never sent, as it would not be
 /// the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
-    if matches!(
-        grant,
-        Grant::Unknown
-            | Grant::Folder {
-                access: Access::Unknown,
-                ..
-            }
-            | Grant::Repository {
-                access: RepositoryAccess::Unknown,
-                ..
-            }
-    ) {
+    if !grant.readable() {
         return Err(Error::Invalid);
     }
     serde_json::to_value(grant).map_err(|_| Error::Invalid)
