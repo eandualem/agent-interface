@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_roster::{profiles::Connection, views::content};
+use agent_interface_roster::{
+    profiles::Connection,
+    views::{Request, content},
+};
 
 /// A content observation and the selection generation that requested it.
 #[derive(Clone, Debug)]
@@ -19,7 +22,7 @@ pub struct BoundContentUpdate {
 }
 
 struct State {
-    request: content::Request,
+    request: Request,
     generation: u64,
     active: bool,
     stopped: bool,
@@ -53,7 +56,7 @@ impl BoundContentSource {
     /// `wake` belongs to the original owner and runs after publishing an update.
     pub fn start(
         connection: Connection,
-        request: content::Request,
+        request: Request,
         every: Duration,
         active: bool,
         wake: impl Fn() + Send + 'static,
@@ -77,7 +80,7 @@ impl BoundContentSource {
                 // The last full read of a reusable request, the generation
                 // it was read for, and when. A new generation, as a refresh
                 // asks for, reads whole.
-                let mut kept: Option<(content::Request, u64, Instant, content::Data)> = None;
+                let mut kept: Option<(Request, u64, Instant, content::Data)> = None;
                 loop {
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let state = changed
@@ -149,7 +152,7 @@ impl BoundContentSource {
 
     /// Select or refresh content on this connection, returning its new generation.
     /// Clears even a completed pending result for the previous selection.
-    pub fn set_request(&self, request: content::Request) -> u64 {
+    pub fn set_request(&self, request: Request) -> u64 {
         let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         state.request = request;
         state.satisfied = false;

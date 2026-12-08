@@ -54,10 +54,6 @@ fn intent_is_durable_before_execution_and_duplicate_ids_cannot_replace_it() {
     let saved = controller.enqueue(intent()).unwrap();
     assert_eq!(saved.key, Controller::key("request-a"));
     assert_eq!(saved.phase, Phase::Prepared);
-    assert_eq!(
-        saved.action,
-        agent_interface_roster::profiles::operations::Action::Create
-    );
     assert_eq!(controller.ids().unwrap(), vec![saved.key.clone()]);
     assert!(saved.identity.is_none());
     assert_eq!(controller.read(&saved.key).unwrap(), saved);

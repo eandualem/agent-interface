@@ -202,9 +202,7 @@ pub(crate) fn profile_read(
         profile_id: Some(profile_id),
         request_id: None,
     };
-    exchange_if(
-        socket, "GET", path, auth, None, JSON, live, live, limit, timeout,
-    )
+    exchange_if(socket, "GET", path, auth, None, JSON, live, limit, timeout)
 }
 
 /// Read a route of the service itself, such as `/health`, which names no profile.
@@ -219,21 +217,6 @@ pub(crate) fn service_response(
         request_id: None,
     };
     exchange(socket, "GET", path, auth, None, limit, timeout)
-}
-
-/// Remove a resource on a verified profile connection.
-pub(crate) fn profile_delete(
-    socket: &str,
-    path: &str,
-    profile_id: &str,
-    limit: usize,
-    timeout: Duration,
-) -> Result<Response, Option<u16>> {
-    let auth = Authentication {
-        profile_id: Some(profile_id),
-        request_id: None,
-    };
-    exchange(socket, "DELETE", path, auth, None, limit, timeout)
 }
 
 /// Change a resource on a verified profile connection with `method`, under
@@ -271,7 +254,6 @@ pub(crate) fn profile_upload(
         profile_id: Some(profile_id),
         request_id: None,
     };
-    let go = || true;
     exchange_if(
         socket,
         "POST",
@@ -279,7 +261,6 @@ pub(crate) fn profile_upload(
         auth,
         Some(body),
         content_type,
-        &go,
         &|| true,
         limit,
         timeout,
@@ -336,15 +317,14 @@ fn exchange(
         body,
         JSON,
         &|| true,
-        &|| true,
         limit,
         timeout,
     )
 }
 
-/// As [`exchange`], sending the request only if `go` still holds once the
+/// As [`exchange`], sending the request only if `live` still holds once the
 /// connection is open and its peer checked, and giving up, unanswered, once
-/// `live` is false. Only a read may give up early: a write stopped in flight
+/// it is false. Only a read may give up early: a write stopped in flight
 /// would leave its outcome unknown.
 #[allow(clippy::too_many_arguments)]
 fn exchange_if(
@@ -354,7 +334,6 @@ fn exchange_if(
     auth: Authentication<'_>,
     body: Option<Vec<u8>>,
     content_type: &str,
-    go: &dyn Fn() -> bool,
     live: &dyn Fn() -> bool,
     limit: usize,
     timeout: Duration,
@@ -400,7 +379,7 @@ fn exchange_if(
                     .await
                     .map_err(|_| None)?;
             let connection = tokio::spawn(connection);
-            if !go() {
+            if !live() {
                 connection.abort();
                 return Err(None);
             }
@@ -453,6 +432,48 @@ fn exchange_if(
 /// How long a stopped reader may take to notice.
 const STEP: Duration = Duration::from_millis(250);
 
+/// Connect to `socket`, check that its peer is `uid`, and ask for the event
+/// stream at `path`. The sender is returned with the response, to keep the
+/// connection open while the body is read.
+async fn open_stream(
+    socket: &Path,
+    uid: u32,
+    path: &str,
+    profile_id: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<
+    (
+        hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+        hyper::Response<hyper::body::Incoming>,
+    ),
+    Option<u16>,
+> {
+    let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
+    if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+        return Err(None);
+    }
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("Host", "localhost")
+        .header("Accept", "text/event-stream");
+    if let Some(id) = profile_id {
+        request = request.header("X-Backbone-Profile-ID", id);
+    }
+    let request = if let Some(cursor) = cursor {
+        request.header("Last-Event-ID", cursor)
+    } else {
+        request
+    };
+    let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| None)?;
+    tokio::spawn(connection);
+    let response = sender.send_request(request).await.map_err(|_| None)?;
+    Ok((sender, response))
+}
+
 /// Read a response body that never ends, such as Server-Sent Events, until
 /// `live` is false, handing each chunk to `chunk` as it arrives. An error is a
 /// refusal's status, or none when the stream broke, `chunk` returned false or
@@ -475,33 +496,7 @@ pub(crate) fn stream(
         .build()
         .map_err(|_| None)?;
     runtime.block_on(async {
-        let open = async {
-            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                return Err(None);
-            }
-            let mut request = Request::builder()
-                .method("GET")
-                .uri(path)
-                .header("Host", "localhost")
-                .header("Accept", "text/event-stream");
-            if let Some(id) = profile_id {
-                request = request.header("X-Backbone-Profile-ID", id);
-            }
-            let request = if let Some(cursor) = cursor {
-                request.header("Last-Event-ID", cursor)
-            } else {
-                request
-            };
-            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-            let (mut sender, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(|_| None)?;
-            tokio::spawn(connection);
-            let response = sender.send_request(request).await.map_err(|_| None)?;
-            Ok((sender, response))
-        };
+        let open = open_stream(socket, uid, path, profile_id, cursor);
         // A peer that accepts and then says nothing must not hold a stopped
         // reader for the whole deadline.
         let mut open = std::pin::pin!(open);
@@ -568,33 +563,7 @@ pub(crate) fn stream_with_cancel(
         .build()
         .map_err(|_| None)?;
     runtime.block_on(async {
-        let open = async {
-            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                return Err(None);
-            }
-            let mut request = Request::builder()
-                .method("GET")
-                .uri(path)
-                .header("Host", "localhost")
-                .header("Accept", "text/event-stream");
-            if let Some(id) = profile_id {
-                request = request.header("X-Backbone-Profile-ID", id);
-            }
-            let request = if let Some(cursor) = cursor {
-                request.header("Last-Event-ID", cursor)
-            } else {
-                request
-            };
-            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-            let (mut sender, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(|_| None)?;
-            tokio::spawn(connection);
-            let response = sender.send_request(request).await.map_err(|_| None)?;
-            Ok((sender, response))
-        };
+        let open = open_stream(socket, uid, path, profile_id, cursor);
         let (_sender, response) =
             match or_cancel(cancel, tokio::time::timeout(Duration::from_secs(15), open)).await {
                 Select::Cancelled => return Ok(()),

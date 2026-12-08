@@ -75,31 +75,24 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let list = connection.secrets();
-            Ok::<_, Error>((connection, list))
-        });
-        cx.spawn(async move |this, cx| {
-            let read = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match read {
-                    Ok((connection, list)) => {
-                        section.list = listed(list);
-                        section.connection = Some(connection);
-                        // Asked for while opening: the first list may be older.
-                        if std::mem::take(&mut section.again) {
-                            section.refresh(cx);
-                        }
-                    }
-                    Err(error) => {
-                        section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+        super::connect_and_load(
+            profile,
+            |connection| connection.secrets(),
+            |section, read, cx| match read {
+                Ok((connection, list)) => {
+                    section.list = listed(list);
+                    section.connection = Some(connection);
+                    // Asked for while opening: the first list may be older.
+                    if std::mem::take(&mut section.again) {
+                        section.refresh(cx);
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             list: List::Loading,

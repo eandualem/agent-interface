@@ -548,26 +548,9 @@ fn row(
                 )),
         )
         .when(!compact, |row| {
-            row.child(
-                Part::Who.frame().child(
-                    ui::text(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_family(t.font.mono.clone()),
-                        &t.text.status,
-                    )
-                    .child(entry.who.clone()),
-                ),
-            )
+            row.child(listing::who_cell(entry.who.clone()))
         })
-        .child(
-            Part::When
-                .frame()
-                .child(ui::text(div(), &t.text.status).child(listing::age(entry.at))),
-        )
+        .child(listing::when_cell(entry.at))
         .child(actions)
         .on_click(
             cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
@@ -585,25 +568,14 @@ fn actions(
     let pin = document.metadata.clone();
     let archived = document.metadata.clone();
     vec![
-        if entry.pinned {
-            listing::action(
-                SharedString::from(format!("document-{place}-unpin-{id}")),
-                "pin-off",
-                "Unpin",
-            )
-        } else {
-            listing::action(
-                SharedString::from(format!("document-{place}-pin-{id}")),
-                "pin",
-                "Pin",
-            )
-        }
-        .on_click(cx.listener(move |pane, _, _, cx| {
-            cx.stop_propagation();
-            if let Some(connection) = &pane.connection {
-                pins::toggle_document(connection.identity(), &pin, cx);
-            }
-        })),
+        listing::pin_action("document", place, &id, entry.pinned).on_click(cx.listener(
+            move |pane, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(connection) = &pane.connection {
+                    pins::toggle_document(connection.identity(), &pin, cx);
+                }
+            },
+        )),
         listing::action(
             SharedString::from(format!("document-{place}-archive-{id}")),
             "archive",

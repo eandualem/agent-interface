@@ -13,11 +13,11 @@ use std::{
     time::Instant,
 };
 
-pub mod checkout;
-pub mod git;
+mod checkout;
+mod git;
 mod json;
-pub mod pointer;
-pub mod render;
+mod pointer;
+mod render;
 
 use checkout::Checkout;
 use pointer::Pointer;

@@ -113,7 +113,7 @@ pub struct Workload {
     pub sheets: sheets::Spec,
 }
 
-/// One HTTP reply produced by [`Served::respond_reply`].
+/// One HTTP reply produced by `Served::respond_reply`.
 #[derive(Clone, Debug)]
 pub struct Reply {
     pub status: u16,
@@ -227,7 +227,7 @@ impl Served {
     }
 
     /// The reply to `method target`: status, `Content-Type`, and body bytes.
-    pub fn respond_reply(&self, method: &str, target: &str) -> Reply {
+    fn respond_reply(&self, method: &str, target: &str) -> Reply {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let query = Query(query);
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();

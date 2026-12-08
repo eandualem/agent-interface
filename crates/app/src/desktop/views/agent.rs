@@ -241,11 +241,11 @@ fn failed(error: &'static str) -> AnyElement {
     section_state(error, colors().attention_text)
 }
 
-/// Rows open in the reader through `open`; without it they only list.
+/// Rows open in the reader through `open`.
 pub(super) fn skills_section<V: 'static>(
     agent: &Agent,
     cx: &mut Context<V>,
-    open: Option<fn(&mut V, Target, &mut Context<V>)>,
+    open: fn(&mut V, Target, &mut Context<V>),
 ) -> AnyElement {
     let loadout = match &agent.skills {
         None => return waiting("Reading the skills its next launch links…"),
@@ -310,9 +310,7 @@ pub(super) fn skills_section<V: 'static>(
                         None => div().child(self::why(&why)),
                     },
                 )
-                .when_some(open, |row, open| {
-                    row.on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx)))
-                }),
+                .on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx))),
             );
         }
         column = column.child(card);
@@ -361,11 +359,11 @@ fn group(source: &Source) -> (&'static str, &'static str) {
     }
 }
 
-/// Rows open in the reader through `open`; without it they only list.
+/// Rows open in the reader through `open`.
 pub(super) fn policies_section<V: 'static>(
     agent: &Agent,
     cx: &mut Context<V>,
-    open: Option<fn(&mut V, Target, &mut Context<V>)>,
+    open: fn(&mut V, Target, &mut Context<V>),
 ) -> AnyElement {
     let brief: &Instructions = match &agent.brief {
         None => return waiting("Reading what it receives at its next start…"),
@@ -428,11 +426,9 @@ pub(super) fn policies_section<V: 'static>(
                     }),
             )
             .when(!source.applied, |el| el.opacity(0.45))
-            .when_some(open, |row, open| {
-                row.on_click(
-                    cx.listener(move |host, _, _, cx| open(host, Target::Policy(path.clone()), cx)),
-                )
-            }),
+            .on_click(
+                cx.listener(move |host, _, _, cx| open(host, Target::Policy(path.clone()), cx)),
+            ),
         );
         card = Some((current, false));
     }
@@ -546,12 +542,7 @@ pub(super) fn usage_section(agent: &Agent) -> AnyElement {
     list.into_any_element()
 }
 
-pub(super) fn tab(
-    id: SharedString,
-    label: &'static str,
-    mark: String,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
+pub(super) fn tab(id: SharedString, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -575,9 +566,6 @@ pub(super) fn tab(
     )
     .when(on, |el| el.font_weight(t.text.row_selected.weight()))
     .child(label)
-    .when(!mark.is_empty(), |el| {
-        el.child(ui::text(div().text_color(c.muted), &t.text.meta).child(mark))
-    })
 }
 
 /// `state` is the agent's state as the pane's header shows it: the card's

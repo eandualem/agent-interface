@@ -89,6 +89,20 @@ pub enum Request {
     Decisions(decisions::DecisionQuery),
 }
 
+impl Request {
+    /// A Document's HTML is read only on an explicit request, never
+    /// periodically. Its list is metadata and is read like other feeds.
+    pub fn explicit(&self) -> bool {
+        matches!(self, Self::Document(_))
+    }
+
+    /// Whether a poll can reuse its last read when nothing changed: the
+    /// newest responses, read whole, answer by answer.
+    pub fn reusable(&self) -> bool {
+        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
+    }
+}
+
 /// What an agent's view reads besides its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -857,8 +871,8 @@ impl Skills {
 
     fn decode(body: &[u8]) -> Result<Self, &'static str> {
         let document = document(body)?;
-        let items =
-            skill_items(document.get("items").ok_or(UNREADABLE)?).map_err(|_| UNREADABLE)?;
+        // A policy limit's own words would not be about skills.
+        let items: Vec<Skill> = bounded_items(&document).map_err(|_| UNREADABLE)?;
         if !bounded_groups(items.iter().map(|skill| {
             (
                 skill.tags.len().max(1),
@@ -879,38 +893,6 @@ impl Skills {
             items,
         })
     }
-}
-
-// Limit input rows while decoding, before allocating the complete skill list.
-fn skill_items(raw: &RawValue) -> Result<Vec<Skill>, serde_json::Error> {
-    struct Rows;
-    impl<'de> serde::de::Visitor<'de> for Rows {
-        type Value = Vec<Skill>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("at most 4096 skill rows")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut sequence: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut items = Vec::new();
-            let mut rows = 0;
-            while let Some(raw) = sequence.next_element::<&RawValue>()? {
-                if rows == 4096 {
-                    return Err(serde::de::Error::custom("too many skill rows"));
-                }
-                rows += 1;
-                // Preserve the existing behavior of skipping malformed entries.
-                if let Ok(item) = serde_json::from_str(raw.get()) {
-                    items.push(item);
-                }
-            }
-            Ok(items)
-        }
-    }
-    serde::Deserializer::deserialize_seq(&mut serde_json::Deserializer::from_str(raw.get()), Rows)
 }
 
 /// A recent delivery to one agent.

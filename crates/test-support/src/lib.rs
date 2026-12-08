@@ -92,28 +92,16 @@ impl TmuxServer {
         SWEPT.is_completed()
     }
 
-    /// Let product startup create the first session on this fixture's socket.
+    /// Let product startup create the first session on this fixture's socket,
+    /// without first stopping stale fixture servers in `/tmp`: for a
+    /// long-running harness that must touch no server it did not start itself.
     /// The private parent exists before `start` runs; the callback must use this
     /// exact socket and must not start any other server. Normal cleanup and
     /// interrupt tracking own it before the callback begins.
-    pub fn start_on_socket(start: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Self> {
-        Self::start_on_socket_by(true, start)
-    }
-
-    /// Starts a server as [`Self::start_on_socket`] does, but without first
-    /// stopping stale fixture servers in `/tmp`: for a long-running harness
-    /// that must touch no server it did not start itself.
     pub fn start_on_socket_unswept(
         start: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::start_on_socket_by(false, start)
-    }
-
-    fn start_on_socket_by(
-        sweep: bool,
-        start: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<Self> {
-        Self::start_by(sweep, |tmpdir, name| {
+        Self::start_by(false, |tmpdir, name| {
             let tmpdir = tmpdir.canonicalize()?;
             let parent = tmpdir.join(format!("tmux-{}", tmpdir.metadata()?.uid()));
             std::fs::DirBuilder::new().mode(0o700).create(&parent)?;

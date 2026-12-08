@@ -308,11 +308,11 @@ pub(crate) fn read_plan(
 ) -> Result<Option<Plan>, &'static str> {
     let mut path = format!(
         "/api/agent-plans/{}?limit={CLOSED_PAGE}",
-        super::decisions::escape(author_id)
+        super::encode(author_id)
     );
     if let Some(before) = before {
         path.push_str("&before=");
-        path.push_str(&super::decisions::escape(before));
+        path.push_str(&super::encode(before));
     }
     missing_as_none(api, &path)
 }
@@ -326,8 +326,8 @@ pub(crate) fn read_node(
 ) -> Result<Option<NodeDetail>, &'static str> {
     let path = format!(
         "/api/agent-plans/{}/nodes/{}",
-        super::decisions::escape(author_id),
-        super::decisions::escape(node_id)
+        super::encode(author_id),
+        super::encode(node_id)
     );
     missing_as_none(api, &path)
 }

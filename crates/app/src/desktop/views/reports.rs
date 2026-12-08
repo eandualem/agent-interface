@@ -329,9 +329,9 @@ pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gp
 /// "Today 14:32", "Mon 27 Oct 09:05".
 pub(super) fn when(created_at: &str) -> String {
     let local = epoch_seconds(created_at).and_then(Local::at);
-    match (local, Local::now()) {
-        (Some(local), Some(now)) => format!("{} {}", local.day_name(&now), local.time()),
-        _ => created_at.to_owned(),
+    match local {
+        Some(local) => format!("{} {}", local.day_name(&Local::now()), local.time()),
+        None => created_at.to_owned(),
     }
 }
 

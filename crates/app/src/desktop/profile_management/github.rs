@@ -86,31 +86,24 @@ impl Drop for Stream {
 impl Section {
     /// Connect to the profile and read who agents act as, on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let read = connection.github_identity();
-            Ok::<_, Error>((connection, read))
-        });
-        cx.spawn(async move |this, cx| {
-            let opened = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match opened {
-                    // Only a row that was read follows changes: a service
-                    // without the route has nothing to announce.
-                    Ok((connection, Ok(identity))) => {
-                        section.read = Read::Shown(identity);
-                        section.stream = Some(Stream::start(connection.clone(), cx));
-                        section.connection = Some(connection);
-                    }
-                    Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
-                    Err(error) => {
-                        section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
-                    }
+        super::connect_and_load(
+            profile,
+            |connection| connection.github_identity(),
+            |section, opened, cx| match opened {
+                // Only a row that was read follows changes: a service
+                // without the route has nothing to announce.
+                Ok((connection, Ok(identity))) => {
+                    section.read = Read::Shown(identity);
+                    section.stream = Some(Stream::start(connection.clone(), cx));
+                    section.connection = Some(connection);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
+                Err(error) => {
+                    section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             read: Read::Loading,

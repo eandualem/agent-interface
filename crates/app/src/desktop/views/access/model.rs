@@ -109,13 +109,8 @@ fn swarm_of<'a>(
 /// and swarm agents are grouped by their swarm in the order each swarm is
 /// first met. A swarm agent whose swarm is not known, a role-less agent, or an
 /// agent with a role this version does not know is listed with the main
-/// agents, so no agent is hidden.
-pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
-    matching(overview, filter, "")
-}
-
-/// As [`groups`], keeping only agents whose name holds `query`, ignoring
-/// case.
+/// agents, so no agent is hidden. Only agents whose name holds `query`,
+/// ignoring case, are kept.
 pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) -> Groups<'a> {
     let query = query.trim().to_lowercase();
     let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
@@ -398,7 +393,7 @@ pub(super) fn status_label(status: GrantStatus) -> &'static str {
 pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
     agent.access.writable()
         && !entry.id.is_empty()
-        && grant_readable(&entry.grant)
+        && entry.grant.readable()
         && !matches!(
             entry.status,
             GrantStatus::Unknown | GrantStatus::RevocationPending
@@ -463,23 +458,6 @@ pub(super) fn time(at: &str, now: &DateTime<FixedOffset>) -> Option<DateTime<Fix
     DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|at| at.with_timezone(&now.timezone()))
-}
-
-/// Whether a grant can be fully understood and sent back safely by this
-/// version.
-pub(super) fn grant_readable(grant: &Grant) -> bool {
-    !matches!(
-        grant,
-        Grant::Unknown
-            | Grant::Folder {
-                access: Access::Unknown,
-                ..
-            }
-            | Grant::Repository {
-                access: RepositoryAccess::Unknown,
-                ..
-            }
-    )
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {

@@ -53,24 +53,12 @@ impl SessionChoices {
         self.index = self.index.min(self.rows.len() - 1);
     }
 
-    /// Current filter, including literal leading and trailing spaces.
-    pub fn query(&self) -> &str {
-        &self.query
-    }
-
-    /// Edit one character: Backspace/DEL remove a scalar, Ctrl-U clears, and
+    /// Replace the filter with one text-field update, filtering once. Each
+    /// character is an edit: Backspace/DEL remove a scalar, Ctrl-U clears, and
     /// printable characters append up to 80 scalars. Other controls do nothing.
-    /// Accepted edits select the first match, which must be presented before
-    /// activation. Matching uses full Unicode case folding, without normalization.
-    pub fn edit(&mut self, key: char) {
-        if self.edit_query(key) {
-            self.finish_edit();
-        }
-    }
-
-    /// Replace the filter with one text-field update, filtering once.
-    /// Characters follow the same rules as [`Self::edit`]. The new selection
-    /// must be presented before activation, including an empty replacement.
+    /// It selects the first match, which must be presented before activation,
+    /// including after an empty replacement. Matching uses full Unicode case
+    /// folding, without normalization.
     pub fn replace_query(&mut self, query: &str) {
         self.query.clear();
         for key in query.chars() {

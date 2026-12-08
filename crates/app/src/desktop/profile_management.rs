@@ -10,8 +10,7 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Error as ProfileError, Item, Profile, State,
-    operations::{Action, Status},
+    Connection, Error as ProfileError, Item, Profile, State, operations::Status,
     runtime_catalog::Authentication,
 };
 use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
@@ -39,7 +38,7 @@ const PAGE_SIZE: usize = 16;
 fn connect_and_load<V, T>(
     profile: Profile,
     load: impl FnOnce(&Connection) -> T + Send + 'static,
-    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>) + 'static,
+    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) where
     V: 'static,
@@ -53,7 +52,7 @@ fn connect_and_load<V, T>(
     cx.spawn(async move |this, cx| {
         let read = work.await;
         let _ = this.update(cx, |section, cx| {
-            apply(section, read);
+            apply(section, read, cx);
             cx.notify();
         });
     })
@@ -750,11 +749,6 @@ fn scoped_record(
     }
     Ok(saved)
 }
-fn action_label(action: Action) -> &'static str {
-    match action {
-        Action::Create => "Create profile",
-    }
-}
 fn status(snapshot: &Snapshot) -> &'static str {
     match snapshot.terminal.as_ref().map(|receipt| receipt.status) {
         Some(Status::Succeeded) => "Succeeded",
@@ -963,9 +957,7 @@ impl Render for Management {
             }
             Page::Operation { snapshot, .. } => {
                 body = body.child(ui::group_title(
-                    snapshot
-                        .as_ref()
-                        .map_or("Request", |s| action_label(s.action)),
+                    snapshot.as_ref().map_or("Request", |_| "Create profile"),
                     "Leaving stops waiting for it. Try the same request again to finish it.",
                 ));
                 if let Some(snapshot) = snapshot {
@@ -1021,7 +1013,7 @@ impl Render for Management {
                             snapshot
                                 .display_name
                                 .clone()
-                                .unwrap_or_else(|| action_label(snapshot.action).into()),
+                                .unwrap_or_else(|| "Create profile".into()),
                             status(snapshot).to_owned(),
                         ),
                         Err(error) => (message(*error).to_owned(), String::new()),

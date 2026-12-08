@@ -145,16 +145,7 @@ fn quote(text: &str) -> Result<String, Error> {
     if text.len() > 4096 || text.chars().any(char::is_control) {
         return Err(Error::Unreadable);
     }
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    Ok(out)
+    Ok(crate::views::encode(text))
 }
 
 fn valid_id(id: &str) -> bool {

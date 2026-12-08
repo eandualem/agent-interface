@@ -217,7 +217,7 @@ fn a_documents_page_that_repeats_its_cursor_is_refused() {
             ),
         ],
     );
-    let request = content::Request::Reports(ReportQuery::Documents(None, None), None);
+    let request = Request::Reports(ReportQuery::Documents(None, None), None);
     assert!(
         content::read(&connection, &request, &|| true)
             .result
@@ -276,7 +276,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let (_dir_b, b, server_b) = provider("b", replies("b"));
     for (query, _, _) in feeds {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
-            let request = content::Request::Reports(query.clone(), Some("worker".into()));
+            let request = Request::Reports(query.clone(), Some("worker".into()));
             let first = content::read(connection, &request, &|| true);
             assert_eq!(&first.identity, connection.identity());
             assert_eq!(first.request, request);
@@ -293,7 +293,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
             assert_eq!((page.items.len(), page.next.is_none()), (2, true));
         }
     }
-    for request in [content::Request::Response(7), content::Request::Document(7)] {
+    for request in [Request::Response(7), Request::Document(7)] {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
             let read = content::read(connection, &request, &|| true);
             assert_eq!(&read.identity, connection.identity());
@@ -328,24 +328,21 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     );
     for (request, error) in [
         (
-            content::Request::Reports(ReportQuery::Responses(None), None),
+            Request::Reports(ReportQuery::Responses(None), None),
             profiles::Error::BindingMismatch,
         ),
         (
-            content::Request::Reports(ReportQuery::Documents(None, None), None),
+            Request::Reports(ReportQuery::Documents(None, None), None),
             profiles::Error::BindingRequired,
         ),
-        (
-            content::Request::Document(7),
-            profiles::Error::BindingMismatch,
-        ),
+        (Request::Document(7), profiles::Error::BindingMismatch),
     ] {
         let read = content::read(&connection, &request, &|| true);
         assert_eq!(read.identity, *connection.identity());
         assert_eq!(read.result, Err(content::Error::Connection(error)));
     }
     assert_eq!(
-        content::read(&connection, &content::Request::Document(7), &|| true).result,
+        content::read(&connection, &Request::Document(7), &|| true).result,
         Err(content::Error::Content(
             "This document revision is no longer available from Agent Backbone."
         ))

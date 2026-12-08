@@ -1,8 +1,8 @@
 //! Work an agent runs in the background on the Rust service, such as a
 //! review, a build or a test. `GET /api/runs` lists only the active runs,
 //! queued or running; a run leaves the list when it ends. `GET
-//! /api/runs/{run_id}` reads one run, ended or not. An older service has
-//! neither route. Nothing here starts, cancels or retries a run.
+//! /api/runs/{run_id}` reads one run, ended or not. Nothing here starts,
+//! cancels or retries a run.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{Connection, Error, successful};
-use crate::{RESPONSE_LIMIT, Snapshot, is_uuid, object, views::epoch_seconds, within_depth};
+use crate::{RESPONSE_LIMIT, is_uuid, object, views::epoch_seconds, within_depth};
 
 /// Runs that left the list read by their ID after one roster read; any
 /// more are forgotten.
@@ -198,18 +198,6 @@ impl Runs {
         self.invalidate_index();
     }
 
-    /// Append one active run and invalidate the lazy registration index.
-    pub fn push_active(&mut self, run: Run) {
-        self.active.push(run);
-        self.invalidate_index();
-    }
-
-    /// Replace finished runs and invalidate the lazy registration index.
-    pub fn set_finished(&mut self, finished: Vec<Run>) {
-        self.finished = finished;
-        self.invalidate_index();
-    }
-
     fn invalidate_index(&mut self) {
         self.by_registration = OnceLock::new();
     }
@@ -271,8 +259,6 @@ impl Runs {
 #[derive(Default)]
 pub struct Book {
     runs: Runs,
-    /// The service answered that it has no runs, so it isn't asked again.
-    unserved: bool,
     /// When the roster read that the last good list read followed was
     /// observed: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
@@ -352,18 +338,8 @@ impl Book {
         &self.runs
     }
 
-    /// Read the active runs after `roster` was read on `connection`, only
-    /// when one of its agents reports runs or some were active at the last
-    /// read, so a service without runs is never asked. The runs that left
-    /// the list come back for [`Self::settle`], so the new list can be shown
-    /// first. A failed read keeps the book as it was, and marks the list
-    /// stale as [`Self::expire`] does. Runs on an I/O worker.
-    pub fn list(&mut self, connection: &Connection, roster: &Snapshot) -> Gone {
-        self.list_at(connection, roster, Instant::now())
-    }
-
     /// Read active runs using scalar roster facts captured under the source
-    /// lock, avoiding a full [`Snapshot`] clone when only staleness timestamp
+    /// lock, avoiding a full [`crate::Snapshot`] clone when only staleness timestamp
     /// and whether any agent reports background work are needed.
     pub fn list_for(
         &mut self,
@@ -374,15 +350,6 @@ impl Book {
         self.list_for_at(connection, observed_at, reported, Instant::now())
     }
 
-    fn list_at(&mut self, connection: &Connection, roster: &Snapshot, now: Instant) -> Gone {
-        let reported = roster
-            .details
-            .values()
-            .filter_map(|details| details.background)
-            .any(|counts| counts.running.saturating_add(counts.queued) > 0);
-        self.list_for_at(connection, roster.observed_at, reported, now)
-    }
-
     fn list_for_at(
         &mut self,
         connection: &Connection,
@@ -390,19 +357,12 @@ impl Book {
         reported: bool,
         now: Instant,
     ) -> Gone {
-        if self.unserved || (!reported && self.runs.active.is_empty()) {
+        if !reported && self.runs.active.is_empty() {
             return Gone::default();
         }
         let deadline = now + LOOKING;
         let listed = match connection.runs() {
             Ok(listed) => listed,
-            Err(Error::Unsupported) => {
-                self.unserved = true;
-                self.runs.active.clear();
-                self.runs.stale = false;
-                self.runs.invalidate_index();
-                return Gone::default();
-            }
             Err(_) => {
                 // The list stays inside, so a later read still finds the
                 // runs that ended meanwhile.
@@ -513,8 +473,8 @@ impl Book {
     /// Read back, at most `lookups` of them by `deadline`, the ended runs an
     /// earlier start kept. One the service no longer knows, that doesn't
     /// decode or that is active is dropped; one that can't be read now goes
-    /// to the back, to be tried again after the next roster read, unless the
-    /// service has no runs. Returns how many it read back.
+    /// to the back, to be tried again after the next roster read. Returns how
+    /// many it read back.
     fn recall(
         &mut self,
         connection: &Connection,
@@ -522,9 +482,6 @@ impl Book {
         lookups: usize,
         live: &dyn Fn() -> bool,
     ) -> usize {
-        if self.unserved {
-            self.recalled.clear();
-        }
         let mut ended = Vec::new();
         let mut retry = Vec::new();
         let mut read = 0;
@@ -540,11 +497,6 @@ impl Book {
                     if !matches!(run.state.as_str(), "queued" | "running") {
                         ended.push(run);
                     }
-                }
-                Err(Error::Unsupported) => {
-                    self.recalled.clear();
-                    retry.clear();
-                    break;
                 }
                 Err(Error::Refused(404) | Error::Invalid) => {}
                 Err(_) => retry.push(id),
@@ -612,18 +564,14 @@ impl Book {
 }
 
 impl Connection {
-    /// The active runs on this profile's service, queued or running. A
-    /// service without runs is `Unsupported`; a run that doesn't decode is
-    /// skipped. Runs on an I/O worker.
+    /// The active runs on this profile's service, queued or running. A run
+    /// that doesn't decode is skipped. Runs on an I/O worker.
     pub fn runs(&self) -> Result<Vec<Run>, Error> {
         #[derive(Deserialize)]
         struct Listed {
             items: Vec<Box<RawValue>>,
         }
         let response = self.response_within("/api/runs", None, RESPONSE_LIMIT, WAIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
         successful(&response)?;
         if !within_depth(&response.body) {
             return Err(Error::Invalid);
@@ -641,6 +589,7 @@ impl Connection {
 
     /// One run by its ID, ended or not. Only an ID of 32 lowercase hex
     /// digits is put in the path. Runs on an I/O worker.
+    #[cfg(test)]
     pub fn run(&self, run_id: &str) -> Result<Run, Error> {
         self.run_within(run_id, WAIT)
     }

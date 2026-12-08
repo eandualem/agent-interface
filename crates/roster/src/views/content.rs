@@ -1,48 +1,7 @@
 //! Content read through one verified connection. It only reads.
 
-use super::{Api, DocumentRevision, ReportPage, ReportQuery, decisions, documents, reports};
+use super::{Api, DocumentRevision, ReportPage, Request, decisions, documents, reports};
 use crate::profiles::{Connection, Identity};
-
-/// Retained content and explicitly supported read-only observation views.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Request {
-    /// Configured agents and swarms from the captured profile.
-    Team,
-    /// Agent chooser rows from the roster independently of swarm discovery.
-    Members,
-    /// Tag membership and shared library associations.
-    Tags,
-    /// The policy catalog by scope, with the base brief from the agents' briefs.
-    Policies,
-    /// Skill catalog and provider previews.
-    Skills,
-    /// Token usage on the captured profile.
-    Usage(super::Range),
-    /// Deliveries, events and state history on the captured profile.
-    Activity,
-    /// A filtered feed page, including its original pagination cursor.
-    Reports(ReportQuery, Option<String>),
-    /// An explicitly opened answer or correction.
-    Response(u64),
-    /// An explicitly opened HTML revision.
-    Document(u64),
-    /// The open decisions, or a page of the answered ones.
-    Decisions(decisions::DecisionQuery),
-}
-
-impl Request {
-    /// A Document's HTML is read only on an explicit request, never
-    /// periodically. Its list is metadata and is read like other feeds.
-    pub fn explicit(&self) -> bool {
-        matches!(self, Self::Document(_))
-    }
-
-    /// Whether a poll can reuse its last read when nothing changed: the
-    /// newest responses, read whole, answer by answer.
-    pub fn reusable(&self) -> bool {
-        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
-    }
-}
 
 /// Retained content, each from the connection that read it.
 #[derive(Clone, Debug, PartialEq)]

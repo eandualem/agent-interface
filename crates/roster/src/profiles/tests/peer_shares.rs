@@ -1,7 +1,6 @@
 use super::*;
 use crate::profiles::peers::{
-    Overview, Reviews, Share, ShareContent, ShareDetail, ShareKind, SharePage, ShareReason,
-    ShareSource, ShareState,
+    Overview, Reviews, Share, ShareKind, SharePage, ShareReason, ShareSource, ShareState,
 };
 
 macro_rules! fixture {
@@ -59,19 +58,6 @@ fn the_services_share_fixtures_parse_into_the_client_shapes() {
             document_revision_id: 42
         })
     )));
-
-    let document: ShareDetail = parse(fixture!("peer-share-document"));
-    assert!(matches!(
-        document.content,
-        Some(ShareContent::Document { ref html }) if html.starts_with("<h1>Release plan</h1>")
-    ));
-    let sheet: ShareDetail = parse(fixture!("peer-share-sheet"));
-    let Some(ShareContent::Sheet(sheet)) = sheet.content else {
-        panic!("a kept Sheet carries its content");
-    };
-    assert!(sheet["workbook"].is_object() && sheet["results"].is_array());
-    let dropped: ShareDetail = parse(fixture!("peer-share-dropped"));
-    assert!(dropped.content.is_none() && dropped.share.state == ShareState::Kept);
 
     let reviews: Reviews = parse(fixture!("peer-reviews-shares"));
     assert_eq!(reviews.items.len(), 1);

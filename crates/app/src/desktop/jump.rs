@@ -259,7 +259,7 @@ impl Browser {
             let hit = Hit {
                 group: "COMMANDS",
                 label: "Access".into(),
-                meta: "agents, requests and browsers".into(),
+                meta: "agents and browsers".into(),
                 agent: None,
                 target: Target::Access(target),
             };

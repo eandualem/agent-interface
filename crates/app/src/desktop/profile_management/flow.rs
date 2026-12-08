@@ -42,11 +42,6 @@ pub(in crate::desktop) enum Event {
     Terminal,
     /// Cancelled, or finished; whatever was made stays.
     Close,
-    /// A request to make the profile, under this key, is about to be sent,
-    /// with the Git name and email typed for it.
-    Creating(String, Option<(String, String)>),
-    /// The saved request that could not be read was forgotten.
-    Forgotten,
     /// First run's setup made or kept this profile, to bind with the Git
     /// name and email typed for it.
     Adopted(String, Option<(String, String)>),
@@ -79,8 +74,6 @@ enum Stalled {
 struct Made {
     library: PathBuf,
     profile: Profile,
-    /// The create request asked for this computer's Git identity.
-    copies_git_identity: bool,
 }
 
 /// The Git name and email a new profile's agents commit as. A profile starts
@@ -281,27 +274,8 @@ impl Flow {
         cx.notify();
     }
 
-    /// First run closed while its profile was being made: Try the same
-    /// request again resends that request under its own ID, which the service
-    /// answers with the profile it made, rather than making another one.
-    pub fn resume_request(
-        &mut self,
-        key: String,
-        typed: Option<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        // The request's own Git choice: typed values are set once it is made,
-        // and stay in the fields if it has to be made again.
-        self.carry_identity(typed, cx);
-        self.stalled = Some(Stalled::Unconfirmed(key));
-        self.error = Some(
-            "Setup closed while the profile was being made. Try the same request again.".into(),
-        );
-        cx.notify();
-    }
-
-    /// The Git choice saved with a first profile made or asked for before the
-    /// app last closed: the name and email typed then, else none.
+    /// The Git choice saved with a first profile made before the app last
+    /// closed: the name and email typed then, else none.
     pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
         self.chosen = Some(match typed {
             Some((name, email)) => {
@@ -344,7 +318,7 @@ impl Flow {
     /// folded, as they are optional.
     fn found_identity(&mut self, computer: (String, String), cx: &mut Context<Self>) {
         let (name, email) = computer.clone();
-        // A recovered request's typed values stay in the fields.
+        // The values typed for a profile carried on with stay in the fields.
         if !matches!(self.chosen, Some(Identity::Typed(..))) {
             self.git
                 .name
@@ -477,16 +451,6 @@ impl Flow {
                 }
             },
         };
-        if let Some(prepared) = &prepared {
-            let typed = match self.identity(cx) {
-                Identity::Typed(name, email) => Some((name, email)),
-                _ => None,
-            };
-            cx.emit(Event::Creating(
-                Controller::key(prepared.request_id()),
-                typed,
-            ));
-        }
         self.error = None;
         self.busy = true;
         // One choice for the whole operation, whatever the fields show later.
@@ -510,22 +474,9 @@ impl Flow {
                 }
                 match result {
                     Ok(made) => {
-                        // A request resumed after the app closed keeps its own
-                        // choice; under the Rust service the app sets it.
-                        if made.copies_git_identity && flow.chosen == Some(Identity::None) {
-                            flow.chosen = Some(Identity::Computer);
-                        }
                         flow.library = Some(made.library);
                         flow.profile = Some(made.profile);
                         flow.connect(cx);
-                    }
-                    // A first run that closed while asking the service for its
-                    // profile, before setup made it, goes on with the profile
-                    // this computer has, keeping the request's Git choice.
-                    Err((Stalled::NeedsPro, ..)) if flow.first_run_setup.is_some() => {
-                        flow.busy = false;
-                        let display = flow.name.read(cx).value().trim().to_owned();
-                        return flow.set_up_first(display, cx);
                     }
                     Err((stalled, profile, message)) => {
                         flow.busy = false;
@@ -638,10 +589,7 @@ impl Flow {
                 }
                 flow.busy = false;
                 match result {
-                    Ok(()) => {
-                        flow.stalled = None;
-                        cx.emit(Event::Forgotten);
-                    }
+                    Ok(()) => flow.stalled = None,
                     Err(message) => flow.error = Some(message.into()),
                 }
                 cx.notify();
@@ -1433,7 +1381,6 @@ fn make(
     let controller = journal::Journal::open(&library.join("profile-operations"))
         .map(|journal| Controller::new(journal, &client))
         .map_err(|_| unavailable(&made))?;
-    let mut copies_git_identity = prepared.as_ref().is_some_and(Prepared::copies_git_identity);
     let profile = match (made, resume) {
         // Read it again: an earlier attempt may have changed it.
         (Some(profile), Some(Stalled::NotStarted)) => client
@@ -1448,12 +1395,7 @@ fn make(
                         .and_then(|_| controller.submit(&key, &alive));
                     result.map_err(|_| unconfirmed(key))?
                 }
-                (None, Some(Stalled::Unconfirmed(key))) => {
-                    copies_git_identity = controller
-                        .read(&key)
-                        .is_ok_and(|saved| saved.copies_git_identity);
-                    recover(&controller, &key, &alive)?
-                }
+                (None, Some(Stalled::Unconfirmed(key))) => recover(&controller, &key, &alive)?,
                 _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
             };
             match (receipt.status, receipt.identity) {
@@ -1499,11 +1441,7 @@ fn make(
         }
     };
     // The service serves a profile from the moment it makes it.
-    Ok(Made {
-        library,
-        profile,
-        copies_git_identity,
-    })
+    Ok(Made { library, profile })
 }
 
 /// The receipt of a create request sent before, reading what is saved first:

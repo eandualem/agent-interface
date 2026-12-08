@@ -430,8 +430,7 @@ seconds. First run uses only the local list to find the saved ID. Once that
 list shows the ID is gone, first run asks for a name and sends `initialize`
 with the person's choice. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
-Details shows the reason and the service log location. An earlier version's request that the service refused for
-want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
+Details shows the reason and the service log location. Without a `backbone` command nothing has failed: "Agent
 Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
@@ -785,8 +784,7 @@ unit, and a fresh idle agent with runs has a dot inside its ring at any width.
 
 After publishing each roster, the worker reads the active runs with
 `GET /api/runs`, but only while an agent reports queued or running runs or
-some were active at the last read, so an older service is never asked; a 404
-stops the asking for the worker's life. The new list is published at
+some were active at the last read. The new list is published at
 once; then each run that has left it is read once by its ID, and kept when
 it has ended, newest first by end time and at most 32. The service lists
 only active runs, so the history holds only runs the app saw queued or
@@ -1770,7 +1768,7 @@ build-time advisory exception are described below.
   app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
   image staging) for atomic writes and staging, by `test-support` and the
   benchmark for private tmux and work directories, and as a dev-dependency by
-  `tmux` and `roster`.
+  `roster`.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
@@ -3229,17 +3227,10 @@ Create request checkpoints use a private consumer format, version 2, separate
 from the provider protocol. They keep the exact generated request bytes and the
 first result: the new profile's identity, or a refusal code. Restoring validates
 the original request and saved result without discovery, new IDs or command
-execution. Version 1, written by builds from #211 until #293 (earlier ones
-kept a context field the app now refuses), is still read when it is
-byte for byte what such a build wrote, asks for the `core-v1` baseline within
-the response limit, as those builds always did, and holds what version 2 can:
-no result, a success with one machine ID, or a refusal. A create left
-unconfirmed there can be sent again under its original request ID, and the
-next save writes version 2. The comparison relies on `serde_json`'s
-`preserve_order`, which the roster declares, because those builds wrote keys in
-insertion order. Any other record, including a version-1 one with a pending
-observation, which only the service the app no longer uses wrote, reads as
-invalid and can be forgotten. Provider diagnostic prose is discarded. A
+execution. A record of any other version reads as invalid and can be
+forgotten. Checkpoints are written in insertion order and compared byte for
+byte, so the roster turns on `serde_json`'s `preserve_order` itself rather
+than relying on another crate to. Provider diagnostic prose is discarded. A
 restored record supplies expectations only; durable storage and verification
 of the original operator context are required before a restored request may
 execute.
@@ -3300,8 +3291,9 @@ uses its own controller and journal with the same durable recovery boundary.
 
 Recovered controller state crosses a fresh directory-sync barrier before it is
 returned or treated as terminal. A visible record alone cannot establish durable
-completion after an earlier post-rename sync failure. The journal's ordinary
-read remains a storage inspection; `read_durable` provides this recovery barrier.
+completion after an earlier post-rename sync failure. The journal's plain read,
+which only tests use, inspects storage without that barrier; `read_durable`
+provides it.
 
 Setup terminal observations have a separate private checkpoint from request
 intent. They retain the request, action, sequence and bounded outcome/retry

@@ -137,7 +137,6 @@ fn an_attachment_proposal_is_displayed_only_after_a_successful_save() {
     let menu = TabMenu {
         origin: None,
         ticket: Rc::new(()),
-        creation: None,
         workspace: window.model().selected.clone(),
         tab: window.model().tab().unwrap().clone(),
         shell: window.model().attachment_target(),

@@ -322,7 +322,7 @@ fn app_shells(root: &Path) -> Vec<Registration> {
 /// Stops the app's ordinary shell servers in the run's own private
 /// directories, each on its own socket, before removing a directory would
 /// leave them running without one.
-pub fn stop_app_shells(root: &Path) -> Vec<Value> {
+fn stop_app_shells(root: &Path) -> Vec<Value> {
     app_shells(root)
         .iter()
         .map(|server| kill_server(server, root))

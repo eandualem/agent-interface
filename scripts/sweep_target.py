@@ -8,9 +8,9 @@ cargo reports for them, whether it was rebuilt or still fresh, and removes
 every other hashed artifact from target/debug. That keeps exactly the latest
 build warm. Of the object files rustc leaves in target/debug/deps, it keeps
 those a unit's output names: each rebuild of a unit writes a new set under
-the same hash. It removes target/debug/incremental once that passes 1 GB,
+the same hash. It removes target/debug/incremental once that passes 1 GiB,
 which keeps target/ within 5 GB, and names Zig's cache in .native/zig-cache
-once that passes 2 GB.
+once that passes 2 GiB.
 Every step builds Ghostty's core with LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 unless the environment sets another mode. Then it runs the tests with
 `cargo nextest run`, whose result is the script's. Nextest runs each test in
@@ -325,13 +325,13 @@ def main(test_args):
             shutil.rmtree(incremental)
         for handle in held:
             handle.close()
-        print(f"Removed {freed / 1024**3:.1f} GB. target/ is {size(target) / 1024**3:.1f} GB.")
+        print(f"Removed {freed / 1024**3:.1f} GiB. target/ is {size(target) / 1024**3:.1f} GiB.")
         # Zig's cache for Ghostty's core, kept outside target/ by
         # .cargo/config.toml. A release build or another target directory
         # may be using it without holding these locks, so it is only named.
         zig_cache = root / ".native" / "zig-cache"
         if size(zig_cache) > ZIG_CACHE_LIMIT:
-            print(f"{zig_cache} is {size(zig_cache) / 1024**3:.1f} GB: "
+            print(f"{zig_cache} is {size(zig_cache) / 1024**3:.1f} GiB: "
                   "remove it when no build is running.")
     command = ["cargo", "nextest", "run", *test_args]
     print("+", " ".join(command), flush=True)

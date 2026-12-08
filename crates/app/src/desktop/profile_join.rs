@@ -725,7 +725,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         ),
         Some(Outcome::Denied) => ended(
             "Not approved",
-            format!("The owner of {name} said no."),
+            format!("The request to join {name} was denied."),
             false,
         ),
         Some(Outcome::Expired) => ended(

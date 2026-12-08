@@ -27,12 +27,15 @@ use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
+use super::agent_status;
 use super::{
     components::{self as ui, mono},
     design::{colors, tokens},
     name::{NameEvent, NameField},
 };
 use agent_interface_roster::profiles::Connection;
+use clock::{Clock, rolls_in, settle, settle_agent, since};
+pub(super) use clock::{ago, ago_now};
 use source::Source;
 
 mod access;
@@ -166,7 +169,29 @@ pub(super) enum Grouping {
 pub(super) enum TeamAgentAction {
     Start { resume: bool },
     Stop,
-    Restart { resume: bool },
+    Restart,
+}
+
+impl TeamAgentAction {
+    /// What is shown while this action runs for `name`.
+    fn pending(self, name: &str) -> String {
+        match self {
+            Self::Start { resume: true } => format!("Resuming {name}…"),
+            Self::Start { resume: false } => format!("Starting {name}…"),
+            Self::Stop => format!("Stopping {name}…"),
+            Self::Restart => format!("Restarting {name}…"),
+        }
+    }
+
+    /// Run this action for `name`, stopping only `registration` when it is
+    /// given, and say how it went. Runs on an I/O worker.
+    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> String {
+        match self {
+            Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
+            Self::Stop => connection.stop_agent(name, registration).message(),
+            Self::Restart => connection.restart_agent(name, false).message(),
+        }
+    }
 }
 
 /// How the usage view groups its rows.
@@ -746,7 +771,7 @@ impl ViewPane {
             return pane;
         }
         if pane.view.kind == ViewKind::Artifacts {
-            let artifacts = artifacts::create(directory, cx);
+            let artifacts = cx.new(|cx| artifacts::ArtifactPane::new(directory, cx));
             pane._search
                 .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
                     cx.emit(ViewEvent::Focus)
@@ -1910,26 +1935,11 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notice = Some(match action {
-            TeamAgentAction::Start { resume: true } => format!("Resuming {name}…"),
-            TeamAgentAction::Start { resume: false } => format!("Starting {name}…"),
-            TeamAgentAction::Stop => format!("Stopping {name}…"),
-            TeamAgentAction::Restart { .. } => format!("Restarting {name}…"),
-        });
+        self.team_notice = Some(action.pending(&name));
         let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                TeamAgentAction::Start { resume } => {
-                    connection.start_agent(&agent, resume).roster_message()
-                }
-                TeamAgentAction::Stop => connection
-                    .stop_agent(&agent, registration.as_deref())
-                    .message(),
-                TeamAgentAction::Restart { resume } => {
-                    connection.restart_agent(&agent, resume).message()
-                }
-            }
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { action.run(&connection, &agent, registration.as_deref()) });
         cx.spawn(async move |this, cx| {
             let message = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -2371,146 +2381,6 @@ fn read_keeping(
     }
 }
 
-thread_local! {
-    /// Seconds until the soonest age or day label drawn since
-    /// [`Clock::begin`] reads otherwise.
-    static ROLLS: Cell<Option<f64>> = const { Cell::new(None) };
-}
-
-/// Note that a label just drawn reads otherwise in `seconds`.
-pub(super) fn rolls_in(seconds: f64) {
-    ROLLS.with(|rolls| {
-        rolls.set(Some(
-            rolls.get().map_or(seconds, |soonest| soonest.min(seconds)),
-        ))
-    });
-}
-
-/// [`ago`] for an age that grows with the clock, noting when its text
-/// changes: each second under a minute, then each minute, hour or day.
-pub(super) fn ago_now(seconds: f64) -> String {
-    let age = seconds.max(0.0);
-    // A time still ahead reads 0s until it is a second past.
-    if seconds < 0.0 {
-        rolls_in(1.0 - seconds);
-        return ago(seconds);
-    }
-    let unit = if age < 60.0 {
-        1.0
-    } else if age < 3_600.0 {
-        60.0
-    } else if age < 86_400.0 {
-        3_600.0
-    } else {
-        86_400.0
-    };
-    rolls_in(unit - age % unit);
-    ago(seconds)
-}
-
-/// When something Backbone reports only as `age` seconds old began, by
-/// this machine's clock to the second: stored in place of the age, which
-/// grows with every read, so the label clock ages it. `previous` is what an
-/// earlier read gave; within two seconds of it the start is taken as the
-/// same, since a read's latency and the rounding move it a little, so an
-/// unchanged state compares equal and its label never steps back.
-pub(super) fn began(previous: Option<f64>, age: f64) -> f64 {
-    began_at(previous, views::now() as f64, age)
-}
-
-fn began_at(previous: Option<f64>, now: f64, age: f64) -> f64 {
-    let began = (now - age).round();
-    previous
-        .filter(|previous| (previous - began).abs() <= 2.0)
-        .unwrap_or(began)
-}
-
-/// An agent card as it arrives, after `previous`: since when it is in its
-/// state, not for how long, and its evidence only while the card draws it.
-pub(super) fn settle_agent(agent: &mut views::Agent, previous: Option<&views::Agent>) {
-    // Only the same state keeps its start; a new one starts afresh.
-    let previous = previous
-        .filter(|previous| previous.state == agent.state)
-        .and_then(|previous| previous.state_began);
-    agent.state_began = agent
-        .state_age_seconds
-        .take()
-        .map(|age| began(previous, age));
-    // Its evidence as drawn: the stale note alone, or nothing.
-    let state = crate::desktop::components::AgentState::from_runtime(&agent.state);
-    (agent.state_source, agent.evidence) =
-        super::agent_status::drawn_evidence(agent.state_source.as_deref(), state, &agent.evidence);
-}
-
-/// Members as a view shows them. Backbone sends the read time as an online
-/// agent's `state_since`, and its evidence, on every read; neither is drawn
-/// from a view's members (the roster's own copy is).
-pub(super) fn quiet_members<'a>(members: impl IntoIterator<Item = &'a mut views::Member>) {
-    for member in members {
-        member.state_since = None;
-        member.evidence.clear();
-    }
-}
-
-/// A read as it arrives, after `previous`, keeping only what the pane
-/// draws, so a read that changes nothing drawn compares equal.
-fn settle(data: &mut Data, previous: Option<&Data>) {
-    match data {
-        Data::Team(team) => quiet_members(&mut team.members),
-        Data::Activity(activity) => quiet_members(&mut activity.members),
-        Data::Skills(library) => quiet_members(&mut library.agents),
-        Data::Tags(library) => quiet_members(&mut library.agents),
-        Data::Agent(agent) => settle_agent(
-            agent,
-            match previous {
-                Some(Data::Agent(previous)) => Some(previous),
-                _ => None,
-            },
-        ),
-        _ => {}
-    }
-}
-
-/// Redraws a view once, when the soonest age or day label it drew would
-/// read otherwise, so unchanged reads need not redraw it to keep time.
-#[derive(Default)]
-pub(super) struct Clock(Option<Task<()>>);
-
-impl Clock {
-    /// Before a view draws: forget labels drawn elsewhere.
-    pub(super) fn begin() {
-        ROLLS.with(|rolls| rolls.set(None));
-    }
-
-    /// After it drew: wake it when its soonest label changes, unless it is
-    /// no longer visible then; it is drawn again once shown. Labels read
-    /// the clock in whole seconds, so the wake falls just after the whole
-    /// second at which the label turns, never sooner than a tick away.
-    pub(super) fn end<V: 'static>(&mut self, visible: Rc<Cell<bool>>, cx: &mut Context<V>) {
-        self.0 = ROLLS.with(Cell::take).map(|seconds| {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |now| now.as_secs_f64());
-            let wait = wake_after(now, seconds);
-            cx.spawn(async move |view, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs_f64(wait))
-                    .await;
-                if visible.get() {
-                    let _ = view.update(cx, |_, cx| cx.notify());
-                }
-            })
-        });
-    }
-}
-
-/// Seconds from `now` until a label `rolls` seconds away turns: just after
-/// the whole second it turns at, since labels read the clock in whole
-/// seconds, and never less than a tick.
-fn wake_after(now: f64, rolls: f64) -> f64 {
-    ((now.floor() + rolls).ceil() - now + 0.02).max(0.05)
-}
-
 /// A view's read that could not be made, unlike a refusal, which keeps
 /// [`views::UNAVAILABLE`].
 const NOT_ANSWERING: &str = "Agent Backbone is not answering.";
@@ -2522,23 +2392,6 @@ fn stale_banner(error: &str, read_at: Option<std::time::Instant>) -> String {
     } else {
         format!("{error} Showing the last data read.")
     }
-}
-
-/// How long ago, in one unit: 40s, 6m, 2h, 3d.
-pub(super) fn ago(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        _ => format!("{}d", seconds / 86_400),
-    }
-}
-
-/// How long ago an epoch time was.
-fn since(at: Option<f64>) -> String {
-    at.map(|at| ago_now(views::now() as f64 - at))
-        .unwrap_or_default()
 }
 
 /// A path with the home directory written as `~`.

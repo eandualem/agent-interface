@@ -17,13 +17,12 @@ pub struct Observation {
     /// Captured profile origin, absent only for a workspace without a profile.
     pub identity: Option<Identity>,
     /// Typed profile verification failure; failed observations contain no sessions.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub profile_error: Option<ProfileError>,
     /// Exact names from the latest successful query; empty on failure.
     pub sessions: Vec<String>,
     /// None for a successful query, including an absent server.
     pub error: Option<String>,
-    /// When this successful query completed; none on failure.
-    pub observed_at: Option<Instant>,
 }
 
 enum Source {
@@ -44,7 +43,6 @@ impl Source {
             profile_error: Some(error),
             sessions: Vec::new(),
             error: Some("The original profile could not verify its session source.".into()),
-            observed_at: None,
         };
         let socket = match self {
             Self::Standalone(socket) => socket.as_path(),
@@ -77,14 +75,12 @@ impl Source {
                 profile_error: None,
                 sessions,
                 error: None,
-                observed_at: Some(Instant::now()),
             },
             Err(error) => Observation {
                 identity,
                 profile_error: None,
                 sessions: Vec::new(),
                 error: Some(error.to_string()),
-                observed_at: None,
             },
         })
     }

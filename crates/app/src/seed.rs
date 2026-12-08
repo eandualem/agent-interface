@@ -51,32 +51,9 @@ impl Leftover {
         listed: &[(String, Option<usize>)],
         deadline: Instant,
     ) -> io::Result<Vec<Option<Vec<u8>>>> {
-        #[cfg(test)]
-        before_read(&self.socket, &self.names);
         let contents = buffers::take(&self.socket, listed, deadline)?;
         self.names.clear();
         Ok(contents)
-    }
-}
-
-/// What a test runs before the buffers of a line on the server at a socket
-/// are read, once, given their names.
-#[cfg(test)]
-pub(crate) static BEFORE_READ: std::sync::Mutex<Vec<(PathBuf, Hook)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(crate) type Hook = Box<dyn FnOnce(&[String]) + Send>;
-
-#[cfg(test)]
-fn before_read(socket: &Path, names: &[String]) {
-    let hook = {
-        let mut hooks = BEFORE_READ.lock().unwrap_or_else(|e| e.into_inner());
-        let found = hooks.iter().position(|(ours, _)| ours == socket);
-        found.map(|index| hooks.remove(index).1)
-    };
-    if let Some(hook) = hook {
-        hook(names);
     }
 }
 

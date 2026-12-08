@@ -1,10 +1,7 @@
 //! The native Settings window: appearance applies to every open window at
 //! once and is saved in the settings file. Built from the design components.
 
-use gpui::{
-    App, Bounds, Context, Global, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, point, prelude::*, px, size,
-};
+use gpui::{App, Context, Global, SharedString, Window, WindowHandle, div, prelude::*, px, size};
 
 use super::{
     Browser, components as ui,
@@ -188,28 +185,16 @@ pub fn show(cx: &mut App) {
         return;
     }
     let t = tokens();
-    let options = WindowOptions {
-        app_id: Some(super::APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(t.size.settings_width), px(t.size.settings_height)),
-            cx,
-        ))),
-        window_min_size: Some(size(
+    let options = super::window_options(
+        "Settings",
+        size(px(t.size.settings_width), px(t.size.settings_height)),
+        size(
             px(t.size.settings_width - t.size.panel_width / 2.0),
             px(t.size.settings_height - t.size.panel_width / 2.0),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(t.size.window_controls_x),
-                px(t.size.window_controls_y),
-            )),
-        }),
-        ..Default::default()
-    };
+        ),
+        t.size.window_controls_y,
+        cx,
+    );
     if let Ok(handle) = cx.open_window(options, |window, cx| {
         let id = window.window_handle().window_id();
         cx.new(|cx| {

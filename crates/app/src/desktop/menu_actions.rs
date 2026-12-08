@@ -40,7 +40,6 @@ impl Browser {
         self.tab_menu = model.tab().cloned().map(|tab| TabMenu {
             origin: None,
             ticket: Rc::new(()),
-            creation: None,
             workspace: model.selected.clone(),
             shell: model
                 .pane()
@@ -48,11 +47,9 @@ impl Browser {
                 .and_then(|_| model.attachment_target()),
             tab,
         });
-        let creation = self.creation_target();
         let origin = self.selected_navigation_origin();
         if let Some(menu) = &mut self.tab_menu {
             menu.origin = origin;
-            menu.creation = creation;
         }
         self.editing = None;
         self.chooser = None;

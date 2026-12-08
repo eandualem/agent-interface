@@ -106,6 +106,7 @@ pub struct Found {
 /// whitespace, comments and at most one `figcaption` of the content the
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
+#[cfg(test)]
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
     scan(html, until, false, html.len()).pointers
 }

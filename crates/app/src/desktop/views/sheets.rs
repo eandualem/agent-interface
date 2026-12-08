@@ -882,7 +882,7 @@ impl Sheets {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok(Accepted::Feedback(receipt)) => {
+                    Ok(receipt) => {
                         s.pending = None;
                         s.pending_uncertain = false;
                         conversation.update(cx, |c, cx| {
@@ -1231,10 +1231,7 @@ mod tests {
         assert_eq!(requests.try_recv().unwrap(), original);
         assert!(!uncertain);
         let selection = select_cell(&grid, pending.as_ref(), None, (0, 0), false).unwrap();
-        assert!(matches!(
-            client.submit(&send(Some(selection))),
-            Ok(Accepted::Feedback(_))
-        ));
+        assert!(client.submit(&send(Some(selection))).is_ok());
         let (new_id, new_body) = requests.try_recv().unwrap();
         assert_ne!(new_id, original.0);
         let body: serde_json::Value = serde_json::from_slice(&new_body).unwrap();

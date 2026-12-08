@@ -85,8 +85,6 @@ impl Library {
                         {
                             return Ok(None);
                         }
-                        #[cfg(test)]
-                        tests::count_load(&directory);
                         let document = store
                             .read_document()?
                             .inspect_err(|_| refused = Some(current))?;
@@ -224,17 +222,6 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
     use std::cell::Cell;
-
-    static LOADS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
-
-    /// Count record reads per library, so parallel tests do not share a count.
-    pub(super) fn count_load(directory: &Path) {
-        *LOADS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(directory.to_owned())
-            .or_default() += 1;
-    }
 
     #[test]
     fn a_server_is_remembered_once_until_the_library_is_replaced_or_moved() {

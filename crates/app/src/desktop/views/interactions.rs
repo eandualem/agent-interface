@@ -69,7 +69,7 @@ impl Source {
         id: u64,
     ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
         use agent_interface_roster::views::{self, content};
-        content::read(self.connection(), &content::Request::Response(id), &|| true)
+        content::read(self.connection(), &views::Request::Response(id), &|| true)
             .result
             .and_then(|data| match data {
                 content::Data::Reports(page) => Ok(page),
@@ -852,28 +852,20 @@ impl Interactions {
         cx: &mut Context<Self>,
     ) {
         let key = format!("{}\n{}\n{}", self.source.key(), kind.name(), id);
-        let conversation = if let Some(c) = self.conversations.get(&key) {
-            c.clone()
-        } else {
-            let target = super::conversation::ReferenceTarget {
-                kind,
-                id,
-                connection: self.source.connection().clone(),
-            };
-            let c = cx
-                .new(|cx| Conversation::about_reference(target, self.visible.clone(), window, cx));
-            self.subscriptions
-                .push(cx.observe(&c, |_, _, cx| cx.notify()));
-            self.conversations.insert(key, c.clone());
-            c
-        };
-        self.close_conversation(cx);
-        conversation.update(cx, |c, cx| {
-            c.set_active(true, cx);
-            c.open_panel(window, cx);
-        });
-        self.conversation = Some(conversation);
-        cx.notify();
+        let visible = self.visible.clone();
+        self.open_conversation(
+            key,
+            move |connection, window, cx| {
+                let target = super::conversation::ReferenceTarget {
+                    kind,
+                    id,
+                    connection: connection.clone(),
+                };
+                Conversation::about_reference(target, visible, window, cx)
+            },
+            window,
+            cx,
+        );
     }
 
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -891,12 +883,29 @@ impl Interactions {
         };
         let visible = self.visible.clone();
         let focus = self.agent.clone().unwrap_or_default();
+        self.open_conversation(
+            key,
+            move |_, window, cx| {
+                Conversation::about_interaction(&item, &focus, target, visible, window, cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Open the conversation kept under `key`, made by `build` from the
+    /// source's connection the first time.
+    fn open_conversation(
+        &mut self,
+        key: String,
+        build: impl FnOnce(&Connection, &mut Window, &mut Context<Conversation>) -> Conversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let conversation = if let Some(c) = self.conversations.get(&key) {
             c.clone()
         } else {
-            let c = cx.new(|cx| {
-                Conversation::about_interaction(&item, &focus, target, visible, window, cx)
-            });
+            let c = cx.new(|cx| build(self.source.connection(), window, cx));
             self.subscriptions
                 .push(cx.observe(&c, |_, _, cx| cx.notify()));
             self.conversations.insert(key, c.clone());

@@ -57,7 +57,7 @@ impl Section {
         super::connect_and_load(
             profile,
             |connection| connection.machines(),
-            |section, read| match read {
+            |section, read, _| match read {
                 Ok((connection, machines)) => {
                     section.list = listed(machines);
                     section.connection = Some(connection);

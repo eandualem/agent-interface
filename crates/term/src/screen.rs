@@ -405,7 +405,7 @@ impl Screen {
     }
 
     /// Records a row's soft-wrap flag when copying terminal display data.
-    pub fn set_row_wrapped(&mut self, row: u16, wrapped: bool) {
+    pub(crate) fn set_row_wrapped(&mut self, row: u16, wrapped: bool) {
         if let Some(slot) = self.row_data.get_mut(usize::from(row)) {
             Arc::make_mut(slot).wrapped = wrapped;
         }

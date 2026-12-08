@@ -13,24 +13,6 @@ pub(in crate::desktop) struct Source {
     generation: Cell<u64>,
 }
 
-fn request(request: &views::Request) -> content::Request {
-    match request {
-        views::Request::Members => content::Request::Members,
-        views::Request::Team => content::Request::Team,
-        views::Request::Tags => content::Request::Tags,
-        views::Request::Policies => content::Request::Policies,
-        views::Request::Skills => content::Request::Skills,
-        views::Request::Usage(range) => content::Request::Usage(*range),
-        views::Request::Activity => content::Request::Activity,
-        views::Request::Reports(query, agent) => {
-            content::Request::Reports(query.clone(), agent.clone())
-        }
-        views::Request::Response(id) => content::Request::Response(*id),
-        views::Request::Document(id) => content::Request::Document(*id),
-        views::Request::Decisions(query) => content::Request::Decisions(query.clone()),
-    }
-}
-
 impl Source {
     pub fn start(
         connection: &Connection,
@@ -59,13 +41,7 @@ impl Source {
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         Ok(Self {
-            worker: BoundContentSource::start(
-                connection.clone(),
-                request(&wanted),
-                every,
-                active,
-                wake,
-            )?,
+            worker: BoundContentSource::start(connection.clone(), wanted, every, active, wake)?,
             identity: connection.identity().clone(),
             generation: Cell::new(0),
         })
@@ -76,8 +52,7 @@ impl Source {
     }
 
     pub fn set_request(&self, wanted: views::Request) {
-        self.generation
-            .set(self.worker.set_request(request(&wanted)));
+        self.generation.set(self.worker.set_request(wanted));
     }
 
     pub fn is_explicit_satisfied(&self) -> bool {
@@ -89,19 +64,7 @@ impl Source {
         if !accepts(&self.identity, self.generation.get(), &update) {
             return None;
         }
-        let wanted = match update.read.request {
-            content::Request::Members => views::Request::Members,
-            content::Request::Team => views::Request::Team,
-            content::Request::Tags => views::Request::Tags,
-            content::Request::Policies => views::Request::Policies,
-            content::Request::Skills => views::Request::Skills,
-            content::Request::Usage(range) => views::Request::Usage(range),
-            content::Request::Activity => views::Request::Activity,
-            content::Request::Reports(query, agent) => views::Request::Reports(query, agent),
-            content::Request::Response(id) => views::Request::Response(id),
-            content::Request::Document(id) => views::Request::Document(id),
-            content::Request::Decisions(query) => views::Request::Decisions(query),
-        };
+        let wanted = update.read.request;
         let result = update
             .read
             .result
@@ -159,7 +122,7 @@ mod tests {
             generation: 3,
             read: content::Read {
                 identity: origin.clone(),
-                request: content::Request::Response(7),
+                request: views::Request::Response(7),
                 result: Err(content::Error::Cancelled),
             },
         };

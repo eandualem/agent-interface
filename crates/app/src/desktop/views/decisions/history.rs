@@ -165,9 +165,9 @@ pub(super) fn history(
             _ => true,
         };
         if new_day {
-            let label = match (&closed, &now) {
-                (Some(closed), Some(now)) => closed.day_name(now),
-                _ => "Undated".into(),
+            let label = match &closed {
+                Some(closed) => closed.day_name(&now),
+                None => "Undated".into(),
             };
             list = list.child(
                 ui::text(

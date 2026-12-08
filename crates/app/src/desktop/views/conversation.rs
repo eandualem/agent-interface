@@ -174,7 +174,7 @@ pub(super) struct Conversation {
     wanted_images: HashSet<String>,
     /// The image shown at full size over the window, which opening counts,
     /// and its focus.
-    viewing: Option<images::Viewing>,
+    viewing: Option<images::Shown>,
     viewing_generation: u64,
     /// Whether the full view is being read, and the image chosen since,
     /// read next: one read at a time, only the latest choice waiting.
@@ -1774,13 +1774,6 @@ fn should_defer_mark_read(
 
 fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) -> bool {
     height > px(0.) && offset + maximum <= px(1.)
-}
-
-/// Seconds since the epoch for an RFC 3339 time.
-fn epoch(text: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|time| time.timestamp_millis() as f64 / 1000.0)
 }
 
 /// What becomes of a message written before Backbone first answered.

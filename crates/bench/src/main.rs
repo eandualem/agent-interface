@@ -182,15 +182,7 @@ usage: agent-interface-bench stress observe --root DIR [options]
   each line with observer_ns, this side's CLOCK_MONOTONIC time
   --socket PATH       the socket (DIR/o/observe.sock)
   --wait-s S          how long to wait for it (60)
-  --linger-s S        how long to keep receipts after the last command (2)
-
-usage: agent-interface-bench stress host
-  one reading of the host's terminals, memory and swap, as JSON
-
-usage: agent-interface-bench probe-display --pid PID [options]   (macOS)
-  lists the windows of process PID and captures one, printing frame intervals
-  --seconds N         how long to capture (5)
-  --window ID         the window of PID to capture (its first one on screen)";
+  --linger-s S        how long to keep receipts after the last command (2)";
 
 /// Stops the programs the display gates started that are not children of
 /// this process, and tears down a stress run, its app and that app's shell
@@ -236,10 +228,6 @@ fn main() -> ExitCode {
         Some("gate3") => Options::parse(&args[1..]).and_then(|options| macos::gate3::run(&options)),
         #[cfg(target_os = "macos")]
         Some("gate4") => Options::parse(&args[1..]).and_then(|options| macos::gate4::run(&options)),
-        #[cfg(target_os = "macos")]
-        Some("probe-display") => {
-            Options::parse(&args[1..]).and_then(|options| macos::probe::run(&options))
-        }
         _ => Err(String::new()),
     };
     // An interrupt may still be stopping what a gate started.

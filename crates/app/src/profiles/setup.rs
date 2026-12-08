@@ -71,6 +71,7 @@ impl Setup {
 
     /// Validate a stored outcome against this original request and action. The
     /// caller must retain durable evidence that the executor accepted its exit.
+    #[cfg(test)]
     pub fn restore_outcome(&self, action: Action, bytes: &[u8]) -> Result<Event, Error> {
         self.prepared
             .restore_outcome(action, bytes)

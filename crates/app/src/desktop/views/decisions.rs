@@ -609,7 +609,7 @@ pub(super) fn open_link(
             let read = cx.background_executor().spawn(async move {
                 content::read(
                     &connection,
-                    &content::Request::Response(conversation_id),
+                    &views::Request::Response(conversation_id),
                     &|| true,
                 )
                 .result

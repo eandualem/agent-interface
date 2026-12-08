@@ -30,7 +30,7 @@ from linux_smoke import (
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
 assert SCALE in (100, 150) and DPI in (96, 144, 192)
-OUTPUT = prepare_output(ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}", clear_pngs=False)
+OUTPUT = prepare_output(ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}")
 
 
 def wait_for(check, label):
@@ -43,7 +43,6 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
         root,
         extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",),
         settings_prefix=f"interface_size = {SCALE}\n",
-        include_xdg_cache=False,
     )
     leaks = []
 
