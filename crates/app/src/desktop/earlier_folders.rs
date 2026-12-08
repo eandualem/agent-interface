@@ -551,8 +551,9 @@ mod tests {
     #[test]
     fn offer_detects_earlier_library_moves_both_folders_and_records_acceptance() {
         let root = tempfile::tempdir().unwrap();
-        let data_home = root.path().join("share");
-        let cfg_home = root.path().join("config");
+        let base = root.path().canonicalize().unwrap();
+        let data_home = base.join("share");
+        let cfg_home = base.join("config");
         let old_lib = data_home.join("tmux-workspaces");
         let old_cfg = cfg_home.join("tmux-workspaces");
         fs::create_dir_all(&old_lib).unwrap();
