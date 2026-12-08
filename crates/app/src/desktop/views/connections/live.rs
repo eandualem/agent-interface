@@ -1007,7 +1007,7 @@ impl Pane {
 }
 
 impl Pane {
-    pub(super) fn live_button(
+    pub(in crate::desktop::views::connections) fn live_button(
         &self,
         id: impl Into<String>,
         label: impl Into<String>,
@@ -1025,7 +1025,12 @@ impl Pane {
             .on_click(cx.listener(move |pane, _, window, cx| action(pane, window, cx)))
     }
 
-    pub(super) fn show_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desktop::views::connections) fn show_form(
+        &mut self,
+        form: Form,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = Menu::None;
         // A confirmation takes focus on its Cancel; Escape there cancels.
         match &form {
@@ -1487,7 +1492,7 @@ impl Pane {
     }
 
     /// How the thread header fits its width now.
-    pub(super) fn header_fit(&self) -> peers::HeaderFit {
+    pub(in crate::desktop::views::connections) fn header_fit(&self) -> peers::HeaderFit {
         let list = match (self.width, self.list_minimised()) {
             (peers::Width::Narrow, _) => 0.0,
             (_, true) => tokens().size.peer_strip,
@@ -2124,7 +2129,11 @@ impl Pane {
         }
     }
 
-    pub(super) fn live_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(in crate::desktop::views::connections) fn live_view(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (t, c) = (tokens(), colors());
         let mut view = div()
             .relative()
@@ -2453,7 +2462,7 @@ const AUTO_NOTE: &str =
     "Future messages on an Auto direction skip review. Already-waiting messages stay in review.";
 
 /// A line of help shown on hover, no wider than the connect popover.
-pub(super) fn tip(text: impl Into<SharedString>) -> ui::Tip {
+pub(in crate::desktop::views::connections) fn tip(text: impl Into<SharedString>) -> ui::Tip {
     ui::Tip::new(text).max_width(tokens().size.connect_popover)
 }
 
@@ -2534,7 +2543,7 @@ fn thread(history: &api::History) -> Vec<ThreadItem<'_>> {
 /// oldest one shown waits with them, unless it waits for the person.
 /// When older history is still to load, the time of the oldest message
 /// shown, before which only waiting shares are drawn.
-fn oldest_shown(history: &api::History) -> Option<f64> {
+pub(super) fn oldest_shown(history: &api::History) -> Option<f64> {
     history
         .older
         .as_ref()
@@ -2544,7 +2553,7 @@ fn oldest_shown(history: &api::History) -> Option<f64> {
 
 /// Whether the thread draws `share`: a waiting one always, any other once
 /// the history shown reaches back to it.
-fn in_thread(share: &api::Share, oldest: Option<f64>) -> bool {
+pub(super) fn in_thread(share: &api::Share, oldest: Option<f64>) -> bool {
     share.state == api::ShareState::PendingReview
         || oldest.is_none_or(|oldest| epoch(&share.submitted_at).unwrap_or(f64::MAX) >= oldest)
 }
