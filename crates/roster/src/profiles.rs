@@ -571,10 +571,13 @@ impl Connection {
             return Ok(());
         }
         removal_step(&response)?;
-        let response = local::profile_delete(
+        let response = local::profile_write(
             self.socket.to_str().ok_or(Error::Invalid)?,
+            "DELETE",
             &format!("/api/agents/{name}?{query}"),
             &self.identity.profile_id,
+            None,
+            None,
             RESPONSE_LIMIT,
             Duration::from_secs(15),
         )
