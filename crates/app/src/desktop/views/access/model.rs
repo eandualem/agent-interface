@@ -7,7 +7,7 @@ use agent_interface_roster::{
     profiles::{
         access::{
             Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, Placed, Reach, RepositoryAccess, Role, ScopeKind, Source,
+            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Session},
         github_identity::AgentGitHub,
@@ -207,6 +207,12 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
     *shown = record;
 }
 
+/// Whether a refusal leaves unknown whether the change was made: Backbone
+/// timed out after committing it, or failed inside.
+pub(super) fn outcome_unknown(refusal: &Refusal) -> bool {
+    matches!(refusal.code.as_str(), "outcome_unknown" | "internal")
+}
+
 /// The grants the agent holds.
 pub(super) fn grants(agent: &Agent) -> &[GrantEntry] {
     &agent.access.execution_access.grants
@@ -231,6 +237,76 @@ pub(super) fn secrets(agent: &Agent) -> usize {
             )
         })
         .count()
+}
+
+/// The secrets, variables and files, that other agents hold on a known
+/// machine and `agent` does not, each once and by name: each a grant that
+/// gives `agent` the same secret.
+pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
+    let held = |grant: &Grant| {
+        grants(agent)
+            .iter()
+            .any(|entry| same_secret(&entry.grant, grant))
+    };
+    let mut found: Vec<Grant> = Vec::new();
+    for entry in agents
+        .iter()
+        .filter(|other| other.name != agent.name)
+        .flat_map(grants)
+    {
+        let known = match &entry.grant {
+            Grant::SecretVariable { machine, .. } | Grant::SecretFile { machine, .. } => {
+                non_empty(machine.as_deref()).is_some()
+            }
+            _ => false,
+        };
+        if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
+            found.push(entry.grant.clone());
+        }
+    }
+    found.sort_by_key(|grant| secret_label(grant).to_owned());
+    found
+}
+
+/// A secret grant's variable name or file path.
+pub(super) fn secret_label(grant: &Grant) -> &str {
+    match grant {
+        Grant::SecretVariable { name, .. } => name,
+        Grant::SecretFile { path, .. } => path,
+        _ => "",
+    }
+}
+
+/// Whether two grants give the same secret: of one kind, on one machine,
+/// by one name or path.
+fn same_secret(a: &Grant, b: &Grant) -> bool {
+    match (a, b) {
+        (
+            Grant::SecretVariable {
+                machine: m1,
+                name: n1,
+                ..
+            },
+            Grant::SecretVariable {
+                machine: m2,
+                name: n2,
+                ..
+            },
+        )
+        | (
+            Grant::SecretFile {
+                machine: m1,
+                path: n1,
+                ..
+            },
+            Grant::SecretFile {
+                machine: m2,
+                path: n2,
+                ..
+            },
+        ) => m1 == m2 && n1 == n2,
+        _ => false,
+    }
 }
 
 /// What an agent's GitHub line says beside its choice: whom it acts as,
@@ -685,10 +761,15 @@ impl Model {
 
     /// Apply each agent's record from a bulk edit's results. A row that
     /// was refused changed nothing; any other without a readable record of
-    /// its own agent leaves that agent shown and no longer written.
+    /// its own agent, or one whose outcome is not known, leaves that agent
+    /// shown and no longer written.
     pub fn apply_bulk(&mut self, results: &[BulkResult]) {
         for result in results {
-            if result.access.is_some() || result.error.is_none() {
+            let refused = result
+                .error
+                .as_ref()
+                .is_some_and(|error| !outcome_unknown(error));
+            if result.access.is_some() || !refused {
                 self.apply_for(&result.agent, result.access.clone());
             }
         }
