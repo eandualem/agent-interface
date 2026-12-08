@@ -7,6 +7,8 @@ the profile's default (`github-identity*.json`) and the body that sets it
 to setting or clearing it (`agent-github.json`) with the body that sets it
 (`agent-github-set.json`), and the two `github.identity.changed` frames
 (`stream-*.json`). The agents list carrying the field (`agents.json`) is an
-earlier copy, from before the agents list carried the access fields. The
-secrets list with the gate's problems is under `../secrets/fixtures`
+earlier copy: its access fields have the earlier shape (`mode`, `grants`,
+`ceiling` and `reach`), from before the current access schema
+(`access_schema_version`, `access_revision`, `execution_access`,
+`target_scope` and `capabilities`). The secrets list with the gate's problems is under `../secrets/fixtures`
 (`secrets-gate-identity*.json`).
