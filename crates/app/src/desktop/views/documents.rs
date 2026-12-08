@@ -928,38 +928,21 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             .child(error.clone())
             .into_any_element()
     } else if let Some(html) = pane.documents.page() {
-        let surface = pane.documents.surface.clone();
-        let html = html.clone();
-        let theme = super::reading::document_script();
-        let entity = cx.entity().downgrade();
-        let focus_entity = entity.clone();
-        let async_cx = Rc::new(RefCell::new(cx.to_async()));
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                let focus_entity = focus_entity.clone();
-                let async_cx = async_cx.clone();
-                if let Err(error) =
-                    surface
-                        .borrow_mut()
-                        .paint(bounds, window, cx, &html, &theme, move |notice| {
-                            let _ = focus_entity.update(&mut *async_cx.borrow_mut(), |pane, cx| {
-                                match notice {
-                                    Notice::Focus => cx.emit(ViewEvent::Focus),
-                                    Notice::Loaded => picture(pane, id, cx),
-                                }
-                            });
-                        })
-                {
-                    cx.defer(move |cx| {
-                        let _ = entity.update(cx, |pane, cx| {
-                            if selected(pane).is_some_and(|metadata| metadata.id == id) {
-                                pane.documents.surface.borrow_mut().clear();
-                                pane.documents.error = Some(error);
-                                cx.notify();
-                            }
-                        });
-                    });
+        super::artifact_web::canvas(
+            pane.documents.surface.clone(),
+            html.clone(),
+            cx,
+            move |notice, entity, cx| {
+                let _ = entity.update(cx, |pane, cx| match notice {
+                    Notice::Focus => cx.emit(ViewEvent::Focus),
+                    Notice::Loaded => picture(pane, id, cx),
+                });
+            },
+            move |pane, error, cx| {
+                if selected(pane).is_some_and(|metadata| metadata.id == id) {
+                    pane.documents.surface.borrow_mut().clear();
+                    pane.documents.error = Some(error);
+                    cx.notify();
                 }
             },
         )

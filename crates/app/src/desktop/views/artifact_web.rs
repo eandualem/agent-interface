@@ -108,6 +108,40 @@ pub(super) enum Notice {
     Loaded,
 }
 
+/// A canvas that paints `html` on `surface` in the reader's theme. What the
+/// page tells its pane goes to `on_notice`; a failure to paint reaches
+/// `on_error`, on the view, once the frame is drawn.
+pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>(
+    surface: std::rc::Rc<std::cell::RefCell<Surface>>,
+    html: std::sync::Arc<H>,
+    cx: &mut gpui::Context<V>,
+    on_notice: impl Fn(Notice, &gpui::WeakEntity<V>, &mut gpui::AsyncApp) + 'static,
+    on_error: impl FnOnce(&mut V, String, &mut gpui::Context<V>) + 'static,
+) -> gpui::Canvas<()> {
+    let theme = super::reading::document_script();
+    let entity = cx.entity().downgrade();
+    let focus_entity = entity.clone();
+    let async_cx = std::rc::Rc::new(std::cell::RefCell::new(cx.to_async()));
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let focus_entity = focus_entity.clone();
+            let async_cx = async_cx.clone();
+            if let Err(error) =
+                surface
+                    .borrow_mut()
+                    .paint(bounds, window, cx, &html, &theme, move |notice| {
+                        on_notice(notice, &focus_entity, &mut async_cx.borrow_mut())
+                    })
+            {
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |view, cx| on_error(view, error, cx));
+                });
+            }
+        },
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Surface {
     #[cfg(any(target_os = "macos", target_os = "linux"))]

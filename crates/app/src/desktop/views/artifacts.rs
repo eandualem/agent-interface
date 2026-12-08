@@ -205,40 +205,19 @@ impl ArtifactPane {
                 .child(error.clone())
                 .into_any_element()
             } else if let Some(html) = &self.html {
-                let surface = self.surface.clone();
-                let html = html.clone();
-                let theme = super::reading::document_script();
-                let entity = cx.entity().downgrade();
-                let focus_entity = entity.clone();
-                let async_cx = Rc::new(RefCell::new(cx.to_async()));
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
-                        let focus_entity = focus_entity.clone();
-                        let async_cx = async_cx.clone();
-                        if let Err(error) = surface.borrow_mut().paint(
-                            bounds,
-                            window,
-                            cx,
-                            &html,
-                            &theme,
-                            move |notice| {
-                                if notice == super::artifact_web::Notice::Focus {
-                                    let _ = focus_entity
-                                        .update(&mut *async_cx.borrow_mut(), |_, cx| {
-                                            cx.emit(Focus)
-                                        });
-                                }
-                            },
-                        ) {
-                            cx.defer(move |cx| {
-                                let _ = entity.update(cx, |pane, cx| {
-                                    pane.surface.borrow_mut().clear();
-                                    pane.error = Some(error);
-                                    cx.notify();
-                                });
-                            });
+                super::artifact_web::canvas(
+                    self.surface.clone(),
+                    html.clone(),
+                    cx,
+                    |notice, entity, cx| {
+                        if notice == super::artifact_web::Notice::Focus {
+                            let _ = entity.update(cx, |_, cx| cx.emit(Focus));
                         }
+                    },
+                    |pane, error, cx| {
+                        pane.surface.borrow_mut().clear();
+                        pane.error = Some(error);
+                        cx.notify();
                     },
                 )
                 .size_full()
