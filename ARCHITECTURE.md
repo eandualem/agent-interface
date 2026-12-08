@@ -653,15 +653,28 @@ place and per-agent access record (its execution grants, each with an ID and
 a status, its repository reach, target scope and capabilities, at a schema
 version and revision) from the agents endpoint, and sends the Access pane's
 changes on the same binding, each through its own route: a grant, a
-revocation by grant ID, a capability, confinement and placement. Every write
-returns the agent's record, which the pane applies unless the one it shows has
-a newer revision; a record that changed underneath a write comes back with the
-refusal and is shown as it is now. `roster::profiles::browsers` reads and
+revocation by grant ID, a capability, the target scope, confinement and its
+skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
+edit of several agents (`POST /api/access/bulk`, answered per agent). The
+selected agent's own record (`GET /api/agents/{name}/access`) adds what the
+list omits: Backbone's sentence for each capability and the mode's warning.
+The pane reads it on selection, on an `agent.access` event with a newer
+revision on its push stream, and after a resync. Switching mode first reads
+its preflight, and choosing a role first reads that role's defaults. Every
+write returns the agent's record, which the pane applies unless the one it
+shows has a newer revision; at the same revision, a record without sentences
+keeps those shown. A record that changed underneath a write comes back with
+the refusal and is shown as it is now, with what changed. One function turns
+Backbone's refusal codes (`outside_authority` with its reason,
+`outside_workspace_root`, `invalid_request`, `secret_exists`,
+`machine_unreachable`, `mode_incompatible`, a stale revision) into sentences;
+any other refusal shows Backbone's message. A secret's value is wiped from the
+form once sent. `roster::profiles::browsers` reads and
 changes Backbone's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
-and follows their `browser.changed` events on the push stream on a worker of
-the pane's own while it lives. The pane applies each reply as Backbone returns
+and follows their `browser.changed` events, with `agent.access`, on the push
+stream on a worker of the pane's own while it lives. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
