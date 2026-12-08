@@ -406,7 +406,7 @@ pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage,
             if let Some(before) = before {
                 // The cursor is opaque: it goes back as it came, escaped.
                 path.push_str("&before=");
-                path.push_str(&escape(before));
+                path.push_str(&super::encode(before));
             }
             path
         }
@@ -417,19 +417,6 @@ pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage,
 
 fn decode(body: &[u8]) -> Result<DecisionPage, &'static str> {
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
-}
-
-/// Percent-escape everything but unreserved characters.
-pub(super) fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            escaped.push(byte as char);
-        } else {
-            escaped.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    escaped
 }
 
 /// One answer to submit.
