@@ -81,8 +81,8 @@ extending an existing component to drawing a similar one in a view.
   agent needs you has an `attention` border.
 - **Pane header**: what runs there and where; for an agent, at the right, the
   pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
-  whether it starts sandboxed. Settings can
-  show it always, only on hover (overlaid), or off.
+  whether it starts sandboxed. Settings offers **Always**, **On hover**
+  (overlaid) and **Off**.
 - **Status row** (`status.rs`): breadcrumb on the left, then the profile's
   presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Do not disturb) that opens a picker of the three with a
@@ -210,10 +210,13 @@ Views follow five rules:
   Tags views never name agents in their rows; they say how a thing is
   delivered (layer, tag, `all`) and how many agents that reaches.
 - **Read only, except where acting is the view's job.** Views only read unless
-  acting is their job: Waiting on You submits answers, reader conversations
-  send messages (and Documents and Sheets pin or archive items), and
-  Connections and Access apply the person's own decisions to Backbone and show
-  what Backbone returns, a refusal and its reason included.
+  acting is their job: Waiting on You submits answers; reader conversations and
+  Sheets feedback send messages; Team and the Agent card start, stop, restart
+  and remove agents; Skills and Documents add the person's own skill folder or
+  HTML file; Connections and Access apply the person's own decisions to
+  Backbone. Each shows what Backbone returns, a refusal and its reason
+  included. Pinning and archiving Documents, Sheets and Responses is kept on
+  this computer and changes nothing in Backbone.
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.

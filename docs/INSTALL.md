@@ -1,7 +1,8 @@
 # Install Agent Interface
 
-You do not need to install Rust or Zig yourself. The installer installs Agent
-Interface, then Agent Backbone from its signed release (see
+You do not need to install Rust or Zig yourself. The online installer installs
+Agent Interface and then tries to install Agent Backbone from its signed
+release (`--archive` installs the app alone; see
 [Connect Agent Backbone](#connect-agent-backbone)). Terminal sessions require
 **tmux 3.4 or newer**.
 
@@ -194,10 +195,10 @@ setup appears until you finish it. You can also launch it inside
 WSL with `"$HOME/.local/bin/agent-interface"`.
 Use **Interface size** at the bottom right during first run (or **Settings →
 Appearance → Interface size** afterwards) if WSL draws text too small on a
-high-resolution display. On the orchestrator screen, **Install** installs
-Claude Code or Codex inside WSL directly; if you install an agent tool manually
-in WSL while setup is already showing ready tools, reopen the app or use
-**Check again** if setup reports that tool discovery failed.
+high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
+WSL directly. After installing a tool yourself inside WSL, reopen the app so
+setup finds it; if setup says it could not read the profile's tools, choose
+**Check again**.
 
 After setup, add a tab with Ctrl+Shift+T, choose **Open terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
@@ -208,8 +209,8 @@ and the app's [diagnostic logging](GUIDE.md#find-work-and-change-appearance).
 
 ## Connect Agent Backbone
 
-Once the app is installed, the installer also installs Agent Backbone, the
-service that runs your agents. On Linux it installs the `backbone` program as
+Once the app is installed, the online installer also tries to install Agent
+Backbone, the service that runs your agents (`--archive` skips it). On Linux it installs the `backbone` program as
 `~/.local/bin/backbone`. On macOS it installs the app bundle
 `~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
 keeps its Local Network permission, puts the `backbone` program in

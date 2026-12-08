@@ -215,7 +215,7 @@ chosen theme into a JSON file of your own and opens it in the editor (for your
 own themes, **Edit JSON** opens the file directly), where
 you can change any colour, the interface and terminal fonts, type sizes and
 spacing; Command-S (Control-S on Linux) saves and applies it, **Revert**
-restores the last saved file, and the editor
+restores the editor's last saved text, and the editor
 shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
 click; **Import VS Code theme file…** does the same for any colour theme file
@@ -295,9 +295,10 @@ that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
 
-The other **Configure & monitor** views show the rest of a profile's state in
+Other **Configure & monitor** views show the rest of a profile's state in
 a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
-profiles) machine, and Option-click opens an agent's card beside the pane;
+profiles) machine, where each row offers **Start**, **Stop** and **Restart**
+and Option-click (Alt-click on Linux) opens an agent's card beside the pane;
 **Activity** shows a timeline of the last hour beside recent deliveries and
 events filtered by kind; **Usage** summarizes recorded token counts by agent,
 model or CLI and opens an agent's sessions; **Skills** lists every loadable
@@ -922,10 +923,11 @@ gave one, shows under its title on a card and after it in the table. Type in
 **Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
 **New or updated** for what you have not opened since it changed. Choose **Add
 document…** to upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from
-this computer, named after the file. Choose a
+this computer; the title is the filename without its extension, up to 240
+characters. Choose a
 column heading to sort by it; choose it again to reverse, and a third time to
 return to newest first. The list holds the newest 500 documents; **Older
-documents** and **Newer documents** step through pages of 500. Open a document and choose **More from** its author to
+documents** and **Newer documents** step through pages of up to 500. Open a document and choose **More from** its author to
 follow that stable author even after an agent is renamed or removed. A document
 an agent publishes appears within a few seconds, without leaving the list.
 
@@ -968,7 +970,10 @@ conversation: your messages, the author's replies and the record's new
 revisions, in order, with an **N new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
 closed, when its pill counts what is new. **Earlier messages** loads older
-ones. Retrying an unconfirmed message with **Retry the same request** is safe: it is stored once.
+ones. In a stored conversation, retrying an unconfirmed message with **Retry
+the same request** is safe (it is stored once, waiting while any earlier
+message's images finish uploading); for unconfirmed one-way feedback, the app
+asks you to check with the author before sending again.
 A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
@@ -1046,9 +1051,10 @@ block within 1 MiB and use text only. Invalid blocks and blocks beyond the
 reader’s limits retain their original content.
 
 Documents can also embed read-only Git diffs and code excerpts resolved from
-local full Git checkouts in your workspace and agent folders (matched by
-`origin` remote, up to 64 pointers per Document and 100 paths per diff, with
-4 MiB Git output and 20,000 rendered row limits):
+local full SHA-1 Git checkouts whose `origin` remote matches the GitHub
+repository, starting with saved workspace folders and then agent folders (up to
+64 candidate folders), with up to 64 pointers per Document, up to 100 optional
+path filters per diff, 4 MiB output per Git command and 20,000 rendered rows:
 
 ```html
 <figure data-backbone-diff="1" data-repo="owner/name"
@@ -1059,8 +1065,8 @@ local full Git checkouts in your workspace and agent folders (matched by
         data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
 ```
 
-Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. The
-reader's refresh button re-reads them from Git when new commits arrive;
+Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
+commits arrive, the reader's refresh button reads them from Git again;
 unresolved, partial-clone or over-limit figures are left as authored.
 
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app

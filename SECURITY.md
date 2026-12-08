@@ -85,9 +85,9 @@ described below. The macOS app is ad-hoc signed and is not notarized by Apple.
 
 ## Verify a download
 
-Release archives built by GitHub Actions carry a signed build provenance
-attestation. It records which workflow, commit and repository produced the
-archive. With the [GitHub CLI](https://cli.github.com) installed, check an
+Release archives uploaded and attested by the GitHub Actions package workflow
+carry a signed build provenance attestation. It records which workflow, commit
+and repository produced the archive. With the [GitHub CLI](https://cli.github.com) installed, check an
 archive against the commit its release tag points to (replace `vX.Y.Z` with
 the release you downloaded):
 

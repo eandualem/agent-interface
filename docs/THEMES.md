@@ -12,9 +12,9 @@ Your themes are files in `~/.config/agent-interface/themes/`, or
 empty: the `themes` folder beside the settings file. Settings › Appearance ›
 **Customize…** copies the chosen theme into a new file there and opens it in
 the editor; when one of your own themes is selected, **Edit JSON** opens its
-file directly. In the editor, **Revert** restores the last saved file, and
-leaving or closing with unsaved changes asks you to confirm with **Discard
-changes** (or a second close/quit). The import buttons make a theme from a VS Code colour theme:
+file directly. In the editor, **Revert** restores the editor's last saved
+text, and leaving or closing with unsaved changes asks you to confirm with
+**Discard changes** (or a second close/quit). The import buttons make a theme from a VS Code colour theme:
 **Import "…" from VS Code** for the theme you use there, or
 **Import VS Code theme file…** for any theme file. You can also write a file
 yourself. Settings reads the folder when its window opens, so close and reopen
@@ -44,8 +44,9 @@ group and token names below:
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
 - Comments, trailing commas and an optional `"$schema"` key (ignored by the
-  loader) are allowed. Theme files are limited to 256 KiB, and `extends`
-  chains to 8 themes (cycles are rejected). Colours are `#rrggbb` or
+  loader) are allowed. Theme files are limited to 256 KiB. The `extends` chain
+  can contain up to 8 theme files, including the selected file, followed by the
+  built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
   weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the

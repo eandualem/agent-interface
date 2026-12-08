@@ -27,7 +27,7 @@ The local changes in `src/window.rs`, `src/pasteboard.rs` and `src/artifact.rs` 
 - Provide a safe artifact configuration function that disables WebRTC peer
   connections before document loading and selects an ephemeral WebKit data store.
   It checks the native preference selectors and fails closed when unavailable.
-  This uses the existing MIT-licensed `objc2-web-kit` bindings, pinned to 0.3.2.
+  This uses the existing Zlib OR Apache-2.0 OR MIT `objc2-web-kit` bindings, pinned to 0.3.2.
 - Round chosen bottom corners of a document's web view through its backing
   layer, so the view stays inside the rounded pane it is laid over. It checks
   the view's selector and runs only on the main thread.

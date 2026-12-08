@@ -135,11 +135,13 @@ terminal worker owns the engine
 handles, drains consecutive pane output events in bounded batches before
 copying screens, and feeds output into each pane's terminal state. For
 streaming output, `Terminal` tracks a lightweight VT ground state so
-`stream::write_until_wrap` (`scan_ground_safe`) fast-paths ground-state
-printable ASCII runs (including right-margin wraps), CR, non-wrapping LF, and
-simple SGR escapes (`ESC[...m`), falling back to exact wrap checking on other
-escapes or controls, wrapping LF, non-ASCII bytes, or printable/SGR runs
-immediately preceding a non-ASCII byte at the right margin. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
+`stream::write_until_wrap` (`scan_ground_safe`) fast-paths chunks when in VT
+ground state with valid cursor geometry, autowrap on, insert mode off,
+left/right margins off, and linefeed mode off — accepting printable ASCII runs
+(including right-margin wraps), CR, LF when no wrap is pending, and simple SGR
+escapes (`ESC[...m`), and falling back to exact wrap checking on other escapes
+or controls, wrapping LF, non-ASCII bytes, or printable/SGR runs immediately
+preceding a non-ASCII byte at the right margin. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
 does not borrow a live engine or wait for I/O. Published screens share
 immutable `Arc<RowData>` row buffers: `Terminal::read_screen` uses Ghostty's
 dirty-row flags to rebuild only changed rows (recycling displaced buffers and
@@ -693,8 +695,8 @@ own. An `agent.state` (state, reason, since and the issue the agent works
 on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
-no longer stale. An `agent.browser.changed` event updates the agent's browser
-link immediately. A `presence` event (the owner's presence, chosen in the app
+no longer stale. An `agent.browser.changed` event carries no registration and
+updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -1139,9 +1141,10 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Artifacts, Usage, Activity, Skills, Policies, Team, Tags,
-Connections, Access and registration-pinned Agent views, requiring matching
-live-status ownership. Usage range changes and Activity refreshes share the
+Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
+Connections, Access and registration-pinned Agent views (requiring matching
+live-status ownership), as well as the local, unbound Artifacts view, which is
+built before checking for a profile connection. Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
@@ -1649,7 +1652,7 @@ build-time advisory exception are described below.
   ephemeral data store before document execution. The app calls a safe bridge
   function through the existing GPUI macOS package, pinned to 0.3.9.
 - **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
-  `app` (document pictures, additions and shell bindings), by
+  `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
   roster to check library snapshots' digests. With `serde_json`, it is also a
   build dependency of `term`, whose build script checks the native patch
@@ -2420,10 +2423,9 @@ overview, pending reviews and the selected generation's history. Changes during
 a read schedule another read. The service owns the identities, message bytes,
 review decisions, keys and relay. A relay upload has no terminal receipt.
 The service's Connections fixtures are copied byte for byte into
-`crates/roster/src/profiles/peers/fixtures/`; contract tests deserialize those
-fixture shapes through the client types and verify client routes, request keys
-and request bodies (`crates/roster/src/profiles/tests/peers.rs` and
-`peer_shares.rs`).
+`crates/roster/src/profiles/peers/fixtures/`. Both test modules (`peers.rs` and
+`peer_shares.rs`) deserialize the checked-in reply fixtures; `peers.rs` also
+uses a stand-in profile socket to check routes, request keys and JSON bodies.
 
 The pane sends explicit owner actions on its bound connection. A retry after a
 lost response reuses the same request key and body. Incoming messages can be
@@ -2977,8 +2979,9 @@ credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
-elsewhere. Every route and body is tested against Agent Backbone's fixtures, copied byte
-for byte. Below the rows, Open shell opens a profile shell
+elsewhere. Agent Backbone's GitHub identity fixtures are copied byte for byte
+into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
+profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
@@ -3343,7 +3346,9 @@ A failed roster read loses status, not access: tmux keeps the sessions and panes
 attached, with a status note, while the read retries.
 
 Native first-agent setup captures one profile entry and the operator
-client before loading choices; Add agent opens no journal.
+client before loading choices. First-agent setup reads its private setup
+journal before loading the runtime catalog; Add agent loads the catalog without
+opening that journal.
 An explicit project folder, name, brief, runtime and optional catalog model are
 frozen with the greeting choice into one original request. Antigravity CLI can't
 take a brief silently, so Agent Backbone sends it as its first turn; with the
