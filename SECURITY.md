@@ -29,12 +29,23 @@ Only the latest release receives security fixes.
 
 ## Responsibilities and boundaries
 
-**Your agents are your tools.** Their execution permissions, approval prompts
-and sandboxing belong to the CLI harness that runs them, such as Codex, Claude
-Code or OpenCode. Configure those controls in the harness. Interface does not
-provide a general containment boundary for an agent running under your account.
-Other programs with the same account permissions can access your files and tmux
-sessions directly.
+**Your agents are your tools.** How an agent is confined depends on its
+execution mode:
+
+- **Sandboxed:** Agent Backbone enforces OS-level confinement to the agent's
+  workspace and grants, and handles credential custody (see Agent Backbone's
+  `assets/docs/security.md` and `contributing/security.md`). Folder grants
+  outside the profile's Dedicated Workspace Root are limited to owner-approved
+  **External, read-only** folders.
+- **Unsandboxed:** The native CLI harness (such as Claude Code, Codex, OpenCode
+  or Antigravity) mediates local actions under your OS account through its own
+  permission prompts, unless the profile's owner enables the unsandboxed
+  **Skip prompts** switch (shown only on unsandboxed agents with an upfront
+  warning, never on sandboxed agents or as a management capability).
+
+Interface itself does not provide a general containment boundary for an agent
+running under your account. Other programs with the same account permissions
+can access your files and tmux sessions directly.
 
 **Interface owns the behavior it adds.** It must render terminal data faithfully,
 route input to the selected pane, keep terminal data separate from control
@@ -50,6 +61,63 @@ document capabilities. It opens no network listener and runs no daemon of its ow
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
 | Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
+
+## Threat model
+
+- **Agent execution boundaries belong to Agent Backbone (sandboxed) or the
+  native CLI (unsandboxed):** Agent Interface is a native desktop client for
+  your tmux sessions and Agent Backbone—it runs no daemon of its own and opens
+  no network listener. When an agent runs **Sandboxed**, Agent Backbone
+  enforces OS confinement and credential custody while Interface surfaces live
+  grant enforcement status (`Active in launch`, `Configured (next launch)`,
+  `Path missing`, `Revocation pending`, or `Status unknown`). When an agent
+  runs **Unsandboxed**, the native CLI mediates local actions under your OS
+  account and Interface labels recorded grants as
+  `Recorded only (unsandboxed)`.
+- **Interface owns accurate access UX and fail-closed client behavior:**
+  Interface displays each agent's single authoritative access record from Agent
+  Backbone (separating **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE &
+  CAPABILITIES**), sends atomic per-capability and per-grant mutations rather
+  than overwriting whole records (and handles stale-revision refusals by
+  showing what changed and refreshing without losing drafts), fails closed to
+  read-only display for unknown schema versions, unrecognized permission
+  fields, incomplete records, or unreadable/uncertain (`outcome_unknown` /
+  `internal`) write replies, displays Backbone-reported machine names or IDs
+  and upfront preflight notices (including native-session reset and **Skip
+  prompts** clear notices) before mode switches, surfaces **Skip prompts** only
+  on unsandboxed agents (never on sandboxed agents or as a management
+  capability) with a plain upfront warning and Agent Backbone's owner-only
+  enforcement, shows one-click **Approve** and **Deny** controls in **Waiting
+  on You** for profile join requests authorized by Agent Backbone (displaying
+  the asking machine's name, expiry time and `SHA256:` fingerprint to verify
+  against the joining machine), routes terminal input only from interactive
+  desktop events to the selected pane (refusing input on watch-only remote
+  terminals and exposing no terminal-input API to agents), and preserves failed
+  Access form drafts with inline refusals while wiping secret values once sent.
+- **Intended by design, real security defects, and non-goals:** Security
+  reviews of Agent Interface follow the same boundaries as Agent Backbone's
+  `assets/docs/security.md` and `contributing/security.md`:
+  - *Intended by design:* Running an agent **Unsandboxed** without OS
+    confinement, setting an agent or profile to act on GitHub as **You** (using
+    your `GITHUB_TOKEN` with its documented API scope caveats), and granting an
+    owner-approved **External, read-only** folder outside the Dedicated
+    Workspace Root are explicit user choices, not Interface defects. See Agent
+    Backbone's security documentation for Backbone-owned defaults (such as
+    role defaults, delegation separated from personal access, and network
+    reach).
+  - *Real security defects in Interface:* Failing open on unknown, missing or
+    malformed access schemas or replies; silently overwriting concurrent
+    changes with stale writes; misleading grant status or revocation display
+    (such as presenting a missing path as active, hiding `Revocation pending`,
+    or presenting `Recorded only (unsandboxed)` grants as OS-enforced); or
+    unintended terminal input routing or bypassing watch-only restrictions. See
+    Agent Backbone's security documentation for Backbone-side enforcement
+    defects (sandbox escape, silent fallback, self-modification, workspace-root
+    escape or credential-custody leaks).
+  - *Non-goals:* Interface is not a general-purpose secret vault or universal
+    output/log redactor, and makes no OS-isolation promises for unsandboxed
+    agents or other programs running under your OS account. See Agent
+    Backbone's security documentation for Backbone's non-goals.
 
 ## Optional diagnostics and functional data
 
