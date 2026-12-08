@@ -12,7 +12,6 @@
 //!   load's own process may not, and keeps the run within its limits.
 //! - `stress observe` sends commands to an observation build of the app and
 //!   keeps its receipts.
-//! - `stress host` prints one reading of the host, as the guards see it.
 
 mod guard;
 pub mod host;
@@ -25,8 +24,6 @@ mod serve;
 mod sheets;
 mod status;
 
-use serde_json::json;
-
 use crate::options::Options;
 
 pub fn main(args: &[String]) -> Result<(), String> {
@@ -38,24 +35,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
         Some("guard") => status::guard(&options()?),
         Some("gate") => launch::gate(&options()?),
         Some("observe") => observe::observe(&options()?),
-        Some("host") => {
-            let host = host::host();
-            println!("{}", host_json(&host));
-            Ok(())
-        }
-        _ => Err("stress needs run, guard, launch, stop, observe or host".into()),
+        _ => Err("stress needs run, guard, launch, stop or observe".into()),
     }
-}
-
-/// A host reading as a JSON object, in the stress analysis's field names.
-pub fn host_json(host: &host::Host) -> serde_json::Value {
-    json!({
-        "kind": "host",
-        "monotonic_s": host.monotonic_ns as f64 / 1e9,
-        "pty_limit": host.pty_limit,
-        "ptys_used": host.ptys_used,
-        "available_memory_bytes": host.available_memory_bytes,
-        "free_memory_bytes": host.free_memory_bytes,
-        "swap_used_bytes": host.swap_used_bytes,
-    })
 }

@@ -182,10 +182,7 @@ usage: agent-interface-bench stress observe --root DIR [options]
   each line with observer_ns, this side's CLOCK_MONOTONIC time
   --socket PATH       the socket (DIR/o/observe.sock)
   --wait-s S          how long to wait for it (60)
-  --linger-s S        how long to keep receipts after the last command (2)
-
-usage: agent-interface-bench stress host
-  one reading of the host's terminals, memory and swap, as JSON";
+  --linger-s S        how long to keep receipts after the last command (2)";
 
 /// Stops the programs the display gates started that are not children of
 /// this process, and tears down a stress run, its app and that app's shell
