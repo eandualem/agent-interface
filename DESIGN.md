@@ -82,7 +82,7 @@ extending an existing component to drawing a similar one in a view.
 - **Pane header**: what runs there and where; for an agent, at the right, the
   pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
   whether it starts sandboxed. Settings can
-  show it always, only on hover (overlaid), or never.
+  show it always, only on hover (overlaid), or off.
 - **Status row** (`status.rs`): breadcrumb on the left, then the profile's
   presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Do not disturb) that opens a picker of the three with a
