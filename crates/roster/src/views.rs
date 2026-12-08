@@ -89,6 +89,20 @@ pub enum Request {
     Decisions(decisions::DecisionQuery),
 }
 
+impl Request {
+    /// A Document's HTML is read only on an explicit request, never
+    /// periodically. Its list is metadata and is read like other feeds.
+    pub fn explicit(&self) -> bool {
+        matches!(self, Self::Document(_))
+    }
+
+    /// Whether a poll can reuse its last read when nothing changed: the
+    /// newest responses, read whole, answer by answer.
+    pub fn reusable(&self) -> bool {
+        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
+    }
+}
+
 /// What an agent's view reads besides its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {

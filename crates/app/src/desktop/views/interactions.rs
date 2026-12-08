@@ -69,7 +69,7 @@ impl Source {
         id: u64,
     ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
         use agent_interface_roster::views::{self, content};
-        content::read(self.connection(), &content::Request::Response(id), &|| true)
+        content::read(self.connection(), &views::Request::Response(id), &|| true)
             .result
             .and_then(|data| match data {
                 content::Data::Reports(page) => Ok(page),
