@@ -219,7 +219,7 @@ pub struct Agent {
     #[serde(deserialize_with = "crate::lenient_object")]
     pub machine: Option<crate::Machine>,
     /// Its role; none when no role is set.
-    #[serde(deserialize_with = "crate::lenient")]
+    #[serde(deserialize_with = "role")]
     pub role: Option<Role>,
     /// The agent directly above it; none directly under the owner.
     #[serde(deserialize_with = "crate::lenient")]
@@ -309,6 +309,7 @@ pub struct Request {
     /// Its ID.
     pub id: i64,
     /// The agent that asked, for itself.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
     pub agent: String,
     /// What it asks for.
     #[serde(default = "unknown_grant", deserialize_with = "grant")]
@@ -576,7 +577,8 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
     )
 }
 
-/// A page of requests; a request that cannot be read is left out.
+/// A page of requests; a request that cannot be read becomes an unreadable
+/// placeholder so no row disappears.
 fn decode_requests(body: &[u8]) -> Option<RequestPage> {
     #[derive(Deserialize)]
     struct Document<'a> {
@@ -592,11 +594,36 @@ fn decode_requests(body: &[u8]) -> Option<RequestPage> {
         items: document
             .items
             .into_iter()
-            .filter_map(|raw| serde_json::from_str(raw.get()).ok())
+            .enumerate()
+            .map(|(index, raw)| {
+                serde_json::from_str(raw.get()).unwrap_or_else(|_| Request {
+                    id: -(index as i64 + 1),
+                    agent: String::new(),
+                    grant: Grant::Unknown,
+                    reason: String::new(),
+                    requested_at: String::new(),
+                    state: RequestState::Unknown,
+                    waits_on: None,
+                    decided_at: None,
+                    decided_by: None,
+                    note: String::new(),
+                    warning: None,
+                })
+            })
             .collect(),
         has_more: document.has_more,
         next_before_id: document.next_before_id,
     })
+}
+
+fn role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Role>, D::Error> {
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    if raw.get().trim() == "null" {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::from_str(raw.get()).unwrap_or(Role::Unknown),
+    ))
 }
 
 /// Grants, each read on its own: one that cannot be read is `Unknown`.
@@ -632,10 +659,11 @@ fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reac
     let Value::Array(items) = items else {
         return Err(serde::de::Error::custom("reach items must be an array"));
     };
-    Ok(items
+    items
         .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
-        .collect())
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<Reached>, _>>()
+        .map_err(serde::de::Error::custom)
 }
 
 fn mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Mode, D::Error> {

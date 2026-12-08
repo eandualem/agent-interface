@@ -540,11 +540,6 @@ impl Pane {
                 pane.menu = if pane.menu == Some(menu) || dismissed {
                     None
                 } else {
-                    match menu {
-                        Menu::BrowserUser => pane.browsing.user_add_error = None,
-                        Menu::BrowserGiver => pane.browsing.giver_add_error = None,
-                        _ => {}
-                    }
                     Some(menu)
                 };
                 cx.notify();
@@ -975,24 +970,57 @@ impl Pane {
         id.is_none_or(|id| id == &self.connection.identity().installation_id)
     }
 
+    /// Look up this installation's machine name from Backbone's reported records.
+    pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
+        let local_id = self.connection.identity().installation_id.as_str();
+        model
+            .overview
+            .agents
+            .iter()
+            .filter_map(|a| a.machine.as_ref())
+            .find(|m| m.id.trim() == local_id && !m.name.trim().is_empty())
+            .map(|m| m.name.trim())
+            .or_else(|| {
+                model
+                    .browsers
+                    .items
+                    .iter()
+                    .find(|b| {
+                        b.machine.trim() == local_id
+                            && b.machine_name
+                                .as_deref()
+                                .is_some_and(|n| !n.trim().is_empty())
+                    })
+                    .and_then(|b| b.machine_name.as_deref().map(str::trim))
+            })
+    }
+
     /// Whether a request's effective machine is this installation's own
-    /// machine: the grant's machine ID when reported, else the requesting
-    /// agent's machine ID; true only when neither is known or it matches this
-    /// installation.
+    /// machine: grant machine ID when present, else grant machine name matched
+    /// against this installation's known name, else agent machine ID.
     pub(super) fn request_on_this_machine(
         &self,
         grant_machine: Option<&str>,
+        grant_machine_name: Option<&str>,
         agent_machine: Option<&agent_interface_roster::Machine>,
+        local_machine_name: Option<&str>,
     ) -> bool {
-        let effective = grant_machine
+        let local_id = self.connection.identity().installation_id.as_str();
+        if let Some(id) = grant_machine.map(str::trim).filter(|id| !id.is_empty()) {
+            return id == local_id;
+        }
+        if let Some(name) = grant_machine_name
             .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .or_else(|| {
-                agent_machine
-                    .map(|m| m.id.trim())
-                    .filter(|id| !id.is_empty())
-            });
-        effective.is_none_or(|id| id == self.connection.identity().installation_id)
+            .filter(|name| !name.is_empty())
+        {
+            return local_machine_name
+                .map(str::trim)
+                .is_some_and(|local| local == name);
+        }
+        agent_machine.is_none_or(|m| {
+            let id = m.id.trim();
+            id.is_empty() || id == local_id
+        })
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1021,7 +1049,8 @@ impl Pane {
                 })
                 .map(personal_note),
         );
-        if agent.reach == Reach::Unknown {
+        let reach_unknown = agent.reach == Reach::Unknown;
+        if reach_unknown {
             card = card.child(
                 line(!has_rows)
                     .pr(px(t.space.s12))
@@ -1050,9 +1079,10 @@ impl Pane {
             let unknown_access = *access == Access::Unknown
                 || grant.as_ref().is_some_and(|g| !model::grant_readable(g));
             let unknown_source = *source == Source::Unknown;
+            let read_only = reach_unknown || unknown_access || unknown_source;
             // Only a granted access can be changed here; its own repository's
             // and its role's follow from what the agent is.
-            let changeable = (!unknown_access && !unknown_source)
+            let changeable = (!read_only)
                 .then(|| grant.clone().filter(|_| *source == Source::Grant))
                 .flatten();
             card = card.child(
@@ -1076,14 +1106,14 @@ impl Pane {
                         changeable.map(|grant| (agent.name.clone(), grant)),
                         cx,
                     ))
-                    .when(!unknown_access && unknown_source, |el| {
+                    .when(!unknown_access && (reach_unknown || unknown_source), |el| {
                         el.child(
                             ui::text(div().text_color(c.muted), &t.text.meta)
                                 .child("This version can't change this."),
                         )
                     })
                     .child(match grant {
-                        Some(grant) if !unknown_access && !unknown_source => self
+                        Some(grant) if !read_only => self
                             .remove(key.clone(), &agent.name, grant.clone(), cx)
                             .into_any_element(),
                         _ => no_remove().into_any_element(),
@@ -1091,11 +1121,12 @@ impl Pane {
             );
             has_rows = true;
         }
-        section(
-            "GITHUB",
-            Some(note),
-            card.child(self.add_line(!has_rows, true, cx)),
-        )
+        let card = if reach_unknown {
+            card
+        } else {
+            card.child(self.add_line(!has_rows, true, cx))
+        };
+        section("GITHUB", Some(note), card)
     }
 
     /// Who the agent `name` acts as on GitHub: the profile's default, or
@@ -1210,7 +1241,12 @@ impl Pane {
                 readable
                     && model.browsers_read
                     && named.is_none()
-                    && self.request_on_this_machine(machine.as_deref(), agent.machine.as_ref())
+                    && self.request_on_this_machine(
+                        machine.as_deref(),
+                        machine_name.as_deref(),
+                        agent.machine.as_ref(),
+                        self.local_machine_name(model),
+                    )
             });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));
             let name = agent.name.clone();
@@ -1325,18 +1361,37 @@ impl Pane {
                 ),
             };
             let switch_key = key.clone();
-            let browser_machine = agent
-                .machine
-                .as_ref()
-                .is_none_or(|m| m.id.trim() != browser.machine.trim())
-                .then(|| {
-                    model::machine_label(
-                        Some(browser.machine.as_str()),
-                        browser.machine_name.as_deref(),
-                        None,
-                    )
-                })
-                .flatten();
+            let (effective_id, effective_name) = match &granted {
+                Some(Grant::Browser {
+                    machine,
+                    machine_name,
+                    ..
+                }) => {
+                    let id = machine
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(browser.machine.as_str());
+                    let name = machine_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            (id == browser.machine.trim())
+                                .then_some(browser.machine_name.as_deref())
+                                .flatten()
+                        });
+                    (id, name)
+                }
+                _ => (browser.machine.as_str(), browser.machine_name.as_deref()),
+            };
+            let browser_machine = model::differs_from_agent_machine(
+                Some(effective_id),
+                effective_name,
+                agent.machine.as_ref(),
+            )
+            .then(|| model::machine_label(Some(effective_id), effective_name, None))
+            .flatten();
             card = card.child(
                 line(at == 0 && asks.is_empty())
                     .pr(px(t.space.s12))

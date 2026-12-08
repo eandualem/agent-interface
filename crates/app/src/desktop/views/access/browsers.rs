@@ -13,6 +13,7 @@ use agent_interface_roster::profiles::{
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
+use std::collections::HashMap;
 
 /// The browsers view's own state.
 #[derive(Default)]
@@ -31,14 +32,14 @@ pub(super) struct Browsing {
     pub next_draft_id: u64,
     /// The draft ID of the in-flight browser sheet operation, if any.
     pub pending_browser_draft: Option<u64>,
-    /// The browser whose deletion waits for the person to confirm it.
-    pub deleting: Option<String>,
-    /// Inline refusal inside the delete confirmation banner.
-    pub delete_error: Option<String>,
-    /// Inline refusal for adding a browser user: `(browser_id, agent_name, error)`.
-    pub user_add_error: Option<(String, String, String)>,
-    /// Inline refusal for adding a browser giver: `(browser_id, agent_name, error)`.
-    pub giver_add_error: Option<(String, String, String)>,
+    /// Browsers waiting for deletion confirmation, mapped to any inline refusal.
+    pub deleting: HashMap<String, Option<String>>,
+    /// The browser ID of the in-flight deletion request, if any.
+    pub pending_browser_delete: Option<String>,
+    /// Inline refusal per browser for adding a browser user: `browser_id -> (agent_name, error)`.
+    pub user_add_error: HashMap<String, (String, String)>,
+    /// Inline refusal per browser for adding a browser giver: `browser_id -> (agent_name, error)`.
+    pub giver_add_error: HashMap<String, (String, String)>,
     /// In-flight browser user add target: `(browser_id, agent_name)`.
     pub pending_browser_user: Option<(String, String)>,
     /// In-flight browser giver add target: `(browser_id, agent_name)`.
@@ -87,23 +88,24 @@ impl Browsing {
         }
     }
 
-    /// Choose the browser `id`: what was read or asked of another is dropped.
+    /// Choose the browser `id`: what was read for another is dropped while
+    /// preserving any open deletion confirmation or picker refusal state.
     pub fn choose(&mut self, id: Option<String>) {
         if self.chosen != id {
             self.chosen = id;
             self.detail = None;
             self.older.clear();
             self.older_before = None;
-            self.deleting = None;
-            self.delete_error = None;
-            self.user_add_error = None;
-            self.giver_add_error = None;
         }
     }
 
     /// Whether the chosen browser's detail asks to confirm its deletion.
     pub fn confirming(&self) -> bool {
-        self.new.is_none() && self.deleting.is_some() && self.deleting == self.chosen
+        self.new.is_none()
+            && self
+                .chosen
+                .as_deref()
+                .is_some_and(|id| self.deleting.contains_key(id))
     }
 
     /// The session older use is read from next, while more is there.
@@ -176,13 +178,26 @@ impl Pane {
     }
 
     /// Open the new browser sheet, named for the browser `wanted` asks for
-    /// with the agents that asked chosen.
+    /// with the agents that asked chosen. If an uncancelled draft already
+    /// exists, switch to it instead of overwriting it.
     pub(super) fn start_new(
         &mut self,
         wanted: Option<(String, Vec<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.browsing.new.is_some() {
+            self.save_add_draft(cx);
+            self.save_note_draft(cx);
+            self.shown = Shown::Browsers;
+            self.menu = None;
+            self.adding = None;
+            self.add_error = None;
+            self.noting = None;
+            self.leave_field(window, cx);
+            cx.notify();
+            return;
+        }
         if self.browser_sheet_in_flight() {
             return;
         }
@@ -209,13 +224,8 @@ impl Pane {
             keep_on_sites: true,
             error: None,
         });
-        self.name_field
-            .update(cx, |field, cx| field.set_value(&name, cx));
+        self.set_browser_name_field(&name, cx);
         self.opens_field.update(cx, |field, cx| field.clear(cx));
-        self.browsing.deleting = None;
-        self.browsing.delete_error = None;
-        self.browsing.user_add_error = None;
-        self.browsing.giver_add_error = None;
         self.shown = Shown::Browsers;
         self.menu = None;
         self.adding = None;
@@ -232,8 +242,16 @@ impl Pane {
 
     /// Open the new browser sheet again for the chosen browser, which was
     /// made and not saved: its name and address as Backbone has them, and the
-    /// agents that asked for it chosen.
+    /// agents that asked for it chosen. If an uncancelled draft already
+    /// exists, switch to it instead of overwriting it.
     pub(super) fn resume_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browsing.new.is_some() {
+            self.shown = Shown::Browsers;
+            self.menu = None;
+            self.leave_field(window, cx);
+            cx.notify();
+            return;
+        }
         if self.browser_sheet_in_flight() {
             return;
         }
@@ -265,14 +283,8 @@ impl Pane {
         if let Some(new) = &mut self.browsing.new {
             new.opens_given = opens.clone();
         }
-        self.browsing.deleting = None;
-        self.browsing.delete_error = None;
-        self.browsing.user_add_error = None;
-        self.browsing.giver_add_error = None;
-        self.name_field
-            .update(cx, |field, cx| field.set_value(&name, cx));
-        self.opens_field
-            .update(cx, |field, cx| field.set_value(&opens, cx));
+        self.set_browser_name_field(&name, cx);
+        self.set_browser_opens_field(&opens, cx);
         self.menu = None;
         self.notice = None;
         self.leave_field(window, cx);
@@ -308,30 +320,37 @@ impl Pane {
         new.renaming = false;
         new.error = None;
         if let Some((name, opens)) = new.before_rename.take() {
-            self.name_field
-                .update(cx, |field, cx| field.set_value(&name, cx));
-            self.opens_field
-                .update(cx, |field, cx| field.set_value(&opens, cx));
+            self.set_browser_name_field(&name, cx);
+            self.set_browser_opens_field(&opens, cx);
         }
         self.leave_field(window, cx);
     }
 
     /// Close the new browser sheet once its browser was deleted, or saved,
-    /// elsewhere: what the sheet would send no longer applies.
+    /// elsewhere: what the sheet would send no longer applies. Never closes
+    /// while the browser list is unread, the browser's state is unknown, or
+    /// the sheet holds an unresolved error or in-flight create/save.
     pub(super) fn keep_new(&mut self, cx: &mut Context<Self>) {
-        let (Some(model), Some(id)) = (
-            &self.model,
-            self.browsing.new.as_ref().and_then(|new| new.id.as_deref()),
-        ) else {
+        let (Some(model), Some(new)) = (&self.model, &self.browsing.new) else {
             return;
         };
-        let signing = model
-            .browsers
-            .items
-            .iter()
-            .find(|b| b.id == id)
-            .is_some_and(|b| b.state == State::SigningIn);
-        if !signing {
+        let Some(id) = new.id.as_deref() else {
+            return;
+        };
+        if !model.browsers_read {
+            return;
+        }
+        let should_close = match model.browsers.items.iter().find(|b| b.id == id) {
+            Some(browser) => !matches!(browser.state, State::SigningIn | State::Unknown),
+            None => {
+                new.error.is_none()
+                    && !matches!(
+                        self.sending.as_deref(),
+                        Some("access-browser-create" | "access-browser-save")
+                    )
+            }
+        };
+        if should_close {
             self.browsing.new = None;
             self.name_field.update(cx, |field, cx| field.clear(cx));
             self.opens_field.update(cx, |field, cx| field.clear(cx));
@@ -510,10 +529,9 @@ impl Pane {
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
-        if self.browsing.deleting.as_deref() == Some(id) {
-            self.browsing.deleting = None;
-            self.browsing.delete_error = None;
-        }
+        self.browsing.deleting.remove(id);
+        self.browsing.user_add_error.remove(id);
+        self.browsing.giver_add_error.remove(id);
         let same_draft = pending_draft.is_some()
             && self.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft;
         if same_draft && self.browsing.new.as_ref().and_then(|new| new.id.as_deref()) == Some(id) {
@@ -907,8 +925,7 @@ impl Pane {
                             let id = id.clone();
                             move |pane, _, _, cx| {
                                 pane.menu = None;
-                                pane.browsing.deleting = Some(id.clone());
-                                pane.browsing.delete_error = None;
+                                pane.browsing.deleting.insert(id.clone(), None);
                                 cx.notify();
                             }
                         })),
@@ -980,12 +997,16 @@ impl Pane {
     /// while the person decides: deleting loses every sign-in at once.
     fn confirm_delete(&self, browser: &Browser, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        if !self.browsing.confirming()
-            || self.browsing.deleting.as_deref() != Some(browser.id.as_str())
-        {
+        if self.browsing.new.is_some() || !self.browsing.deleting.contains_key(&browser.id) {
             return None;
         }
-        let id = browser.id.clone();
+        let keep_id = browser.id.clone();
+        let delete_id = browser.id.clone();
+        let error = self
+            .browsing
+            .deleting
+            .get(&browser.id)
+            .and_then(|err| err.clone());
         Some(
             ui::text(
                 div()
@@ -1013,9 +1034,8 @@ impl Pane {
                     .child(
                         ui::button("access-browser-keep-it", "Keep", Button::Secondary)
                             .h(px(t.size.chip + t.space.s4))
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.browsing.deleting = None;
-                                pane.browsing.delete_error = None;
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.browsing.deleting.remove(&keep_id);
                                 cx.notify();
                             })),
                     )
@@ -1028,17 +1048,20 @@ impl Pane {
                                     if pane.sending.is_some() {
                                         return;
                                     }
-                                    pane.browsing.delete_error = None;
+                                    if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
+                                        *err = None;
+                                    }
+                                    pane.browsing.pending_browser_delete = Some(delete_id.clone());
                                     pane.send(
                                         "access-browser-delete".into(),
-                                        Change::Browser(BrowserChange::Delete(id.clone())),
+                                        Change::Browser(BrowserChange::Delete(delete_id.clone())),
                                         cx,
                                     );
                                 })),
                         ),
                     ),
             )
-            .children(self.browsing.delete_error.clone().map(super::inline_error)),
+            .children(error.map(super::inline_error)),
         )
     }
 
@@ -1184,14 +1207,66 @@ impl Pane {
                 .map(|at| format!("asks · {} ago", model::age(&at, now)))
                 .unwrap_or_else(|| "asks".into());
             let id = ask.id;
+            let pending = model.pending.iter().find(|r| r.id == ask.id);
+            let readable = ask.id > 0
+                && !ask.agent.trim().is_empty()
+                && pending.is_none_or(model::request_readable);
+            let ask_machine = pending
+                .and_then(|req| {
+                    let (id, name) = model::machine(&req.grant)?;
+                    let agent_machine = model.agent(&req.agent).and_then(|a| a.machine.as_ref());
+                    model::machine_label(id, name, agent_machine)
+                })
+                .or_else(|| {
+                    model::machine_label(
+                        Some(browser.machine.as_str()),
+                        browser.machine_name.as_deref(),
+                        None,
+                    )
+                });
+            let agent_display = if ask.agent.trim().is_empty() {
+                "Unknown agent".to_owned()
+            } else {
+                ask.agent.clone()
+            };
+            let trailing: AnyElement = if !readable {
+                meta("This version can't change this.".into()).into_any_element()
+            } else {
+                self.busy(
+                    &key,
+                    div()
+                        .flex()
+                        .gap(px(t.space.s4))
+                        .child(
+                            ui::text_action(SharedString::from(format!("{key}-refuse")), "Refuse")
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.decide_with(vec![id], false, String::new(), None, cx);
+                                })),
+                        )
+                        .child(
+                            ui::text_action(
+                                SharedString::from(format!("{key}-approve")),
+                                "Approve",
+                            )
+                            .text_color(c.accent_text)
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.decide_with(vec![id], true, String::new(), None, cx);
+                                },
+                            )),
+                        ),
+                )
+                .into_any_element()
+            };
             card = card.child(
                 line(first)
                     .h(px(t.size.browser_line))
-                    .child(ui::agent_mark(&ask.agent, t.space.s20))
+                    .child(ui::agent_mark(&agent_display, t.space.s20))
                     .child(ui::text(
-                        ui::mono(ask.agent.clone()).text_color(c.text),
+                        ui::mono(agent_display).text_color(c.text),
                         &t.text.status,
                     ))
+                    .children(ask_machine.map(ui::machine_chip))
                     .child(ui::text(div().text_color(c.accent_text), &t.text.meta).child(asked))
                     .child(
                         meta(ask.reason.clone())
@@ -1200,37 +1275,7 @@ impl Pane {
                             .overflow_hidden()
                             .text_ellipsis(),
                     )
-                    .child(
-                        self.busy(
-                            &key,
-                            div()
-                                .flex()
-                                .gap(px(t.space.s4))
-                                .child(
-                                    ui::text_action(
-                                        SharedString::from(format!("{key}-refuse")),
-                                        "Refuse",
-                                    )
-                                    .on_click(cx.listener(
-                                        move |pane, _, _, cx| {
-                                            pane.decide_with(vec![id], false, String::new(), cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    ui::text_action(
-                                        SharedString::from(format!("{key}-approve")),
-                                        "Approve",
-                                    )
-                                    .text_color(c.accent_text)
-                                    .on_click(cx.listener(
-                                        move |pane, _, _, cx| {
-                                            pane.decide_with(vec![id], true, String::new(), cx);
-                                        },
-                                    )),
-                                ),
-                        ),
-                    ),
+                    .child(trailing),
             );
             first = false;
         }
@@ -1269,7 +1314,7 @@ impl Pane {
                                 cx.notify();
                                 return;
                             }
-                            pane.browsing.user_add_error = None;
+                            pane.browsing.user_add_error.remove(&browser_id);
                             pane.browsing.pending_browser_user =
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
@@ -1283,11 +1328,10 @@ impl Pane {
             },
             cx,
         ));
-        if let Some((bid, agent_name, err)) = &self.browsing.user_add_error
-            && bid == &browser.id
-        {
+        if let Some((agent_name, err)) = self.browsing.user_add_error.get(&browser.id) {
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
+            let dismiss_browser = browser.id.clone();
             let retry_grant = browser_grant(None, browser);
             let retry_key = format!("access-browser-user-add-{retry_agent}");
             let busy_key = retry_key.clone();
@@ -1310,7 +1354,7 @@ impl Pane {
                                     if pane.sending.is_some() {
                                         return;
                                     }
-                                    pane.browsing.user_add_error = None;
+                                    pane.browsing.user_add_error.remove(&retry_browser);
                                     pane.browsing.pending_browser_user =
                                         Some((retry_browser.clone(), retry_agent.clone()));
                                     pane.send(
@@ -1323,8 +1367,8 @@ impl Pane {
                     )
                     .child(
                         ui::text_action("access-browser-user-add-dismiss", "Dismiss").on_click(
-                            cx.listener(|pane, _, _, cx| {
-                                pane.browsing.user_add_error = None;
+                            cx.listener(move |pane, _, _, cx| {
+                                pane.browsing.user_add_error.remove(&dismiss_browser);
                                 cx.notify();
                             }),
                         ),
@@ -1452,7 +1496,7 @@ impl Pane {
                                 cx.notify();
                                 return;
                             }
-                            pane.browsing.giver_add_error = None;
+                            pane.browsing.giver_add_error.remove(&browser_id);
                             pane.browsing.pending_browser_giver =
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
@@ -1469,9 +1513,7 @@ impl Pane {
             },
             cx,
         ));
-        if let Some((bid, agent_name, err)) = &self.browsing.giver_add_error
-            && bid == &browser.id
-        {
+        if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
             let retry_ceiling = model
                 .agent(agent_name)
                 .filter(|agent| model::ceiling_readable(&agent.ceiling))
@@ -1482,6 +1524,7 @@ impl Pane {
                 });
             let retry_agent = agent_name.clone();
             let retry_browser = browser.id.clone();
+            let dismiss_browser = browser.id.clone();
             let retry_key = format!("access-browser-giver-add-{retry_agent}");
             let busy_key = retry_key.clone();
             card = card.child(
@@ -1503,7 +1546,7 @@ impl Pane {
                                     if pane.sending.is_some() {
                                         return;
                                     }
-                                    pane.browsing.giver_add_error = None;
+                                    pane.browsing.giver_add_error.remove(&retry_browser);
                                     pane.browsing.pending_browser_giver =
                                         Some((retry_browser.clone(), retry_agent.clone()));
                                     pane.send(
@@ -1519,8 +1562,8 @@ impl Pane {
                     }))
                     .child(
                         ui::text_action("access-browser-giver-add-dismiss", "Dismiss").on_click(
-                            cx.listener(|pane, _, _, cx| {
-                                pane.browsing.giver_add_error = None;
+                            cx.listener(move |pane, _, _, cx| {
+                                pane.browsing.giver_add_error.remove(&dismiss_browser);
                                 cx.notify();
                             }),
                         ),
@@ -1763,27 +1806,8 @@ impl Pane {
                 .map(ui::machine_chip),
                 None => {
                     let local_id = pane.connection.identity().installation_id.as_str();
-                    let name = model
-                        .overview
-                        .agents
-                        .iter()
-                        .filter_map(|a| a.machine.as_ref())
-                        .find(|m| m.id == local_id && !m.name.trim().is_empty())
-                        .map(|m| m.name.as_str())
-                        .or_else(|| {
-                            model
-                                .browsers
-                                .items
-                                .iter()
-                                .find(|b| {
-                                    b.machine == local_id
-                                        && b.machine_name
-                                            .as_deref()
-                                            .is_some_and(|n| !n.trim().is_empty())
-                                })
-                                .and_then(|b| b.machine_name.as_deref())
-                        });
-                    model::machine_label(Some(local_id), name, None).map(ui::machine_chip)
+                    model::machine_label(Some(local_id), pane.local_machine_name(model), None)
+                        .map(ui::machine_chip)
                 }
             }
         };

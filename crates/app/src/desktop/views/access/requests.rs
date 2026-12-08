@@ -271,6 +271,11 @@ impl Pane {
             )
         });
         let (verb, object) = model::phrase(card);
+        let agent_display = if first.agent.trim().is_empty() {
+            "Unknown agent".to_owned()
+        } else {
+            first.agent.clone()
+        };
         let who = ui::text(
             div()
                 .flex()
@@ -281,9 +286,12 @@ impl Pane {
                 .whitespace_nowrap(),
             &t.text.row,
         )
-        .child(ui::agent_mark(&first.agent, t.size.icon_large + t.space.s4))
+        .child(ui::agent_mark(
+            &agent_display,
+            t.size.icon_large + t.space.s4,
+        ))
         .child(ui::text(
-            ui::mono(first.agent.clone()).text_color(c.text),
+            ui::mono(agent_display).text_color(c.text),
             &t.text.status,
         ))
         .child(div().text_color(c.muted).child(verb))
@@ -336,10 +344,11 @@ impl Pane {
         let warnings = warnings
             .into_iter()
             .map(|warning| note_line("triangle-alert", c.accent_text, warning).pl(px(indent)));
-        let reach = not_needed
-            .clone()
-            .map(|note| note_line("info", c.muted, note).pl(px(indent)));
         let unreadable = card.iter().any(|r| !model::request_readable(r));
+        let reach = (!unreadable)
+            .then_some(not_needed.clone())
+            .flatten()
+            .map(|note| note_line("info", c.muted, note).pl(px(indent)));
         let agent_machine = model.agent(&first.agent).and_then(|a| a.machine.as_ref());
         // A browser asked for on this machine that is not there yet is made
         // from here, as new browsers are made on this machine.
@@ -347,10 +356,16 @@ impl Pane {
             Grant::Browser {
                 browser: Some(id),
                 machine,
-                ..
+                machine_name,
             } if !unreadable
+                && model.browsers_read
                 && !model.browsers.items.iter().any(|b| &b.id == id)
-                && self.request_on_this_machine(machine.as_deref(), agent_machine) =>
+                && self.request_on_this_machine(
+                    machine.as_deref(),
+                    machine_name.as_deref(),
+                    agent_machine,
+                    self.local_machine_name(model),
+                ) =>
             {
                 Some(id.clone())
             }
@@ -378,7 +393,7 @@ impl Pane {
         let error = self
             .note_drafts
             .get(&key)
-            .and_then(|(_, message)| message.as_ref())
+            .and_then(|draft| draft.error.as_ref())
             .map(|message| {
                 super::inline_error(message.clone())
                     .pl(px(indent))
@@ -453,7 +468,7 @@ impl Pane {
                     .h(px(t.size.button - t.space.s2))
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.leave_field(window, cx);
-                        pane.decide_with(closed.clone(), false, NOT_NEEDED.into(), cx);
+                        pane.decide_with(closed.clone(), false, NOT_NEEDED.into(), None, cx);
                     })),
                 )
                 .child(approve("Approve anyway", Button::Secondary).bg(gpui::transparent_black()))
@@ -463,7 +478,7 @@ impl Pane {
                 && self
                     .note_drafts
                     .get(&key)
-                    .is_some_and(|(text, _)| !text.is_empty())
+                    .is_some_and(|draft| !draft.text.is_empty())
             {
                 "Edit note"
             } else {
@@ -607,6 +622,11 @@ fn decided_card(
         c.muted
     };
     let unreadable = !model::request_readable(request);
+    let agent_display = if request.agent.trim().is_empty() {
+        "Unknown agent".to_owned()
+    } else {
+        request.agent.clone()
+    };
     div()
         .w_full()
         .flex()
@@ -629,11 +649,11 @@ fn decided_card(
                 &t.text.row,
             )
             .child(ui::agent_mark(
-                &request.agent,
+                &agent_display,
                 t.size.icon_large + t.space.s4,
             ))
             .child(ui::text(
-                ui::mono(request.agent.clone()).text_color(c.text),
+                ui::mono(agent_display).text_color(c.text),
                 &t.text.status,
             ))
             .child(div().text_color(c.muted).child(verb))

@@ -394,7 +394,7 @@ pub(super) fn decided_label(request: &Request) -> String {
         RequestState::Approved => "approved",
         RequestState::Refused => "refused",
         RequestState::Pending => "waiting",
-        RequestState::Unknown => "decided",
+        RequestState::Unknown => "state not known",
     };
     match (&request.decided_by, request.state) {
         (_, RequestState::Pending) => state.into(),
@@ -458,10 +458,13 @@ pub(super) fn ceiling_readable(ceiling: &[Grant]) -> bool {
     ceiling.iter().all(grant_readable)
 }
 
-/// Whether a request's grant and state can be read and acted on by this
-/// version.
+/// Whether a request's identity, grant, and state can be read and acted on
+/// by this version.
 pub(super) fn request_readable(request: &Request) -> bool {
-    grant_readable(&request.grant) && request.state != RequestState::Unknown
+    request.id > 0
+        && !request.agent.trim().is_empty()
+        && grant_readable(&request.grant)
+        && request.state != RequestState::Unknown
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
