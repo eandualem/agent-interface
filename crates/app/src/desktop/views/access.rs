@@ -1583,9 +1583,6 @@ fn age_digest(
     digest.finish()
 }
 
-/// Apply a change's result to `model` as Backbone returned it, and say what
-/// Backbone warned of or why it refused. A refusal changes nothing, so the
-/// controls keep what Backbone holds.
 /// Settle adding an agent to a browser's `list`. A refusal stays with that
 /// browser, in place while the browser is open, else as the notice too.
 fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<Applied, Failure>) {
@@ -1630,6 +1627,9 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
     }
 }
 
+/// Apply a change's result to `model` as Backbone returned it, and say what
+/// Backbone warned of or why it refused. A refusal changes nothing, so the
+/// controls keep what Backbone holds.
 fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<Notice> {
     let refused = |failure| Notice {
         text: refusal(failure),

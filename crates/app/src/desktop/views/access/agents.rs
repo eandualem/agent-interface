@@ -2317,7 +2317,6 @@ fn status_detail(entry: Option<&GrantEntry>) -> Div {
     .children(entry.and_then(|entry| entry.status_detail.clone()))
 }
 
-/// A note in the meta style.
 /// An access this version doesn't know, which can't be changed here.
 fn unknown_access() -> Div {
     let (t, c) = (tokens(), colors());
@@ -2349,6 +2348,7 @@ fn trailing_meta(text: impl IntoElement) -> Div {
     .child(text)
 }
 
+/// A note in the meta style.
 pub(super) fn meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)
