@@ -11,7 +11,10 @@ Your themes are files in `~/.config/agent-interface/themes/`, or
 `$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set and not
 empty: the `themes` folder beside the settings file. Settings › Appearance ›
 **Customize…** copies the chosen theme into a new file there and opens it in
-the editor; the import buttons make one from a VS Code colour theme:
+the editor; when one of your own themes is selected, **Edit JSON** opens it in
+the editor. In the editor, **Revert** restores the editor's last saved
+text, and leaving or closing with unsaved changes asks you to confirm with
+**Discard changes** (or a second close/quit). The import buttons make a theme from a VS Code colour theme:
 **Import "…" from VS Code** for the theme you use there, or
 **Import VS Code theme file…** for any theme file. You can also write a file
 yourself. Settings reads the folder when its window opens, so close and reopen
@@ -40,7 +43,10 @@ group and token names below:
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
-- Comments and trailing commas are allowed. Colours are `#rrggbb` or
+- Comments, trailing commas and an optional `"$schema"` key (ignored by the
+  loader) are allowed. Theme files are limited to 256 KiB. The `extends` chain
+  can contain up to 8 theme files, including the selected file, followed by the
+  built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
   weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
@@ -79,7 +85,9 @@ parent's, then, for **Import "…" from VS Code**, its extension's listing, then
 its editor background, and is Dark otherwise. Settings also offers the theme
 chosen in VS Code directly: it reads `workbench.colorTheme` from VS Code's
 user settings and finds that theme among the installed and built-in
-extensions. The result is a full theme file to adjust in the editor.
+extensions. The result is a full theme file to adjust in the editor. Each
+VS Code theme, settings or manifest file read during import is limited to
+1 MiB, and `include` chains to 8 parent files.
 
 The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin

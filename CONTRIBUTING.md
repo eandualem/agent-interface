@@ -23,8 +23,10 @@ You need:
 - **A C toolchain**: the Xcode Command Line Tools on macOS
   (`xcode-select --install`), or your distribution's compiler package, such as
   `build-essential` on Debian and Ubuntu.
-- **Python 3.9 or newer** for preparing the native source. It uses only the
-  standard library; the app itself does not need Python.
+- **Python 3.9 or newer** for preparing the native source, sweeping `target/`
+  and packaging (3.11 or newer for `scripts/test-linux-desktop.py`, which uses
+  `tomllib`). It uses only the standard library; the app itself does not need
+  Python.
 - **git and network access** for the first build. The preparation script
   fetches Ghostty at a pinned commit, and Zig then fetches Ghostty's own
   dependencies. To build without a network, see
@@ -57,12 +59,16 @@ which nextest does not run.
 The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
 `.native/zig-cache`, outside `target/`, so a later build, even after `cargo
 clean`, reuses it in about a second; the sweep below names it once it passes
-2 GB, to be removed while no build runs. The development profile keeps line tables
+2 GiB, to be removed while no build runs. The development profile keeps line tables
 only, which is enough for backtraces and keeps `target/` small.
 
-`python3 scripts/sweep_target.py` runs the local checks below except the
-documentation and dependency audits, then removes the build artifacts the
-latest build no longer uses.
+`python3 scripts/sweep_target.py` defaults `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`,
+runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+`cargo test --no-run` and `cargo build`, removes unused build artifacts from
+`target/debug` (deleting `target/debug/incremental` once it passes 1 GiB), and
+then runs `cargo nextest run` (forwarding any arguments after `--`). It skips
+pruning when a pre-sweep step fails, the target directory is outside the
+checkout, or another build holds its locks or writes to it before the sweep.
 
 Before submitting a change, run the local checks:
 
@@ -88,16 +94,21 @@ all features enabled within each graph, as configured in `deny.toml`.
 Install the version CI
 uses with `cargo install cargo-deny --version 0.20.2 --locked`.
 
-The CI workflow defines the same checks with `--locked` for macOS
-(`macos-15`, arm64) and Linux (`ubuntu-24.04`, x86-64 and
-`ubuntu-24.04-arm`, arm64). Linux graphical checks run under software Mesa and
-Xvfb: terminal ASCII font metrics (`linux_terminal_font_has_uniform_ascii_cells`),
-a real window smoke check with a private terminal fixture
-(`scripts/test-linux-desktop.py`), and Documents
-(`scripts/test-linux-documents.py`) across interface zoom and display DPI
-settings, checking WebRTC and network isolation, the WebKit process sandbox,
-file-chooser, navigation and popup denial, and fail-closed sandbox override
-refusal. Record local verification in the pull request alongside hosted CI.
+The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo build --workspace --locked`, `cargo test --workspace --locked` and
+`cargo doc --workspace --no-deps --locked` on macOS (`macos-15`, arm64) and
+Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
+and `cargo deny` across the four release targets in a separate `checks` job on
+`ubuntu-24.04`. On Linux it also runs the release-mode GLib regression test
+(`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
+and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
+(`linux_terminal_font_has_uniform_ascii_cells`), a real window smoke check with
+a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
+(`scripts/test-linux-documents.py`) across four interface zoom and display DPI
+settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
+network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
+navigation and popup denial and fail-closed sandbox override refusal. Record
+local verification in the pull request alongside hosted CI.
 
 ## The terminal engine's native build
 

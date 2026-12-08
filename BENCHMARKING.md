@@ -202,8 +202,10 @@ while you drive and measure the app. It has three parts:
    to your account, as `stress launch` makes it; `stress guard` and
    `stress run` refuse any other.
 
-Build the app and the harness from the same commit, then start the
-supervisor and, once `guard-status.json` exists, the load:
+On macOS, build the app and the harness from the same commit, then start the
+supervisor (`stress launch`, which opens the app through Launch Services) and,
+once `guard-status.json` exists, the load (on Linux, run `stress guard` and
+`stress run` directly for fixture-only work):
 
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench

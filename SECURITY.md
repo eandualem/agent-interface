@@ -85,9 +85,9 @@ described below. The macOS app is ad-hoc signed and is not notarized by Apple.
 
 ## Verify a download
 
-Release archives built by GitHub Actions carry a signed build provenance
-attestation. It records which workflow, commit and repository produced the
-archive. With the [GitHub CLI](https://cli.github.com) installed, check an
+Release archives uploaded and attested by the GitHub Actions package workflow
+carry a signed build provenance attestation. It records which workflow, commit
+and repository produced the archive. With the [GitHub CLI](https://cli.github.com) installed, check an
 archive against the commit its release tag points to (replace `vX.Y.Z` with
 the release you downloaded):
 
@@ -116,8 +116,8 @@ Every change goes through the same checks before it reaches a release:
 - **Dependency audit:** [`cargo deny`](https://github.com/EmbarkStudios/cargo-deny)
   checks every Rust dependency against the RustSec advisory database, and
   checks licences and download sources. Any known vulnerability fails the
-  build. The only accepted advisories are notices that a few indirect
-  dependencies are no longer maintained, with no known vulnerability; each is
+  build. The only accepted advisories are notices that a few dependencies
+  are no longer maintained, with no known vulnerability; each is
   listed with its reason in [`deny.toml`](deny.toml). One GLib bug
   (RUSTSEC-2024-0429) is fixed by a local patch, described in the
   [architecture guide](ARCHITECTURE.md#dependencies-and-licences).

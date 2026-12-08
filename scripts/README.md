@@ -10,10 +10,10 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | Script | What it does |
 |---|---|
 | `prepare-native.py` | Fetches the pinned Ghostty source, applies `native/ghostty.patch`, checks the result and prints its folder under `.native/`. Run it after cloning or changing native inputs. |
-| `sweep_target.py` | Runs the checks every commit needs (`cargo fmt --check`, `cargo clippy`, a build and the tests) and deletes every build artifact the cycle did not use, so `target/` keeps only the latest build. |
+| `sweep_target.py` | Defaults `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`, runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --no-run` and `cargo build`, deletes unused `target/debug` artifacts (and `target/debug/incremental` once over 1 GiB), then runs `cargo nextest run` (forwarding arguments after `--`). |
 | `package.py` | Builds the optimized app for this computer and packs it with its notices into an installable archive and checksum in `dist/`. |
 | `test-linux-desktop.py` | Opens the real Linux window with a private terminal fixture in a disposable Xvfb desktop, checks Motif and theme hints, captures a screenshot and verifies clean close. CI runs it. |
-| `test-linux-documents.py` | Renders a retained Document in a disposable Xvfb desktop across zoom and DPI settings, checking WebRTC and network isolation, WebKit's process sandbox, file-chooser, navigation and popup denial, and fail-closed sandbox override refusal. CI runs it. |
+| `test-linux-documents.py` | Renders a retained Document in a disposable Xvfb desktop for a given zoom and DPI setting, checking WebRTC and network isolation, WebKit's process sandbox, and (at 100%/96 DPI) file-chooser, navigation and popup denial and fail-closed sandbox override refusal. CI runs it across four zoom/DPI pairs. |
 | `accepted_terms.py` | Returns a `[terms]` table accepting the current `TERMS_VERSION` from `crates/core/src/lib.rs`, used by tests that open past the terms screen. |
 | `linux_smoke.py` | Shared isolated environment, stand-in `backbone` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. |

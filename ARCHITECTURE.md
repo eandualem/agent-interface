@@ -23,8 +23,8 @@ reads the files through `ZDOTDIR`, which they unset again so the person's own
 files come from their home or the `ZDOTDIR` their `~/.zshenv` sets, and
 defines the functions at its first prompt. A `ZDOTDIR` set in the system's
 `zshenv` replaces the app's before zsh reads it, so such a shell starts without
-the guard and runs the programs as typed. fish reads them with
-`--init-command`. bash starts with `--rcfile`, which reads the login start-up
+the guard and runs the programs as typed. fish reads them with `-C`
+(`--init-command`). bash starts with `--rcfile`, which reads the login start-up
 files as `bash -l` would, because macOS's bash 3.2 ignores `ENV` in POSIX mode.
 The shell then reports itself as not a login shell and does not read
 `~/.bash_logout`, and where bash was built to read `/etc/bash.bashrc`, as on
@@ -78,7 +78,7 @@ refusal or ended stream leaves the reason and an explicit reopen action in the p
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
-| `roster` | Agent Backbone roster and pane-view reads, plus explicit user feedback and access changes through bounded local requests |
+| `roster` | Agent Backbone profile discovery and handshake, roster and SSE streaming, remote terminals, pane views, conversations, sheets, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -93,9 +93,10 @@ dependency constraints are encoded in [`deny.toml`](deny.toml).
 
 Development-only crates are separate: `test-support` provides disposable tmux
 fixtures, HTTP-over-Unix-socket stand-ins (`unix_http`), and trial environment
-guards (used as a dev-dependency by `tmux`, `roster`, and `app`), while `bench`
-runs measurements. `bench` also builds the stress test's libraries with `core`
-and writes them through `store`, so they pass the app's own schema checks.
+guards (used as a dev-dependency by `tmux`, `roster`, and `app`, and as a
+regular dependency by `bench`), while `bench` runs measurements using `tmux`
+and `term`, builds the stress test's libraries with `core` and writes them
+through `store` so they pass the app's own schema checks.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -134,9 +135,13 @@ terminal worker owns the engine
 handles, drains consecutive pane output events in bounded batches before
 copying screens, and feeds output into each pane's terminal state. For
 streaming output, `Terminal` tracks a lightweight VT ground state so
-`stream::write_until_wrap` feeds printable ground-state runs ahead of the right
-margin in one call and falls back to exact wrap checking at the margin, escapes,
-or non-ASCII bytes. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
+`stream::write_until_wrap` (`scan_ground_safe`) fast-paths chunks when in VT
+ground state with valid cursor geometry, autowrap on, insert mode off,
+left/right margins off, and linefeed mode off — accepting printable ASCII runs
+(including right-margin wraps), CR, LF when no wrap is pending, and simple SGR
+escapes (`ESC[...m`), and falling back to exact wrap checking on other escapes
+or controls, wrapping LF, non-ASCII bytes, or printable/SGR runs immediately
+preceding a non-ASCII byte at the right margin. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
 does not borrow a live engine or wait for I/O. Published screens share
 immutable `Arc<RowData>` row buffers: `Terminal::read_screen` uses Ghostty's
 dirty-row flags to rebuild only changed rows (recycling displaced buffers and
@@ -375,8 +380,7 @@ scene or screen fades, and spinners drawn with gpui's animations hold still.
 The face's strokes are drawn as rows of round dots rather than paths, since
 each batch of paths costs a full-window pass every frame, multisampled where
 the adapter supports it. The scene is a
-pure function of time, redrawn every frame, so tests check its beats and that
-its last frame is the app icon. Its clock starts on the second painted
+pure function of time, redrawn every frame, ending on the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
 
 Behind the scene, first run checks this computer. tmux uses the terminal pane's
@@ -691,7 +695,8 @@ own. An `agent.state` (state, reason, since and the issue the agent works
 on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
-no longer stale. A `presence` event (the owner's presence, chosen in the app
+no longer stale. An `agent.browser.changed` event carries no registration and
+updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -1137,8 +1142,9 @@ Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
 Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
-Connections, Access and registration-pinned Agent views, requiring matching
-live-status ownership. Usage range changes and Activity refreshes share the
+Connections, Access and registration-pinned Agent views (requiring matching
+live-status ownership); the local `Artifacts` view also works without a profile
+connection (built before requiring a connection for the remaining views). Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
@@ -1160,15 +1166,22 @@ reads. Optional history or per-agent enrichment cannot hide a connection
 refusal; cancellation discards the complete observation. Native navigation and
 actions are wired separately.
 
-The app's `profiles` discovery client invokes only the provider's local
-`profiles list/show` commands using an explicit executable and captured operator
-environment. It preserves managed-agent identity so the provider's operator
-boundary still applies. A nonblocking pipe bounds retained output and supplies backpressure; duration
-and cancellation are bounded. Each command owns a process group, cleaned before
-reaping its leader so wrappers cannot leave background writers behind.
-Nonzero exits stay errors, and `show` must return the requested profile ID.
-Discovery does not connect, start or repair a provider. Returned records require the normal authenticated
-handshake before content use.
+The app's `profiles::Client` discovery methods (`list`/`show`) invoke only the
+provider's local `profiles list/show` commands using an explicit executable and
+captured operator environment; other methods and controllers on that client
+also invoke `backbone pro`, `backbone runtimes`, `backbone profiles create`,
+and `backbone setup` under the same captured executable and environment. It
+preserves managed-agent identity so the provider's operator boundary still
+applies. Short-lived read commands through `Client::output` (`profiles
+list/show`, `backbone pro` and `backbone runtimes`) use a nonblocking pipe to
+bound retained output and supply backpressure, with bounded duration and
+cancellation, and own a process group cleaned before reaping its leader so
+wrappers cannot leave background writers behind. `profiles create` and `setup`
+instead read bounded output from an anonymous regular file and use direct-child
+cleanup (`Invocation`), intentionally leaving provider service descendants
+alone. Nonzero exits stay errors, and `show` must return the requested profile
+ID. Discovery does not connect, start or repair a provider. Returned records
+require the normal authenticated handshake before content use.
 
 `roster::profiles::operations` prepares an immutable request to create a
 profile and records what became of it: the profile the service made, or a
@@ -1197,7 +1210,8 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls. Backbone has no change stream for Documents or Sheets, so these poll.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
-profile and by a document's `document_id` or a workbook's sheet ID; they change
+profile and by a document's `document_id`, a workbook's sheet ID, or a
+response's first answer (its number and publish time); they change
 nothing in Backbone. A pinned document keeps its newest revision's metadata as
 last read. After each read of the list's first page, each pinned document not on
 it is checked through the same metadata-only history, which brings the kept
@@ -1243,7 +1257,8 @@ panel, its menu or Jump each move it to the end. The new pane's first screen
 reads it to pick which three quiet agents it lists; nothing reads it otherwise.
 
 Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
-keyed the same way, one set for documents and one for workbooks. An archived
+keyed the same way, with sets for documents, workbooks and responses, plus kept
+metadata for archived documents. An archived
 document's metadata is kept with it, so one older than the documents the list
 reads is still listed under Archived and can be restored. Archiving is
 only ever the person's act, never age; it changes nothing in Backbone and
@@ -1555,10 +1570,14 @@ build-time advisory exception are described below.
   and fixes its executor-teardown use-after-free regression.
 - **GPUI (`gpui-pre`, `gpui-pre-platform` and `gpui-pre-macos`):** native windowing and GPU drawing,
   pinned as one package family. Apache-2.0. The macOS 0.3.9 backend is
-  [vendored with a narrow native focus correction](native/gpui-macos/README.md):
+  [vendored with local macOS patches](native/gpui-macos/README.md):
   window focus queries reach the content-view accessibility adapter, and the
   adapter starts with the window's current key status. A web page that is the
-  window's first responder keeps plain Cmd+C and Cmd+A. Accessibility is primed
+  window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
+  (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
+  3.27.0, and `src/artifact.rs` exposes `artifact_configuration`,
+  `round_bottom_corners` and `page_picture` (PNG snapshot of a Document's
+  `WKWebView`). Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
   This builds accessibility data during rendering even before a client connects;
   it trades some rendering work for reliable first-use dictation detection.
@@ -1587,18 +1606,21 @@ build-time advisory exception are described below.
   copyright notices are in
   [`packaging/extra-notices.txt`](packaging/extra-notices.txt). No code is
   taken from them, and no crate is added.
-- **`libghostty-vt`:** terminal emulation behind the `term` boundary, pinned with
-  its native binding, `libghostty-vt-sys`, which `term` lists only to hold that
+- **Bundled Lucide icons:** curated SVG subset from Lucide 0.460.0 (ISC, with
+  portions from Feather under MIT), notice retained in
+  [`crates/app/assets/icons/LICENSE-lucide`](crates/app/assets/icons/LICENSE-lucide).
+- **`libghostty-vt` 0.2.2:** terminal emulation behind the `term` boundary, pinned with
+  its native binding, `libghostty-vt-sys` 0.2.2, which `term` lists only to hold that
   pin. Both MIT OR Apache-2.0; Ghostty's core is MIT-licensed.
-  The local `native/libghostty-vt-sys` patch (upstream's MIT licence kept in
-  its `LICENSE`) lets `LIBGHOSTTY_VT_SYS_CACHE_DIR` move Zig's build cache out
+  The local `native/libghostty-vt-sys` patch (MIT OR Apache-2.0; `LICENSE`
+  reproduces the MIT licence from that commit) lets `LIBGHOSTTY_VT_SYS_CACHE_DIR` move Zig's build cache out
   of Cargo's `OUT_DIR`; `.cargo/config.toml` sets it to `.native/zig-cache`,
   so a clean build reuses Ghostty's compiled core in about a second instead
   of about a minute.
-- **`rusqlite`:** transactional access to the existing SQLite library format.
+- **`rusqlite` 0.41.1:** transactional access to the existing SQLite library format.
   MIT. Its bundled SQLite uses SQLite's public-domain dedication. Runtime limits
   bound values; serialization writes the initial database through an open file handle.
-- **`libc`:** Unix constants for nonblocking configuration reads in the app,
+- **`libc` 0.2.191:** Unix constants for nonblocking configuration reads in the app,
   the existing process integration, and resident-memory readings in
   the terminal tests and the benchmark; `native-fs` uses its system types.
   MIT OR Apache-2.0.
@@ -1630,11 +1652,12 @@ build-time advisory exception are described below.
   and `agent-interface-tmux` enables its `event` feature for `poll(2)` in
   bounded command captures. Test fixtures use it to check process liveness and
   probe private Unix sockets.
-- **`objc2-web-kit` 0.3.2:** MIT-licensed bindings, pinned exactly, used by the
+- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
   macOS bridge to configure WebKit peer connections and its
   ephemeral data store before document execution. The app calls a safe bridge
   function through the existing GPUI macOS package, pinned to 0.3.9.
-- **`sha2`:** existing MIT OR Apache-2.0 workspace dependency, also used by
+- **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
+  `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
   roster to check library snapshots' digests. With `serde_json`, it is also a
   build dependency of `term`, whose build script checks the native patch
@@ -1670,7 +1693,7 @@ build-time advisory exception are described below.
   **`flate2` 1.1.10** (MIT OR Apache-2.0), now pinned exactly there,
   decompresses the archive.
 - **`minisign` 0.10.0:** MIT, development only. It signs fixture releases in
-  the `install` crate's tests and the installer tests' example program. Its
+  the `install` and `release` crates' tests and the installer tests' example program. Its
   `scrypt` 0.11.0, `salsa20` 0.10.2 (MIT OR Apache-2.0), `ct-codecs` 1.1.8
   (MIT), `rpassword` 7.5.5 and `rtoolbox` 0.0.6 (Apache-2.0) are in test
   builds only.
@@ -1679,11 +1702,13 @@ build-time advisory exception are described below.
   remote terminal's data in Base64 frames, and the app reads the screencast
   frames of agents' browsers from Base64. The benchmark encodes the inline
   images of its stress-test Documents with it.
-- **`serde`, `serde_json`, `uuid` and `tempfile`:** existing workspace
+- **`serde` 1.0.229, `serde_json` 1.0.157, `uuid` 1.28.0 and `tempfile` 3.27.0:** existing workspace
   dependencies also used by artifact metadata, publication IDs and atomic
   staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
-  app, `store` and `install` for atomic writes and staging, and by
-  `test-support` and the benchmark for private tmux and work directories.
+  app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
+  image staging) for atomic writes and staging, by `test-support` and the
+  benchmark for private tmux and work directories, and as a dev-dependency by
+  `tmux` and `roster`.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
@@ -1733,7 +1758,8 @@ build-time advisory exception are described below.
   and the app's `settings.toml`.
 - **`uzers` 0.12.2:** MIT, pinned exactly with default features off. Looks up
   the current user's ID and home folder for the library location, the shell
-  servers and the diagnostics' ownership checks in the app, and the home folder
+  servers and the diagnostics' ownership checks in the app, and the current
+  user's ID (for ordinary-shell socket/lock ownership checks) and home folder
   of `tmux`'s shells when `HOME` is unset.
 - **`unicode-segmentation` 1.13.3:** MIT OR Apache-2.0, pinned exactly.
   Grapheme boundaries for the app's text fields, theme editor and selection.
@@ -1901,16 +1927,25 @@ variant hints follow the selected appearance. A failed X11 connection retains
 GPUI’s decoration fallback; window-manager ownership and functions are unchanged. macOS retains the native traffic lights. Linux uses
 DejaVu Sans Mono (the documented runtime font) for terminal cells, avoiding a
 proportional fallback for the macOS-only Menlo family. Graphical Ubuntu CI checks
-ASCII font metrics and launches the real window with a terminal fixture on a
-private X11 desktop, verifying decoration hints and clean close while
-retaining a screenshot; this does not establish WSLg hardware compatibility.
+ASCII font metrics (`linux_terminal_font_has_uniform_ascii_cells`), launches
+the real window with a terminal fixture on a private X11 desktop
+(`scripts/test-linux-desktop.py`) verifying decoration hints and clean close
+while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
+four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
+Document rendering, WebRTC and network isolation, WebKit process sandboxing,
+and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
+sandbox-override refusal; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Hash-pinned native notices supplement Cargo's graph for Ghostty,
 uucode/Unicode, simdutf, Highway, X11 color data and compiler runtimes. The
 package retains Lucide's ISC notice and SQLite's public-domain dedication.
-The manual package workflow uses `actions/upload-artifact` v7.0.0 (MIT), pinned
-to a full commit, to retain build artifacts; it does not publish releases.
+The manual package workflow (`.github/workflows/packages.yml`) leaves
+`upload_artifacts` off by default; when enabled, it uploads archives with
+`actions/upload-artifact` v7.0.0 (MIT) and runs a separate `attest` job using
+`actions/download-artifact` v8.0.2 (MIT) and `actions/attest-build-provenance`
+v4.2.2 (MIT), all pinned to full commits, to attest `dist/*.tar.gz`. It does
+not publish releases.
 
 ### Agent Backbone from its signed release
 
@@ -2190,12 +2225,35 @@ for a workbook the list does not list is kept but not drawn, since a list read
 that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 
-`roster::interactions::Client` retains a verified profile connection for all
-list, history and detail pages. Bound interaction snapshots retain that client
-for later detail reads. Every bound request names the profile. Binding refusal
-from optional state-history enrichment invalidates the whole snapshot, while a
-failed state-history read remains an optional error. Native profile panes
-consume these clients through their retained connection.
+Sheets shows the same `desktop::views::conversation::Conversation` entity as the
+record readers, beside the grid, with its native text field, draft preservation,
+focus restoration, delivery states and thread. A record's conversation sends
+through `roster::conversations` (falling back to `roster::feedback` when
+Backbone keeps no conversation for the record) and restores focus to its web
+surface on close. Sheets creates the conversation in owner-delivered mode:
+it supplies the workbook's author and the selected cells as the anchor,
+receives each send and retry as an event, handles the provider's feedback
+transaction and reports the outcome back. Feedback carries the immutable
+observed revision and stable selected cell identities. Navigation cannot
+move a draft to another revision.
+
+A prepared feedback request retains exact bytes and its retry key after an uncertain
+response. The composer freezes while that request is unresolved and offers a retry of
+the same operation. A request conflict clears the pending feedback and unlocks
+the workbook. Editing and sending the message again uses a new request ID and
+the current selection. Accepted feedback retains its receipt and distinguishes delivery
+states without claiming an agent answer. No agent workflow or service is started by
+the view. The typed adapter exposes only reads, export and feedback submission;
+agents change workbooks through Backbone.
+
+JSON/XLSX exports preserve supported workbook features; CSV/TSV export one tab as
+values. Export warnings are bounded and displayed; malformed diagnostics fail
+visibly. The first integration does not claim full Excel formula compatibility,
+Google account integration, macros, network formulas, charts, pivots or live keystroke
+coediting. The provider isolates calculation in a bounded worker; macOS resident
+memory monitoring can overshoot between samples and is not a hard allocation sandbox.
+
+### Agent Plans
 
 Plans reads Backbone's agent plans (`roster::views::agent_plans`) over the
 same authenticated local transport as Sheets, on a worker, every 20 seconds
@@ -2230,6 +2288,15 @@ newly finished direction moves the pages, until they are read again. The item
 the keyboard is on, or a link opened, is scrolled into sight, and a finished
 or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
 not redraw.
+
+### Interactions
+
+`roster::interactions::Client` retains a verified profile connection for all
+list, history and detail pages. Bound interaction snapshots retain that client
+for later detail reads. Every bound request names the profile. Binding refusal
+from optional state-history enrichment invalidates the whole snapshot, while a
+failed state-history read remains an optional error. Native profile panes
+consume these clients through their retained connection.
 
 `roster::interactions` reads the versioned interaction summary, logical-message
 history, standalone originals and paged delivery evidence over the authenticated
@@ -2287,34 +2354,6 @@ is selected, otherwise an explicit choice is required. A retry retains the chose
 registration ID. A changed connection cannot silently redirect it. These discussions never fall back to unanchored feedback,
 edit the original, or infer an explanation for its send. No additional process,
 web renderer or third-party dependency is introduced.
-
-Sheets shows the same `desktop::views::conversation::Conversation` entity as the
-record readers, beside the grid, with its native text field, draft preservation,
-focus restoration, delivery states and thread. A record's conversation sends
-through `roster::conversations` (falling back to `roster::feedback` when
-Backbone keeps no conversation for the record) and restores focus to its web
-surface on close. Sheets creates the conversation in owner-delivered mode:
-it supplies the workbook's author and the selected cells as the anchor,
-receives each send and retry as an event, handles the provider's feedback
-transaction and reports the outcome back. Feedback carries the immutable
-observed revision and stable selected cell identities. Navigation cannot
-move a draft to another revision.
-
-A prepared feedback request retains exact bytes and its retry key after an uncertain
-response. The composer freezes while that request is unresolved and offers a retry of
-the same operation. A request conflict clears the pending feedback and unlocks
-the workbook. Editing and sending the message again uses a new request ID and
-the current selection. Accepted feedback retains its receipt and distinguishes delivery
-states without claiming an agent answer. No agent workflow or service is started by
-the view. The typed adapter exposes only reads, export and feedback submission;
-agents change workbooks through Backbone.
-
-JSON/XLSX exports preserve supported workbook features; CSV/TSV export one tab as
-values. Export warnings are bounded and displayed; malformed diagnostics fail
-visibly. The first integration does not claim full Excel formula compatibility,
-Google account integration, macros, network formulas, charts, pivots or live keystroke
-coediting. The provider isolates calculation in a bounded worker; macOS resident
-memory monitoring can overshoot between samples and is not a hard allocation sandbox.
 
 ### Linux HTML document host
 
@@ -2389,8 +2428,9 @@ overview, pending reviews and the selected generation's history. Changes during
 a read schedule another read. The service owns the identities, message bytes,
 review decisions, keys and relay. A relay upload has no terminal receipt.
 The service's Connections fixtures are copied byte for byte into
-`crates/roster/src/profiles/peers/fixtures/`, and tests read them through the
-client types and compare the client's request bodies with them.
+`crates/roster/src/profiles/peers/fixtures/`. Both test modules (`peers.rs` and
+`peer_shares.rs`) deserialize the checked-in reply fixtures; `peers.rs` also
+uses a stand-in profile socket to check routes, request keys and JSON bodies.
 
 The pane sends explicit owner actions on its bound connection. A retry after a
 lost response reuses the same request key and body. Incoming messages can be
@@ -2672,10 +2712,12 @@ as `Input.dispatchKeyEvent` key down and up from the view's key handler. On
 macOS, Chrome runs no editing command for its usual editing keys by itself,
 so the view adds them from its own small table: `selectAll`, `undo` and
 `redo` for Cmd-A, Cmd-Z and Cmd-Shift-Z; moving by word with Option-Left and
-Option-Right, to the line's ends with Cmd-Left and Cmd-Right and to the
-document's with Cmd-Up and Cmd-Down, each extending the selection with
-Shift; and deleting a word with Option-Backspace and Option-Delete, or to
-the line's start with Cmd-Backspace. A Cmd key that types nothing also goes
+Option-Right, to the line's ends with Cmd-Left and Cmd-Right, to the
+paragraph's ends with Ctrl-A and Ctrl-E, and to the
+document's with Cmd-Up and Cmd-Down, each Cmd/Option motion extending the
+selection with Shift; and deleting a word with Option-Backspace and
+Option-Delete, to the line's start with Cmd-Backspace, or to the paragraph's
+end with Ctrl-K. A Cmd key that types nothing also goes
 on to the system so that Cmd-` still switches windows; Cmd-Enter, Cmd-Space
 and Cmd-Tab carry a character, which a held key would also insert, so they
 stop at the view.
@@ -2716,7 +2758,7 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
-Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief and each amendment remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team and Tags
 
@@ -2887,7 +2929,7 @@ existing ready profile. Restored bindings resolve through read-only discovery an
 an authenticated handshake, with bounded concurrent attempts and explicit retry.
 Unavailable bindings display a connection state and the reason; for a profile the
 service lists as failed, that is the service's own `reason`, wrapped and shown as
-given, with no button to start the service.
+given, with no button to start the service and no command of the app's own.
 
 Each workspace retains its verified connection and status source. Workspaces on
 one profile share one attempt and one connection while its identity and
@@ -2910,9 +2952,7 @@ than the shell is in the foreground; a shell it cannot read counts as busy. A sh
 service did not end is reported in the status bar. These shells are left out of
 session choosers. The app
 sends no environment and never starts a bound tmux server, so the app's launch
-context cannot reach the shell. Signing a CLI account in works the same way:
-`POST /api/profile/accounts/sign-in` returns a session on that socket, and the pane
-attaches to it so the person completes the CLI's own sign-in there. A profile itself
+context cannot reach the shell. A profile itself
 has no sign-in; a workspace selects it. A profile's management screen
 has a Sign-in section (`profile_management/accounts.rs`) with a row for Claude Code,
 Codex and Antigravity. Every request goes through the profile's bound connection, and
@@ -2921,8 +2961,8 @@ stored (`GET /api/profile/accounts/status?runtime=`), which the service reads fr
 metadata without running anything, or the service's message when it can't tell, as for
 Antigravity, whose login every profile on the machine shares. Sign in asks the service
 to start the CLI's own sign-in (`POST /api/profile/accounts/sign-in`) and opens the
-`sign-in-<runtime>` session it returns in a pane, whether it started now or was already
-running; when that pane closes, the row reads its stored login again. Check, for Claude
+`sign-in-<runtime>` session it returns on the verified socket in a pane, whether it started now or was already
+running, so the person completes the CLI's own sign-in there; when that pane closes, the row reads its stored login again. Check, for Claude
 Code and Codex, asks the CLI itself (`POST /api/profile/accounts/check`, with no request
 ID), which may make the system ask for keychain access, so its button says so. The
 service ends a check after 30 seconds and the app waits up to 35; while one runs, the
@@ -2944,8 +2984,9 @@ credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
-elsewhere. Every route and body is tested against Agent Backbone's fixtures, copied byte
-for byte. Below the rows, Open shell opens a profile shell
+elsewhere. Agent Backbone's GitHub identity fixtures are copied byte for byte
+into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
+profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
@@ -3031,8 +3072,9 @@ clear the card. Name-only
 saved cards require reopening from Team, and removing a workspace binding does
 not turn a registration-pinned card into a name-only read. The card's other
 sections (Connections, Skills, Policies and Usage) read on the same connection
-after that registration check; their skill and policy rows list without opening
-the reader. Name-only terminal navigation is unavailable.
+after that registration check; choosing a skill or policy row emits
+`bound_agent::Opened` to open it in the reader (matching store skills against
+the skill catalog for provider snapshots). Name-only terminal navigation is unavailable.
 
 The new-pane Agent chooser carries the same observed registration as Team
 navigation. Bound choices omit unregistered or malformed targets. Row keys include
@@ -3080,10 +3122,14 @@ no process.
 
 Profile runtime catalogs come from `backbone runtimes --json` (schema 1), run
 with the captured discovery executable and caller context. It names no profile:
-what it lists is this machine's. Add agent offers a runtime that is installed
-and listed as supporting setup; an orchestrator offers an installed runtime among the
-CLIs first-agent setup starts. Catalogs keep authentication observations
-separate from executable availability and setup support.
+what it lists is this machine's. For another machine in a multi-machine
+profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
+falling back to the profile's default tool when an older service does not serve
+that route. Add agent excludes `"shell"` and offers installed runtimes marked
+`setup_supported`, submitting `POST /api/agents/start`
+(`roster::profiles::setup::start`); first-agent setup offers installed runtimes
+among Claude Code, Codex and Antigravity. Catalogs keep authentication
+observations separate from executable availability and setup support.
 Provider paths and unattended argument examples are discarded; these reads cannot
 launch runtimes or authorize an account operation. Discovery remains bounded and
 cancellable, and retained catalogs carry their full origin for deferred consumers.
@@ -3299,25 +3345,21 @@ workspace to it through the same handshake as any profile. The Default profile
 that setup keeps or makes remains. tmux-only use, with no Backbone, stays
 unbound.
 
-A profile workspace separates connecting from a failed connection and shows the
-reason. For a profile the service lists as failed, the failed state also shows
-the service's own `reason`, wrapped and shown as given; the app offers no
-button to start a service and names no command of its own. A stopped agent's
+A profile workspace separates connecting from a failed connection (showing the
+reason as noted above). A stopped agent's
 pane offers Resume and Start new (`POST /api/agents/{session}/start`, which takes the name only).
 A failed roster read loses status, not access: tmux keeps the sessions and panes stay
 attached, with a status note, while the read retries.
 
 Native first-agent setup captures one profile entry and the operator
-client before loading choices. An orchestrator checks the independent private setup
-journal for open requests of the profile, which hold back a new one, and then
-reads the Rust service's runtime catalog (`backbone runtimes --json`); setup
-starts Claude Code, Codex and Antigravity only. Add agent opens no journal.
+client before loading choices. First-agent setup reads its private setup
+journal, whose open requests hold back a new one, before loading the runtime
+catalog; Add agent loads the catalog without opening that journal.
 An explicit project folder, name, brief, runtime and optional catalog model are
 frozen with the greeting choice into one original request. Antigravity CLI can't
 take a brief silently, so Agent Backbone sends it as its first turn; with the
 default brief, which asks the agent to greet, the request asks for no separate
-greeting. The catalog keeps each runtime's availability, setup support and
-authentication; none of them opens a terminal or connects a workspace. Confirmation hands the retained controller and prepared
+greeting. Confirmation hands the retained controller and prepared
 request to recovery with its original key established before admission or I/O.
 Admission repeats the pending check atomically. Failed or interrupted submission
 keeps recovery on the original key; queued form callbacks cannot create a second

@@ -147,7 +147,7 @@ The tab closes by itself when the swarm finishes, unless you renamed it,
 pinned it or added a pane of your own. A swarm stays grouped under the agent that started it
 while that agent is offline, for example during a restart.
 The bottom row switches workspaces with one click (right-click for options,
-including **Choose icon…**) and opens Settings. Drag the panel's right edge to
+including **Choose icon…**, which also offers **Show number instead**) and opens Settings. Drag the panel's right edge to
 resize it. Panes are cards with a header naming what runs there; the focused
 pane has an accent ring and the others are slightly dimmed. The status row
 names the workspace, tab and pane, shows the keys for the current mode and the
@@ -173,10 +173,20 @@ their own layouts unchanged, and returning restores the tab's previous view.
 
 Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
 and Pro pages. It offers a theme, the interface size,
-the terminal text size, whether panes show headers (always, on hover or never) and editable shortcuts;
+the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **On hover** or **Off**) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+
+In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
+application menu) to create a profile, or open a profile to manage it. A
+profile's page shows its **Connection identity** (when supported), **Sign-in**
+rows for Claude Code, Codex and Antigravity (showing login status with **Sign
+in**, **Check (may ask for keychain access)** where supported, and **Open
+shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
+secrets, whose values are never shown back), **Machines**, and **Add agent**
+(which also supports **OpenCode** and online remote machines). Its **⋯** menu
+opens **Earlier agent setups** to inspect or clear unfinished starts.
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
@@ -201,9 +211,11 @@ small or too large, such as a 4K display under WSL. **Themes.** Settings ›
 Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
 Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
 your own. Click one to use it everywhere at once. **Customize…** copies the
-chosen theme into a JSON file of your own and opens it in the editor, where
+chosen theme into a JSON file of your own and opens it in the editor (for your
+own themes, **Edit JSON** opens it in the editor), where
 you can change any colour, the interface and terminal fonts, type sizes and
-spacing; Command-S (Control-S on Linux) saves and applies it, and the editor
+spacing; Command-S (Control-S on Linux) saves and applies it, **Revert**
+restores the editor's last saved text, and the editor
 shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
 click; **Import VS Code theme file…** does the same for any colour theme file
@@ -216,10 +228,13 @@ sessions. In **Settings → Shortcuts**, commands are grouped by Workspaces, Tab
 and Panes, with separate Navigation, Terminal and Application groups. Click
 **Change** beside a shortcut and press the new keys. Changes apply and save
 immediately; Escape or **Cancel** stops editing. A conflict is shown beside
-the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
+the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
+at the bottom resets them all. Rows marked **Fixed** cannot be changed in this editor. If a new
 Close or Detach default conflicts with a saved shortcut after an upgrade, your
 saved shortcut wins; the new command shows **Not assigned** until you choose
-keys for it.
+keys for it. **Settings → Agents** holds the **Show agents in the panel**
+toggle (the same library setting as **agents shown** in the status row) and a
+legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
 **Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
@@ -279,6 +294,21 @@ shows what `all` and each tag bring, and an agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
+
+Other **Configure & monitor** views show the rest of a profile's state in
+a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
+profiles) machine, where an offline row offers **Resume** and **Start** while
+other states offer **Restart** and **Stop**, and Option-click (Alt-click on
+Linux) opens a registered agent's card beside the pane;
+**Activity** shows a timeline of the last hour beside recent deliveries and
+events filtered by kind; **Usage** summarizes recorded token counts by agent,
+model or CLI and expands a row to show its session totals; **Skills** lists the
+shared skill catalog plus repository and user-level skills sampled from agent
+previews (up to 32 agents; plugin skills are not listed), opens shared skills
+that have a provider snapshot in the reader, and offers **Add skill…**;
+**Tags** shows what `all` and each tag deliver, with a list of the agents
+carrying a tag; and **Agent** opens one agent's card with its status,
+background runs, connections, skills, next-start policies and usage.
 
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
@@ -362,7 +392,7 @@ Drag the divider between native panes to adjust their relative sizes. Release
 saves the ratio; Escape or switching to another window during a drag cancels it.
 This declares the native viewport's size to tmux. Its `window-size` policy
 can change the shared window geometry seen by other clients. A changed tab or
-split tree cancels the gesture. Save errors offer the usual Retry or Discard.
+split tree cancels the gesture. Save errors offer **Retry saving** or **Discard**.
 
 To rearrange panes within a tab, drag a pane by its header. The pane comes
 with the pointer, and the other panes rearrange as you move to show where it
@@ -375,13 +405,14 @@ sidebar. The tab opens with the pane at its right, and you place it there in
 the same way; a release anywhere leaves it in that tab, and Escape takes it
 back. The last pane of a tab stays in it. Restore an
 expanded pane before rearranging it. Terminal headers must be set to Always
-or On hover in Settings. Saving uses the same Retry and Discard controls.
+or On hover in Settings. Saving uses the same **Retry saving** and **Discard** controls.
 
 ## Open a shell or attach a session
 
-Choose **Open terminal** in an empty pane or tab options to start its
+Choose **Open terminal** in an empty pane (or in tab options, in a workspace
+without a profile) to start its
 login shell, or reuse it if already running. The pane is saved before its shell
-starts; a save error offers Retry or Discard. The new shell uses its saved directory
+starts; a save error offers **Retry saving** or **Discard**. The new shell uses its saved directory
 and the creating window's allowed environment. Existing shells retain their process
 and environment. Navigating away before saving finishes cancels pending startup;
 choose Open terminal again when returning. Exited shells retain their output and
@@ -433,8 +464,9 @@ chosen again. Confirmation saves before replacing the terminal. Empty panes keep
 their identity and saved directory when filled. Replacing an ordinary terminal
 leaves its shell on the library server. Saves refresh the current tab’s nonempty
 ordinary-shell directories, including parked shells, without copying external
-session directories. Failed reads retain saved paths. Return to shell in tab options restores the existing ordinary shell
-after saving; choose Open terminal if that shell is absent. The chooser lists tmux sessions
+session directories. Failed reads retain saved paths. In a workspace without a
+profile, **Return to shell** in tab options restores the existing ordinary shell
+after saving; choose **Open terminal** if that shell is absent. The chooser lists tmux sessions
 without optional agent metadata. In a profile's workspace it leaves out run views,
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
@@ -693,7 +725,7 @@ has passed.
 
 To share a Document or Sheet, open it and choose **Share** in its bar, then
 the connected profile to send it to. The revision you are reading is the one
-sent, at most 2 MB. The bar then says it was shared and waits for their
+sent, at most 2 MiB. The bar then says it was shared and waits for their
 review, or why it wasn't, in Agent Backbone's words: too large, its title
 can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
@@ -703,8 +735,7 @@ Connections; with no profile connected its menu says so. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
-records that change nothing. Delivering messages between profiles needs a later
-Agent Backbone release.
+records that change nothing.
 
 ## Access and named browsers
 
@@ -789,8 +820,8 @@ opened again before editing it.
 
 The original name starts selected; Enter saves it, Escape or
 clicking elsewhere cancels, and Ctrl-U clears the field. Names are limited to 80
-characters. A failed save retains the edit and offers **Retry saving changes** or
-**Discard unsaved changes**. Discard restores the last shared arrangement and
+characters. A failed save retains the edit and offers **Retry saving** or
+**Discard**. Discard restores the last shared arrangement and
 resumes polling with surviving local navigation. Panes that remain displayed keep
 their connections.
 A conflicting peer edit refreshes the saved arrangement and asks you to repeat
@@ -886,15 +917,20 @@ put to you, what happened next, and its trace: the links the agent had when it
 asked. Escape closes the agent list or the open decision first. An answer
 cannot be edited; to change your mind, tell the agent.
 
+### Documents
+
 **Documents** shows lasting rich documents stored by Agent Backbone: pinned
 documents as cards at the top, and every other document in one table, the
 newest revision of each, newest first. A document's summary, when its author
 gave one, shows under its title on a card and after it in the table. Type in
 **Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
-**New or updated** for what you have not opened since it changed. Choose a
+**New or updated** for what you have not opened since it changed. Choose **Add
+document…** to upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from
+this computer; the title is the first 240 characters of the filename without its
+extension. Choose a
 column heading to sort by it; choose it again to reverse, and a third time to
 return to newest first. The list holds the newest 500 documents; **Older
-documents** shows the next 500. Open a document and choose **More from** its author to
+documents** and **Newer documents** step through pages of up to 500. Open a document and choose **More from** its author to
 follow that stable author even after an agent is renamed or removed. A document
 an agent publishes appears within a few seconds, without leaving the list.
 
@@ -903,14 +939,15 @@ archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
 goes to the search; Escape there returns to the list. In a narrow pane the
 table leaves out its author column. A pinned card stays at the top until you unpin it, and
 follows the document through its revisions. Archiving a document takes it out
-of the list at once; choose **Undo**, or press **⌘Z** (Ctrl+Z on Linux), to
-bring it back. **N archived** shows what you archived, each with **Restore**.
+of the list at once; choose **Undo**, or press **⌘Z** (Ctrl-Z on Linux), to
+bring it back (Undo stays for 10 seconds or until you open a document). **N archived** shows what you archived, each with **Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
-you open the document. Until then it says **Not opened yet**. When the
+you open the document. Until then it says **Not opened yet** (or **No picture
+of this page yet** if it was opened without one being saved). When the
 document has been corrected since, the card keeps the picture and marks it
 **Picture of the version you last opened**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
@@ -919,22 +956,27 @@ document's last. They show the page in the theme it was opened in.
 
 An open Document, or a Response opened from a link, has a
 conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
-as a card beside the record; choose the card's minimize button, or press **C**
-or Esc in the message field, to close it again, keeping the draft. Enter sends
+as a card beside the record; choose the card's minimize button, press **C**
+outside the message field, or press Esc in the message field, to close it again, keeping the draft. Enter sends
 (as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
 its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
 sent**: with Agent Backbone's reason when it keeps the conversation, otherwise with
 "Agent Backbone refused this feedback. Your text is kept here." Each message includes a
-reference to the exact record being read, and the app checks that the author
-is still registered before sending. A message shows **Sending…** until Agent
+reference to the exact record being read. In a stored conversation, if no
+active responsible agent is named (for example, after an author retires), the
+composer lets you pick an active recipient; one-way feedback checks that the
+author is still registered before sending. A message shows **Sending…** until Agent
 Backbone answers, then the time it was sent; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field.
 When Agent Backbone knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
-revisions, in order, with a **new** divider before what arrived since you last
+revisions, in order, with an **N new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
 closed, when its pill counts what is new. **Earlier messages** loads older
-ones. Retrying a message Agent Backbone did not confirm is safe: it is stored once.
+ones. In a stored conversation, retrying an unconfirmed message with **Retry
+the same request** is safe (it is stored once, waiting while any earlier
+message's images finish uploading); for unconfirmed one-way feedback, the app
+asks you to check with the author before sending again.
 A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
@@ -945,7 +987,7 @@ Ctrl-V pastes copied image data; choose image files with the button. When
 what you copied holds text as well as a picture, ⌘V pastes the text; save the
 picture and choose it with the button instead. Each shows as a thumbnail in the message box until you send it, with
 a button that removes it. PNG, JPEG, GIF and WebP images go as they are, up to
-10 MB each; another image the app can read, such as a TIFF, goes as PNG. A
+10 MiB each; another image the app can read, such as a TIFF, goes as PNG. A
 message still needs text, and **Send** waits while images are being added or
 an earlier message's images are still going up, in any pane showing that
 conversation. Images go up first and the message then names them,
@@ -970,15 +1012,17 @@ its snapshot has been read from the profile, so you can work on it with an
 agent. Agent Backbone names a maintainer only when one has been set; until then,
 choose who to ask from the agents the skill reaches, the conversation's
 participants or the team. Skills kept in a repository or a CLI's own folder,
-the base brief, and policies opened from an agent's brief have no
-conversation.
+the base brief, the setup brief, amendments, and policies opened from an
+agent's brief have no conversation.
 
-Opening a document loads that exact revision. While it is open and in view, the
+Opening a document loads that exact revision. The reader toolbar shows a
+revision stepper (`< rev #N >`) to move between older and newer revisions in
+its chain. While it is open and in view, the
 app checks every three seconds whether a newer revision is published, reading
 only revision metadata; the notice that a newer one is published then offers
 **Open newer revision**, which opens the linked correction, or the newest
 revision when no correction is linked yet. Its refresh button rereads the
-revision and its correction information.
+revision, its correction information and any local Git figures.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -1008,6 +1052,26 @@ The reader opens the first two levels and shows item counts. Select a summary
 to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
 block within 1 MiB and use text only. Invalid blocks and blocks beyond the
 reader’s limits retain their original content.
+
+Documents can also embed read-only Git diffs and code excerpts resolved from
+local, non-partial SHA-1 Git checkouts with a matching GitHub `origin` remote
+and the named commits available, starting with saved workspace folders and then
+agent folders (up to 64 candidate folders), with up to 64 pointers per Document,
+up to 100 optional path filters per diff, 4 MiB output per Git command and
+20,000 rendered rows:
+
+```html
+<figure data-backbone-diff="1" data-repo="owner/name"
+        data-base="<40 hex>" data-head="<40 hex>" data-paths='["src/a.rs"]'>
+  <figcaption>optional caption</figcaption>
+</figure>
+<figure data-backbone-code="1" data-repo="owner/name"
+        data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
+```
+
+Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
+commits arrive, the reader's refresh button reads them from Git again;
+unresolved, partial-clone or over-limit figures are left as authored.
 
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
@@ -1044,7 +1108,7 @@ Publication prints JSON containing the new document's ID, title, author and
 time. It copies the file, so the source can subsequently move or change.
 The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
 not a verified identity. The open Artifacts list discovers publications within
-its next two-second refresh. Choose a document to open it in that pane.
+its next two-second refresh and lists at most the newest 200 documents. Choose a document to open it in that pane.
 
 Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
@@ -1221,8 +1285,8 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes the export menu, then returns from its history
-to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share** or **Export** menu first, then
+returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status

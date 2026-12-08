@@ -1,7 +1,8 @@
 # Install Agent Interface
 
-You do not need to install Rust or Zig yourself. The installer installs Agent
-Interface, then Agent Backbone once it is published (see
+You do not need to install Rust or Zig yourself. The online installer installs
+Agent Interface and then tries to install Agent Backbone from its signed
+release (`--archive` installs the app alone; see
 [Connect Agent Backbone](#connect-agent-backbone)). Terminal sessions require
 **tmux 3.4 or newer**.
 
@@ -35,7 +36,7 @@ a portal backend for your desktop, normally installed by the distribution.
 On Ubuntu 24.04, the basic runtime packages are:
 
 ```sh
-sudo apt install curl tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
+sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
   libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal
 ```
 
@@ -192,24 +193,24 @@ Open **Agent Interface** from Windows Start to begin setup. Workspaces in the
 app's own data folder (see [Update or remove](#update-or-remove)) are preserved;
 setup appears until you finish it. You can also launch it inside
 WSL with `"$HOME/.local/bin/agent-interface"`.
-Use **Interface size** at the bottom of the welcome window if the text is too
-small. Run agent-tool installation commands inside WSL as well. After installing
-a tool, choose **Check again** in setup; you do not need
-to restart the app.
+Use **Interface size** at the bottom right during first run (or **Settings →
+Appearance → Interface size** afterwards) if WSL draws text too small on a
+high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
+WSL directly. After installing a tool yourself inside WSL, reopen the app so
+setup finds it; if setup says it could not read the profile's tools, choose
+**Check again**.
 
 After setup, add a tab with Ctrl+Shift+T, choose **Open terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
-reconnect. The terminals run inside that Ubuntu distribution. On a
-high-resolution display WSL can draw the window too small; change
-**Settings → Appearance → Interface size** to suit it. If no window
+reconnect. The terminals run inside that Ubuntu distribution. If no window
 appears, check
 [Microsoft's WSLg display troubleshooting](https://github.com/microsoft/wslg/wiki/Diagnosing-%22cannot-open-display%22-type-issues-with-WSLg)
 and the app's [diagnostic logging](GUIDE.md#find-work-and-change-appearance).
 
 ## Connect Agent Backbone
 
-Once the app is installed, the installer also installs Agent Backbone, the
-service that runs your agents. On Linux it installs the `backbone` program as
+Once the app is installed, the online installer also tries to install Agent
+Backbone, the service that runs your agents (`--archive` skips it). On Linux it installs the `backbone` program as
 `~/.local/bin/backbone`. On macOS it installs the app bundle
 `~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
 keeps its Local Network permission, puts the `backbone` program in
