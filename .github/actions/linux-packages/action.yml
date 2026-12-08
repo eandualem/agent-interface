@@ -1,0 +1,44 @@
+# Installs Ubuntu packages and keeps the archives it downloaded in the
+# Actions cache, one entry per package set, runner architecture and runner
+# image. A slow Ubuntu mirror once kept a job downloading for its whole
+# 15 minutes; from the cache, a job downloads only the package indexes.
+# A changed package list downloads what is new until the next runner image;
+# rename the set to refresh its entry sooner.
+name: Install Linux packages
+description: apt-get install with the downloaded archives kept in the Actions cache
+inputs:
+  set:
+    description: The name of this package set in the cache key
+    required: true
+  arguments:
+    description: What follows apt-get install -y, such as options and packages
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "version=${ImageOS:-ubuntu}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: ~/apt-archives
+        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+
+    # A stalled mirror fails the step in four minutes, not at the job's limit.
+    - shell: bash
+      run: |
+        mkdir -p ~/apt-archives/partial
+        apt=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+        sudo timeout 60 apt-get update "${apt[@]}"
+        sudo timeout 240 apt-get install -y "${apt[@]}" \
+          -o Dir::Cache::Archives="$HOME/apt-archives" ${{ inputs.arguments }}
+        sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.restore.outputs.cache-primary-key }}
