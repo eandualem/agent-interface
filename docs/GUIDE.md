@@ -313,8 +313,9 @@ a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
 profiles) machine, where an offline row offers **Resume** and **Start** while
 other states offer **Restart** and **Stop**, and Option-click (Alt-click on
 Linux) opens a registered agent's card beside the pane;
-**Activity** shows a timeline of the last hour beside recent deliveries and
-events filtered by kind; **Usage** summarizes recorded token counts by agent,
+**Activity** shows a timeline of the last hour above recent deliveries and
+events, filtered by **All**, **Deliveries**, **GitHub** or **Held or
+expired**; **Usage** summarizes recorded token counts by agent,
 model or CLI and expands a row to show its session totals; **Skills** lists the
 shared skill catalog plus repository and user-level skills sampled from agent
 previews (up to 32 agents; plugin skills are not listed), opens shared skills
@@ -620,7 +621,7 @@ choose **Get a join code** under **Machines** and copy the code; it works once,
 for 15 minutes, and also opens the profile for joining on that machine's
 network for as long. On this machine, choose **Join with a code** on the **Join
 a profile** page, enter the code and choose **Join**. The code approves the
-join, so there is no number to compare. The **Machines** section also lists
+join, so there is no fingerprint to compare. The **Machines** section also lists
 the profile's machines, which is home and whether each is online;
 **Refresh** reads them again.
 
@@ -762,11 +763,15 @@ opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents** and **Browsers**.
 
 The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
-**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role
-appear under **MAIN AGENTS** so none are hidden). Under **MAIN AGENTS**, agents
+**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
+with an unrecognized role, or swarm agents with neither a usable swarm tag nor
+a matching swarm membership entry appear under **MAIN AGENTS**
+so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **Show N
 more agents**. Choose an agent to see and change its role (including
-**Reviewer**) and place, then its access in two parts. Machine badges
+**Reviewer**) and place, then its access in two parts. Role and **Answers to**
+are offered for change only while the agents read is fresh, and **Answers to**
+requires a role first. Machine badges
 throughout Access use the machine name or ID reported by Agent Backbone rather
 than assuming the local host.
 
@@ -778,11 +783,12 @@ capabilities it starts with; **Make it ROLE** confirms it.
 - **CONFINEMENT**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
-  that switching starts a fresh CLI session and turns **Skip prompts** off,
+  when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Backbone's warning, before **Switch to MODE** confirms it.
-  **Skip prompts**, offered only unsandboxed, lets its CLI run commands
-  without asking for permission; a warning beside it says that, with it on,
-  neither OS confinement nor permission prompts protect the machine.
+  **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
+  Agent Backbone), lets its CLI run commands
+  without asking for permission; a warning below it says that, with it on,
+  neither OS confinement nor permission prompts protect the machine it runs on.
 - **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
   as recommended for collaboration, and a granted repository moves to
@@ -790,18 +796,21 @@ capabilities it starts with; **Make it ROLE** confirms it.
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
 - **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
-  read, write, or **External, read-only** for one outside the profile's
+  **Read**, **Write**, or **External, read-only** for one outside the profile's
   Dedicated Workspace Root. **Add a secret** takes a name, a value and the
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files other agents hold, with
-  their machines, and gives the chosen one to this agent without its value
-  being typed again.
+  existing secret** lists the variables and files other agents hold with a
+  recorded machine ID that this agent does not already hold, with their
+  machines, and gives the chosen one to this agent without its value being
+  typed again.
 
-Each grant shows its status: active in the agent's launch, configured for its
-next launch, path missing, revocation pending, or recorded only because the
-agent runs unsandboxed. A revocation Agent Backbone can't complete at once shows
+Each grant shows its status badge: **Active in launch**, **Configured (next
+launch)** (for launch-carried grants such as folders, secrets and Docker,
+recorded and enforced from the agent's next launch when the agent is offline or
+the grant was added after its current launch started), **Path missing**,
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Backbone can't complete at once shows
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
@@ -821,6 +830,24 @@ Its **BROWSERS** section has a switch for each named browser. A named browser is
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
+In **Browsers**, **New browser** opens a setup sheet to **Name it**, choose the
+site it opens at and **Open it**, sign in inside that Chrome window, choose who
+may use it, and **Save browser** (before **Open it**, **Cancel** closes the
+draft; after **Open it**, **Cancel** signs out and deletes that Chrome, and a
+browser left in **Signing in** offers **Finish signing in** later). Each
+browser shows **Signed in**, **Signed out** or **Signing in**, **Open it
+yourself** (and **Watch** while it runs locally with a supported DevTools
+endpoint), and **Delete** under **⋯** to remove it and its sign-ins after
+confirmation. Only one agent drives a browser at a time; while one holds it,
+**Take it back** ends its hold, and taking a browser away closes the agent's
+tabs at once. Below the header, **WHO MAY USE IT** offers **Let another agent
+use it**, **WHO MAY GIVE IT OUT** offers **Let an agent give named browsers
+out** (which enables that agent's profile-wide **Named browsers** capability),
+**SIGNED IN TO** lists its signed-in sites with **Keep agents on these sites**
+and **Stop before the last button** (a policy asking the agent's browser tool
+to wait for you before posting, sending or paying), and **RECENT USE** lists
+its sessions.
+
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
 **You** set this agent apart from it. Agent Backbone enforces who may change it
@@ -834,13 +861,22 @@ refusal shown inline (and open repository and folder drafts are preserved
 across navigation until confirmed or cancelled). Refusals say why in plain
 words: which capability is missing, that the agent is outside the scope, that
 an agent can't change its own access or manage one of its own role or above,
+that only the profile's owner can change it,
 that a folder is outside the Dedicated Workspace Root, that a machine is
 unreachable or gone, or that the agent changed underneath the edit, with what
-changed; the agent is then shown as it is now. If Agent Backbone reports a role, confinement mode, scope, grant,
-status, capability, repository reach or access level that this version
-doesn't recognize, or an access record of a newer kind, Access displays it
-read-only (with unrecognized grants listed under **OTHER ACCESS**) rather than
-hiding it or letting you overwrite it.
+changed; the agent is then shown as it is now. If Agent Backbone reports an access record of an unsupported schema version,
+with an unknown confinement mode, or missing required fields or capabilities,
+Access displays the whole record read-only rather than hiding it or letting you
+overwrite it. An unrecognized role, scope, repository reach, extra capability,
+grant, status, access level or GitHub identity locks only the affected control,
+row or section read-only (with unrecognized grants, and browser grants not in
+the currently read browsers list, listed under **OTHER ACCESS**). If an
+access-record read returns an unreadable success reply or wrong-agent reply, or
+an access-record or bulk change returns an unreadable success reply,
+wrong-agent reply, omitted bulk result or uncertain (`outcome_unknown` /
+`internal`) refusal, Access keeps the affected agent read-only until a fresh
+read replaces it (an HTTP refusal with an unreadable error body reports its
+status without locking the record).
 
 ## Pro
 

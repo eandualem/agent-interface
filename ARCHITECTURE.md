@@ -650,41 +650,66 @@ depend on Backbone. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes. `roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
-a status, its repository reach, target scope and capabilities, at a schema
-version and revision) from the agents endpoint, and sends the Access pane's
-changes on the same binding, each through its own route: a grant, a
-revocation by grant ID, a capability, the target scope, confinement and its
+a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
+or added after launch started, `PathMissing`, `RevocationPending`,
+`RecordedOnly` or `Unknown` — its repository reach, target scope and
+capabilities, at a schema version and revision) from the agents endpoint, and
+sends the Access pane's changes on the same binding, each through its own
+route: a grant (including granting an existing secret variable or file held by
+another agent with a recorded machine ID, gathered in the pane from the agents list),
+a revocation by grant ID, a capability, the target scope, confinement and its
 skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
 edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Backbone's sentence for each capability and the mode's warning.
-The pane reads it on selection, on an `agent.access` event with a newer
-revision on its push stream, and after a resync. Switching mode first reads
-its preflight, and choosing a role first reads that role's defaults. Every
-write returns the agent's record, which the pane applies unless the one it
+The pane reads an agent's own record on selection, on an `agent.access` event
+with a newer revision for the agent named in the event (selected or not), and
+for the selected agent after a resync. Separately, while visible, the pane
+polls every three seconds for the agents/swarms overview and browsers (plus the
+selected browser's detail when the Browsers tab is open), reading the selected
+agent's own record after a poll only while its consequence sentences are still
+missing. Switching mode first reads
+its preflight, and choosing a role first reads that role's defaults. Access-record
+writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences
 keeps those shown. Revisions belong to a registration: a name the list shows
 registered anew takes the list's record whole, and the forms open for it
-close. A record missing a part it needs, or holding one of the wrong type, is
-shown and never written. A record that changed underneath a write comes back with
-the refusal and is shown as it is now, with what changed. One function turns
-Backbone's refusal codes (`outside_authority` with its reason,
-`outside_workspace_root`, `invalid_request`, `secret_exists`,
-`machine_unreachable`, `mode_incompatible`, a stale revision) into sentences;
-any other refusal shows Backbone's message. A secret's value is wiped from the
+close. A record missing a required field or holding one of the wrong type is
+merged as incomplete directly (retaining the max revision) and never written.
+For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
+success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
+that agent incomplete (read-only at its highest seen revision), while other
+read errors leave the shown record as it is. For access-record mutations and
+bulk edits (`record_for` targets, not role/place, GitHub identity or browser
+lifecycle writes), an unreadable success reply, wrong-agent reply, structured
+`outcome_unknown` or `internal` refusal, or an omitted bulk-edit result
+likewise calls `AgentAccess::mark_incomplete()`, keeping targeted agents
+read-only at their highest seen revision until a fresh read replaces them (an
+HTTP refusal with an unreadable error body falls back to its HTTP status
+without marking the record incomplete, and a transport timeout reports that the
+change may not have been made without marking the record incomplete). A record that changed underneath
+a write comes back with the refusal and is shown as it is now, with what
+changed (or read-only if the stale reply lacks a complete record for that
+agent). One function turns Backbone's refusal codes (`outside_authority` with
+its reason, `outside_workspace_root`, `invalid_request`, `secret_exists`,
+`machine_not_found`, `machine_unreachable`, `mode_incompatible`, a stale
+revision) into sentences; any other refusal shows Backbone's message. A secret's value is wiped from the
 form once sent. `roster::profiles::browsers` reads and
 changes Backbone's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
-and follows their `browser.changed` events, with `agent.access`, on the push
+and follows their `browser.changed` events, with `agent.access` and `resync`, on the push
 stream on a worker of the pane's own while it lives. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
-fails closed to read-only display for unrecognized roles, modes, reaches,
-grants or access levels, and for a whole record at a schema version it does
-not know (never sending unknown values back). Role and placement are offered
+fails closed across the whole access record when the record is incomplete, uses
+an unsupported schema version, has an unknown confinement mode or omits a
+required capability key, while locking only the affected control, row or
+section read-only for an unrecognized role, scope, reach, extra capability key,
+grant, status, access level or malformed GitHub identity (never sending unknown
+values back). Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
@@ -839,8 +864,12 @@ display metadata and never authorize local file reads. Cancellation and binding
 refusals stop the chain. Repository and runtime-local skills are excluded, and
 native library navigation remains separate from this reader. The one write is
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
-identity: it retires one of the owner's policies or restores an edited built-in
-one, and the catalog's `has_default` says which the reader offers.
+identity: it retires one of the owner's policies (answered with JSON `null`,
+closing the reader) or restores an edited built-in one (answered with the
+default `text`, shown in place while re-reading its latest snapshot to anchor
+discussion), while an unreadable success reply surfaces as `outcome_unknown`.
+The catalog's `built_in` hides both actions for an unedited built-in default,
+and `has_default` selects between **Restore default** and **Delete**.
 
 Disposable Unix-socket checks cover the handshake, follow-up request headers,
 independent roster
@@ -1018,8 +1047,9 @@ opens nothing, shows as a plain label rather than a control, its relation read
 as "From a progress report". A record target of kind
 `report` whose own kind is `response` still opens that answer. Waiting on You
 is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
-it, and it reads the Decisions routes, even while another section such as
-Plans is shown over it. Pagination follows each feed's cursor; Refresh starts
+it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
+like the other record feeds while Plans, Sheets or Interactions is shown over
+it and reading at once when you return to it. Pagination follows each feed's cursor; Refresh starts
 at the newest page. An optional agent filter is sent to the feed and retained
 across view changes and pagination; choosing another agent restarts at the
 newest page. The picker reads configured agents, with page authors as a
@@ -1204,7 +1234,7 @@ captured operator environment; other methods and controllers on that client
 also invoke `backbone pro`, `backbone runtimes`, `backbone profiles create`,
 and `backbone setup` under the same captured executable and environment. It
 preserves managed-agent identity so the provider's operator boundary still
-applies. Short-lived read commands through `Client::output` (`profiles
+applies. Short-lived commands through `Client::output` (`profiles
 list/show`, `backbone pro` and `backbone runtimes`) use a nonblocking pipe to
 bound retained output and supply backpressure, with bounded duration and
 cancellation, and own a process group cleaned before reaping its leader so
@@ -2831,8 +2861,9 @@ module builds and reads: `discover_profiles` lists the profiles announced on the
 local network, `join_profile` names one by its profile, home and the addresses
 discovery listed (`"by": "headless"`), or by a join code, and
 `cancel_join_profile` is the same request with only its action changed. The
-request's ID is the join's ID on this machine, so every retry and the
-cancellation send the same bytes. Each result is read by its code, and its
+request's ID is the join's ID on this machine: retries repeat the join request
+under the same ID, while cancellation reuses that ID and fields with action
+`cancel_join_profile`. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -2909,7 +2940,8 @@ again five seconds later; a read started before a closure is discarded and
 read again, so an answered request does not come back. An answer whose reply
 was lost keeps its request ID: pressing it again repeats the same request,
 and once its request is no longer listed it is sent again by itself, up to
-five times, which gets the first answer and so its outcome. A success reply
+five times, to try to recover the first answer and its outcome (showing it as
+unknown if all five attempts fail). A success reply
 that can't be read counts as lost. The other answer takes a new ID. A
 refusal shows Backbone's reason under the request. Each request carries the
 asking machine's fingerprint, the agent that started the join, if one did,
@@ -3012,9 +3044,10 @@ makes also re-reads the Secrets list, where the gate reports a mode's missing or
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 `rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
-credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
+credential (a present malformed field fails closed to `Unknown` and renders
+read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
-elsewhere. Agent Backbone's GitHub identity fixtures are copied byte for byte
+elsewhere. Agent Backbone's GitHub identity fixtures were vendored
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
 profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
@@ -3155,7 +3188,7 @@ with the captured discovery executable and caller context. It names no profile:
 what it lists is this machine's. For another machine in a multi-machine
 profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
 falling back to the profile's default tool when an older service does not serve
-that route. Add agent excludes `"shell"` and offers installed runtimes marked
+that route or the remote machine runs an older Agent Backbone. Add agent excludes `"shell"` and offers installed runtimes marked
 `setup_supported`, submitting `POST /api/agents/start`
 (`roster::profiles::setup::start`); first-agent setup offers installed runtimes
 among Claude Code, Codex and Antigravity. Catalogs keep authentication

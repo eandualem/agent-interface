@@ -17,6 +17,8 @@ Public documentation helps readers install, use, understand and contribute to
 the app. Development research, acceptance worklists and historical run receipts
 belong in the local memory directory described below.
 
+- **Security threat model:** Read `SECURITY.md` (and Agent Backbone's `contributing/security.md`) before implementing or reviewing access, execution-mode, revocation, or remote-join UX so intended defaults are separated from real defects.
+
 ## Product contract
 
 - The app and its packages contain and run no Python; the only Python is
