@@ -1,16 +1,26 @@
 //! Board A: the agents grouped by role, and the chosen agent's place and
 //! access, one section per kind, each with its changes.
-use super::{Adding, Change, Menu, Pane, Shown, line, model, section};
+use super::{
+    Adding, Change, Menu, Pane, Placing, SecretForm, Shown, Switching, line, model, section,
+};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
+    name::{NameEvent, NameField},
+    profile_management::secrets::field::{self as masked, Masked},
     views::connections::hinted,
 };
-use agent_interface_roster::profiles::{
-    access::{Access, Agent, Grant, GrantEntry, Mode, Reach, RepositoryAccess, Role, Source},
-    github_identity::{self as identity, AgentGitHub},
+use agent_interface_roster::{
+    MachineState,
+    profiles::{
+        access::{
+            Access, Agent, Failure, Grant, GrantEntry, GrantStatus, Mode, NewSecret, Reach,
+            RepositoryAccess, Role, Source,
+        },
+        github_identity::{self as identity, AgentGitHub},
+    },
 };
-use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
 
 /// How many main agents the list shows before "N more".
 const MAIN_SHOWN: usize = 8;
@@ -351,6 +361,7 @@ impl Pane {
             if pane.selected.as_deref() != Some(name.as_str()) {
                 pane.save_add_draft(cx);
                 pane.selected = Some(name.clone());
+                pane.read_record(name.clone(), cx);
                 pane.newest_due = true;
                 pane.read_newest(cx);
                 pane.menu = None;
@@ -427,12 +438,22 @@ impl Pane {
                     .pt(px(t.space.s16))
                     .pb(px(t.space.s20))
                     .child(self.role_and_place(agent, model, cx))
+                    .when(!agent.access.writable(), |el| {
+                        el.child(
+                            ui::text(div().px(px(t.space.s2)).text_color(c.muted), &t.text.meta)
+                                .child("This version can't change this agent's access."),
+                        )
+                    })
+                    .child(part("PERSONAL EXECUTION ACCESS"))
                     .child(self.confinement(agent, cx))
                     .child(self.github(agent, cx))
                     .child(self.browsers_section(agent, model, cx))
                     .child(self.folders(agent, cx))
                     .child(self.secrets_and_docker(agent, cx))
-                    .children(self.other_access(agent, model)),
+                    .children(self.other_access(agent, model))
+                    .child(part("MANAGEMENT SCOPE & CAPABILITIES"))
+                    .child(self.scope(agent, model, cx))
+                    .child(self.capabilities(agent, cx)),
             )
             .child(ui::note_footer(
                 "Changes save to Agent Backbone immediately.",
@@ -522,7 +543,7 @@ impl Pane {
     fn role_and_place(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let superior = agent.superior.clone();
-        let held = if agent.role == Some(Role::Unknown) {
+        let held = if agent.role == Some(Role::Unknown) || !agent.access.writable() {
             Some("This version can't change this.")
         } else if !model.overview_fresh {
             Some("Waiting for a fresh read.")
@@ -592,7 +613,7 @@ impl Pane {
                 Role::ALL
                     .into_iter()
                     .map(|choice| {
-                        let (name, superior) = (agent.name.clone(), superior.clone());
+                        let name = agent.name.clone();
                         let current = agent.role == Some(choice);
                         ui::menu_item(
                             SharedString::from(format!("access-role-{choice:?}")),
@@ -603,11 +624,7 @@ impl Pane {
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.menu = None;
                             if !current {
-                                pane.send(
-                                    "access-role".into(),
-                                    Change::Place(name.clone(), choice, superior.clone()),
-                                    cx,
-                                );
+                                pane.start_place(name.clone(), choice, cx);
                             }
                             cx.notify();
                         }))
@@ -686,16 +703,123 @@ impl Pane {
                     .child("Choose a role first."),
                 )
             });
+        let placing = self
+            .placing
+            .as_ref()
+            .filter(|placing| placing.agent == agent.name)
+            .map(|placing| self.placing_panel(placing, superior, cx));
         section(
             "ROLE AND PLACE",
             None,
-            ui::group_card().child(role_row).child(superior_row),
+            ui::group_card()
+                .child(role_row)
+                .children(placing)
+                .child(superior_row),
         )
     }
 
+    /// Weigh the role `role` for the agent `name`: read what it starts with,
+    /// which shows before it is confirmed.
+    fn start_place(&mut self, name: String, role: Role, cx: &mut Context<Self>) {
+        self.placing = Some(Placing {
+            agent: name.clone(),
+            role,
+            defaults: None,
+        });
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.role_defaults(role) });
+        cx.spawn(async move |this, cx| {
+            let defaults = read
+                .await
+                .map_err(|error| super::refusal(Failure::Connection(error)));
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(placing) = pane
+                    .placing
+                    .as_mut()
+                    .filter(|placing| placing.agent == name && placing.role == role)
+                {
+                    placing.defaults = Some(defaults);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the role being weighed starts with, and the way to confirm it,
+    /// which places the agent under the superior read last.
+    fn placing_panel(
+        &self,
+        placing: &Placing,
+        superior: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let role = model::role_label(placing.role);
+        let mut panel = panel();
+        let mut confirm = None;
+        match &placing.defaults {
+            None => panel = panel.child(meta(format!("Reading what a {role} starts with…"))),
+            Some(Err(message)) => panel = panel.child(super::inline_error(message.clone())),
+            Some(Ok(defaults)) => {
+                panel = panel.child(meta(format!(
+                    "As {role}, it manages {} and starts with these capabilities:",
+                    model::scope_note(defaults.target_scope)
+                )));
+                let mut any = false;
+                for (key, _) in defaults.capabilities.iter().filter(|(_, on)| **on) {
+                    any = true;
+                    let label = model::capability(key)
+                        .map_or_else(|| key.clone(), |c| model::capability_label(c).to_owned());
+                    panel =
+                        panel.child(
+                            ui::text(div().text_color(c.text_2), &t.text.meta)
+                                .child(label)
+                                .children(defaults.consequences.get(key).map(|sentence| {
+                                    div().text_color(c.muted).child(sentence.clone())
+                                })),
+                        );
+                }
+                if !any {
+                    panel = panel.child(meta("none".into()));
+                }
+                let label = format!("Make it {role}");
+                let (name, role) = (placing.agent.clone(), placing.role);
+                confirm = Some(
+                    self.busy(
+                        "access-role",
+                        ui::button("access-role-confirm", label, Button::Primary)
+                            .h(px(t.size.icon_button))
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.send(
+                                    "access-role".into(),
+                                    Change::Place(name.clone(), role, superior.clone()),
+                                    cx,
+                                );
+                            })),
+                    ),
+                );
+            }
+        }
+        panel.child(buttons().children(confirm).child(
+            ui::text_action("access-role-cancel", "Cancel").on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.placing = None;
+                    cx.notify();
+                },
+            )),
+        ))
+    }
+
+    /// Whether the OS confines the agent, the way to switch it once
+    /// Backbone has said what switching does, and whether an unsandboxed
+    /// agent skips its CLI's permission prompts.
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
-        let c = colors();
-        let mode = agent.access.mode;
+        let (t, c) = (tokens(), colors());
+        let access = &agent.access;
+        let mode = access.mode;
         let reaches = match mode {
             Mode::Sandboxed => "OS-confined to its workspace and the grants below.".to_owned(),
             Mode::Unsandboxed => match model::agent_machine_label(agent) {
@@ -704,51 +828,177 @@ impl Pane {
             },
             Mode::Unknown => "This version can't change this.".to_owned(),
         };
-        let control: AnyElement = if mode == Mode::Unknown || !agent.access.writable() {
-            ui::tag("Unknown", Tone::Quiet).into_any_element()
+        let control: AnyElement = if mode == Mode::Unknown || !access.writable() {
+            ui::tag(mode_label(mode), Tone::Quiet).into_any_element()
         } else {
-            let segment = |mode: Mode, label: &'static str| {
+            let segment = |choice: Mode| {
                 let name = agent.name.clone();
-                let on = agent.access.mode == mode;
+                let on = mode == choice;
                 ui::segment(
-                    SharedString::from(format!("access-mode-{label}")),
-                    label,
+                    SharedString::from(format!("access-mode-{}", mode_label(choice))),
+                    mode_label(choice),
                     on,
                 )
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     if !on {
-                        pane.send("access-mode".into(), Change::Mode(name.clone(), mode), cx);
+                        pane.start_switch(name.clone(), choice, cx);
                     }
                 }))
             };
             self.busy(
                 "access-mode",
                 ui::segments()
-                    .child(segment(Mode::Sandboxed, "Sandboxed"))
-                    .child(segment(Mode::Unsandboxed, "Unsandboxed")),
+                    .child(segment(Mode::Sandboxed))
+                    .child(segment(Mode::Unsandboxed)),
             )
             .into_any_element()
         };
+        let mut card = ui::group_card().child(
+            labelled(true, "Runs")
+                .child(control)
+                .child(end_meta(reaches)),
+        );
+        if let Some(switching) = self
+            .switching
+            .as_ref()
+            .filter(|switching| switching.agent == agent.name && switching.mode != mode)
+        {
+            card = card.child(self.switch_panel(switching, cx));
+        }
+        if mode == Mode::Unsandboxed {
+            let on = access.unsandboxed_skip_prompts;
+            let control: AnyElement = if access.writable() {
+                let name = agent.name.clone();
+                self.busy(
+                    "access-skip-prompts",
+                    ui::switch("access-skip-prompts", on).on_click(cx.listener(
+                        move |pane, _, _, cx| {
+                            pane.send(
+                                "access-skip-prompts".into(),
+                                Change::SkipPrompts(name.clone(), !on),
+                                cx,
+                            );
+                        },
+                    )),
+                )
+                .into_any_element()
+            } else {
+                ui::tag(if on { "On" } else { "Off" }, Tone::Quiet).into_any_element()
+            };
+            card = card.child(
+                labelled(false, "Skip prompts")
+                    .child(control)
+                    .child(end_meta(
+                        "Its CLI runs commands without asking for permission.".into(),
+                    )),
+            );
+        }
+        if let Some(warning) = &access.warning {
+            card = card.child(
+                ui::text(
+                    div()
+                        .px(px(t.space.s12))
+                        .py(px(t.space.s8))
+                        .border_t(px(t.size.hairline))
+                        .border_color(c.line)
+                        .text_color(c.attention_text),
+                    &t.text.meta,
+                )
+                .child(warning.clone()),
+            );
+        }
         section(
             "CONFINEMENT",
             Some("whether the OS confines this agent".into()),
-            ui::group_card().child(
-                labelled(true, "Runs").child(control).child(
-                    ui::text(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .flex()
-                            .justify_end()
-                            .text_color(c.muted),
-                        &tokens().text.meta,
-                    )
-                    .child(reaches),
-                ),
-            ),
+            card,
         )
+    }
+
+    /// Weigh switching the agent `name` to `mode`: ask Backbone what the
+    /// switch would do, which shows before it is confirmed.
+    fn start_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
+        self.switching = Some(Switching {
+            agent: name.clone(),
+            mode,
+            preflight: None,
+        });
+        let connection = self.connection.clone();
+        let asked = name.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.mode_preflight(&asked, mode) });
+        cx.spawn(async move |this, cx| {
+            let preflight = read.await.map_err(super::refusal);
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(switching) = pane
+                    .switching
+                    .as_mut()
+                    .filter(|switching| switching.agent == name && switching.mode == mode)
+                {
+                    switching.preflight = Some(preflight);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What switching to the mode being weighed does, and the way to
+    /// confirm it unless it can't be made.
+    fn switch_panel(&self, switching: &Switching, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let label = mode_label(switching.mode);
+        let mut panel = panel();
+        let mut confirm = None;
+        match &switching.preflight {
+            None => panel = panel.child(meta(format!("Checking what switching to {label} does…"))),
+            Some(Err(message)) => panel = panel.child(super::inline_error(message.clone())),
+            Some(Ok(preflight)) if !preflight.compatible => {
+                panel = panel
+                    .child(super::inline_error(format!("It can't switch to {label}:")))
+                    .children(preflight.reasons.iter().map(|reason| meta(reason.clone())));
+            }
+            Some(Ok(preflight)) => {
+                if let Some(notice) = &preflight.session_reset_notice {
+                    panel = panel.child(meta(notice.clone()));
+                } else if preflight.native_session_resets {
+                    panel = panel.child(meta("Switching starts a fresh CLI session.".into()));
+                }
+                if preflight.unsandboxed_skip_prompts_cleared {
+                    panel = panel.child(meta("Skip prompts will be turned off.".into()));
+                }
+                if let Some(warning) = &preflight.warning {
+                    panel = panel.child(
+                        ui::text(div().text_color(c.attention_text), &t.text.meta)
+                            .child(warning.clone()),
+                    );
+                }
+                let (name, mode) = (switching.agent.clone(), switching.mode);
+                confirm = Some(
+                    self.busy(
+                        "access-mode",
+                        ui::button(
+                            "access-mode-confirm",
+                            format!("Switch to {label}"),
+                            Button::Primary,
+                        )
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send("access-mode".into(), Change::Mode(name.clone(), mode), cx);
+                        })),
+                    ),
+                );
+            }
+        }
+        panel.child(buttons().children(confirm).child(
+            ui::text_action("access-mode-cancel", "Cancel").on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.switching = None;
+                    cx.notify();
+                },
+            )),
+        ))
     }
 
     /// A folder's Read and Write as a segmented control. With `grant`,
@@ -867,19 +1117,19 @@ impl Pane {
         )
     }
 
-    /// The mark that takes the grant `entry` away from the agent `name`;
-    /// an entry without an ID keeps the mark's space.
+    /// The mark that takes the grant `entry` away from `agent`; one that
+    /// can't be taken away from here keeps the mark's space.
     fn remove(
         &self,
         key: String,
-        name: &str,
+        agent: &Agent,
         entry: &GrantEntry,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if entry.id.is_empty() {
+        if !model::changeable(agent, entry) {
             return no_remove().into_any_element();
         }
-        let (name, grant) = (name.to_owned(), entry.id.clone());
+        let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
         let busy = key.clone();
         self.busy(
@@ -928,6 +1178,7 @@ impl Pane {
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .on_click(cx.listener(move |pane, _, window, cx| {
+                    // Read + issues is what collaborating on a repository needs.
                     let adding = if repository {
                         Adding::Repository(RepositoryAccess::ReadIssues)
                     } else {
@@ -961,6 +1212,7 @@ impl Pane {
                     ui::segments()
                         .child(segment(Adding::Folder(Access::Read), "Read"))
                         .child(segment(Adding::Folder(Access::Write), "Write"))
+                        .child(segment(Adding::ExternalFolder, "External, read-only"))
                 };
                 line.child(
                     ui::field_frame(true)
@@ -969,6 +1221,12 @@ impl Pane {
                         .child(hinted(&self.add_field, hint, cx)),
                 )
                 .child(segments)
+                .when(repository, |el| {
+                    el.child(
+                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                            .child("Recommended for collaboration"),
+                    )
+                })
                 .child(
                     self.busy(
                         "access-add",
@@ -1093,8 +1351,12 @@ impl Pane {
             let read_only = reach_unknown || unknown_access || unknown_source;
             // Only a granted access can be changed here; its own repository's
             // and its role's follow from what the agent is.
-            let changeable = (!read_only && *source == Source::Grant && grant.is_some())
-                .then(|| (agent.name.clone(), repo.clone()));
+            let changeable = (!read_only
+                && *source == Source::Grant
+                && grant
+                    .as_ref()
+                    .is_some_and(|entry| model::changeable(agent, entry)))
+            .then(|| (agent.name.clone(), repo.clone()));
             card = card.child(
                 line(!has_rows)
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
@@ -1105,7 +1367,8 @@ impl Pane {
                     .when(*source == Source::OwnRepository, |el| {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
-                    .child(div().flex_1())
+                    .children(grant.as_ref().map(status_tag))
+                    .child(status_detail(grant.as_ref()))
                     .child(self.repository_segments(
                         &key,
                         if unknown_access {
@@ -1123,9 +1386,7 @@ impl Pane {
                         )
                     })
                     .child(match grant {
-                        Some(grant) if !read_only => {
-                            self.remove(key.clone(), &agent.name, grant, cx)
-                        }
+                        Some(grant) if !read_only => self.remove(key.clone(), agent, grant, cx),
                         _ => no_remove().into_any_element(),
                     }),
             );
@@ -1269,10 +1530,10 @@ impl Pane {
                 &now,
             );
             let key = format!("access-browser-switch-{}", browser.id);
-            // A grant without an ID is not taken away from here.
             let change = match granted {
-                Some(entry) if entry.id.is_empty() => None,
+                Some(entry) if !model::changeable(agent, entry) => None,
                 Some(entry) => Some(Change::Revoke(agent.name.clone(), entry.id.clone())),
+                None if !agent.access.writable() => None,
                 None => Some(Change::Grant(
                     agent.name.clone(),
                     super::browsers::browser_grant(browser),
@@ -1319,7 +1580,8 @@ impl Pane {
                         &t.text.key,
                     ))
                     .children(browser_machine.map(ui::machine_chip))
-                    .child(div().flex_1())
+                    .children(granted.map(status_tag))
+                    .child(status_detail(granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
                     .child(self.busy(&key, {
                         let switch = ui::switch(SharedString::from(key.clone()), granted.is_some());
@@ -1355,7 +1617,7 @@ impl Pane {
                 machine_name,
                 path,
                 access,
-                ..
+                external_read_only,
             } = &entry.grant
             else {
                 continue;
@@ -1380,26 +1642,30 @@ impl Pane {
                         )
                         .map(ui::machine_chip),
                     )
-                    .child(div().flex_1())
-                    .child(self.access_segments(
-                        &key,
-                        *access,
-                        (!unknown_access).then(|| (agent.name.clone(), entry.grant.clone())),
-                        cx,
-                    ))
-                    .child(if unknown_access {
-                        no_remove().into_any_element()
+                    .child(status_tag(entry))
+                    .child(status_detail(Some(entry)))
+                    // An external folder is read-only, whatever is chosen.
+                    .child(if *external_read_only {
+                        ui::tag("External, read-only", Tone::Quiet)
                     } else {
-                        self.remove(key.clone(), &agent.name, entry, cx)
-                    }),
+                        self.access_segments(
+                            &key,
+                            *access,
+                            (!unknown_access && model::changeable(agent, entry))
+                                .then(|| (agent.name.clone(), entry.grant.clone())),
+                            cx,
+                        )
+                    })
+                    .child(self.remove(key.clone(), agent, entry, cx)),
             );
             first = false;
         }
-        section(
-            "FOLDERS",
-            Some("beyond its own folder".into()),
-            card.child(self.add_line(first, false, cx)),
-        )
+        let card = if agent.access.writable() {
+            card.child(self.add_line(first, false, cx))
+        } else {
+            card
+        };
+        section("FOLDERS", Some("beyond its own folder".into()), card)
     }
 
     fn secrets_and_docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1425,6 +1691,7 @@ impl Pane {
             );
             let (agent_name, revoked) = (agent.name.clone(), entry.id.clone());
             let switch_key = key.clone();
+            let changeable = model::changeable(agent, entry);
             let machine_chip =
                 model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
                     .map(ui::machine_chip);
@@ -1438,19 +1705,22 @@ impl Pane {
                     ))
                     // The section names the agent's machine; other machines carry their chip.
                     .children(machine_chip)
-                    .child(div().flex_1())
-                    .child(self.busy(
-                        &key,
-                        ui::switch(SharedString::from(key.clone()), true).on_click(cx.listener(
-                            move |pane, _, _, cx| {
+                    .child(status_tag(entry))
+                    .child(status_detail(Some(entry)))
+                    .child(self.busy(&key, {
+                        let switch = ui::switch(SharedString::from(key.clone()), true);
+                        if changeable {
+                            switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.send(
                                     switch_key.clone(),
                                     Change::Revoke(agent_name.clone(), revoked.clone()),
                                     cx,
                                 );
-                            },
-                        )),
-                    ))
+                            }))
+                        } else {
+                            switch.opacity(c.pane_dim).cursor_default()
+                        }
+                    }))
                     .into_any_element(),
             );
         }
@@ -1477,6 +1747,10 @@ impl Pane {
                 _ => (None, None),
             };
             let revoked = docker.map(|entry| entry.id.clone());
+            let changeable = match docker {
+                Some(entry) => model::changeable(agent, entry),
+                None => agent.access.writable(),
+            };
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());
             let (agent_name, switch_key) = (agent.name.clone(), key.clone());
             let on = docker.is_some();
@@ -1489,6 +1763,7 @@ impl Pane {
                     .child(ui::icon("package", t.size.icon, c.muted))
                     .child("Docker")
                     .children(machine_chip)
+                    .children(docker.map(status_tag))
                     .child(
                         ui::text(
                             div()
@@ -1501,10 +1776,12 @@ impl Pane {
                         )
                         .child("Docker daemon access can weaken or bypass OS confinement."),
                     )
-                    .child(self.busy(
-                        &key,
-                        ui::switch(SharedString::from(key.clone()), on).on_click(cx.listener(
-                            move |pane, _, _, cx| {
+                    .child(self.busy(&key, {
+                        let switch = ui::switch(SharedString::from(key.clone()), on);
+                        if !changeable {
+                            switch.opacity(c.pane_dim).cursor_default()
+                        } else {
+                            switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 let change = match revoked.clone() {
                                     Some(id) => Change::Revoke(agent_name.clone(), id),
                                     None => Change::Grant(
@@ -1516,17 +1793,260 @@ impl Pane {
                                     ),
                                 };
                                 pane.send(switch_key.clone(), change, cx);
-                            },
-                        )),
-                    ))
+                            }))
+                        }
+                    }))
                     .into_any_element(),
+            );
+        }
+        let mut card = ui::group_card().children(rows);
+        if agent.access.writable() {
+            card = card.child(
+                match self.secret.as_ref().filter(|form| form.agent == agent.name) {
+                    Some(form) => self.secret_form(form, agent, cx),
+                    None => {
+                        let agent = agent.clone();
+                        ui::text(
+                            div()
+                                .id("access-add-secret")
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s10))
+                                .h(px(t.size.group_row))
+                                .pl(px(t.space.s12))
+                                .border_t(px(t.size.hairline))
+                                .border_color(c.line)
+                                .text_color(c.muted)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(colors().hover)),
+                            &t.text.row,
+                        )
+                        .child(ui::icon("plus", t.size.icon, c.muted))
+                        .child("Add a secret")
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.open_secret(&agent, window, cx);
+                        }))
+                        .into_any_element()
+                    }
+                },
             );
         }
         section(
             "SECRETS AND DOCKER",
             model::agent_machine_label(agent).map(|m| format!("on {m}")),
-            ui::group_card().children(rows),
+            card,
         )
+    }
+
+    /// Open the form that stores a secret variable for `agent`, on its own
+    /// machine until another is chosen.
+    fn open_secret(&mut self, agent: &Agent, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| NameField::bare("", window, cx));
+        let value = cx.new(|cx| Masked::new(window, cx));
+        let named =
+            cx.subscribe_in(
+                &name,
+                window,
+                |pane, _, event: &NameEvent, window, cx| match event {
+                    NameEvent::Save => pane.submit_secret(window, cx),
+                    NameEvent::Cancel => pane.close_secret(window, cx),
+                    NameEvent::Changed(_) => {
+                        if let Some(form) = &mut pane.secret {
+                            form.error = None;
+                        }
+                        cx.notify();
+                    }
+                },
+            );
+        let valued = cx.subscribe_in(
+            &value,
+            window,
+            |pane, _, event: &masked::Event, window, cx| match event {
+                masked::Event::Save => pane.submit_secret(window, cx),
+                masked::Event::Cancel => pane.close_secret(window, cx),
+            },
+        );
+        let focus = name.read(cx).focus.clone();
+        self.secret = Some(SecretForm {
+            agent: agent.name.clone(),
+            name,
+            value,
+            machine: agent.machine.as_ref().map(|machine| machine.id.clone()),
+            replace: false,
+            exists: false,
+            error: None,
+            _events: [named, valued],
+        });
+        if !matches!(self.machines, Some(Ok(_))) {
+            self.read_machines(cx);
+        }
+        self.enter_field(focus, window, cx);
+    }
+
+    /// Read the profile's machines, which a new secret can be stored on.
+    fn read_machines(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.machines() });
+        cx.spawn(async move |this, cx| {
+            let machines = read
+                .await
+                .map_err(|_| "The profile's machines can't be read now.".to_owned());
+            let _ = this.update(cx, |pane, cx| {
+                pane.machines = Some(machines);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Send the secret the form holds. A failure keeps its name and
+    /// machine; the value has left the field either way.
+    fn submit_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let Some(form) = &mut self.secret else { return };
+        let name = form.name.read(cx).value().trim().to_owned();
+        if name.is_empty() || !form.value.read(cx).takes() {
+            form.error = Some("Type the secret's name and its value.".into());
+            cx.notify();
+            return;
+        }
+        let value = form.value.update(cx, |field, cx| {
+            cx.notify();
+            field.take()
+        });
+        form.error = None;
+        let secret = NewSecret {
+            name,
+            value,
+            machine: form.machine.clone(),
+            replace: form.replace,
+        };
+        let agent = form.agent.clone();
+        self.leave_field(window, cx);
+        self.send(
+            "access-secret-add".into(),
+            Change::Secret(agent, secret),
+            cx,
+        );
+    }
+
+    fn close_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.secret = None;
+        self.leave_field(window, cx);
+    }
+
+    /// The add-secret form: its name, its value, the machine it is stored
+    /// on, Replace once Backbone said one exists, and why the last add
+    /// failed.
+    fn secret_form(&self, form: &SecretForm, agent: &Agent, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let machines = self.machines.as_ref().and_then(|read| read.as_ref().ok());
+        let chosen = form.machine.as_deref();
+        let machine_label = chosen
+            .and_then(|id| {
+                machines
+                    .and_then(|list| list.iter().find(|m| m.id == id))
+                    .map(|m| m.name.clone())
+                    .or_else(|| model::machine_label(Some(id), None, agent.machine.as_ref()))
+            })
+            .unwrap_or_else(|| "its own machine".into());
+        let machine_menu = self.with_menu(
+            Menu::SecretMachine,
+            dropdown("access-secret-machine".into(), machine_label, false),
+            machines.is_some_and(|list| !list.is_empty()),
+            |cx| {
+                machines
+                    .into_iter()
+                    .flatten()
+                    .map(|machine| {
+                        let id = machine.id.clone();
+                        let state = match machine.state {
+                            MachineState::Online => "online",
+                            MachineState::Offline => "offline",
+                            MachineState::Unknown => "state not known",
+                        };
+                        ui::menu_item(
+                            SharedString::from(format!("access-secret-machine-{id}")),
+                            (chosen == Some(id.as_str()))
+                                .then(|| ui::icon("check", t.size.icon, c.accent)),
+                            machine.name.clone(),
+                            Some(state.to_owned()),
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            if let Some(form) = &mut pane.secret {
+                                form.machine = Some(id.clone());
+                                form.error = None;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect()
+            },
+            cx,
+        );
+        let add_label = if form.replace { "Replace" } else { "Add" };
+        let mut panel = panel()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::field_frame(true)
+                            .w(px(t.size.access_label * 2.0))
+                            .h(px(t.size.chip + t.space.s2))
+                            .child(hinted(&form.name, "NAME", cx)),
+                    )
+                    .child(div().flex_1().child(form.value.clone()))
+                    .child(machine_menu),
+            )
+            .children(
+                self.machines
+                    .as_ref()
+                    .and_then(|read| read.as_ref().err())
+                    .map(|why| meta(why.clone())),
+            )
+            .children(form.error.clone().map(super::inline_error))
+            .when(form.replace, |el| {
+                el.child(meta(
+                    "Replaces the secret of this name on that machine.".into(),
+                ))
+            });
+        let replace = (form.exists && !form.replace).then(|| {
+            ui::text_action("access-secret-replace", "Replace").on_click(cx.listener(
+                |pane, _, _, cx| {
+                    if let Some(form) = &mut pane.secret {
+                        form.replace = true;
+                        form.error = Some("Type the value again to replace it.".into());
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        panel = panel.child(
+            buttons()
+                .child(
+                    self.busy(
+                        "access-secret-add",
+                        ui::button("access-secret-submit", add_label, Button::Secondary)
+                            .h(px(t.size.icon_button))
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.submit_secret(window, cx);
+                            })),
+                    ),
+                )
+                .children(replace)
+                .child(
+                    ui::text_action("access-secret-cancel", "Cancel")
+                        .on_click(cx.listener(|pane, _, window, cx| pane.close_secret(window, cx))),
+                ),
+        );
+        panel.into_any_element()
     }
 
     /// Grants this version cannot fully read or change, or browser grants
@@ -1535,10 +2055,9 @@ impl Pane {
     fn other_access(&self, agent: &Agent, model: &model::Model) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let listed = |id: &str| model.browsers.items.iter().any(|b| b.id == id);
-        let items: Vec<&Grant> = model::grants(agent)
+        let items: Vec<&GrantEntry> = model::grants(agent)
             .iter()
-            .map(|entry| &entry.grant)
-            .filter(|grant| match grant {
+            .filter(|entry| match &entry.grant {
                 Grant::Unknown => true,
                 Grant::Browser { browser, .. } => !listed(browser),
                 _ => false,
@@ -1548,8 +2067,8 @@ impl Pane {
             return None;
         }
         let mut card = ui::group_card();
-        for (at, grant) in items.iter().enumerate() {
-            let (icon, label, machine, why) = match grant {
+        for (at, entry) in items.iter().enumerate() {
+            let (icon, label, machine, why) = match &entry.grant {
                 Grant::Browser {
                     machine,
                     machine_name,
@@ -1586,7 +2105,8 @@ impl Pane {
                     .child(ui::icon(icon, t.size.icon, c.muted))
                     .child(div().text_color(c.text).child(label))
                     .children(machine.map(ui::machine_chip))
-                    .child(div().flex_1())
+                    .child(status_tag(entry))
+                    .child(status_detail(Some(entry)))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(why)),
             );
         }
@@ -1618,7 +2138,7 @@ fn two_lines(name: &str, note: String, selected: bool) -> Div {
 }
 
 /// A labelled line, such as Role or Runs.
-fn labelled(first: bool, label: &'static str) -> Div {
+pub(super) fn labelled(first: bool, label: &'static str) -> Div {
     let t = tokens();
     line(first).child(
         div()
@@ -1673,6 +2193,98 @@ fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<Div> {
     )
     .child(value)
     .child(ui::icon("chevrons-up-down", t.size.icon - 2.0, c.muted))
+}
+
+/// A title over the sections of one part of an agent's access.
+fn part(title: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .pt(px(t.space.s8))
+            .px(px(t.space.s2))
+            .text_color(c.text),
+        &t.text.empty_title,
+    )
+    .child(title)
+}
+
+/// A grant's status badge.
+fn status_tag(entry: &GrantEntry) -> Div {
+    let tone = match entry.status {
+        GrantStatus::ActiveInLaunch => Tone::Done,
+        GrantStatus::PathMissing | GrantStatus::RevocationPending => Tone::Attention,
+        GrantStatus::Configured | GrantStatus::RecordedOnly | GrantStatus::Unknown => Tone::Quiet,
+    };
+    ui::tag(model::status_label(entry.status), tone).flex_shrink_0()
+}
+
+/// What Backbone says of a grant's status, filling the row's free space.
+fn status_detail(entry: Option<&GrantEntry>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .children(entry.and_then(|entry| entry.status_detail.clone()))
+}
+
+/// A note in the meta style.
+pub(super) fn meta(text: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+}
+
+/// A note at the end of a labelled line.
+fn end_meta(text: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .flex()
+            .justify_end()
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(text)
+}
+
+/// The box under a line where a change is weighed before it is made.
+fn panel() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s6))
+        .px(px(t.space.s12))
+        .py(px(t.space.s8))
+        .border_t(px(t.size.hairline))
+        .border_color(c.line)
+}
+
+/// A panel's row of buttons.
+fn buttons() -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .pt(px(t.space.s2))
+}
+
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Sandboxed => "Sandboxed",
+        Mode::Unsandboxed => "Unsandboxed",
+        Mode::Unknown => "Unknown",
+    }
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.

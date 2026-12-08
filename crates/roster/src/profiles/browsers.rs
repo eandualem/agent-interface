@@ -9,7 +9,8 @@
 //! `GET /api/browsers/{id}/sessions`. Who may use one is the agents' grants of
 //! kind `browser` naming it, and who may give it out the agents with the
 //! `named_browsers` capability, both changed on the access routes. Each
-//! change is pushed on the stream as `browser.changed`.
+//! change is pushed on the stream as `browser.changed`, which the Access pane
+//! follows together with `agent.access`.
 //!
 //! Backbone judges every change and replies with the browser as it is now, or
 //! a refusal whose message is written for the person.
@@ -320,7 +321,7 @@ pub enum Kind {
     Unknown,
 }
 
-/// What one frame of the browsers' stream changes.
+/// What one frame of the Access pane's stream changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Read the browsers again: the stream opened, events were missed, or a
@@ -336,6 +337,13 @@ pub enum Change {
         kind: Kind,
         /// The browser as the list shows it now; none once it is deleted.
         browser: Option<Box<Browser>>,
+    },
+    /// An agent's access record changed: `agent.access`.
+    Access {
+        /// The agent.
+        agent: String,
+        /// The record's revision now.
+        revision: u64,
     },
 }
 
@@ -423,20 +431,20 @@ impl Connection {
             .map(drop)
     }
 
-    /// Follow the browsers' changes on the push stream until `cancel` is
-    /// stopped, calling `changed` with each. No cursor is kept: a stream that
+    /// Follow the browsers' and the agents' access changes on the push
+    /// stream until `cancel` is stopped, calling `changed` with each. No cursor is kept: a stream that
     /// is opened again starts with [`Change::Read`].
     ///
     /// A service without the stream is `Unsupported`. A stream that ends
     /// while live is an error. Blocks its caller, which is an I/O worker
     /// of its own, waking directly on `cancel` without idle polling.
-    pub fn watch_browsers_with_cancel(
+    pub fn watch_access_with_cancel(
         &self,
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
         self.watch_frames(
-            "/api/stream?kinds=browser.changed,resync",
+            "/api/stream?kinds=browser.changed,agent.access,resync",
             cancel,
             &mut |kind, data| {
                 if let Some(change) = change(kind, data) {
@@ -530,6 +538,11 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         #[serde(default)]
         browser: Option<Browser>,
     }
+    #[derive(Deserialize)]
+    struct AccessChanged {
+        agent: String,
+        revision: u64,
+    }
     Some(match kind {
         b"hello" | b"resync" => Change::Read,
         b"browser.changed" => {
@@ -538,6 +551,12 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
                 machine: changed.machine,
                 kind: changed.change,
                 browser: changed.browser.map(Box::new),
+            })
+        }
+        b"agent.access" => {
+            read::<AccessChanged>(data).map_or(Change::Read, |changed| Change::Access {
+                agent: changed.agent,
+                revision: changed.revision,
             })
         }
         _ => return None,

@@ -16,12 +16,12 @@ use gpui::{
 /// At most this many dots are drawn, whatever the value's length.
 const DOTS: usize = 32;
 
-pub(super) enum Event {
+pub(in crate::desktop) enum Event {
     Save,
     Cancel,
 }
 
-pub(super) struct Masked {
+pub(in crate::desktop) struct Masked {
     value: String,
     pub focus: FocusHandle,
 }
@@ -122,7 +122,7 @@ fn zeroed(mut bytes: Vec<u8>) -> Vec<u8> {
 
 /// Overwrite the whole buffer that held `value`, its spare capacity
 /// included, before it is freed.
-pub(super) fn wipe(value: String) {
+pub(in crate::desktop) fn wipe(value: String) {
     std::hint::black_box(zeroed(value.into_bytes()));
 }
 

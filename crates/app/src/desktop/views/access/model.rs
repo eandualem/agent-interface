@@ -6,8 +6,8 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Access, Agent, AgentAccess, Grant, GrantEntry, Mode, Overview, Placed, Reach,
-            RepositoryAccess, Role, Source,
+            Access, Agent, AgentAccess, Capability, Grant, GrantEntry, GrantStatus, Mode, Overview,
+            Placed, Reach, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Session},
         github_identity::AgentGitHub,
@@ -188,6 +188,20 @@ pub(super) fn reach_label(reach: &Reach) -> String {
     }
 }
 
+/// Put `record` in place of `shown` unless `shown` has a newer revision. The
+/// list leaves out the sentences only an agent's own read carries, so a
+/// record of the same revision without them keeps those shown.
+fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
+    if record.revision < shown.revision {
+        return;
+    }
+    if record.revision == shown.revision && record.consequences.is_empty() {
+        record.consequences = std::mem::take(&mut shown.consequences);
+        record.warning = record.warning.or_else(|| shown.warning.take());
+    }
+    *shown = record;
+}
+
 /// The grants the agent holds.
 pub(super) fn grants(agent: &Agent) -> &[GrantEntry] {
     &agent.access.execution_access.grants
@@ -240,6 +254,98 @@ pub(super) fn role_label(role: Role) -> &'static str {
         Role::SwarmMember => "Swarm member",
         Role::Unknown => "Role not known",
     }
+}
+
+/// The capability Backbone names by `key`.
+pub(super) fn capability(key: &str) -> Option<Capability> {
+    Capability::ALL
+        .into_iter()
+        .find(|capability| capability.key() == key)
+}
+
+pub(super) fn capability_label(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Folders => "Folders",
+        Capability::Repos => "Repositories",
+        Capability::Agents => "Agents",
+        Capability::Revoke => "Revoke",
+        Capability::ProfileSettings => "Profile settings",
+        Capability::Secrets => "Secrets",
+        Capability::NamedBrowsers => "Named browsers",
+        Capability::Docker => "Docker",
+        Capability::UnsandboxSubordinates => "Unsandbox agents",
+        Capability::UnsandboxedPrompts => "Unsandboxed prompts",
+        Capability::Machines => "Machines",
+    }
+}
+
+pub(super) fn scope_label(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::None => "None",
+        ScopeKind::Team => "Team",
+        ScopeKind::Profile => "Profile",
+        ScopeKind::Unknown => "Unknown",
+    }
+}
+
+/// The agents a scope of `kind` reaches, in words.
+pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::None => "no other agent",
+        ScopeKind::Team => "the agents of its team",
+        ScopeKind::Profile => "every agent in the profile",
+        ScopeKind::Unknown => "a scope this version doesn't know",
+    }
+}
+
+/// A grant's status as its badge says it.
+pub(super) fn status_label(status: GrantStatus) -> &'static str {
+    match status {
+        GrantStatus::ActiveInLaunch => "Active in launch",
+        GrantStatus::Configured => "Configured (not running)",
+        GrantStatus::PathMissing => "Path missing",
+        GrantStatus::RevocationPending => "Revocation pending",
+        GrantStatus::RecordedOnly => "Recorded only (unsandboxed)",
+        GrantStatus::Unknown => "Status unknown",
+    }
+}
+
+/// Whether the grant `entry` of `agent` can be changed or taken away from
+/// here: the record is one this version writes, the entry has an ID, and
+/// its grant and status are known. One whose revocation is pending is
+/// already on its way out.
+pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
+    agent.access.writable()
+        && !entry.id.is_empty()
+        && grant_readable(&entry.grant)
+        && !matches!(
+            entry.status,
+            GrantStatus::Unknown | GrantStatus::RevocationPending
+        )
+}
+
+/// What differs between two records of one agent, in words.
+pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'static str> {
+    [
+        (old.mode != new.mode, "its mode"),
+        (
+            old.unsandboxed_skip_prompts != new.unsandboxed_skip_prompts,
+            "whether it skips prompts",
+        ),
+        (
+            old.execution_access.grants != new.execution_access.grants,
+            "its grants",
+        ),
+        (
+            old.execution_access.reach != new.execution_access.reach,
+            "its repositories",
+        ),
+        (old.target_scope != new.target_scope, "its scope"),
+        (old.capabilities != new.capabilities, "its capabilities"),
+    ]
+    .into_iter()
+    .filter_map(|(changed, part)| changed.then_some(part))
+    .collect()
 }
 
 /// The agents above `name`, nearest first, up to the one directly under the
@@ -438,10 +544,23 @@ impl Model {
         else {
             return false;
         };
-        if reply.revision >= agent.access.revision {
-            agent.access = reply;
-        }
+        merge(&mut agent.access, reply);
         true
+    }
+
+    /// Take a read of the agents list, keeping each record shown that is
+    /// newer than the list's. Says whether anything changed.
+    pub fn read_overview(&mut self, mut overview: Overview) -> bool {
+        for agent in &mut overview.agents {
+            if let Some(shown) = self.agent(&agent.name) {
+                let mut access = shown.access.clone();
+                merge(&mut access, std::mem::take(&mut agent.access));
+                agent.access = access;
+            }
+        }
+        let changed = self.overview != overview;
+        self.overview = overview;
+        changed
     }
 
     /// Show a browser as Backbone returned it, in its place or after the
