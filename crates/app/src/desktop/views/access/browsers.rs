@@ -635,8 +635,10 @@ impl Pane {
         })
         .detach();
     }
+}
 
-    pub(super) fn browsers_view(&self, cx: &mut Context<Self>) -> Div {
+impl Pane {
+    pub(in crate::desktop::views::access) fn browsers_view(&self, cx: &mut Context<Self>) -> Div {
         let Some(model) = &self.model else {
             return div();
         };
@@ -2213,7 +2215,7 @@ pub(super) fn state_label(browser: &Browser) -> (String, Tone) {
 
 /// The sites a browser's row names: what it is signed in to, or where it
 /// opens before it is.
-pub(super) fn sites(browser: &Browser) -> String {
+pub(in crate::desktop::views::access) fn sites(browser: &Browser) -> String {
     if browser.signed_in_to.is_empty() {
         host(&browser.opens_at).to_owned()
     } else {
@@ -2287,7 +2289,7 @@ pub(super) fn offered(agents: &[Agent]) -> Vec<String> {
 /// What an agent's row for a browser says, from the browser's newest
 /// session: "in use now" or "last used 2 h ago" for the agent's own, "used by
 /// <agent>" for another's, "no agent uses it" for a browser given to none.
-pub(super) fn row_note(
+pub(in crate::desktop::views::access) fn row_note(
     newest: Option<&Session>,
     agent: &str,
     browser: &Browser,
@@ -2305,7 +2307,10 @@ pub(super) fn row_note(
 
 /// When a browser was last used: "in use now" while its session is open,
 /// else "last used 12 min ago", "2 h ago", "yesterday" or its date.
-pub(super) fn last_used(session: &Session, now: &DateTime<FixedOffset>) -> String {
+pub(in crate::desktop::views::access) fn last_used(
+    session: &Session,
+    now: &DateTime<FixedOffset>,
+) -> String {
     let Some(ended) = session.ended_at.as_deref() else {
         return "in use now".into();
     };
@@ -2322,7 +2327,7 @@ pub(super) fn last_used(session: &Session, now: &DateTime<FixedOffset>) -> Strin
 }
 
 /// When a session began: "today 10:12", "yesterday", or its date.
-pub(super) fn when(at: &str, now: &DateTime<FixedOffset>) -> String {
+pub(in crate::desktop::views::access) fn when(at: &str, now: &DateTime<FixedOffset>) -> String {
     let Some(at) = model::time(at, now) else {
         return String::new();
     };
@@ -2427,7 +2432,7 @@ fn step(spinner_id: &'static str, state: Step, more: bool, content: Div) -> Div 
 
 /// A browser's mark: the first letter of its name on a tile, filled when
 /// chosen.
-pub(super) fn letter_mark(name: &str, size: f32, filled: bool) -> Div {
+pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, filled: bool) -> Div {
     let (t, c) = (tokens(), colors());
     let letter = name
         .trim()
