@@ -662,10 +662,10 @@ grants or access levels (never sending unknown values back). Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
 agents list puts agents with waiting requests first, then those the workspace's
 live roster shows running, so neither is folded away. Jump opens it in the
-workspace's Access pane, a visible empty pane, or a new tab; unlike Connections it never splits beside a pane. Each Unix request
-owns a short-lived runtime and connection so timeouts cancel all associated
-work; long-lived SSE streams use cooperative cancellation (`StreamCancel`)
-instead of periodic idle polling.
+workspace's Access pane, a visible empty pane, or a new tab; unlike Connections
+it never splits beside a pane. Each Unix request owns a short-lived runtime and
+connection so timeouts cancel all associated work; long-lived SSE streams use
+cooperative cancellation (`StreamCancel`) instead of periodic idle polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
 empty-pane choosers hidden by an expanded pane pause their polling. So do they,
 and the chooser for attaching a session, while their window is hidden,

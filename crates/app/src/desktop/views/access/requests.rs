@@ -75,7 +75,9 @@ impl Pane {
                     column = column.child(ui::group_note("Nothing has been decided yet."));
                 }
                 for request in decided {
-                    column = column.child(decided_card(request, &now));
+                    let agent_machine =
+                        model.agent(&request.agent).and_then(|a| a.machine.as_ref());
+                    column = column.child(decided_card(request, agent_machine, &now));
                 }
                 if let Some(before) = self.decided_before {
                     column = column.child(
@@ -143,17 +145,21 @@ impl Pane {
                             self.tab == Tab::Waiting,
                         )
                         .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.tab = Tab::Waiting;
-                            pane.decide_error = None;
+                            if pane.tab != Tab::Waiting {
+                                pane.tab = Tab::Waiting;
+                                pane.restore_note_draft(cx);
+                            }
                             cx.notify();
                         })),
                     )
                     .child(
                         ui::segment("access-tab-decided", "Decided", self.tab == Tab::Decided)
-                            .on_click(cx.listener(|pane, _, _, cx| {
+                            .on_click(cx.listener(|pane, _, window, cx| {
                                 if pane.tab != Tab::Decided {
+                                    pane.save_note_draft(cx);
+                                    pane.noting = None;
+                                    pane.leave_field(window, cx);
                                     pane.tab = Tab::Decided;
-                                    pane.decide_error = None;
                                     pane.read_decided(None, cx);
                                 }
                                 cx.notify();
@@ -186,11 +192,14 @@ impl Pane {
                             )
                             .when(choice.is_some(), |el| el.font_family(t.font.mono.clone()))
                             .on_click(cx.listener(
-                                move |pane, _, _, cx| {
+                                move |pane, _, window, cx| {
+                                    pane.save_note_draft(cx);
+                                    pane.noting = None;
+                                    pane.leave_field(window, cx);
                                     pane.agent_filter = choice.clone();
                                     pane.menu = None;
                                     pane.card = None;
-                                    pane.decide_error = None;
+                                    pane.restore_note_draft(cx);
                                     cx.notify();
                                 },
                             ))
@@ -330,6 +339,8 @@ impl Pane {
         let reach = not_needed
             .clone()
             .map(|note| note_line("info", c.muted, note).pl(px(indent)));
+        let unreadable = card.iter().any(|r| !model::request_readable(r));
+        let agent_machine = model.agent(&first.agent).and_then(|a| a.machine.as_ref());
         // A browser asked for on this machine that is not there yet is made
         // from here, as new browsers are made on this machine.
         let missing = match &first.grant {
@@ -337,8 +348,9 @@ impl Pane {
                 browser: Some(id),
                 machine,
                 ..
-            } if !model.browsers.items.iter().any(|b| &b.id == id)
-                && self.on_this_machine(machine.as_ref()) =>
+            } if !unreadable
+                && !model.browsers.items.iter().any(|b| &b.id == id)
+                && self.request_on_this_machine(machine.as_deref(), agent_machine) =>
             {
                 Some(id.clone())
             }
@@ -352,7 +364,6 @@ impl Pane {
             )
             .pl(px(indent))
         });
-        let unreadable = card.iter().any(|r| model::unreadable_grant(&r.grant));
         let note = (!unreadable && self.noting == Some(key)).then(|| {
             div()
                 .pl(px(indent))
@@ -365,10 +376,10 @@ impl Pane {
                 )))
         });
         let error = self
-            .decide_error
-            .as_ref()
-            .filter(|(id, _)| *id == key)
-            .map(|(_, message)| {
+            .note_drafts
+            .get(&key)
+            .and_then(|(_, message)| message.as_ref())
+            .map(|message| {
                 super::inline_error(message.clone())
                     .pl(px(indent))
                     .pr(px(t.space.s14))
@@ -448,11 +459,21 @@ impl Pane {
                 .child(approve("Approve anyway", Button::Secondary).bg(gpui::transparent_black()))
                 .child(refuse);
         } else if on_you {
+            let note_label = if self.noting != Some(key)
+                && self
+                    .note_drafts
+                    .get(&key)
+                    .is_some_and(|(text, _)| !text.is_empty())
+            {
+                "Edit note"
+            } else {
+                "Add a note"
+            };
             actions = actions
                 .child(approve("Approve", Button::Primary))
                 .child(refuse)
                 .child(
-                    text_button(format!("access-note-{key}"), "Add a note")
+                    text_button(format!("access-note-{key}"), note_label)
                         .text_color(c.muted)
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.open_note(key, window, cx);
@@ -570,7 +591,11 @@ fn text_button(id: String, label: &'static str) -> Stateful<Div> {
 }
 
 /// A decided request: who asked for what, how it ended and when.
-fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
+fn decided_card(
+    request: &Request,
+    agent_machine: Option<&agent_interface_roster::Machine>,
+    now: &DateTime<FixedOffset>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     let (verb, object) = model::phrase(&[request]);
     let when = model::decided_at(request, now)
@@ -581,6 +606,7 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
     } else {
         c.muted
     };
+    let unreadable = !model::request_readable(request);
     div()
         .w_full()
         .flex()
@@ -612,6 +638,7 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
             ))
             .child(div().text_color(c.muted).child(verb))
             .children(object.map(object_chip))
+            .children(grant_machine(&request.grant, agent_machine))
             .child(div().flex_1())
             .child(
                 ui::text(div().text_color(tint), &t.text.meta)
@@ -619,6 +646,12 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
             ),
         )
         .child(quoted(&request.reason).pl(px(indent())).pt(px(t.space.s8)))
+        .when(unreadable, |card| {
+            card.child(
+                note_line("info", c.muted, "This version can't change this.".into())
+                    .pl(px(indent())),
+            )
+        })
         .when(!request.note.trim().is_empty(), |card| {
             card.child(note_line("message-square", c.muted, request.note.clone()).pl(px(indent())))
         })

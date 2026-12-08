@@ -733,16 +733,18 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
 **You** set this agent apart from it. Agent Backbone enforces who may change it
-and applies the refusal if a change isn't allowed; agents below it don't inherit
+and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
 When a form submission fails — adding a repository or folder, deciding a request
-with a note, or creating, saving or cancelling a new browser — the form stays
-open with your typed values preserved and shows Agent Backbone's refusal inline.
-If Agent Backbone reports a role, confinement mode, GitHub identity mode,
-repository reach, grant or access level that this version doesn't recognize,
-Access displays it read-only (with unrecognized grants listed under **OTHER
-ACCESS**) rather than hiding it or letting you overwrite it.
+with a note, creating, saving or cancelling a new browser, adding a browser user
+or giver, or confirming a browser deletion — the form or selection stays intact
+with Agent Backbone's refusal shown inline (and open repository, folder, and
+request-note drafts are preserved across navigation until confirmed or
+cancelled). If Agent Backbone reports a role, confinement mode, GitHub identity
+mode, repository reach, request state, grant or access level that this version
+doesn't recognize, Access displays it read-only (with unrecognized grants listed
+under **OTHER ACCESS**) rather than hiding it or letting you overwrite it.
 
 ## Pro
 

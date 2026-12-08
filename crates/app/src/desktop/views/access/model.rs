@@ -265,6 +265,10 @@ pub(super) fn asks_by_agent(pending: &[Request]) -> std::collections::HashMap<&s
     counts
 }
 
+fn is_waiting_state(state: RequestState) -> bool {
+    matches!(state, RequestState::Pending | RequestState::Unknown)
+}
+
 /// `agents` in the order the list shows them: those with a waiting request
 /// first, then those `running`, then the rest, each part in the served
 /// order; with how many come before the rest, which the list never hides.
@@ -275,7 +279,7 @@ pub(super) fn by_attention<'a>(
 ) -> (Vec<&'a Agent>, usize) {
     let asking: std::collections::HashSet<&str> = pending
         .iter()
-        .filter(|r| r.state == RequestState::Pending)
+        .filter(|r| is_waiting_state(r.state))
         .map(|r| r.agent.as_str())
         .collect();
     // Each rank is worked out once, so the sort sees one order.
@@ -301,7 +305,7 @@ pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Re
         .iter()
         .filter(|request| {
             request.agent == name
-                && request.state == RequestState::Pending
+                && is_waiting_state(request.state)
                 && matches!(request.grant, Grant::Browser { .. })
         })
         .collect()
@@ -312,7 +316,7 @@ pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Re
 pub(super) fn waiting(pending: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
     pending
         .iter()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .partition(|request| request.waits_on.is_none())
 }
 
@@ -321,7 +325,7 @@ pub(super) fn waiting_refs<'a>(pending: &[&'a Request]) -> (Vec<&'a Request>, Ve
     pending
         .iter()
         .copied()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .partition(|request| request.waits_on.is_none())
 }
 
@@ -360,7 +364,7 @@ pub(super) fn age(at: &DateTime<FixedOffset>, now: &DateTime<FixedOffset>) -> St
 pub(super) fn oldest_wait(pending: &[Request], now: &DateTime<FixedOffset>) -> Option<String> {
     let oldest = pending
         .iter()
-        .filter(|request| request.state == RequestState::Pending)
+        .filter(|request| is_waiting_state(request.state))
         .filter_map(|request| time(&request.requested_at, now))
         .min()?;
     Some(format!("The oldest has waited {}.", age(&oldest, now)))
@@ -431,10 +435,10 @@ fn kind(grant: &Grant) -> Kind<'_> {
     )
 }
 
-/// Whether a grant cannot be fully understood or sent back safely by this
+/// Whether a grant can be fully understood and sent back safely by this
 /// version.
-pub(super) fn unreadable_grant(grant: &Grant) -> bool {
-    matches!(
+pub(super) fn grant_readable(grant: &Grant) -> bool {
+    !matches!(
         grant,
         Grant::Unknown
             | Grant::Browser { browser: None, .. }
@@ -447,6 +451,17 @@ pub(super) fn unreadable_grant(grant: &Grant) -> bool {
                 ..
             }
     )
+}
+
+/// Whether every grant in an agent's ceiling can be read and sent back safely.
+pub(super) fn ceiling_readable(ceiling: &[Grant]) -> bool {
+    ceiling.iter().all(grant_readable)
+}
+
+/// Whether a request's grant and state can be read and acted on by this
+/// version.
+pub(super) fn request_readable(request: &Request) -> bool {
+    grant_readable(&request.grant) && request.state != RequestState::Unknown
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -548,7 +563,7 @@ pub(super) fn cards<'a>(requests: &[&'a Request]) -> Vec<Vec<&'a Request>> {
     let mut index: std::collections::HashMap<CardKey<'a>, usize> =
         std::collections::HashMap::with_capacity(requests.len());
     for &request in requests {
-        if unreadable_grant(&request.grant) {
+        if !request_readable(request) {
             cards.push(vec![request]);
             continue;
         }

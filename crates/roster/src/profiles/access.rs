@@ -311,7 +311,7 @@ pub struct Request {
     /// The agent that asked, for itself.
     pub agent: String,
     /// What it asks for.
-    #[serde(deserialize_with = "grant")]
+    #[serde(default = "unknown_grant", deserialize_with = "grant")]
     pub grant: Grant,
     /// Why, as the agent said it.
     #[serde(default, deserialize_with = "crate::lenient_string")]
@@ -600,13 +600,20 @@ fn decode_requests(body: &[u8]) -> Option<RequestPage> {
 }
 
 /// Grants, each read on its own: one that cannot be read is `Unknown`.
+/// A present non-array container fails closed to `[Grant::Unknown]`.
 fn grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Grant>, D::Error> {
     let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_str::<Vec<&RawValue>>(raw.get())
-        .unwrap_or_default()
+    let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
+        return Ok(vec![Grant::Unknown]);
+    };
+    Ok(items
         .into_iter()
         .map(|grant| serde_json::from_str(grant.get()).unwrap_or(Grant::Unknown))
         .collect())
+}
+
+fn unknown_grant() -> Grant {
+    Grant::Unknown
 }
 
 fn grant<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Grant, D::Error> {
@@ -623,7 +630,7 @@ fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reac
     // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
     let items = Value::deserialize(deserializer)?;
     let Value::Array(items) = items else {
-        return Ok(Vec::new());
+        return Err(serde::de::Error::custom("reach items must be an array"));
     };
     Ok(items
         .into_iter()

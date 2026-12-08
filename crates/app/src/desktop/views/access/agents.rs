@@ -401,14 +401,15 @@ impl Pane {
         })
         .on_click(cx.listener(move |pane, _, window, cx| {
             if pane.selected.as_deref() != Some(name.as_str()) {
+                pane.save_add_draft(cx);
                 pane.selected = Some(name.clone());
                 pane.newest_due = true;
                 pane.read_newest(cx);
                 pane.menu = None;
                 pane.adding = None;
                 pane.add_error = None;
-                pane.add_target = None;
                 pane.notice = None;
+                pane.restore_add_draft_for_agent(cx);
                 pane.leave_field(window, cx);
             }
             cx.notify();
@@ -539,6 +540,11 @@ impl Pane {
                 pane.menu = if pane.menu == Some(menu) || dismissed {
                     None
                 } else {
+                    match menu {
+                        Menu::BrowserUser => pane.browsing.user_add_error = None,
+                        Menu::BrowserGiver => pane.browsing.giver_add_error = None,
+                        _ => {}
+                    }
                     Some(menu)
                 };
                 cx.notify();
@@ -736,10 +742,8 @@ impl Pane {
         let reaches = match agent.mode {
             Mode::Sandboxed => "OS-confined to its workspace and the grants below.".to_owned(),
             Mode::Unsandboxed => match model::agent_machine_label(agent) {
-                Some(machine) => {
-                    format!("Runs without OS confinement on {machine}. Native CLI prompts apply.")
-                }
-                None => "Runs without OS confinement. Native CLI prompts apply.".to_owned(),
+                Some(machine) => format!("Runs without OS confinement on {machine}."),
+                None => "Runs without OS confinement.".to_owned(),
             },
             Mode::Unknown => "This version can't change this.".to_owned(),
         };
@@ -971,6 +975,26 @@ impl Pane {
         id.is_none_or(|id| id == &self.connection.identity().installation_id)
     }
 
+    /// Whether a request's effective machine is this installation's own
+    /// machine: the grant's machine ID when reported, else the requesting
+    /// agent's machine ID; true only when neither is known or it matches this
+    /// installation.
+    pub(super) fn request_on_this_machine(
+        &self,
+        grant_machine: Option<&str>,
+        agent_machine: Option<&agent_interface_roster::Machine>,
+    ) -> bool {
+        let effective = grant_machine
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                agent_machine
+                    .map(|m| m.id.trim())
+                    .filter(|id| !id.is_empty())
+            });
+        effective.is_none_or(|id| id == self.connection.identity().installation_id)
+    }
+
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let note = match &agent.reach {
@@ -1023,11 +1047,12 @@ impl Pane {
                 grant,
             } = row;
             let key = format!("access-repo-{repo}");
-            let unknown_access =
-                *access == Access::Unknown || grant.as_ref().is_some_and(model::unreadable_grant);
+            let unknown_access = *access == Access::Unknown
+                || grant.as_ref().is_some_and(|g| !model::grant_readable(g));
+            let unknown_source = *source == Source::Unknown;
             // Only a granted access can be changed here; its own repository's
             // and its role's follow from what the agent is.
-            let changeable = (!unknown_access)
+            let changeable = (!unknown_access && !unknown_source)
                 .then(|| grant.clone().filter(|_| *source == Source::Grant))
                 .flatten();
             card = card.child(
@@ -1051,8 +1076,14 @@ impl Pane {
                         changeable.map(|grant| (agent.name.clone(), grant)),
                         cx,
                     ))
+                    .when(!unknown_access && unknown_source, |el| {
+                        el.child(
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child("This version can't change this."),
+                        )
+                    })
                     .child(match grant {
-                        Some(grant) if !unknown_access => self
+                        Some(grant) if !unknown_access && !unknown_source => self
                             .remove(key.clone(), &agent.name, grant.clone(), cx)
                             .into_any_element(),
                         _ => no_remove().into_any_element(),
@@ -1153,11 +1184,14 @@ impl Pane {
         let mut card = ui::group_card();
         for (at, request) in asks.iter().enumerate() {
             let Grant::Browser {
-                browser, machine, ..
+                browser,
+                machine,
+                machine_name,
             } = &request.grant
             else {
                 continue;
             };
+            let readable = model::request_readable(request);
             let named = browser
                 .as_ref()
                 .and_then(|id| items.iter().find(|b| &b.id == id));
@@ -1165,28 +1199,44 @@ impl Pane {
                 .map(|b| b.name.clone())
                 .or_else(|| browser.clone())
                 .unwrap_or_else(|| "a browser".into());
+            let request_machine = model::machine_label(
+                machine.as_deref(),
+                machine_name.as_deref(),
+                agent.machine.as_ref(),
+            );
             // A browser asked for on this machine that is not there yet is
             // made from here, as the requests view makes it.
             let missing = browser.clone().filter(|_| {
-                model.browsers_read && named.is_none() && self.on_this_machine(machine.as_ref())
+                readable
+                    && model.browsers_read
+                    && named.is_none()
+                    && self.request_on_this_machine(machine.as_deref(), agent.machine.as_ref())
             });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));
             let name = agent.name.clone();
-            let action = match missing {
-                Some(id) => ui::button(key, "Make it", Button::Secondary)
-                    .h(px(t.size.icon_button))
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.start_new(Some((id.clone(), vec![name.clone()])), window, cx);
-                    })),
-                None => ui::button(key, "Review", Button::Secondary)
-                    .h(px(t.size.icon_button))
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.agent_filter = Some(name.clone());
-                        pane.tab = super::requests::Tab::Waiting;
-                        // The keys act on a card of this agent's, once chosen.
-                        pane.card = None;
-                        pane.show(Shown::Requests, window, cx);
-                    })),
+            let trailing: AnyElement = if !readable {
+                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                    .child("This version can't change this.")
+                    .into_any_element()
+            } else {
+                match missing {
+                    Some(id) => ui::button(key, "Make it", Button::Secondary)
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.start_new(Some((id.clone(), vec![name.clone()])), window, cx);
+                        })),
+                    None => ui::button(key, "Review", Button::Secondary)
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.agent_filter = Some(name.clone());
+                            pane.tab = super::requests::Tab::Waiting;
+                            // The keys act on a card of this agent's, once chosen.
+                            pane.card = None;
+                            pane.show(Shown::Requests, window, cx);
+                        })),
+                }
+                .flex_shrink_0()
+                .into_any_element()
             };
             card = card.child(
                 line(at == 0)
@@ -1200,6 +1250,7 @@ impl Pane {
                             .text_color(c.text)
                             .child(format!("asks to use {label}")),
                     )
+                    .children(request_machine.map(ui::machine_chip))
                     .child(
                         ui::text(
                             div()
@@ -1212,7 +1263,7 @@ impl Pane {
                         )
                         .child(request.reason.trim().to_owned()),
                     )
-                    .child(action.flex_shrink_0()),
+                    .child(trailing),
             );
         }
         if items.is_empty() {

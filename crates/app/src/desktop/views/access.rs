@@ -154,8 +154,10 @@ pub(super) struct Pane {
     add_field: Entity<NameField>,
     /// Inline refusal for the open add-repository/folder form.
     add_error: Option<String>,
-    /// The agent the in-flight add change targets.
-    add_target: Option<String>,
+    /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
+    add_drafts: HashMap<(String, bool), (Access, String, Option<String>)>,
+    /// The in-flight add change: `(agent_name, adding, sent_trimmed_value)`.
+    add_pending: Option<(String, Adding, String)>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     notice: Option<Notice>,
@@ -169,8 +171,10 @@ pub(super) struct Pane {
     /// The request card whose note is open.
     noting: Option<i64>,
     note_field: Entity<NameField>,
-    /// Inline refusal for a waiting request card, keyed by its card key.
-    decide_error: Option<(i64, String)>,
+    /// Saved note drafts and inline refusals per waiting card key.
+    note_drafts: HashMap<i64, (String, Option<String>)>,
+    /// The in-flight request decision: `(card_key, sent_note)`.
+    decide_pending: Option<(i64, String)>,
     /// What had focus before the add or note field took it, to give it back.
     return_focus: Option<gpui::FocusHandle>,
     /// The menu a press outside just closed, so the press on its own button
@@ -238,13 +242,11 @@ impl Pane {
                     }
                 }
                 NameEvent::Cancel => {
-                    pane.adding = None;
-                    pane.add_error = None;
-                    pane.add_target = None;
-                    pane.leave_field(window, cx);
+                    pane.cancel_add(window, cx);
                 }
                 NameEvent::Changed(_) => {
                     pane.add_error = None;
+                    pane.save_add_draft(cx);
                     cx.notify();
                 }
             },
@@ -255,13 +257,21 @@ impl Pane {
             window,
             |pane, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Cancel => {
-                    pane.noting = None;
-                    pane.decide_error = None;
+                    pane.cancel_note(window, cx);
+                }
+                NameEvent::Save => {
+                    pane.save_note_draft(cx);
                     pane.leave_field(window, cx);
                 }
-                NameEvent::Save => pane.leave_field(window, cx),
                 NameEvent::Changed(_) => {
-                    pane.decide_error = None;
+                    if let Some(key) = pane.noting {
+                        let text = pane.note_field.read(cx).value().to_owned();
+                        if text.is_empty() {
+                            pane.note_drafts.remove(&key);
+                        } else {
+                            pane.note_drafts.insert(key, (text, None));
+                        }
+                    }
                     cx.notify();
                 }
             },
@@ -323,7 +333,8 @@ impl Pane {
             adding: None,
             add_field,
             add_error: None,
-            add_target: None,
+            add_drafts: HashMap::new(),
+            add_pending: None,
             sending: None,
             notice: None,
             tab: requests::Tab::Waiting,
@@ -332,7 +343,8 @@ impl Pane {
             card: None,
             noting: None,
             note_field,
-            decide_error: None,
+            note_drafts: HashMap::new(),
+            decide_pending: None,
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
@@ -468,7 +480,8 @@ impl Pane {
                         pane.keep_browser();
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                         pane.error = None;
-                        pane.keep_selection();
+                        pane.keep_selection(cx);
+                        pane.prune_note_drafts(cx);
                     }
                     Err(error) => pane.error = Some(failure(error)),
                 }
@@ -580,7 +593,7 @@ impl Pane {
 
     /// Keep the chosen agent while it is listed; otherwise choose the first
     /// one the list shows.
-    fn keep_selection(&mut self) {
+    fn keep_selection(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         if self
             .selected
@@ -604,6 +617,9 @@ impl Pane {
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.adding = None;
+        self.add_error = None;
+        self.restore_add_draft_for_agent(cx);
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -679,13 +695,27 @@ impl Pane {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
+                let pending_draft = matches!(
+                    key.as_str(),
+                    "access-browser-create"
+                        | "access-browser-save"
+                        | "access-browser-cancel"
+                        | "access-browser-window"
+                )
+                .then(|| pane.browsing.pending_browser_draft.take())
+                .flatten();
                 // A browser cancelled that is gone already is as good as
                 // deleted.
                 let result = match result {
                     Err(Failure::Refused { code, .. })
                         if key == "access-browser-cancel" && code == "not_found" =>
                     {
-                        let gone = pane.browsing.new.as_ref().and_then(|new| new.id.clone());
+                        let gone = pane
+                            .browsing
+                            .new
+                            .as_ref()
+                            .filter(|new| Some(new.draft_id) == pending_draft)
+                            .and_then(|new| new.id.clone());
                         Ok(Applied::Released(gone.unwrap_or_default(), true))
                     }
                     other => other,
@@ -694,13 +724,29 @@ impl Pane {
                     pane.writes += 1;
                 }
                 if key == "access-add" {
-                    let target = pane.add_target.take();
+                    let pending = pane.add_pending.take();
                     match result {
                         Ok(Applied::Access(reply)) => {
-                            if target.is_some() && pane.selected == target {
-                                pane.adding = None;
-                                pane.add_field.update(cx, |field, cx| field.clear(cx));
-                                pane.add_error = None;
+                            if let Some((agent, sent_adding, sent_value)) = pending {
+                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let active_matches = pane.selected.as_deref()
+                                    == Some(agent.as_str())
+                                    && pane.adding.is_some_and(|a| {
+                                        matches!(a, Adding::Repository(_)) == is_repo
+                                    })
+                                    && pane.add_field.read(cx).value().trim() == sent_value;
+                                if active_matches {
+                                    pane.adding = None;
+                                    pane.add_field.update(cx, |field, cx| field.clear(cx));
+                                    pane.add_error = None;
+                                    pane.add_drafts.remove(&(agent, is_repo));
+                                } else if pane
+                                    .add_drafts
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|(_, text, _)| text.trim() == sent_value)
+                                {
+                                    pane.add_drafts.remove(&(agent, is_repo));
+                                }
                             }
                             pane.notice = pane
                                 .model
@@ -708,17 +754,38 @@ impl Pane {
                                 .and_then(|model| settle(model, Ok(Applied::Access(reply))));
                         }
                         Err(failure) => {
-                            let inline = pane.shown == Shown::Agents
-                                && pane.adding.is_some()
-                                && target.is_some()
-                                && pane.selected == target;
-                            if inline {
-                                pane.add_error = Some(refusal(failure));
-                                pane.notice = None;
+                            let message = refusal(failure);
+                            if let Some((agent, sent_adding, sent_value)) = pending {
+                                let (is_repo, sent_access) = match sent_adding {
+                                    Adding::Repository(access) => (true, access),
+                                    Adding::Folder(access) => (false, access),
+                                };
+                                let inline = pane.shown == Shown::Agents
+                                    && pane.selected.as_deref() == Some(agent.as_str())
+                                    && pane.adding.is_some_and(|a| {
+                                        matches!(a, Adding::Repository(_)) == is_repo
+                                    });
+                                if inline {
+                                    let current_text = pane.add_field.read(cx).value().to_owned();
+                                    pane.add_error = Some(message.clone());
+                                    pane.add_drafts.insert(
+                                        (agent, is_repo),
+                                        (sent_access, current_text, Some(message)),
+                                    );
+                                    pane.notice = None;
+                                } else {
+                                    pane.add_drafts.insert(
+                                        (agent, is_repo),
+                                        (sent_access, sent_value, Some(message.clone())),
+                                    );
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                }
                             } else {
-                                pane.add_error = None;
                                 pane.notice = Some(Notice {
-                                    text: refusal(failure),
+                                    text: message,
                                     refused: true,
                                 });
                             }
@@ -738,16 +805,23 @@ impl Pane {
                     .strip_prefix("access-decide-")
                     .and_then(|id| id.parse::<i64>().ok())
                 {
+                    let sent_note = pane
+                        .decide_pending
+                        .take()
+                        .filter(|(k, _)| *k == card_key)
+                        .map(|(_, note)| note)
+                        .unwrap_or_default();
                     match result {
                         Ok(Applied::Decided(replies, None)) => {
-                            if pane.noting.is_none() || pane.noting == Some(card_key) {
+                            pane.note_drafts.remove(&card_key);
+                            if pane.noting == Some(card_key) {
                                 pane.noting = None;
                                 pane.note_field.update(cx, |field, cx| field.clear(cx));
                             }
-                            pane.decide_error = None;
                             pane.notice = pane.model.as_mut().and_then(|model| {
                                 settle(model, Ok(Applied::Decided(replies, None)))
                             });
+                            pane.prune_note_drafts(cx);
                         }
                         Ok(Applied::Decided(replies, Some(failure))) => {
                             if let Some(model) = pane.model.as_mut() {
@@ -755,6 +829,18 @@ impl Pane {
                                     model.apply_decided(reply);
                                 }
                             }
+                            let message = refusal(failure);
+                            let saved_text = if pane.noting == Some(card_key) {
+                                pane.note_field.read(cx).value().to_owned()
+                            } else {
+                                pane.note_drafts
+                                    .get(&card_key)
+                                    .map(|(text, _)| text.clone())
+                                    .unwrap_or(sent_note)
+                            };
+                            pane.note_drafts
+                                .insert(card_key, (saved_text, Some(message.clone())));
+                            pane.prune_note_drafts(cx);
                             let inline = pane.shown == Shown::Requests
                                 && pane.tab == requests::Tab::Waiting
                                 && pane
@@ -762,17 +848,27 @@ impl Pane {
                                     .iter()
                                     .any(|ids| model::card_key(ids) == card_key);
                             if inline {
-                                pane.decide_error = Some((card_key, refusal(failure)));
                                 pane.notice = None;
                             } else {
-                                pane.decide_error = None;
                                 pane.notice = Some(Notice {
-                                    text: refusal(failure),
+                                    text: message,
                                     refused: true,
                                 });
                             }
                         }
                         Err(failure) => {
+                            let message = refusal(failure);
+                            let saved_text = if pane.noting == Some(card_key) {
+                                pane.note_field.read(cx).value().to_owned()
+                            } else {
+                                pane.note_drafts
+                                    .get(&card_key)
+                                    .map(|(text, _)| text.clone())
+                                    .unwrap_or(sent_note)
+                            };
+                            pane.note_drafts
+                                .insert(card_key, (saved_text, Some(message.clone())));
+                            pane.prune_note_drafts(cx);
                             let inline = pane.shown == Shown::Requests
                                 && pane.tab == requests::Tab::Waiting
                                 && pane
@@ -780,12 +876,88 @@ impl Pane {
                                     .iter()
                                     .any(|ids| model::card_key(ids) == card_key);
                             if inline {
-                                pane.decide_error = Some((card_key, refusal(failure)));
                                 pane.notice = None;
                             } else {
-                                pane.decide_error = None;
                                 pane.notice = Some(Notice {
-                                    text: refusal(failure),
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key.starts_with("access-browser-user-add-") {
+                    let pending = pane.browsing.pending_browser_user.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            pane.browsing.user_add_error = None;
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some((browser_id, agent_name)) = pending
+                                && pane.shown == Shown::Browsers
+                                && pane.browsing.new.is_none()
+                                && pane.browsing.chosen.as_deref() == Some(browser_id.as_str())
+                            {
+                                pane.browsing.user_add_error =
+                                    Some((browser_id, agent_name, message));
+                                pane.notice = None;
+                            } else {
+                                pane.browsing.user_add_error = None;
+                                pane.notice = Some(Notice {
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key.starts_with("access-browser-giver-add-") {
+                    let pending = pane.browsing.pending_browser_giver.take();
+                    match result {
+                        Ok(Applied::Access(reply)) => {
+                            pane.browsing.giver_add_error = None;
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some((browser_id, agent_name)) = pending
+                                && pane.shown == Shown::Browsers
+                                && pane.browsing.new.is_none()
+                                && pane.browsing.chosen.as_deref() == Some(browser_id.as_str())
+                            {
+                                pane.browsing.giver_add_error =
+                                    Some((browser_id, agent_name, message));
+                                pane.notice = None;
+                            } else {
+                                pane.browsing.giver_add_error = None;
+                                pane.notice = Some(Notice {
+                                    text: message,
                                     refused: true,
                                 });
                             }
@@ -804,11 +976,19 @@ impl Pane {
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
-                        pane.browsed(&key, *detail, cx);
+                        pane.browsed(&key, *detail, pending_draft, cx);
                         None
                     }
                     Ok(Applied::Released(id, deleted)) => {
-                        pane.released(&id, deleted, cx);
+                        pane.released(&id, deleted, pending_draft, cx);
+                        None
+                    }
+                    Err(failure)
+                        if key == "access-browser-delete"
+                            && pane.shown == Shown::Browsers
+                            && pane.browsing.confirming() =>
+                    {
+                        pane.browsing.delete_error = Some(refusal(failure));
                         None
                     }
                     Err(failure)
@@ -818,7 +998,8 @@ impl Pane {
                                 | "access-browser-save"
                                 | "access-browser-cancel"
                                 | "access-browser-window"
-                        ) && pane.browsing.new.is_some() =>
+                        ) && pending_draft.is_some()
+                            && pane.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft =>
                     {
                         if let Some(new) = &mut pane.browsing.new {
                             new.error = Some(refusal(failure));
@@ -841,6 +1022,141 @@ impl Pane {
         cx.notify();
     }
 
+    /// Save the currently open add-repository/folder draft under `(agent, is_repo)`.
+    fn save_add_draft(&mut self, cx: &gpui::App) {
+        let (Some(adding), Some(agent)) = (self.adding, self.selected.clone()) else {
+            return;
+        };
+        let (is_repo, access) = match adding {
+            Adding::Repository(access) => (true, access),
+            Adding::Folder(access) => (false, access),
+        };
+        let text = self.add_field.read(cx).value().to_owned();
+        if !text.is_empty() || self.add_error.is_some() {
+            self.add_drafts
+                .insert((agent, is_repo), (access, text, self.add_error.clone()));
+        } else {
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+    }
+
+    /// Restore any saved add-repository/folder draft for the selected agent,
+    /// preferring a draft with an inline error so failed submissions reappear
+    /// immediately on return.
+    fn restore_add_draft_for_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.selected.clone() else {
+            return;
+        };
+        let repo = self.add_drafts.get(&(agent.clone(), true)).cloned();
+        let folder = self.add_drafts.get(&(agent, false)).cloned();
+        let chosen = match (repo, folder) {
+            (Some(r), Some(f)) => {
+                if f.2.is_some() && r.2.is_none() {
+                    Some((false, f))
+                } else {
+                    Some((true, r))
+                }
+            }
+            (Some(r), None) => Some((true, r)),
+            (None, Some(f)) => Some((false, f)),
+            (None, None) => None,
+        };
+        if let Some((is_repo, (access, text, error))) = chosen {
+            self.adding = Some(if is_repo {
+                Adding::Repository(access)
+            } else {
+                Adding::Folder(access)
+            });
+            self.add_field
+                .update(cx, |field, cx| field.set_value(&text, cx));
+            self.add_error = error;
+        }
+    }
+
+    /// Explicitly drop the currently open add-repository/folder draft.
+    fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
+            let is_repo = matches!(adding, Adding::Repository(_));
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+        self.add_error = None;
+        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.leave_field(window, cx);
+    }
+
+    /// Save the currently open request note draft under its card key.
+    fn save_note_draft(&mut self, cx: &gpui::App) {
+        let Some(key) = self.noting else { return };
+        let text = self.note_field.read(cx).value().to_owned();
+        let existing_err = self.note_drafts.get(&key).and_then(|(_, err)| err.clone());
+        if !text.is_empty() || existing_err.is_some() {
+            self.note_drafts.insert(key, (text, existing_err));
+        } else {
+            self.note_drafts.remove(&key);
+        }
+    }
+
+    /// Drop saved note drafts for cards no longer present in `model.pending`.
+    fn prune_note_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        let valid: HashSet<i64> = model::card_order(&model.pending, None)
+            .iter()
+            .map(|ids| model::card_key(ids))
+            .collect();
+        self.note_drafts.retain(|key, _| valid.contains(key));
+        if self.noting.is_some_and(|key| !valid.contains(&key)) {
+            self.noting = None;
+            self.note_field.update(cx, |field, cx| field.clear(cx));
+        }
+    }
+
+    /// Restore an open note field on Requests -> Waiting when returning to a
+    /// visible card with a saved note draft.
+    fn restore_note_draft(&mut self, cx: &mut Context<Self>) {
+        if self.noting.is_some()
+            || self.shown != Shown::Requests
+            || self.tab != requests::Tab::Waiting
+        {
+            return;
+        }
+        let visible: Vec<i64> = self
+            .card_order()
+            .iter()
+            .map(|ids| model::card_key(ids))
+            .collect();
+        let chosen = visible
+            .iter()
+            .copied()
+            .find(|key| {
+                self.note_drafts
+                    .get(key)
+                    .is_some_and(|(text, err)| !text.is_empty() && err.is_some())
+            })
+            .or_else(|| {
+                visible.iter().copied().find(|key| {
+                    self.note_drafts
+                        .get(key)
+                        .is_some_and(|(text, _)| !text.is_empty())
+                })
+            });
+        if let Some(key) = chosen
+            && let Some((text, _)) = self.note_drafts.get(&key).cloned()
+        {
+            self.noting = Some(key);
+            self.note_field
+                .update(cx, |field, cx| field.set_value(&text, cx));
+        }
+    }
+
+    /// Explicitly drop the currently open request note draft.
+    fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.noting.take() {
+            self.note_drafts.remove(&key);
+        }
+        self.note_field.update(cx, |field, cx| field.clear(cx));
+        self.leave_field(window, cx);
+    }
+
     /// Add what the add field names to the chosen agent.
     /// Says whether it was sent: an empty field, or one while another change
     /// is under way, stays open with its text.
@@ -854,18 +1170,19 @@ impl Pane {
         }
         let grant = match adding {
             Adding::Repository(access) => Grant::Repository {
-                repo: value,
+                repo: value.clone(),
                 access,
             },
             Adding::Folder(access) => Grant::Folder {
                 machine: None,
                 machine_name: None,
-                path: value,
+                path: value.clone(),
                 access,
             },
         };
         self.add_error = None;
-        self.add_target = Some(name.clone());
+        self.save_add_draft(cx);
+        self.add_pending = Some((name.clone(), adding, value));
         self.send("access-add".into(), Change::Grant(name, grant), cx);
         true
     }
@@ -877,11 +1194,31 @@ impl Pane {
             (Some(Adding::Repository(_)), Adding::Repository(_))
                 | (Some(Adding::Folder(_)), Adding::Folder(_))
         );
-        if !same_kind {
-            self.add_field.update(cx, |field, cx| field.clear(cx));
+        if same_kind {
+            self.add_error = None;
+            self.adding = Some(adding);
+            self.save_add_draft(cx);
+        } else {
+            self.save_add_draft(cx);
+            let is_repo = matches!(adding, Adding::Repository(_));
+            if let Some(agent) = self.selected.clone()
+                && let Some((saved_access, text, error)) =
+                    self.add_drafts.get(&(agent, is_repo)).cloned()
+            {
+                self.adding = Some(if is_repo {
+                    Adding::Repository(saved_access)
+                } else {
+                    Adding::Folder(saved_access)
+                });
+                self.add_field
+                    .update(cx, |field, cx| field.set_value(&text, cx));
+                self.add_error = error;
+            } else {
+                self.adding = Some(adding);
+                self.add_field.update(cx, |field, cx| field.clear(cx));
+                self.add_error = None;
+            }
         }
-        self.add_error = None;
-        self.adding = Some(adding);
         let field = self.add_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
     }
@@ -925,17 +1262,25 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show one of the pane's views, closing what was open in it or the
-    /// last; the view already shown is drawn again with what changed.
+    /// Show one of the pane's views, saving any open drafts before switching;
+    /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_add_draft(cx);
+        self.save_note_draft(cx);
         self.shown = shown;
         self.browsing.deleting = None;
+        self.browsing.delete_error = None;
+        self.browsing.user_add_error = None;
+        self.browsing.giver_add_error = None;
         self.menu = None;
         self.noting = None;
         self.adding = None;
         self.add_error = None;
-        self.add_target = None;
-        self.decide_error = None;
+        match shown {
+            Shown::Agents => self.restore_add_draft_for_agent(cx),
+            Shown::Requests => self.restore_note_draft(cx),
+            Shown::Browsers => {}
+        }
         self.leave_field(window, cx);
         self.read(cx);
     }
@@ -959,6 +1304,7 @@ impl Pane {
             && self.browsing.confirming()
         {
             self.browsing.deleting = None;
+            self.browsing.delete_error = None;
             cx.notify();
             return true;
         }
@@ -967,23 +1313,19 @@ impl Pane {
                 cx.notify();
                 return true;
             }
-            if self.adding.take().is_some() {
-                self.add_error = None;
-                self.add_target = None;
-                self.leave_field(window, cx);
+            if self.adding.is_some() {
+                self.cancel_add(window, cx);
                 return true;
             }
-            if self.noting.take().is_some() {
-                self.decide_error = None;
-                self.leave_field(window, cx);
+            if self.noting.is_some() {
+                self.cancel_note(window, cx);
                 return true;
             }
             match self.shown {
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
                 Shown::Requests | Shown::Browsers => {
-                    self.shown = Shown::Agents;
-                    self.decide_error = None;
+                    self.show(Shown::Agents, window, cx);
                 }
             }
             cx.notify();
@@ -1006,11 +1348,7 @@ impl Pane {
                     (Some(at), "down") => (at + 1).min(cards.len().saturating_sub(1)),
                     (Some(at), _) => at.saturating_sub(1),
                 };
-                let next_card = cards.get(next).map(|ids| model::card_key(ids));
-                if next_card != self.card {
-                    self.decide_error = None;
-                }
-                self.card = next_card;
+                self.card = cards.get(next).map(|ids| model::card_key(ids));
             }
             "a" | "r" => {
                 let Some(ids) = at.and_then(|at| cards.get(at)).cloned() else {
@@ -1036,8 +1374,8 @@ impl Pane {
         true
     }
 
-    /// Whether any waiting request in `ids` carries a grant this version cannot
-    /// read or send back safely.
+    /// Whether any waiting request in `ids` carries a grant or state this
+    /// version cannot read or act on safely.
     fn card_unreadable(&self, ids: &[i64]) -> bool {
         let Some(model) = &self.model else {
             return false;
@@ -1047,7 +1385,7 @@ impl Pane {
                 .pending
                 .iter()
                 .find(|r| r.id == *id)
-                .is_some_and(|r| model::unreadable_grant(&r.grant))
+                .is_some_and(|r| !model::request_readable(r))
         })
     }
 
@@ -1067,7 +1405,7 @@ impl Pane {
         model::card_order(pending, self.agent_filter.as_deref())
     }
 
-    /// Approve or refuse a card's requests, with its note when one is open.
+    /// Approve or refuse a card's requests, with its open or saved note.
     fn decide(
         &mut self,
         ids: Vec<i64>,
@@ -1080,15 +1418,27 @@ impl Pane {
         let note = if self.noting == Some(first) {
             self.note_field.read(cx).value().trim().to_owned()
         } else {
-            String::new()
+            self.note_drafts
+                .get(&first)
+                .map(|(text, _)| text.trim().to_owned())
+                .unwrap_or_default()
         };
         self.decide_with(ids, approve, note, cx);
     }
 
     fn decide_with(&mut self, ids: Vec<i64>, approve: bool, note: String, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
         let first = model::card_key(&ids);
         self.card = Some(first);
-        self.decide_error = None;
+        if let Some((text, err)) = self.note_drafts.get_mut(&first) {
+            *err = None;
+            if text.is_empty() {
+                self.note_drafts.remove(&first);
+            }
+        }
+        self.decide_pending = Some((first, note.clone()));
         self.send(
             format!("access-decide-{first}"),
             Change::Decide(ids, approve, note),
@@ -1099,10 +1449,14 @@ impl Pane {
     /// Open the note under the card whose first request is `first`.
     fn open_note(&mut self, first: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.noting != Some(first) {
-            self.note_field.update(cx, |field, cx| field.clear(cx));
-        }
-        if self.card != Some(first) {
-            self.decide_error = None;
+            self.save_note_draft(cx);
+            let saved = self
+                .note_drafts
+                .get(&first)
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            self.note_field
+                .update(cx, |field, cx| field.set_value(&saved, cx));
         }
         self.noting = Some(first);
         self.card = Some(first);
