@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use agent_interface_roster::profiles::{Connection, Identity};
+use agent_interface_roster::profiles::{Connection, Error as ProfileError, Identity};
 use agent_interface_tmux::discovery::read_sessions;
 
 pub use crate::library::location::source_socket;
@@ -16,6 +16,9 @@ pub use crate::library::location::source_socket;
 pub struct Observation {
     /// Captured profile origin, absent only for a workspace without a profile.
     pub identity: Option<Identity>,
+    /// Typed profile verification failure; failed observations contain no sessions.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
+    pub profile_error: Option<ProfileError>,
     /// Exact names from the latest successful query; empty on failure.
     pub sessions: Vec<String>,
     /// None for a successful query, including an absent server.
@@ -35,16 +38,17 @@ impl Source {
             Self::Standalone(_) => None,
             Self::Bound(connection) => Some(connection.identity().clone()),
         };
-        let refused = || Observation {
+        let refused = |error| Observation {
             identity: identity.clone(),
+            profile_error: Some(error),
             sessions: Vec::new(),
             error: Some("The original profile could not verify its session source.".into()),
         };
         let socket = match self {
             Self::Standalone(socket) => socket.as_path(),
             Self::Bound(connection) => {
-                if connection.verify().is_err() {
-                    return live().then(refused);
+                if let Err(error) = connection.verify() {
+                    return live().then(|| refused(error));
                 }
                 connection.tmux_socket()
             }
@@ -58,8 +62,8 @@ impl Source {
         }
         if let Self::Bound(connection) = self {
             // Reject data if the provider changed while the tmux query ran.
-            if connection.verify().is_err() {
-                return live().then(refused);
+            if let Err(error) = connection.verify() {
+                return live().then(|| refused(error));
             }
         }
         if !live() {
@@ -68,11 +72,13 @@ impl Source {
         Some(match result {
             Ok(sessions) => Observation {
                 identity,
+                profile_error: None,
                 sessions,
                 error: None,
             },
             Err(error) => Observation {
                 identity,
+                profile_error: None,
                 sessions: Vec::new(),
                 error: Some(error.to_string()),
             },

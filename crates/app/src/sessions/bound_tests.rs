@@ -93,6 +93,7 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     let source = Source::Bound(connection.clone());
     let observed = source.observe(&|| true).unwrap();
     assert_eq!(observed.identity.as_ref(), Some(connection.identity()));
+    assert_eq!(observed.profile_error, Some(ProfileError::BindingMismatch));
     assert!(observed.sessions.is_empty());
     assert!(observed.error.is_some());
     server.join().unwrap();
