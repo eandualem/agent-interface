@@ -1144,94 +1144,11 @@ impl Pane {
                     }
                     return;
                 }
-                if key.starts_with("access-browser-user-add-") {
-                    let pending = pane.browsing.pending_browser_user.take();
-                    match result {
-                        Ok(Applied::Access(reply, note)) => {
-                            if let Some((browser_id, _)) = pending {
-                                pane.browsing.user_add_error.remove(&browser_id);
-                            }
-                            pane.notice = pane
-                                .model
-                                .as_mut()
-                                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
-                        }
-                        Err(failure) => {
-                            let message = refusal(failure);
-                            if let Some((browser_id, agent_name)) = pending {
-                                let inline = pane.shown == Shown::Browsers
-                                    && pane.browsing.new.is_none()
-                                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
-                                pane.browsing
-                                    .user_add_error
-                                    .insert(browser_id, (agent_name, message.clone()));
-                                if inline {
-                                    pane.notice = None;
-                                } else {
-                                    pane.notice = Some(Notice {
-                                        text: message,
-                                        refused: true,
-                                    });
-                                }
-                            } else {
-                                pane.notice = Some(Notice {
-                                    text: message,
-                                    refused: true,
-                                });
-                            }
-                        }
-                        other => {
-                            pane.notice =
-                                pane.model.as_mut().and_then(|model| settle(model, other));
-                        }
-                    }
-                    pane.read(cx);
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                if key.starts_with("access-browser-giver-add-") {
-                    let pending = pane.browsing.pending_browser_giver.take();
-                    match result {
-                        Ok(Applied::Access(reply, note)) => {
-                            if let Some((browser_id, _)) = pending {
-                                pane.browsing.giver_add_error.remove(&browser_id);
-                            }
-                            pane.notice = pane
-                                .model
-                                .as_mut()
-                                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
-                        }
-                        Err(failure) => {
-                            let message = refusal(failure);
-                            if let Some((browser_id, agent_name)) = pending {
-                                let inline = pane.shown == Shown::Browsers
-                                    && pane.browsing.new.is_none()
-                                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
-                                pane.browsing
-                                    .giver_add_error
-                                    .insert(browser_id, (agent_name, message.clone()));
-                                if inline {
-                                    pane.notice = None;
-                                } else {
-                                    pane.notice = Some(Notice {
-                                        text: message,
-                                        refused: true,
-                                    });
-                                }
-                            } else {
-                                pane.notice = Some(Notice {
-                                    text: message,
-                                    refused: true,
-                                });
-                            }
-                        }
-                        other => {
-                            pane.notice =
-                                pane.model.as_mut().and_then(|model| settle(model, other));
-                        }
-                    }
+                if let Some(list) = browsers::AddTo::ALL
+                    .into_iter()
+                    .find(|list| key.starts_with(list.prefix()))
+                {
+                    settle_browser_add(pane, list, result);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -1669,6 +1586,50 @@ fn age_digest(
 /// Apply a change's result to `model` as Backbone returned it, and say what
 /// Backbone warned of or why it refused. A refusal changes nothing, so the
 /// controls keep what Backbone holds.
+/// Settle adding an agent to a browser's `list`. A refusal stays with that
+/// browser, in place while the browser is open, else as the notice too.
+fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<Applied, Failure>) {
+    let pending = pane.browsing.pending_add(list).take();
+    match result {
+        Ok(Applied::Access(reply, note)) => {
+            if let Some((browser_id, _)) = pending {
+                pane.browsing.add_errors(list).remove(&browser_id);
+            }
+            pane.notice = pane
+                .model
+                .as_mut()
+                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
+        }
+        Err(failure) => {
+            let message = refusal(failure);
+            if let Some((browser_id, agent_name)) = pending {
+                let inline = pane.shown == Shown::Browsers
+                    && pane.browsing.new.is_none()
+                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
+                pane.browsing
+                    .add_errors(list)
+                    .insert(browser_id, (agent_name, message.clone()));
+                if inline {
+                    pane.notice = None;
+                } else {
+                    pane.notice = Some(Notice {
+                        text: message,
+                        refused: true,
+                    });
+                }
+            } else {
+                pane.notice = Some(Notice {
+                    text: message,
+                    refused: true,
+                });
+            }
+        }
+        other => {
+            pane.notice = pane.model.as_mut().and_then(|model| settle(model, other));
+        }
+    }
+}
+
 fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<Notice> {
     let refused = |failure| Notice {
         text: refusal(failure),

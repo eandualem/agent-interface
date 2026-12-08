@@ -1037,18 +1037,8 @@ impl Pane {
         grant: Option<(String, Grant)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (t, c) = (tokens(), colors());
         if access == Access::Unknown {
-            return div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(ui::tag("Unknown", Tone::Quiet))
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("This version can't change this."),
-                );
+            return unknown_access();
         }
         let segment = |choice: Access, label: &'static str| {
             let segment = ui::segment(
@@ -1100,18 +1090,8 @@ impl Pane {
         repo: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (t, c) = (tokens(), colors());
         if access == RepositoryAccess::Unknown {
-            return div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(ui::tag("Unknown", Tone::Quiet))
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("This version can't change this."),
-                );
+            return unknown_access();
         }
         let segment = |choice: RepositoryAccess, label: &'static str| {
             let segment = ui::segment(
@@ -1446,7 +1426,6 @@ impl Pane {
         read_only: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let c = colors();
         if read_only
             || github.mode == identity::Mode::Unknown
             || github.source == identity::Source::Unknown
@@ -1460,20 +1439,7 @@ impl Pane {
             };
             return labelled(true, "Acts as")
                 .child(ui::tag(label, Tone::Quiet))
-                .child(
-                    ui::text(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .flex()
-                            .justify_end()
-                            .text_color(c.muted),
-                        &tokens().text.meta,
-                    )
-                    .child("This version can't change this."),
-                );
+                .child(trailing_meta("This version can't change this."));
         }
         let segment = |mode: Option<identity::Mode>, label: &'static str| {
             let on = match mode {
@@ -1506,20 +1472,7 @@ impl Pane {
                         .child(segment(Some(identity::Mode::Personal), "You")),
                 ),
             )
-            .child(
-                ui::text(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .flex()
-                        .justify_end()
-                        .text_color(c.muted),
-                    &tokens().text.meta,
-                )
-                .child(model::acts_as_label(github)),
-            )
+            .child(trailing_meta(model::acts_as_label(github)))
     }
 
     /// One row per named browser, its switch giving it to the agent or
@@ -2365,6 +2318,37 @@ fn status_detail(entry: Option<&GrantEntry>) -> Div {
 }
 
 /// A note in the meta style.
+/// An access this version doesn't know, which can't be changed here.
+fn unknown_access() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s8))
+        .child(ui::tag("Unknown", Tone::Quiet))
+        .child(
+            ui::text(div().text_color(c.muted), &t.text.meta)
+                .child("This version can't change this."),
+        )
+}
+
+/// A row's last cell: quiet text at its end, cut short to fit.
+fn trailing_meta(text: impl IntoElement) -> Div {
+    ui::text(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .flex()
+            .justify_end()
+            .text_color(colors().muted),
+        &tokens().text.meta,
+    )
+    .child(text)
+}
+
 pub(super) fn meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)

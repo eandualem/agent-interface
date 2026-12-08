@@ -76,7 +76,42 @@ pub(super) struct NewBrowser {
     pub error: Option<String>,
 }
 
+/// Which of a browser's lists an agent is being added to.
+#[derive(Clone, Copy)]
+pub(super) enum AddTo {
+    Users,
+    Givers,
+}
+
+impl AddTo {
+    pub(super) const ALL: [Self; 2] = [Self::Users, Self::Givers];
+
+    /// What the keys and buttons of an add to this list begin with.
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Users => "access-browser-user-add-",
+            Self::Givers => "access-browser-giver-add-",
+        }
+    }
+}
+
 impl Browsing {
+    /// The refused adds to `list`: `browser_id -> (agent_name, error)`.
+    pub(super) fn add_errors(&mut self, list: AddTo) -> &mut HashMap<String, (String, String)> {
+        match list {
+            AddTo::Users => &mut self.user_add_error,
+            AddTo::Givers => &mut self.giver_add_error,
+        }
+    }
+
+    /// The add to `list` in flight: `(browser_id, agent_name)`.
+    pub(super) fn pending_add(&mut self, list: AddTo) -> &mut Option<(String, String)> {
+        match list {
+            AddTo::Users => &mut self.pending_browser_user,
+            AddTo::Givers => &mut self.pending_browser_giver,
+        }
+    }
+
     fn allocate_draft_id(&mut self) -> u64 {
         self.next_draft_id = self.next_draft_id.wrapping_add(1);
         self.next_draft_id
@@ -1275,54 +1310,10 @@ impl Pane {
         if let Some((agent_name, err)) = self.browsing.user_add_error.get(&browser.id) {
             let retry = model
                 .agent(agent_name)
-                .is_some_and(|agent| agent.access.writable());
-            let retry_agent = agent_name.clone();
-            let retry_browser = browser.id.clone();
-            let dismiss_browser = browser.id.clone();
-            let retry_grant = browser_grant(browser);
-            let retry_key = format!("access-browser-user-add-{retry_agent}");
-            let busy_key = retry_key.clone();
-            card = card.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(t.space.s8))
-                    .px(px(t.space.s12))
-                    .py(px(t.space.s8))
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
-                    .when(retry, |el| {
-                        el.child(
-                            self.busy(
-                                &busy_key,
-                                ui::text_action("access-browser-user-add-retry", "Retry")
-                                    .text_color(c.accent_text)
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if pane.sending.is_some() {
-                                            return;
-                                        }
-                                        pane.browsing.user_add_error.remove(&retry_browser);
-                                        pane.browsing.pending_browser_user =
-                                            Some((retry_browser.clone(), retry_agent.clone()));
-                                        pane.send(
-                                            retry_key.clone(),
-                                            Change::Grant(retry_agent.clone(), retry_grant.clone()),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                        )
-                    })
-                    .child(
-                        ui::text_action("access-browser-user-add-dismiss", "Dismiss").on_click(
-                            cx.listener(move |pane, _, _, cx| {
-                                pane.browsing.user_add_error.remove(&dismiss_browser);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
+                .is_some_and(|agent| agent.access.writable())
+                .then(|| Change::Grant(agent_name.clone(), browser_grant(browser)));
+            card =
+                card.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
         let n = detail.grants.len();
         section(
@@ -1330,6 +1321,61 @@ impl Pane {
             Some(format!("{n} agent{}", if n == 1 { "" } else { "s" })),
             card,
         )
+    }
+
+    /// Why adding `agent_name` to the browser's `list` was refused, with
+    /// Dismiss, and Retry, which sends `retry` again, when there is one.
+    fn add_error(
+        &self,
+        list: AddTo,
+        browser_id: &str,
+        agent_name: &str,
+        err: &str,
+        retry: Option<Change>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let prefix = list.prefix();
+        let retry_agent = agent_name.to_owned();
+        let retry_browser = browser_id.to_owned();
+        let dismiss_browser = browser_id.to_owned();
+        let retry_key = format!("{prefix}{retry_agent}");
+        let busy_key = retry_key.clone();
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s8))
+            .px(px(t.space.s12))
+            .py(px(t.space.s8))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
+            .when_some(retry, |el, change| {
+                el.child(
+                    self.busy(
+                        &busy_key,
+                        ui::text_action(format!("{prefix}retry"), "Retry")
+                            .text_color(c.accent_text)
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                if pane.sending.is_some() {
+                                    return;
+                                }
+                                pane.browsing.add_errors(list).remove(&retry_browser);
+                                *pane.browsing.pending_add(list) =
+                                    Some((retry_browser.clone(), retry_agent.clone()));
+                                pane.send(retry_key.clone(), change.clone(), cx);
+                            })),
+                    ),
+                )
+            })
+            .child(
+                ui::text_action(format!("{prefix}dismiss"), "Dismiss").on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.browsing.add_errors(list).remove(&dismiss_browser);
+                        cx.notify();
+                    },
+                )),
+            )
     }
 
     /// The agents that may give named browsers out, each by its
@@ -1461,57 +1507,11 @@ impl Pane {
             cx,
         ));
         if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
-            let retry = held(model.agent(agent_name)).is_none();
-            let retry_agent = agent_name.clone();
-            let retry_browser = browser.id.clone();
-            let dismiss_browser = browser.id.clone();
-            let retry_key = format!("access-browser-giver-add-{retry_agent}");
-            let busy_key = retry_key.clone();
-            card = card.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(t.space.s8))
-                    .px(px(t.space.s12))
-                    .py(px(t.space.s8))
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
-                    .when(retry, |el| {
-                        el.child(
-                            self.busy(
-                                &busy_key,
-                                ui::text_action("access-browser-giver-add-retry", "Retry")
-                                    .text_color(c.accent_text)
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if pane.sending.is_some() {
-                                            return;
-                                        }
-                                        pane.browsing.giver_add_error.remove(&retry_browser);
-                                        pane.browsing.pending_browser_giver =
-                                            Some((retry_browser.clone(), retry_agent.clone()));
-                                        pane.send(
-                                            retry_key.clone(),
-                                            Change::Capability(
-                                                retry_agent.clone(),
-                                                Capability::NamedBrowsers,
-                                                true,
-                                            ),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                        )
-                    })
-                    .child(
-                        ui::text_action("access-browser-giver-add-dismiss", "Dismiss").on_click(
-                            cx.listener(move |pane, _, _, cx| {
-                                pane.browsing.giver_add_error.remove(&dismiss_browser);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
+            let retry = held(model.agent(agent_name))
+                .is_none()
+                .then(|| Change::Capability(agent_name.clone(), Capability::NamedBrowsers, true));
+            card =
+                card.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
         }
         section(
             "WHO MAY GIVE IT OUT",
