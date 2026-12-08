@@ -1,13 +1,14 @@
 # Installs Ubuntu packages, keeping apt's package lists and the archives it
-# downloads in the Actions cache. A slow Ubuntu mirror once kept a job
-# downloading for its whole 15 minutes, and later timed out apt-get update.
+# downloads in the Actions cache. The cloud-regional Ubuntu mirrors of the x86
+# runners have served packages at a few kB/s, so x86 runners use Canonical's
+# archive instead, as the arm runners already do.
 #
 # Each package set's entry holds lists and archives that install together
 # offline. An entry from this ISO week installs offline. An older one is
 # renewed from the network; if that fails, its own lists come back and it
 # still installs offline. A set with no entry of its own takes this week's
 # lists from another set's entry, if there is one. Updating and downloading
-# stop within 150 s and 240 s, and an entry is saved only with lists that
+# stop within 60 s and 120 s, and an entry is saved only with lists that
 # every source served. When a download fails, what it fetched is saved
 # anyway unless it would hide an older entry that installs, so a slow mirror
 # fills a new entry over a few runs. Two sets with the same packages should
@@ -46,6 +47,14 @@ runs:
           ${{ steps.keys.outputs.set }}
           apt-${{ runner.arch }}-
 
+    - if: runner.arch == 'X64'
+      shell: bash
+      run: |
+        if [ -f /etc/apt/apt-mirrors.txt ]; then
+          printf '%s\tpriority:%s\n' https://archive.ubuntu.com/ubuntu/ 1 https://security.ubuntu.com/ubuntu/ 2 |
+            sudo tee /etc/apt/apt-mirrors.txt
+        fi
+
     - id: install
       shell: bash
       run: |
@@ -56,7 +65,7 @@ runs:
         }
         trap finish EXIT
         apt=(-o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists")
-        net=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+        net=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
         offline() { sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; }
         matched='${{ steps.restore.outputs.cache-matched-key }}'
         own=false current=false
@@ -78,13 +87,13 @@ runs:
         complete=false
         if $current && apt-get install -s -y "${apt[@]}" ${{ inputs.arguments }} > /dev/null; then
           complete=true
-        elif sudo timeout 150 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; then
+        elif sudo timeout 60 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; then
           complete=true
         fi
         # Only the download is time-limited, never dpkg. A set with an older
         # entry of its own goes offline as soon as the network fails.
         if { $complete || ! $own; } &&
-          sudo timeout 240 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
+          sudo timeout 120 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
           offline
           sudo apt-get autoclean "${apt[@]}"
           ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
