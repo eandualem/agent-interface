@@ -931,6 +931,16 @@ impl Pane {
                         }
                         Err(Failure::Connection(Error::Invalid))
                     }
+                    // A change Backbone may have made is not known to have
+                    // failed: its agents are shown read-only until a read.
+                    (Err(Failure::Refused(refused)), Some(model))
+                        if model::outcome_unknown(&refused) =>
+                    {
+                        for name in &record_for {
+                            model.apply_for(name, None);
+                        }
+                        Err(Failure::Refused(refused))
+                    }
                     // An agent the bulk edit was sent to without a row of
                     // its own is shown read-only.
                     (Ok(Applied::Bulk(results)), Some(model)) => {
@@ -986,6 +996,9 @@ impl Pane {
                 {
                     form.error = Some(refusal(failure.clone()));
                     pane.notice = None;
+                    // A failure can leave the agent read-only until read
+                    // again, and only then does the form show its refusal.
+                    pane.read(cx);
                     cx.notify();
                     return;
                 }

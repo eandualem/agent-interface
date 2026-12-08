@@ -7,7 +7,7 @@ use agent_interface_roster::{
     profiles::{
         access::{
             Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, Placed, Reach, RepositoryAccess, Role, ScopeKind, Source,
+            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Session},
         github_identity::AgentGitHub,
@@ -205,6 +205,12 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
         record.warning = record.warning.or_else(|| shown.warning.take());
     }
     *shown = record;
+}
+
+/// Whether a refusal leaves unknown whether the change was made: Backbone
+/// timed out after committing it, or failed inside.
+pub(super) fn outcome_unknown(refusal: &Refusal) -> bool {
+    matches!(refusal.code.as_str(), "outcome_unknown" | "internal")
 }
 
 /// The grants the agent holds.
@@ -755,10 +761,15 @@ impl Model {
 
     /// Apply each agent's record from a bulk edit's results. A row that
     /// was refused changed nothing; any other without a readable record of
-    /// its own agent leaves that agent shown and no longer written.
+    /// its own agent, or one whose outcome is not known, leaves that agent
+    /// shown and no longer written.
     pub fn apply_bulk(&mut self, results: &[BulkResult]) {
         for result in results {
-            if result.access.is_some() || result.error.is_none() {
+            let refused = result
+                .error
+                .as_ref()
+                .is_some_and(|error| !outcome_unknown(error));
+            if result.access.is_some() || !refused {
                 self.apply_for(&result.agent, result.access.clone());
             }
         }
