@@ -413,3 +413,204 @@ pub(super) fn ties(fleet: &Fleet, at_work: &AtWork) -> (Vec<Tie>, usize) {
     }
     (ties, on_you)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_roster::views::agent_plans::{Closed, CurrentStep, Dependency, Progress};
+    use serde_json::json;
+
+    fn node(id: &str, title: &str, state: NodeState, shown_as: Shown) -> Node {
+        let mut n: Node = serde_json::from_value(json!({
+            "node_id": id,
+            "title": title,
+        }))
+        .unwrap();
+        n.state = state;
+        n.shown_as = shown_as;
+        n
+    }
+
+    fn plan(author_id: &str, agent_name: Option<&str>, directions: Vec<Node>) -> Plan {
+        Plan {
+            author_id: author_id.into(),
+            author_name: author_id.into(),
+            agent_name: agent_name.map(str::to_owned),
+            revision_id: "r1".into(),
+            updated_at: String::new(),
+            why: Vec::new(),
+            directions,
+            closed: Closed::default(),
+        }
+    }
+
+    #[test]
+    fn state_wording_marks_and_ahead_selection_distinguish_working_from_idle_agents() {
+        let s1 = node("s1", "First step", NodeState::Active, Shown::Now);
+        let s2 = node("s2", "Dropped step", NodeState::Dropped, Shown::Dropped);
+        let mut w_now = node("w1", "Build API", NodeState::Active, Shown::Now);
+        w_now.steps = Some(vec![s1.clone(), s2]);
+        w_now.current_step = Some(CurrentStep {
+            node_id: "s1".into(),
+            title: "First step".into(),
+            position: 1,
+            of: 2,
+        });
+        let mut w_wait = node("w2", "Wait work", NodeState::Queued, Shown::WaitingOnYou);
+        w_wait.progress = Some(Progress { done: 0, of: 3 });
+        let w_next = node("w3", "Next work", NodeState::Queued, Shown::Next);
+        let w_done = node("w4", "Done work", NodeState::Done, Shown::Done);
+
+        // Marks and wording reflect whether the agent is actually at work.
+        assert_eq!(mark(&w_now, true), Step::Now);
+        assert_eq!(mark(&w_now, false), Step::Current);
+        assert_eq!(work_state(&w_now, true), "Working · step 1 of 2");
+        assert_eq!(work_state(&w_now, false), "Current · step 1 of 2");
+        assert_eq!(step_state(&s1, true), "Working on this now");
+        assert_eq!(step_state(&s1, false), "The current step");
+        assert_eq!(
+            current_step(&w_now).as_deref(),
+            Some("Step 1 of 2: First step")
+        );
+
+        let mut d_active = node("d1", "Ship v1", NodeState::Active, Shown::Now);
+        d_active.work = Some(vec![w_now, w_wait.clone(), w_next.clone(), w_done]);
+        assert_eq!(direction_state(&d_active, true), "Working · 1 of 4 done");
+        assert_eq!(direction_state(&d_active, false), "Current · 1 of 4 done");
+
+        // Ahead::first prefers Now -> Waiting -> Next.
+        let ahead = Ahead::of(&d_active);
+        assert_eq!(ahead.first().unwrap().node_id, "w1");
+        let mut d_wait_next = node("d2", "Later", NodeState::Queued, Shown::Next);
+        d_wait_next.work = Some(vec![w_wait, w_next]);
+        assert_eq!(Ahead::of(&d_wait_next).first().unwrap().node_id, "w2");
+
+        // current_direction picks the first Active direction, falling back to first open direction.
+        let p = plan("a1", Some("alpha"), vec![d_wait_next, d_active]);
+        assert_eq!(current_direction(&p).unwrap().node_id, "d1");
+
+        // find locates directions, work items, and steps with their enclosing Place.
+        let (_, place) = find(&p, "s1").expect("find step");
+        assert_eq!(
+            place,
+            Place {
+                author_id: "a1".into(),
+                direction: "d1".into(),
+                work: Some("w1".into()),
+            }
+        );
+
+        // AtWork only marks plans whose registered agent_name currently runs (unregistered former agents never run).
+        let former = plan("a2", None, Vec::new());
+        let at_work = AtWork::among([&p, &former], |name| name == "alpha");
+        assert!(at_work.is("a1"));
+        assert!(!at_work.is("a2"));
+    }
+
+    #[test]
+    fn tags_and_ties_capture_cross_agent_waits_omit_closed_waits_and_count_decisions_once_per_node()
+    {
+        let target_work = node("w-target", "Schema ready", NodeState::Active, Shown::Now);
+        let mut d_beta = node("d-beta", "Backend", NodeState::Active, Shown::Now);
+        d_beta.work = Some(vec![target_work]);
+        let beta = plan("b1", Some("beta"), vec![d_beta]);
+
+        // Open work waits on TWO decisions (must count as 1 in `on_you`),
+        // one self-plan dependency (must be excluded from cross-agent `ties`),
+        // and one cross-agent dependency on beta's w-target.
+        let mut w_alpha = node(
+            "w-alpha",
+            "Client UI",
+            NodeState::Queued,
+            Shown::WaitingOnYou,
+        );
+        w_alpha.waits_on = vec![
+            Dependency {
+                on: On::Decision {
+                    decision_id: "dec-1".into(),
+                },
+                title: "Pick colour".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::Decision {
+                    decision_id: "dec-2".into(),
+                },
+                title: "Pick font".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "a1".into(),
+                    node_id: "d-alpha".into(),
+                    agent_name: Some("alpha".into()),
+                    level: Level::Direction,
+                },
+                title: "Own direction".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "b1".into(),
+                    node_id: "w-target".into(),
+                    agent_name: Some("beta".into()),
+                    level: Level::Work,
+                },
+                title: "Schema ready".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "b1".into(),
+                    node_id: "w-target".into(),
+                    agent_name: Some("beta".into()),
+                    level: Level::Work,
+                },
+                title: "Already resolved".into(),
+                state: DependencyState::Resolved,
+            },
+        ];
+
+        // A closed node with a stale open `waits_on` still omits waits_on in `tags` and `ties`,
+        // while keeping open `unblocks` tags.
+        let mut w_closed = node("w-closed", "Finished", NodeState::Done, Shown::Done);
+        w_closed.waits_on = vec![Dependency {
+            on: On::Decision {
+                decision_id: "dec-old".into(),
+            },
+            title: "Stale".into(),
+            state: DependencyState::Open,
+        }];
+        w_closed.unblocks = vec![Dependency {
+            on: On::Decision {
+                decision_id: "dec-next".into(),
+            },
+            title: "Next decision".into(),
+            state: DependencyState::Open,
+        }];
+
+        let mut d_alpha = node("d-alpha", "Frontend", NodeState::Active, Shown::Now);
+        d_alpha.work = Some(vec![w_alpha, w_closed.clone()]);
+        let alpha = plan("a1", Some("alpha"), vec![d_alpha]);
+
+        let fleet = Fleet {
+            plans: vec![alpha, beta],
+        };
+        let at_work = AtWork::among(&fleet.plans, |name| name == "beta");
+
+        let (found_ties, on_you) = ties(&fleet, &at_work);
+        assert_eq!(on_you, 1);
+        assert_eq!(found_ties.len(), 1);
+        assert_eq!(found_ties[0].from, "alpha · Client UI");
+        assert_eq!(found_ties[0].to, "beta · Schema ready");
+        assert_eq!(found_ties[0].status.as_deref(), Some("Working"));
+
+        let closed_tags = tags(&fleet, &w_closed, &at_work);
+        assert_eq!(closed_tags.len(), 1);
+        assert_eq!(
+            closed_tags[0].text,
+            "Unblocks your decision · Next decision"
+        );
+        assert_eq!(closed_tags[0].to, To::Decision("dec-next".into()));
+    }
+}

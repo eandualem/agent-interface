@@ -234,3 +234,117 @@ pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App
     lock().toggle_sheet(origin, sheet_id);
     changed(cx);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(profile_id: &str) -> Identity {
+        Identity {
+            profile_id: profile_id.into(),
+            installation_id: "inst-1".into(),
+            lifecycle_id: "life-1".into(),
+        }
+    }
+
+    fn doc(id: u64, doc_id: &str, title: &str, author: &str) -> DocumentMetadata {
+        DocumentMetadata {
+            id,
+            document_id: doc_id.into(),
+            author_id: "author-1".into(),
+            author_name: author.into(),
+            agent_name: Some(author.into()),
+            title: title.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            content_bytes: 12,
+            content_sha256: "0".repeat(64),
+            supersedes_id: None,
+            superseded_by: None,
+            summary: None,
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn pins_scope_by_profile_follow_document_revisions_and_adopt_numbered_responses() {
+        let mut pins = Pins::default();
+        let prof_a = identity("prof-a");
+        let prof_b = identity("prof-b");
+
+        let rev1 = doc(10, "doc-1", "Spec v1", "alice");
+        assert!(pins.toggle_document(&prof_a, &rev1));
+        assert_eq!(pins.documents(&prof_a).len(), 1);
+        assert!(pins.documents(&prof_b).is_empty());
+
+        // Older revision is ignored.
+        let older = doc(9, "doc-1", "Spec v0", "alice");
+        assert!(!pins.keep_document(&prof_a, &older, true));
+        assert_eq!(pins.documents(&prof_a)[0].id, 10);
+
+        // Same revision with full=false updates only author names, leaving title intact.
+        let history_same = doc(10, "doc-1", "Ignored Title", "alice-renamed");
+        assert!(pins.keep_document(&prof_a, &history_same, false));
+        let kept = &pins.documents(&prof_a)[0];
+        assert_eq!(kept.title, "Spec v1");
+        assert_eq!(kept.author_name, "alice-renamed");
+        assert_eq!(kept.agent_name.as_deref(), Some("alice-renamed"));
+
+        // Newer revision replaces metadata even when full=false.
+        let rev2 = doc(11, "doc-1", "Spec v2", "alice-renamed");
+        assert!(pins.keep_document(&prof_a, &rev2, false));
+        assert_eq!(pins.documents(&prof_a)[0].title, "Spec v2");
+        assert_eq!(pins.documents(&prof_a)[0].id, 11);
+
+        // Unpinned document is never added by keep_document.
+        assert!(!pins.keep_document(&prof_b, &rev2, true));
+
+        // Sheets, responses, and Lookup stay scoped to the profile origin.
+        assert!(pins.toggle_sheet(&prof_a, "sheet-7"));
+        assert!(toggle_response_in(&mut pins, &prof_a, "42"));
+        assert!(toggle_response_in(&mut pins, &prof_a, "99"));
+        assert!(toggle_response_in(&mut pins, &prof_b, "42"));
+
+        let origin_a = super::super::seen::origin_key(&prof_a);
+        let origin_b = super::super::seen::origin_key(&prof_b);
+        {
+            let mut look = Lookup::new(&pins, &origin_a);
+            assert!(look.document("doc-1"));
+            assert!(look.sheet("sheet-7"));
+            assert!(look.response("42"));
+            assert!(!look.sheet("sheet-other"));
+        }
+        {
+            let mut look = Lookup::new(&pins, &origin_b);
+            assert!(!look.document("doc-1"));
+            assert!(!look.sheet("sheet-7"));
+            assert!(look.response("42"));
+        }
+
+        // Numbered response adoption rewrites only matched chains for that origin, and forget drops remaining numbered ones.
+        assert_eq!(
+            super::super::response_marks::numbered(&pins.responses, &origin_a),
+            vec![42, 99]
+        );
+        assert!(super::super::response_marks::adopt(
+            &mut pins.responses,
+            &origin_a,
+            &[("42", "2026-01-01T00:00:00Z")],
+        ));
+        {
+            let mut look = Lookup::new(&pins, &origin_a);
+            assert!(!look.response("42"));
+            assert!(look.response("42@2026-01-01T00:00:00Z"));
+            assert!(look.response("99"));
+        }
+        assert!(super::super::response_marks::forget(
+            &mut pins.responses,
+            &origin_a
+        ));
+        assert!(super::super::response_marks::numbered(&pins.responses, &origin_a).is_empty());
+        // Profile B's numbered response 42 is untouched.
+        assert_eq!(
+            super::super::response_marks::numbered(&pins.responses, &origin_b),
+            vec![42]
+        );
+    }
+}

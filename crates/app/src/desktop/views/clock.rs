@@ -259,3 +259,101 @@ pub(super) fn since(at: Option<f64>) -> String {
     at.map(|at| ago_now(views::now() as f64 - at))
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_parsing_day_names_roll_tracking_and_wake_scheduling_hold_invariants() {
+        // Round-trip input formatting and parsing at an unambiguous local timestamp.
+        let t = 1_760_000_000.0;
+        let local = Local::at(t).expect("local time");
+        let parsed = Local::parse_input(&local.input()).expect("parsed local input");
+        assert!((parsed - (t - (t % 60.0))).abs() < 60.0);
+        assert_eq!(Local::parse_input("not-a-timestamp"), None);
+        assert!(local.same_day(&local));
+        assert!(local.hour_start() <= t && t - local.hour_start() < 3600.0);
+
+        // day_name labels Today / Yesterday and schedules midnight roll only for days <= 1.
+        let yesterday = Local::at(t - 86_400.0).expect("yesterday");
+        let older = Local::at(t - 5.0 * 86_400.0).expect("older");
+
+        Clock::begin();
+        assert_eq!(older.day_name(&local), older.date());
+        assert_eq!(ROLLS.with(Cell::get), None);
+
+        Clock::begin();
+        assert_eq!(local.day_name(&local), "Today");
+        assert!(ROLLS.with(Cell::get).is_some_and(|s| s > 0.0));
+
+        Clock::begin();
+        assert_eq!(yesterday.day_name(&local), "Yesterday");
+        assert!(ROLLS.with(Cell::get).is_some_and(|s| s > 0.0));
+
+        // ago_now records the soonest roll boundary across multiple calls, including future times.
+        Clock::begin();
+        assert_eq!(ago_now(3_600.0), "1h");
+        assert_eq!(ROLLS.with(Cell::get), Some(3_600.0));
+        assert_eq!(ago_now(125.0), "2m");
+        assert_eq!(ROLLS.with(Cell::get), Some(55.0));
+        assert_eq!(ago_now(12.2), "12s");
+        assert!((ROLLS.with(Cell::get).unwrap() - 0.8).abs() < 1e-6);
+
+        Clock::begin();
+        assert_eq!(ago_now(-2.5), "0s");
+        assert!((ROLLS.with(Cell::get).unwrap() - 3.5).abs() < 1e-6);
+
+        // wake_after lands just after the whole second and respects the 50ms minimum tick.
+        assert!((wake_after(100.3, 1.0) - 0.72).abs() < 1e-6);
+        assert_eq!(wake_after(100.99, 0.0), 0.05);
+    }
+
+    #[test]
+    fn began_absorbs_two_second_read_jitter_and_settle_quiets_volatile_member_fields() {
+        // Within 2 seconds of previous start -> keeps previous so unchanged state compares equal.
+        assert_eq!(began_at(Some(1000.0), 1012.0, 10.0), 1000.0);
+        assert_eq!(began_at(Some(1000.0), 1008.0, 10.0), 1000.0);
+        // Beyond 2 seconds -> adopts new rounded start.
+        assert_eq!(began_at(Some(1000.0), 1015.0, 10.0), 1005.0);
+
+        // quiet_members clears volatile state_since and evidence.
+        let mut member: views::Member = serde_json::from_value(serde_json::json!({
+            "name": "worker",
+            "state": "working",
+            "state_since": 1_760_000_000.0,
+            "evidence": ["noisy poll evidence"],
+        }))
+        .unwrap();
+        quiet_members(std::iter::once(&mut member));
+        assert_eq!(member.state_since, None);
+        assert!(member.evidence.is_empty());
+
+        // settle_agent preserves state_began across jitter only while state matches.
+        let mut prev: views::Agent = serde_json::from_value(serde_json::json!({
+            "name": "worker",
+            "state": "working",
+        }))
+        .unwrap();
+        prev.state_began = Some(views::now() as f64 - 30.0);
+
+        let mut same_state: views::Agent = serde_json::from_value(serde_json::json!({
+            "name": "worker",
+            "state": "working",
+            "state_age_seconds": 31.0,
+        }))
+        .unwrap();
+        settle_agent(&mut same_state, Some(&prev));
+        assert_eq!(same_state.state_began, prev.state_began);
+        assert_eq!(same_state.state_age_seconds, None);
+
+        let mut new_state: views::Agent = serde_json::from_value(serde_json::json!({
+            "name": "worker",
+            "state": "idle",
+            "state_age_seconds": 5.0,
+        }))
+        .unwrap();
+        settle_agent(&mut new_state, Some(&prev));
+        assert_ne!(new_state.state_began, prev.state_began);
+    }
+}

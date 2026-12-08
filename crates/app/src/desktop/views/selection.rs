@@ -508,3 +508,115 @@ pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
     .absolute()
     .size_full()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_tracks_ranges_expands_only_copy_url_links_and_invalidates_on_content_change() {
+        let mut sel = Selection::default();
+        let links = vec![
+            Link {
+                range: 6..10,
+                url: "https://example.com/docs".into(),
+                copy_url: true,
+            },
+            Link {
+                range: 15..20,
+                url: "https://example.com/internal".into(),
+                copy_url: false,
+            },
+        ];
+        sel.begin();
+        assert_eq!(sel.register("Hello docs and label", &links), 0);
+        assert_eq!(sel.register("Second paragraph here", &[]), 1);
+        assert!(!sel.finish());
+
+        // link_at finds URL inside a link range and None outside.
+        assert_eq!(
+            sel.link_at(Position { part: 0, byte: 7 }).as_deref(),
+            Some("https://example.com/docs")
+        );
+        assert_eq!(sel.link_at(Position { part: 0, byte: 0 }), None);
+
+        // Reversed multi-part selection normalizes range and expands only copy_url=true links on copy.
+        sel.press(Position { part: 1, byte: 6 }, false, 1);
+        sel.press(Position { part: 0, byte: 6 }, true, 1);
+        assert_eq!(sel.range(0), 6..20);
+        assert_eq!(sel.range(1), 0..6);
+        assert_eq!(
+            sel.selected_text(),
+            "https://example.com/docs and label\n\nSecond"
+        );
+
+        // Double-click selects a word; triple-click selects the whole part.
+        sel.press(Position { part: 1, byte: 9 }, false, 2);
+        assert_eq!(sel.selected_text(), "paragraph");
+        sel.press(Position { part: 1, byte: 9 }, false, 3);
+        assert_eq!(sel.selected_text(), "Second paragraph here");
+
+        // Re-registering identical text keeps selection; changing part text or count invalidates and clears it.
+        sel.begin();
+        sel.register("Hello docs and label", &links);
+        sel.register("Second paragraph here", &[]);
+        assert!(!sel.finish());
+        assert_eq!(sel.selected_text(), "Second paragraph here");
+
+        sel.begin();
+        sel.register("Hello docs and label", &links);
+        assert!(sel.finish());
+        assert!(sel.selected_text().is_empty());
+
+        // select_all spans every registered part.
+        sel.begin();
+        sel.register("First", &[]);
+        sel.register("Last", &[]);
+        sel.finish();
+        sel.select_all();
+        assert_eq!(sel.selected_text(), "First\n\nLast");
+    }
+
+    #[test]
+    fn highlight_spans_split_nested_marks_links_and_selection_cleanly() {
+        let marks = vec![
+            (0..10, Mark::Strong),
+            (2..6, Mark::Strong),
+            (4..8, Mark::Code),
+        ];
+        let links = vec![Link {
+            range: 3..7,
+            url: "https://example.com".into(),
+            copy_url: true,
+        }];
+        let spans = highlight_spans(12, &marks, &links, 5..9);
+
+        // Spans partition 0..12 contiguously without gaps or overlaps.
+        assert_eq!(spans.first().unwrap().range.start, 0);
+        assert_eq!(spans.last().unwrap().range.end, 12);
+        for pair in spans.windows(2) {
+            assert_eq!(pair[0].range.end, pair[1].range.start);
+        }
+
+        // At 5..6: nested Strong (still active after 6..8!), Code, Link, and Selected are all active.
+        let at_5 = spans.iter().find(|s| s.range == (5..6)).unwrap();
+        assert!(at_5.marks[0]); // Code
+        assert!(at_5.marks[1]); // Strong
+        assert!(at_5.linked);
+        assert!(at_5.selected);
+
+        // At 6..7: inner Strong ended at 6, outer Strong (0..10) must STILL remain active!
+        let at_6 = spans.iter().find(|s| s.range == (6..7)).unwrap();
+        assert!(at_6.marks[1], "nested Strong ended outer Strong early");
+        assert!(at_6.marks[0]);
+        assert!(at_6.linked);
+        assert!(at_6.selected);
+
+        // At 10..12: everything inactive.
+        let tail = spans.last().unwrap();
+        assert_eq!(tail.range, 10..12);
+        assert_eq!(tail.marks, [false; 4]);
+        assert!(!tail.linked);
+        assert!(!tail.selected);
+    }
+}

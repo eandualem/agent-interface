@@ -1191,3 +1191,163 @@ pub(super) fn question(
                 ),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(
+        key: &str,
+        title: &str,
+        who: &str,
+        author: &str,
+        at: f64,
+        pinned: bool,
+        archived: bool,
+    ) -> Entry {
+        Entry {
+            key: key.into(),
+            title: title.into(),
+            who: who.into(),
+            author: author.into(),
+            at,
+            tag: None,
+            pinned,
+            archived,
+            rows: None,
+            about: String::new(),
+            line: None,
+        }
+    }
+
+    #[test]
+    fn show_partitions_pinned_and_archived_sorts_filters_and_keeps_empty_selected_author_chip() {
+        let mut e0 = entry("k0", "Beta Spec", "alice", "a1", 100.0, true, false);
+        e0.tag = Some("new");
+        let mut e1 = entry("k1", "alpha notes", "bob", "b1", 200.0, false, false);
+        e1.rows = Some(10);
+        e1.line = Some("contains searchword".into());
+        let mut e2 = entry("k2", "Gamma", "alice", "a1", 300.0, false, false);
+        e2.rows = Some(50);
+        e2.tag = Some("updated");
+        e2.about = "abouttag".into();
+        let e3 = entry("k3", "Old Pinned Archive", "carol", "c1", 400.0, true, true);
+        let entries = vec![e0, e1, e2, e3];
+
+        // Default unarchived view: pinned card isolated, rows newest-first, archived counted separately.
+        let mut filter = Filter::default();
+        let shown = show(&entries, &filter);
+        assert_eq!(shown.pinned, vec![0]);
+        assert_eq!(shown.rows, vec![2, 1]);
+        assert_eq!(shown.total, 2);
+        assert_eq!(shown.changed, 1);
+        assert_eq!(shown.archived, 1);
+        assert_eq!(shown.order().collect::<Vec<_>>(), vec![0, 2, 1]);
+
+        // Archived view puts even pinned archived entries in rows (never pinned cards).
+        filter.archived = true;
+        let arch = show(&entries, &filter);
+        assert!(arch.pinned.is_empty());
+        assert_eq!(arch.rows, vec![3]);
+
+        // Sort cycling: off -> first direction -> reversed -> off.
+        filter.archived = false;
+        filter.cycle(Column::Title);
+        assert_eq!(filter.sort, Some((Column::Title, false)));
+        assert_eq!(show(&entries, &filter).rows, vec![1, 2]); // "alpha notes" < "Gamma" case-insensitively
+        filter.cycle(Column::Title);
+        assert_eq!(filter.sort, Some((Column::Title, true)));
+        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
+        filter.cycle(Column::Title);
+        assert_eq!(filter.sort, None);
+
+        // Search matches across title, who, about, and summary line; changed filter isolates tagged rows.
+        filter.query = "SEARCHWORD".into();
+        assert_eq!(show(&entries, &filter).rows, vec![1]);
+        filter.query = "abouttag".into();
+        filter.changed = true;
+        assert_eq!(show(&entries, &filter).rows, vec![2]);
+
+        // Choosing an author with no table rows retains that author chip with count 0 so the filter can be cleared.
+        filter.query.clear();
+        filter.changed = false;
+        filter.agent = Some(Agent {
+            name: "ghost".into(),
+            id: "g9".into(),
+        });
+        let empty = show(&entries, &filter);
+        assert!(empty.rows.is_empty());
+        assert!(
+            empty
+                .agents
+                .iter()
+                .any(|(agent, count)| agent.id == "g9" && *count == 0)
+        );
+    }
+
+    #[test]
+    fn chips_fold_past_limit_keeping_chosen_agent_and_step_clamps_navigation() {
+        // 6 distinct authors (> AGENT_CHIPS + 1 = 5): top 4 by count show, plus any chosen low-count author.
+        let mut entries = Vec::new();
+        let counts = [
+            ("a1", 5),
+            ("a2", 4),
+            ("a3", 3),
+            ("a4", 2),
+            ("a5", 1),
+            ("a6", 1),
+        ];
+        for (idx, (id, n)) in counts.iter().enumerate() {
+            for j in 0..*n {
+                entries.push(entry(
+                    &format!("{id}-{j}"),
+                    "doc",
+                    id,
+                    id,
+                    (idx * 10 + j) as f64,
+                    false,
+                    false,
+                ));
+            }
+        }
+        let mut filter = Filter::default();
+        let shown = show(&entries, &filter);
+        let (chips, folded) = shown.chips(&filter);
+        assert_eq!(chips.len(), AGENT_CHIPS);
+        assert_eq!(folded, 2);
+
+        filter.agent = Some(Agent {
+            name: "a6".into(),
+            id: "a6".into(),
+        });
+        let (chips, folded) = shown.chips(&filter);
+        assert!(chips.iter().any(|(agent, _)| agent.id == "a6"));
+        assert_eq!(folded, 1);
+
+        filter.every_agent = true;
+        let (chips, folded) = shown.chips(&filter);
+        assert_eq!(chips.len(), 6);
+        assert_eq!(folded, 0);
+
+        // step clamps at both ends and handles empty order and initial None cursor.
+        let order = ["a", "b", "c"];
+        assert_eq!(step(&[], None, 1), None);
+        assert_eq!(step(&order, None, 1).as_deref(), Some("a"));
+        assert_eq!(step(&order, None, -1).as_deref(), Some("c"));
+        assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
+        assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
+        assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
+
+        // worded formats human-readable ages across every boundary.
+        assert_eq!(worded(-5.0), "just now");
+        assert_eq!(worded(59.0), "just now");
+        assert_eq!(worded(180.0), "3 min ago");
+        assert_eq!(worded(7_200.0), "2 h ago");
+        assert_eq!(worded(86_400.0), "yesterday");
+        assert_eq!(worded(5.0 * 86_400.0), "5 days ago");
+        assert_eq!(worded(21.0 * 86_400.0), "3 weeks ago");
+        assert_eq!(worded(90.0 * 86_400.0), "3 months ago");
+        assert_eq!(worded(400.0 * 86_400.0), "1 year ago");
+        assert_eq!(worded(800.0 * 86_400.0), "2 years ago");
+    }
+}

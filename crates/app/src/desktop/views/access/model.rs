@@ -816,3 +816,493 @@ impl Model {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_roster::{
+        Swarm,
+        profiles::access::{ExecutionAccess, Reached, TargetScope},
+    };
+    use serde_json::json;
+
+    fn complete_access(name: &str, revision: u64, mode: Mode) -> AgentAccess {
+        let mode_str = match mode {
+            Mode::Sandboxed => "sandboxed",
+            Mode::Unsandboxed => "unsandboxed",
+            Mode::Unknown => "mystery",
+        };
+        let mut caps = serde_json::Map::new();
+        for cap in Capability::ALL {
+            caps.insert(cap.key().into(), json!(false));
+        }
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "name": name,
+            "revision": revision,
+            "mode": mode_str,
+            "unsandboxed_skip_prompts": false,
+            "execution_access": {
+                "grants": [],
+                "reach": { "kind": "repositories", "items": [] }
+            },
+            "target_scope": { "kind": "none", "agents": [] },
+            "capabilities": caps
+        }))
+        .expect("complete access")
+    }
+
+    fn agent(name: &str, role: Option<Role>, superior: Option<&str>, mode: Mode) -> Agent {
+        Agent {
+            name: name.into(),
+            registration_id: Some(format!("reg-{name}")),
+            role,
+            superior: superior.map(str::to_owned),
+            access: complete_access(name, 1, mode),
+            ..Agent::default()
+        }
+    }
+
+    fn grant_entry(id: &str, grant: Grant, status: GrantStatus) -> GrantEntry {
+        GrantEntry {
+            id: id.into(),
+            grant,
+            status,
+            ..GrantEntry::default()
+        }
+    }
+
+    fn swarm(name: &str, initiator: &str, members: &[&str]) -> Swarm {
+        Swarm {
+            name: name.into(),
+            initiator: initiator.into(),
+            members: members.iter().map(|m| (*m).into()).collect(),
+            integration: None,
+        }
+    }
+
+    #[test]
+    fn matching_groups_swarms_filters_and_walks_chains_without_looping() {
+        let mut orch = agent("chief", Some(Role::Orchestrator), None, Mode::Sandboxed);
+        orch.access.execution_access.grants.push(grant_entry(
+            "g-browser",
+            Grant::Browser {
+                machine: None,
+                machine_name: None,
+                browser: "br-1".into(),
+            },
+            GrantStatus::ActiveInLaunch,
+        ));
+        let coord = agent(
+            "coord",
+            Some(Role::Coordinator),
+            Some("chief"),
+            Mode::Unsandboxed,
+        );
+        let reviewer = agent("rev", Some(Role::Reviewer), Some("coord"), Mode::Sandboxed);
+
+        // Swarm tag overrides membership list; member without tag uses membership list;
+        // swarm member in no known swarm falls back to main so no agent is hidden.
+        let mut tagged = agent(
+            "s-tag",
+            Some(Role::SwarmCoordinator),
+            Some("coord"),
+            Mode::Sandboxed,
+        );
+        tagged.tags = vec!["swarm:alpha".into()];
+        let listed = agent(
+            "s-list",
+            Some(Role::SwarmMember),
+            Some("s-tag"),
+            Mode::Sandboxed,
+        );
+        let orphan = agent(
+            "s-orphan",
+            Some(Role::SwarmMember),
+            Some("unlisted-lead"),
+            Mode::Sandboxed,
+        );
+        let roleless = agent("plain", None, None, Mode::Sandboxed);
+
+        let overview = Overview {
+            agents: vec![orch, coord, reviewer, tagged, listed, orphan, roleless],
+            swarms: vec![
+                swarm("alpha", "chief", &["s-list"]),
+                swarm("beta", "coord", &["s-tag"]),
+            ],
+        };
+
+        let all = matching(&overview, Filter::All, "");
+        assert_eq!(all.orchestrators.len(), 1);
+        assert_eq!(all.coordinators.len(), 1);
+        assert_eq!(all.reviewers.len(), 1);
+        assert_eq!(
+            all.main.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["s-orphan", "plain"]
+        );
+        assert_eq!(all.swarms.len(), 1);
+        assert_eq!(all.swarms[0].name, "alpha");
+        assert_eq!(all.swarms[0].initiator.as_deref(), Some("chief"));
+        assert_eq!(
+            all.swarms[0]
+                .members
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s-tag", "s-list"]
+        );
+        assert_eq!(all.swarm_agents(), 2);
+
+        // Filters and case-insensitive query.
+        assert_eq!(Filter::AboveOthers.count(&overview.agents), 2);
+        assert_eq!(Filter::Browser.count(&overview.agents), 1);
+        assert_eq!(Filter::Unsandboxed.count(&overview.agents), 1);
+        let filtered = matching(&overview, Filter::AboveOthers, "  COOR ");
+        assert!(filtered.orchestrators.is_empty());
+        assert_eq!(filtered.coordinators.len(), 1);
+        assert_eq!(filtered.coordinators[0].name, "coord");
+
+        // answers_to, chain through unlisted superior, and cycle termination.
+        assert_eq!(answers_to(&overview.agents[0]), "answers to you");
+        assert_eq!(answers_to(&overview.agents[1]), "under chief");
+        assert_eq!(
+            chain(&overview.agents, "s-list"),
+            vec!["s-tag", "coord", "chief"]
+        );
+        assert_eq!(chain(&overview.agents, "s-orphan"), vec!["unlisted-lead"]);
+
+        let cyclic = vec![
+            agent("a", Some(Role::Main), Some("b"), Mode::Sandboxed),
+            agent("b", Some(Role::Main), Some("a"), Mode::Sandboxed),
+        ];
+        assert_eq!(chain(&cyclic, "a"), vec!["b"]);
+
+        // by_attention keeps running agents first in served order, followed by the rest.
+        let refs: Vec<&Agent> = overview.agents.iter().collect();
+        let (ordered, running) = by_attention(&refs, |name| matches!(name, "rev" | "plain"));
+        assert_eq!(running, 2);
+        assert_eq!(
+            ordered.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec![
+                "rev", "plain", "chief", "coord", "s-tag", "s-list", "s-orphan"
+            ]
+        );
+    }
+
+    #[test]
+    fn model_merges_revisions_preserves_consequences_and_tracks_unknown_bulk_outcomes() {
+        let mut initial = agent("alpha", Some(Role::Main), None, Mode::Sandboxed);
+        initial.access.revision = 3;
+        initial
+            .access
+            .consequences
+            .insert("folders".into(), "Can grant folders.".into());
+        initial.access.warning = Some("Restart pending.".into());
+        let beta = agent("beta", Some(Role::Main), None, Mode::Sandboxed);
+        let gamma = agent("gamma", Some(Role::Main), None, Mode::Sandboxed);
+
+        let mut model = Model {
+            overview: Overview {
+                agents: vec![initial, beta, gamma],
+                swarms: Vec::new(),
+            },
+            overview_fresh: true,
+            ..Model::default()
+        };
+
+        // Older revision is ignored; same revision without consequences preserves shown sentences.
+        let older = complete_access("alpha", 2, Mode::Unsandboxed);
+        assert!(model.apply_access(older));
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 3);
+        assert_eq!(model.agent("alpha").unwrap().access.mode, Mode::Sandboxed);
+
+        let same_rev = complete_access("alpha", 3, Mode::Unsandboxed);
+        assert!(model.apply_access(same_rev));
+        let alpha_now = &model.agent("alpha").unwrap().access;
+        assert_eq!(alpha_now.mode, Mode::Unsandboxed);
+        assert_eq!(
+            alpha_now.consequences.get("folders").map(String::as_str),
+            Some("Can grant folders.")
+        );
+        assert_eq!(alpha_now.warning.as_deref(), Some("Restart pending."));
+
+        // apply_for with mismatched agent name or None marks record incomplete (read-only) without replacing it.
+        assert!(!model.apply_for("missing", None));
+        assert!(model.apply_for(
+            "beta",
+            Some(complete_access("wrong-name", 5, Mode::Unsandboxed))
+        ));
+        assert!(!model.agent("beta").unwrap().access.writable());
+
+        // Bulk results: succeeded updates, plain refusal leaves untouched, outcome_unknown marks read-only.
+        let refusal = |code: &str| Refusal {
+            code: code.into(),
+            message: "msg".into(),
+            reason: None,
+            capability: None,
+            reasons: Vec::new(),
+        };
+        assert!(outcome_unknown(&refusal("outcome_unknown")));
+        assert!(outcome_unknown(&refusal("internal")));
+        assert!(!outcome_unknown(&refusal("outside_authority")));
+
+        model.apply_bulk(&[
+            BulkResult {
+                agent: "alpha".into(),
+                ok: true,
+                access: Some(complete_access("alpha", 4, Mode::Sandboxed)),
+                revocation: None,
+                error: None,
+            },
+            BulkResult {
+                agent: "gamma".into(),
+                ok: false,
+                access: None,
+                revocation: None,
+                error: Some(refusal("outside_authority")),
+            },
+        ]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(model.agent("gamma").unwrap().access.writable());
+
+        model.apply_bulk(&[BulkResult {
+            agent: "gamma".into(),
+            ok: false,
+            access: None,
+            revocation: None,
+            error: Some(refusal("outcome_unknown")),
+        }]);
+        assert!(!model.agent("gamma").unwrap().access.writable());
+
+        // read_overview keeps newer shown revisions for the same registration_id,
+        // but resets and reports `anew` when registration_id changes.
+        let mut stale_alpha = agent("alpha", Some(Role::Main), None, Mode::Unsandboxed);
+        stale_alpha.access.revision = 1;
+        let mut fresh_beta = agent("beta", Some(Role::Main), None, Mode::Sandboxed);
+        fresh_beta.registration_id = Some("reg-beta-2".into());
+        fresh_beta.access.revision = 1;
+
+        let (changed, anew) = model.read_overview(Overview {
+            agents: vec![stale_alpha, fresh_beta],
+            swarms: Vec::new(),
+        });
+        assert!(changed);
+        assert_eq!(anew, vec!["beta"]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(model.agent("beta").unwrap().access.writable());
+
+        // Model::held checks unknown repository reach/access and unknown folder machine freshness.
+        let mut folder_agent = agent("delta", Some(Role::Main), None, Mode::Sandboxed);
+        folder_agent.machine = Some(Machine {
+            id: "m-local".into(),
+            name: "Local".into(),
+        });
+        folder_agent
+            .access
+            .execution_access
+            .grants
+            .push(grant_entry(
+                "g-unk",
+                Grant::Folder {
+                    machine: Some("m-remote".into()),
+                    machine_name: Some("Remote".into()),
+                    path: "/srv/data".into(),
+                    access: Access::Unknown,
+                    external_read_only: false,
+                },
+                GrantStatus::ActiveInLaunch,
+            ));
+        model.overview_fresh = false;
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/data"),
+            Some("Waiting for a fresh read.")
+        );
+        model.overview_fresh = true;
+        // Proven on a different machine -> allowed when overview is fresh.
+        assert_eq!(model.held(&folder_agent, false, "/srv/data"), None);
+        // Same machine unknown folder -> held even when fresh.
+        folder_agent.machine = Some(Machine {
+            id: "m-remote".into(),
+            name: "Remote".into(),
+        });
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/data"),
+            Some("This version can't change this.")
+        );
+        // Unknown reach holds any repository edit.
+        folder_agent.access.execution_access.reach = Reach::Unknown;
+        assert_eq!(
+            model.held(&folder_agent, true, "org/repo"),
+            Some("This version can't change this.")
+        );
+    }
+
+    #[test]
+    fn capabilities_secrets_machine_chips_and_github_rows_deduplicate_and_summarize() {
+        assert_eq!(
+            capability("named_browsers"),
+            Some(Capability::NamedBrowsers)
+        );
+        assert_eq!(capability("nonexistent"), None);
+        assert_eq!(scope_label(ScopeKind::Team), "Team");
+        assert_eq!(scope_label(ScopeKind::Unknown), "Unknown");
+
+        // existing_secrets excludes target's own secrets, unknown-machine secrets,
+        // deduplicates across peers, and sorts by label.
+        let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
+        target.machine = Some(Machine {
+            id: "m1".into(),
+            name: "Box".into(),
+        });
+        let held_var = Grant::SecretVariable {
+            machine: Some("m1".into()),
+            machine_name: Some("Box".into()),
+            name: "ALREADY_HELD".into(),
+        };
+        target.access.execution_access.grants.push(grant_entry(
+            "g1",
+            held_var.clone(),
+            GrantStatus::ActiveInLaunch,
+        ));
+
+        let mut peer_a = agent("peer-a", Some(Role::Main), None, Mode::Sandboxed);
+        peer_a.access.execution_access.grants = vec![
+            grant_entry("pa1", held_var, GrantStatus::ActiveInLaunch),
+            grant_entry(
+                "pa2",
+                Grant::SecretVariable {
+                    machine: Some("m1".into()),
+                    machine_name: None,
+                    name: "ZETA_TOKEN".into(),
+                },
+                GrantStatus::Configured,
+            ),
+            grant_entry(
+                "pa3",
+                Grant::SecretVariable {
+                    machine: Some("   ".into()),
+                    machine_name: None,
+                    name: "NO_MACHINE".into(),
+                },
+                GrantStatus::Configured,
+            ),
+            grant_entry(
+                "pa4",
+                Grant::SecretFile {
+                    machine: Some("m2".into()),
+                    machine_name: Some("Remote".into()),
+                    path: "/etc/key.pem".into(),
+                },
+                GrantStatus::ActiveInLaunch,
+            ),
+        ];
+        let mut peer_b = agent("peer-b", Some(Role::Main), None, Mode::Sandboxed);
+        peer_b.access.execution_access.grants.push(grant_entry(
+            "pb1",
+            Grant::SecretVariable {
+                machine: Some("m1".into()),
+                machine_name: Some("Box".into()),
+                name: "ZETA_TOKEN".into(),
+            },
+            GrantStatus::ActiveInLaunch,
+        ));
+
+        let offered = existing_secrets(&[target.clone(), peer_a.clone(), peer_b], &target);
+        assert_eq!(
+            offered.iter().map(secret_label).collect::<Vec<_>>(),
+            vec!["/etc/key.pem", "ZETA_TOKEN"]
+        );
+        assert_eq!(secrets(&peer_a), 4);
+        assert_eq!(browsers(&peer_a), 0);
+
+        // changeable rejects empty IDs, unreadable grants, unknown/pending statuses, and unwritable records.
+        let ok_entry = grant_entry(
+            "g-ok",
+            Grant::Docker {
+                machine: None,
+                machine_name: None,
+            },
+            GrantStatus::ActiveInLaunch,
+        );
+        let pending_entry = grant_entry(
+            "g-pend",
+            ok_entry.grant.clone(),
+            GrantStatus::RevocationPending,
+        );
+        let empty_id = grant_entry("", ok_entry.grant.clone(), GrantStatus::ActiveInLaunch);
+        let unreadable = grant_entry("g-unk", Grant::Unknown, GrantStatus::ActiveInLaunch);
+        assert!(changeable(&target, &ok_entry));
+        assert!(!changeable(&target, &pending_entry));
+        assert!(!changeable(&target, &empty_id));
+        assert!(!changeable(&target, &unreadable));
+
+        // changed_parts reports only the dimensions that differed.
+        let before = target.access.clone();
+        let mut after = before.clone();
+        after.mode = Mode::Unsandboxed;
+        after.target_scope = TargetScope {
+            kind: ScopeKind::Profile,
+            agents: Vec::new(),
+        };
+        assert_eq!(
+            changed_parts(&before, &after),
+            vec!["its mode", "its scope"]
+        );
+
+        // grant_machine_chip_label hides matching machine, shows differing or newly named machine.
+        assert_eq!(grant_machine_chip_label(None, None, &target), None);
+        assert_eq!(
+            grant_machine_chip_label(Some("m1"), Some("Box"), &target),
+            None
+        );
+        assert_eq!(
+            grant_machine_chip_label(Some("m2"), Some("Remote"), &target).as_deref(),
+            Some("Remote")
+        );
+
+        // github_rows matches grants case-insensitively, reports `beyond` reach from own repo and profile reach,
+        // and appends grants omitted from reach items.
+        target.access.execution_access = ExecutionAccess {
+            grants: vec![
+                grant_entry(
+                    "gr1",
+                    Grant::Repository {
+                        repo: "Org/Alpha".into(),
+                        access: RepositoryAccess::Read,
+                    },
+                    GrantStatus::ActiveInLaunch,
+                ),
+                grant_entry(
+                    "gr2",
+                    Grant::Repository {
+                        repo: "org/beta".into(),
+                        access: RepositoryAccess::Read,
+                    },
+                    GrantStatus::ActiveInLaunch,
+                ),
+            ],
+            reach: Reach::Profile {
+                items: vec![Reached {
+                    repo: "org/alpha".into(),
+                    access: RepositoryAccess::Write,
+                    source: Source::OwnRepository,
+                }],
+            },
+        };
+        let rows = github_rows(&target);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].repo, "org/alpha");
+        assert_eq!(
+            rows[0].beyond,
+            Some((RepositoryAccess::Write, "as its own repository"))
+        );
+        assert_eq!(rows[1].repo, "org/beta");
+        assert_eq!(
+            rows[1].beyond,
+            Some((
+                RepositoryAccess::ReadIssues,
+                "through the profile-wide reach"
+            ))
+        );
+    }
+}

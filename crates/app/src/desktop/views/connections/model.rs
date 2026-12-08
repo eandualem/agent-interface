@@ -483,3 +483,160 @@ pub(super) enum Decision {
     /// Send an outgoing draft back with this note.
     Revise(String),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_review_gates_disconnect_and_invitations_keep_counts_and_history_consistent() {
+        let mut sample = Sample::new();
+        let initial_counts = sample.counts();
+        let total_before: usize = initial_counts.values().sum();
+        assert_eq!(total_before, sample.overview.pending_reviews);
+        assert!(total_before >= 2);
+
+        // Pick one incoming pending message and one outgoing pending message from the seeded sample.
+        let incoming = sample
+            .messages
+            .iter()
+            .find(|m| m.direction == Direction::Incoming && m.state == "pending_review")
+            .expect("seeded incoming pending message")
+            .clone();
+        let outgoing = sample
+            .messages
+            .iter()
+            .find(|m| m.direction == Direction::Outgoing && m.state == "pending_review")
+            .expect("seeded outgoing pending message")
+            .clone();
+
+        // Revise on an incoming message is a no-op; Decline sets a confirmed receipt and updates counts.
+        let before_events = sample.history(&incoming.connection).events.len();
+        sample.review(&incoming.message_id, Decision::Revise("ignored".into()));
+        assert_eq!(
+            sample.history(&incoming.connection).events.len(),
+            before_events
+        );
+        assert_eq!(
+            sample
+                .messages
+                .iter()
+                .find(|m| m.message_id == incoming.message_id)
+                .unwrap()
+                .state,
+            "pending_review"
+        );
+
+        sample.review(&incoming.message_id, Decision::Decline);
+        let declined_msg = sample
+            .messages
+            .iter()
+            .find(|m| m.message_id == incoming.message_id)
+            .unwrap();
+        assert_eq!(declined_msg.state, "declined");
+        assert!(matches!(
+            &declined_msg.receipt,
+            api::Receipt::Confirmed { outcome, .. } if outcome == "declined"
+        ));
+        assert_eq!(sample.overview.pending_reviews, total_before - 1);
+
+        // Revise on an outgoing message records a RevisionRequested event and transitions state.
+        sample.review(
+            &outgoing.message_id,
+            Decision::Revise("tighten summary".into()),
+        );
+        let revised_msg = sample
+            .messages
+            .iter()
+            .find(|m| m.message_id == outgoing.message_id)
+            .unwrap();
+        assert_eq!(revised_msg.state, "revision_requested");
+        assert!(
+            sample
+                .history(&outgoing.connection)
+                .events
+                .iter()
+                .any(|event| matches!(
+                    &event.kind,
+                    EventKind::RevisionRequested { message_id, note }
+                        if message_id == &outgoing.message_id && note == "tighten summary"
+                ))
+        );
+
+        // set_gate records GateChanged only when the policy actually changes.
+        let conn = sample.overview.connections[0].connection.clone();
+        let current_in = sample.overview.connections[0].gates.incoming;
+        let next_in = match current_in {
+            Policy::Review => Policy::Auto,
+            Policy::Auto | Policy::Unknown => Policy::Review,
+        };
+        let events_before = sample.history(&conn).events.len();
+        sample.set_gate(&conn.generation, Direction::Incoming, current_in);
+        assert_eq!(sample.history(&conn).events.len(), events_before);
+        sample.set_gate(&conn.generation, Direction::Incoming, next_in);
+        assert_eq!(sample.history(&conn).events.len(), events_before + 1);
+        assert!(matches!(
+            sample.history(&conn).events.last().unwrap().kind,
+            EventKind::GateChanged {
+                direction: Direction::Incoming,
+                from,
+                to,
+            } if from == current_in && to == next_in
+        ));
+
+        // disconnect moves connection to revocation_pending and clears its pending counts.
+        sample.disconnect(&conn.generation);
+        let peer = sample
+            .overview
+            .connections
+            .iter()
+            .find(|p| p.connection == conn)
+            .unwrap();
+        assert_eq!(peer.state, "revocation_pending");
+        assert_eq!(
+            sample.counts().get(&conn.generation).copied().unwrap_or(0),
+            0
+        );
+        assert!(matches!(
+            sample.history(&conn).events.last().unwrap().kind,
+            EventKind::DisconnectRequested
+        ));
+
+        // answer(accept) turns a pending invitation into a connected peer with Review/Review gates;
+        // invite adds a pending outgoing invitation; answer(decline) removes a pending invitation.
+        let incoming_req = sample
+            .overview
+            .invitations
+            .iter()
+            .find(|i| i.state == "pending" && i.direction == Direction::Incoming)
+            .expect("seeded incoming invitation")
+            .request_id
+            .clone();
+        let conns_before = sample.overview.connections.len();
+        sample.answer(&incoming_req, true);
+        assert_eq!(sample.overview.connections.len(), conns_before + 1);
+        let added = sample.overview.connections.last().unwrap();
+        assert_eq!(added.state, "connected");
+        assert_eq!(added.gates.incoming, Policy::Review);
+        assert_eq!(added.gates.outgoing, Policy::Review);
+
+        let peer_id = format!("v1:{}", "ab".repeat(32));
+        sample.invite(&peer_id);
+        let invited_id = sample
+            .overview
+            .invitations
+            .iter()
+            .find(|i| i.peer_id == peer_id)
+            .expect("invited peer")
+            .request_id
+            .clone();
+        sample.answer(&invited_id, false);
+        assert!(
+            !sample
+                .overview
+                .invitations
+                .iter()
+                .any(|i| i.request_id == invited_id)
+        );
+    }
+}

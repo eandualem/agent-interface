@@ -197,3 +197,66 @@ pub(super) fn gap_height(seconds: f64, unit: f32, max: f32) -> f32 {
         .round()
         .min(max)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_interpolates_monotonically_holds_labels_still_and_compresses_gaps() {
+        let lines = vec![
+            Line::new("group", Time::Label, 20.0),
+            Line::new("newest", Time::Point(1000.0), 40.0),
+            Line::new(
+                "gap",
+                Time::Span {
+                    newest: 1000.0,
+                    oldest: 400.0,
+                },
+                60.0,
+            ),
+            Line::new("oldest", Time::Point(400.0), 40.0),
+        ];
+        let rail = Rail::new(lines, 1100.0);
+        assert_eq!(rail.height, 160.0);
+
+        // Moving backward in time (from newest to oldest) moves monotonically down the rail,
+        // and lower(at) >= upper(at) for every timestamp (labels sit between upper and lower).
+        let times = [1100.0, 1000.0, 700.0, 400.0, 200.0];
+        let uppers: Vec<f32> = times.iter().map(|&t| rail.upper(t)).collect();
+        let lowers: Vec<f32> = times.iter().map(|&t| rail.lower(t)).collect();
+        for pair in uppers.windows(2) {
+            assert!(pair[0] <= pair[1], "upper not monotonic: {uppers:?}");
+        }
+        for pair in lowers.windows(2) {
+            assert!(pair[0] <= pair[1], "lower not monotonic: {lowers:?}");
+        }
+        for (&u, &l) in uppers.iter().zip(&lowers) {
+            assert!(u <= l, "upper {u} exceeded lower {l}");
+        }
+        // Midpoint of the 60px gap [1000..400] at t=700 lands halfway through the gap row (y = 60 + 30 = 90).
+        let mid = rail.upper(700.0);
+        assert!((mid - 90.0).abs() < 1.0, "expected ~90.0, got {mid}");
+
+        // Line::mark keeps marks inside a collapsed span and centres degenerate spans (newest == oldest).
+        let span_line = &rail.lines[2];
+        assert!(span_line.mark(1000.0) < span_line.mark(700.0));
+        assert!(span_line.mark(700.0) < span_line.mark(400.0));
+        assert!(span_line.mark(400.0) <= span_line.height);
+        let mut degenerate = Line::new("same", Time::Point(1000.0), 40.0);
+        degenerate.newest = 1000.0;
+        degenerate.oldest = 1000.0;
+        assert!((degenerate.mark(1000.0) - 20.0).abs() < 1e-3);
+
+        // gap_height compresses sublinearly via sqrt, clamps negative seconds to 0, and respects max cap.
+        assert_eq!(gap_height(-30.0, 10.0, 80.0), 0.0);
+        assert_eq!(gap_height(60.0, 10.0, 80.0), 10.0);
+        assert_eq!(gap_height(240.0, 10.0, 80.0), 20.0);
+        assert_eq!(gap_height(360_000.0, 10.0, 80.0), 80.0);
+
+        // split_fits requires both total threshold and leftover space for the ledger.
+        assert!(split_fits(1200.0, 900.0, 400.0, 300.0, 500.0));
+        assert!(!split_fits(1200.0, 900.0, 400.0, 350.0, 500.0));
+        assert!(!split_fits(850.0, 900.0, 100.0, 100.0, 200.0));
+    }
+}

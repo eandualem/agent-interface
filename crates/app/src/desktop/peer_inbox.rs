@@ -386,3 +386,148 @@ impl Sources {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roster::content::tests::{Reply, provider};
+    use serde_json::json;
+
+    #[test]
+    fn failure_mappings_and_summary_counts_and_labels_cover_attention_states() {
+        assert_eq!(failure(Error::Unavailable), NOT_ANSWERING);
+        assert_eq!(failure(Error::Refused(503)), NOT_ANSWERING);
+        assert_eq!(failure(Error::Unsupported), UNSUPPORTED);
+        assert_eq!(failure(Error::Earlier), UNSUPPORTED);
+        assert_eq!(
+            failure(Error::Refused(404)),
+            "That request or connection no longer exists."
+        );
+        assert_eq!(overview_failure(Error::Refused(404)), UNSUPPORTED);
+        assert!(failure(Error::BindingMismatch).contains("no longer matches its profile"));
+        assert!(failure(Error::Refused(422)).contains("422"));
+
+        let mut overview = api::Overview {
+            local_id: format!("v1:{}", "0".repeat(64)),
+            invitations: vec![
+                api::Invitation {
+                    request_id: "r-in".into(),
+                    peer_id: format!("v1:{}", "1".repeat(64)),
+                    display_name: None,
+                    direction: api::Direction::Incoming,
+                    expires_at: "2026-01-01T00:00:00Z".into(),
+                    state: "pending".into(),
+                    generation: None,
+                },
+                api::Invitation {
+                    request_id: "r-dec".into(),
+                    peer_id: format!("v1:{}", "2".repeat(64)),
+                    display_name: None,
+                    direction: api::Direction::Outgoing,
+                    expires_at: "2026-01-01T00:00:00Z".into(),
+                    state: "declined".into(),
+                    generation: None,
+                },
+            ],
+            connections: Vec::new(),
+            pending_reviews: 2,
+            pending_share_reviews: 1,
+        };
+        let summary = Summary::from_overview(overview.clone());
+        assert_eq!(summary.reviews(), 3);
+        assert_eq!(summary.requests(), 1);
+        assert_eq!(summary.declined_outgoing(), 1);
+        assert!(summary.attention());
+        assert_eq!(summary.label(), "3 review · 1 req · 1 declined");
+
+        overview.pending_reviews = 0;
+        overview.pending_share_reviews = 0;
+        overview.invitations.remove(0);
+        let declined_only = Summary::from_overview(overview.clone());
+        assert!(declined_only.attention());
+        assert_eq!(declined_only.label(), "1 declined");
+
+        overview.invitations.clear();
+        let quiet = Summary::from_overview(overview);
+        assert!(!quiet.attention());
+        assert_eq!(quiet.label(), "0 connected");
+    }
+
+    #[test]
+    fn summary_read_pages_reviews_and_shares_and_rejects_cursor_cycles() {
+        let peer_id = format!("v1:{}", "a".repeat(64));
+        let overview_body = json!({
+            "local_id": format!("v1:{}", "0".repeat(64)),
+            "invitations": [],
+            "connections": [],
+            "pending_reviews": 2,
+            "pending_share_reviews": 1
+        });
+        let page1 = json!({
+            "items": [{
+                "message": {
+                    "connection": {"peer_id": peer_id, "generation": "gen-1"},
+                    "message_id": "m1",
+                    "direction": "incoming",
+                    "text": "one",
+                    "submitted_at": "2026-01-01T00:00:00Z",
+                    "expires_at": "2026-01-08T00:00:00Z",
+                    "state": "pending_review",
+                    "receipt": {"kind": "missing"}
+                },
+                "queued_at": "2026-01-01T00:00:00Z"
+            }],
+            "shares": [{
+                "share_id": "sh1",
+                "connection": {"peer_id": peer_id, "generation": "gen-1"},
+                "direction": "incoming",
+                "kind": "document",
+                "title": "Doc",
+                "size_bytes": 42,
+                "content_sha256": "0".repeat(64),
+                "state": "pending_review",
+                "submitted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-01-08T00:00:00Z"
+            }],
+            "older": "cur-2"
+        });
+        let page2 = json!({
+            "items": [{
+                "message": {
+                    "connection": {"peer_id": peer_id, "generation": "gen-2"},
+                    "message_id": "m2",
+                    "direction": "outgoing",
+                    "text": "two",
+                    "submitted_at": "2026-01-01T00:00:00Z",
+                    "expires_at": "2026-01-08T00:00:00Z",
+                    "state": "pending_review",
+                    "receipt": {"kind": "missing"}
+                },
+                "queued_at": "2026-01-01T00:00:00Z"
+            }],
+            "shares": [],
+            "older": null
+        });
+
+        let (_dir, conn, server) = provider(
+            "a",
+            vec![
+                Reply::ok("/api/peer-connections", overview_body.clone()),
+                Reply::ok("/api/peer-connections/reviews", page1.clone()),
+                Reply::ok("/api/peer-connections/reviews?before=cur-2", page2),
+                // Second read triggers a repeated cursor cycle -> Error::Invalid.
+                Reply::ok("/api/peer-connections", overview_body),
+                Reply::ok("/api/peer-connections/reviews", page1.clone()),
+                Reply::ok("/api/peer-connections/reviews?before=cur-2", page1),
+            ],
+        );
+
+        let summary = Summary::read(&conn).expect("paged summary");
+        assert_eq!(summary.reviews(), 3);
+        assert_eq!(summary.count("gen-1"), 2); // 1 message + 1 share
+        assert_eq!(summary.count("gen-2"), 1);
+
+        assert_eq!(Summary::read(&conn).err(), Some(Error::Invalid));
+        server.join().unwrap();
+    }
+}

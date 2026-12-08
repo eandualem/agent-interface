@@ -862,3 +862,211 @@ pub(super) fn small_button(id: &'static str, label: &'static str) -> gpui::State
     )
     .child(label)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn peer(
+        generation: &str,
+        name: Option<&str>,
+        state: &str,
+        revocation_failure: Option<&str>,
+        reason: Option<&str>,
+    ) -> api::Peer {
+        api::Peer {
+            connection: api::Generation {
+                peer_id: format!("v1:{generation:0>64}"),
+                generation: generation.into(),
+            },
+            display_name: name.map(str::to_owned),
+            state: state.into(),
+            gates: api::Gates {
+                incoming: api::Policy::Review,
+                outgoing: api::Policy::Review,
+            },
+            revocation_failure: revocation_failure
+                .map(|code| api::RevocationFailure { code: code.into() }),
+            disconnect_reason: reason.map(|note| api::DisconnectReason {
+                code: api::DisconnectCode::RelayForgot,
+                note: note.into(),
+            }),
+        }
+    }
+
+    fn invitation(
+        id: &str,
+        state: &str,
+        direction: Direction,
+        name: Option<&str>,
+    ) -> api::Invitation {
+        api::Invitation {
+            request_id: id.into(),
+            peer_id: format!("v1:{id:0>64}"),
+            display_name: name.map(str::to_owned),
+            direction,
+            expires_at: "2026-01-01T00:00:00Z".into(),
+            state: state.into(),
+            generation: None,
+        }
+    }
+
+    #[test]
+    fn peer_entries_filter_accepted_invitations_badge_states_match_and_pick_next_waiting() {
+        let mut overview = api::Overview {
+            local_id: format!("v1:{}", "0".repeat(64)),
+            connections: vec![
+                peer("a1", Some("Alpha"), "connected", None, None),
+                peer(
+                    "b2",
+                    Some("Beta"),
+                    "revocation_pending",
+                    Some("relay_denied"),
+                    None,
+                ),
+                peer(
+                    "c3",
+                    Some("Gamma"),
+                    "disconnected",
+                    None,
+                    Some("relay forgot"),
+                ),
+                peer("d4", Some("Delta"), "disconnected", None, None),
+            ],
+            invitations: vec![
+                invitation(
+                    "req-in",
+                    "pending",
+                    Direction::Incoming,
+                    Some("Incoming Peer"),
+                ),
+                invitation(
+                    "req-out",
+                    "pending",
+                    Direction::Outgoing,
+                    Some("Outgoing Peer"),
+                ),
+                invitation(
+                    "req-dec",
+                    "declined",
+                    Direction::Outgoing,
+                    Some("Declined Peer"),
+                ),
+                invitation(
+                    "req-acc",
+                    "accepted",
+                    Direction::Incoming,
+                    Some("Already Accepted"),
+                ),
+            ],
+            pending_reviews: 1,
+            pending_share_reviews: 0,
+        };
+        let counts = HashMap::from([("a1".to_owned(), 1usize)]);
+        let summary = Summary::with_counts(overview.clone(), counts.clone());
+
+        let items = entries(&summary);
+        // Accepted invitation is excluded; 3 non-accepted invitations + 4 connections remain.
+        assert_eq!(items.len(), 7);
+        assert!(
+            items
+                .iter()
+                .all(|e| e.name.as_deref() != Some("Already Accepted"))
+        );
+
+        let entry_of = |sel: &Selection| items.iter().find(|e| &e.selection == sel).unwrap();
+        let req_in = Selection::Request("req-in".into());
+        let req_out = Selection::Request("req-out".into());
+        let req_dec = Selection::Request("req-dec".into());
+        let peer_a = Selection::Peer(overview.connections[0].connection.clone());
+        let peer_b = Selection::Peer(overview.connections[1].connection.clone());
+        let peer_c = Selection::Peer(overview.connections[2].connection.clone());
+        let peer_d = Selection::Peer(overview.connections[3].connection.clone());
+
+        assert!(entry_of(&req_in).needs);
+        assert_eq!(
+            entry_of(&req_in).badge,
+            Some(("request".into(), Badge::Waiting))
+        );
+        assert!(!entry_of(&req_out).needs);
+        assert_eq!(
+            entry_of(&req_out).badge,
+            Some(("pending".into(), Badge::Quiet))
+        );
+        assert!(!entry_of(&req_dec).needs);
+        assert_eq!(
+            entry_of(&req_dec).badge,
+            Some(("declined".into(), Badge::Failed))
+        );
+
+        assert!(entry_of(&peer_a).needs);
+        assert_eq!(
+            entry_of(&peer_a).badge,
+            Some(("1 to review".into(), Badge::Waiting))
+        );
+        assert!(!entry_of(&peer_b).needs);
+        assert_eq!(
+            entry_of(&peer_b).badge,
+            Some(("stopped".into(), Badge::Failed))
+        );
+        assert!(!entry_of(&peer_c).needs);
+        assert_eq!(
+            entry_of(&peer_c).badge,
+            Some(("ended".into(), Badge::Failed))
+        );
+        assert!(!entry_of(&peer_d).needs);
+        assert_eq!(
+            entry_of(&peer_d).badge,
+            Some(("disconnected".into(), Badge::Quiet))
+        );
+
+        // Entry::matches searches display name, full peer_id, and short fingerprint case-insensitively.
+        let alpha = entry_of(&peer_a);
+        assert!(alpha.matches("alp"));
+        assert!(alpha.matches(&alpha.peer_id[..10]));
+        assert!(alpha.matches(&rules::fingerprint(&alpha.peer_id)));
+        assert!(!alpha.matches("zzznomatch"));
+
+        // next_waiting prefers another waiting item over `shown`, falling back to `shown` when it is the only one.
+        assert_eq!(next_waiting(&items, Some(&req_in)), Some(peer_a.clone()));
+        assert_eq!(next_waiting(&items, Some(&peer_a)), Some(req_in.clone()));
+        overview.invitations.clear();
+        let single_waiting = entries(&Summary::with_counts(overview, counts));
+        assert_eq!(next_waiting(&single_waiting, Some(&peer_a)), Some(peer_a));
+    }
+
+    #[test]
+    fn minimised_toggle_persists_only_when_wide_and_place_tracks_changes() {
+        assert_eq!(list_key(Some("prof"), "ws"), "prof/ws");
+        assert_eq!(list_key(None, "ws"), "ws");
+
+        let mut key = None;
+        let mut profile_name = None;
+        assert!(place(
+            (&mut key, &mut profile_name),
+            Some("prof"),
+            "ws",
+            Some("Work")
+        ));
+        assert_eq!(key.as_deref(), Some("prof/ws"));
+        assert_eq!(profile_name.as_deref(), Some("Work"));
+        assert!(!place(
+            (&mut key, &mut profile_name),
+            Some("prof"),
+            "ws",
+            Some("Work")
+        ));
+
+        // Wide uses saved state and returns a value to persist; Medium/Narrow default to minimised
+        // and only update the pane-local override without persisting.
+        assert!(!minimised(Width::Wide, false, Some(true)));
+        assert_eq!(toggle(Width::Wide, false, Some(true)), (Some(true), None));
+        assert_eq!(toggle(Width::Wide, true, None), (Some(false), None));
+
+        assert!(minimised(Width::Medium, false, None));
+        assert_eq!(toggle(Width::Medium, false, None), (None, Some(false)));
+        assert!(!minimised(Width::Medium, false, Some(false)));
+        assert_eq!(toggle(Width::Narrow, true, Some(false)), (None, Some(true)));
+    }
+}

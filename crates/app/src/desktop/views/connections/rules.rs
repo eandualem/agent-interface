@@ -435,4 +435,174 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn cut_truncates_long_bodies_on_word_boundaries_and_closes_open_fences() {
+        // Short body fits without cutting.
+        assert_eq!(cut("one\ntwo\nthree\nfour\nfive\nsix"), None);
+
+        // Exceeding CUT_LINES cuts after six lines and counts remaining lines.
+        let seven_lines = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8";
+        let (shown, more) = cut(seven_lines).expect("cut after 6 lines");
+        assert_eq!(shown, "l1\nl2\nl3\nl4\nl5\nl6");
+        assert_eq!(more, 2);
+
+        // One long paragraph cuts on a word boundary and appends an ellipsis.
+        let paragraph = format!("{} tailword extra", "word ".repeat(120));
+        let (shown, more) = cut(&paragraph).expect("cut long paragraph");
+        assert!(shown.ends_with('…'));
+        assert!(!shown.ends_with("tailwor…"));
+        assert_eq!(more, 1);
+
+        // Unclosed backtick or tilde fences in the kept prefix are closed cleanly,
+        // while inline triple backticks and already-closed fences are not.
+        let unclosed_bt =
+            "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\nlet e = 5;\nlet f = 6;\n```";
+        let (shown, _) = cut(unclosed_bt).expect("cut inside backtick fence");
+        assert!(shown.ends_with("\n```"));
+
+        let unclosed_tilde = "~~~~\na\nb\nc\nd\ne\nf\n~~~~";
+        let (shown, _) = cut(unclosed_tilde).expect("cut inside tilde fence");
+        assert!(shown.ends_with("\n~~~~"));
+
+        let closed_and_inline = "```code``` inline\n```\nline\n```\nline5\nline6\nline7";
+        let (shown, _) = cut(closed_and_inline).expect("cut after closed fence");
+        assert_eq!(shown, "```code``` inline\n```\nline\n```\nline5\nline6");
+    }
+
+    #[test]
+    fn review_actions_share_and_state_lines_reflect_receipts_failures_and_outcomes() {
+        assert_eq!(
+            review_actions(Direction::Incoming),
+            &[Action::Pass, Action::Decline]
+        );
+        assert_eq!(
+            review_actions(Direction::Outgoing),
+            &[Action::Pass, Action::Revise, Action::Decline]
+        );
+        assert!(pass_note(Direction::Incoming, "coder", "Partner").contains("coder"));
+        assert!(pass_note(Direction::Outgoing, "coder", "Partner").contains("Partner"));
+
+        // Fingerprint (first 8 + last 4 hex), known_as, and human-readable byte sizes.
+        let pid = format!("v1:12345678{}cdef", "0".repeat(52));
+        assert_eq!(fingerprint(&pid), "12345678…cdef");
+        assert_eq!(known_as(Some("  Alice  "), &pid), "Alice");
+        assert_eq!(known_as(Some("   "), &pid), "Unnamed profile 12345678…cdef");
+        assert_eq!(size(840), "840 bytes");
+        assert_eq!(size(12 * 1024), "12 KB");
+        assert_eq!(size(1_572_864), "1.5 MB");
+
+        // share_line covers pending_review suppression, incoming/outgoing kept, refused with reason, unknown.
+        let make_share = |direction: Direction,
+                          state: api::ShareState,
+                          reason: Option<api::ShareReason>,
+                          kept_as: Option<api::KeptAs>| {
+            let mut share: api::Share = serde_json::from_value(serde_json::json!({
+                "share_id": "sh-1",
+                "connection": {"peer_id": pid, "generation": "g1"},
+                "direction": match direction { Direction::Incoming => "incoming", Direction::Outgoing => "outgoing" },
+                "kind": "document",
+                "title": "Plan",
+                "size_bytes": 100,
+                "content_sha256": "0".repeat(64),
+                "state": "pending_review",
+                "submitted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-01-08T00:00:00Z",
+            }))
+            .unwrap();
+            share.state = state;
+            share.reason = reason;
+            share.kept_as = kept_as;
+            share
+        };
+        assert!(
+            share_line(
+                &make_share(
+                    Direction::Incoming,
+                    api::ShareState::PendingReview,
+                    None,
+                    None
+                ),
+                "Partner",
+            )
+            .is_none()
+        );
+        let kept_in = share_line(
+            &make_share(
+                Direction::Incoming,
+                api::ShareState::Kept,
+                None,
+                Some(api::KeptAs::Document {
+                    document_id: "d1".into(),
+                }),
+            ),
+            "Partner",
+        )
+        .unwrap();
+        assert!(kept_in.text.contains("You kept it"));
+        assert!(kept_in.text.contains("Documents"));
+        assert_eq!(kept_in.tone, Tone::Ok);
+
+        let kept_out = share_line(
+            &make_share(Direction::Outgoing, api::ShareState::Kept, None, None),
+            "Partner",
+        )
+        .unwrap();
+        assert!(kept_out.text.contains("Partner kept it"));
+        assert_eq!(kept_out.tone, Tone::Ok);
+
+        let refused = share_line(
+            &make_share(
+                Direction::Outgoing,
+                api::ShareState::Refused,
+                Some(api::ShareReason::StorageFull),
+                None,
+            ),
+            "Partner",
+        )
+        .unwrap();
+        assert!(refused.text.contains("Refused"));
+        assert!(refused.text.contains("no room"));
+        assert_eq!(refused.tone, Tone::Attention);
+
+        // state_line suppresses pending_review, formats upload_failed with retry, and prioritizes confirmed receipts.
+        let mut msg = api::Message {
+            connection: api::Generation {
+                peer_id: pid.clone(),
+                generation: "g1".into(),
+            },
+            message_id: "m1".into(),
+            direction: Direction::Outgoing,
+            text: "hi".into(),
+            submitted_at: "2026-01-01T00:00:00Z".into(),
+            expires_at: "2026-01-08T00:00:00Z".into(),
+            state: "pending_review".into(),
+            receipt: Receipt::Missing,
+            upload_failure: None,
+            revision: Some(2),
+            local_agent: Some("main".into()),
+            decided_at: None,
+        };
+        assert_eq!(revision(&msg), Some(2));
+        assert!(state_line(&msg, "main").is_none());
+
+        msg.state = "upload_failed".into();
+        msg.upload_failure = Some(api::UploadFailure {
+            code: "mailbox_full".into(),
+            retry_at: Some("2026-01-01T00:05:00Z".into()),
+        });
+        let failed = state_line(&msg, "main").unwrap();
+        assert!(failed.text.contains("Not sent: mailbox full"));
+        assert!(failed.text.contains("Agent Backbone retries"));
+        assert_eq!(failed.tone, Tone::Attention);
+
+        msg.state = "delivered".into();
+        msg.receipt = Receipt::Confirmed {
+            outcome: "declined".into(),
+            recorded_at: "2026-01-01T00:02:00Z".into(),
+        };
+        let receipt_line = state_line(&msg, "main").unwrap();
+        assert!(receipt_line.text.starts_with("They declined it "));
+        assert_eq!(receipt_line.tone, Tone::Attention);
+    }
 }
