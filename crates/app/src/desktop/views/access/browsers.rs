@@ -506,6 +506,8 @@ impl Pane {
             }),
         };
         if let Some(new) = &mut self.browsing.new {
+            new.renaming = false;
+            new.before_rename = None;
             new.error = None;
         }
         self.browsing.pending_browser_draft = Some(draft_id);
@@ -1979,22 +1981,30 @@ impl Pane {
             .map(|d| d.signed_in_to.iter().map(|s| s.domain.as_str()).collect())
             .unwrap_or_default();
         let creating = self.sending.as_deref() == Some("access-browser-create");
-        let step_name =
-            if named {
-                let shown = name.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .whitespace_nowrap()
-                    .child(letter_mark(&shown, t.space.s20, true))
-                    .child(div().text_color(c.text).child(shown))
-                    .child(meta("opens at".into()))
-                    .child(ui::text(ui::mono(opens).text_color(c.text_2), &t.text.meta))
-                    .children(machine(self))
-                    .child(div().flex_1())
-                    .child(ui::text_action("access-browser-rename", "Change").on_click(
-                        cx.listener(|pane, _, window, cx| {
+        let saving = self.sending.as_deref() == Some("access-browser-save");
+        let step_name = if named {
+            let shown = name.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .whitespace_nowrap()
+                .child(letter_mark(&shown, t.space.s20, true))
+                .child(div().text_color(c.text).child(shown))
+                .child(meta("opens at".into()))
+                .child(ui::text(ui::mono(opens).text_color(c.text_2), &t.text.meta))
+                .children(machine(self))
+                .child(div().flex_1())
+                .child(if saving {
+                    ui::text_action("access-browser-rename", "Change")
+                        .opacity(c.pane_dim)
+                        .cursor_default()
+                } else {
+                    ui::text_action("access-browser-rename", "Change").on_click(cx.listener(
+                        |pane, _, window, cx| {
+                            if pane.sending.as_deref() == Some("access-browser-save") {
+                                return;
+                            }
                             let kept = (
                                 pane.name_field.read(cx).value().to_owned(),
                                 pane.opens_field.read(cx).value().to_owned(),
@@ -2006,54 +2016,55 @@ impl Pane {
                             }
                             let field = pane.name_field.read(cx).focus.clone();
                             pane.enter_field(field, window, cx);
-                        }),
+                        },
                     ))
-            } else {
-                // While it is named, two lines, so the address has the whole
-                // width: the name, its machine and Open it, then where it
-                // opens.
-                let name_line = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::field_frame(false)
-                            .flex_1()
-                            .min_w(px(t.size.browser_name))
+                })
+        } else {
+            // While it is named, two lines, so the address has the whole
+            // width: the name, its machine and Open it, then where it
+            // opens.
+            let name_line = div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(
+                    ui::field_frame(false)
+                        .flex_1()
+                        .min_w(px(t.size.browser_name))
+                        .h(px(t.size.chip + t.space.s4))
+                        .child(hinted(&self.name_field, "Name", cx)),
+                )
+                .children(machine(self))
+                .when(new.id.is_none(), |el| {
+                    el.child(if creating {
+                        ui::busy_button("access-browser-create", "Opening")
+                    } else {
+                        ui::button("access-browser-create", "Open it", Button::Secondary)
                             .h(px(t.size.chip + t.space.s4))
-                            .child(hinted(&self.name_field, "Name", cx)),
-                    )
-                    .children(machine(self))
-                    .when(new.id.is_none(), |el| {
-                        el.child(if creating {
-                            ui::busy_button("access-browser-create", "Opening")
-                        } else {
-                            ui::button("access-browser-create", "Open it", Button::Secondary)
-                                .h(px(t.size.chip + t.space.s4))
-                                .on_click(cx.listener(|pane, _, window, cx| {
-                                    pane.leave_field(window, cx);
-                                    pane.create_browser(cx);
-                                }))
-                        })
-                    });
-                let address_line = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(meta("opens at".into()))
-                    .child(
-                        ui::field_frame(false)
-                            .flex_1()
-                            .h(px(t.size.chip + t.space.s4))
-                            .child(hinted(&self.opens_field, "site.com", cx)),
-                    );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s8))
-                    .child(name_line)
-                    .child(address_line)
-            };
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.leave_field(window, cx);
+                                pane.create_browser(cx);
+                            }))
+                    })
+                });
+            let address_line = div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(meta("opens at".into()))
+                .child(
+                    ui::field_frame(false)
+                        .flex_1()
+                        .h(px(t.size.chip + t.space.s4))
+                        .child(hinted(&self.opens_field, "site.com", cx)),
+                );
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s8))
+                .child(name_line)
+                .child(address_line)
+        };
         let mut steps = div().flex().flex_col().child(step(
             "browser-setup-create",
             Step::Done.or(new.id.is_none() || new.renaming),
@@ -2158,7 +2169,6 @@ impl Pane {
                 self.choose_users(new, browser_id, detail, &name, model, cx),
             ));
         }
-        let saving = self.sending.as_deref() == Some("access-browser-save");
         let buttons = div()
             .flex()
             .items_center()
@@ -2250,19 +2260,25 @@ impl Pane {
             model,
             self.browsing.detail_fresh,
         );
+        let saving = self.sending.as_deref() == Some("access-browser-save");
         let mut chips = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         for agent in new.offered.iter().filter(|agent| {
             new.chosen.contains(agent) || blocks.reason_for(agent) != Some(AskBlock::Unreadable)
         }) {
             let on = new.chosen.contains(agent);
             let name = agent.clone();
-            chips = chips.child(
-                agent_chip(
-                    SharedString::from(format!("access-browser-choose-{agent}")),
-                    agent,
-                    on,
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
+            let chip = agent_chip(
+                SharedString::from(format!("access-browser-choose-{agent}")),
+                agent,
+                on,
+            );
+            chips = chips.child(if saving {
+                chip.opacity(c.pane_dim).cursor_default()
+            } else {
+                chip.on_click(cx.listener(move |pane, _, _, cx| {
+                    if pane.sending.as_deref() == Some("access-browser-save") {
+                        return;
+                    }
                     if let Some(new) = &mut pane.browsing.new {
                         if new.chosen.contains(&name) {
                             new.chosen.retain(|chosen| chosen != &name);
@@ -2272,8 +2288,8 @@ impl Pane {
                         new.error = None;
                     }
                     cx.notify();
-                })),
-            );
+                }))
+            });
         }
         let offered: std::collections::HashSet<&str> =
             new.offered.iter().map(String::as_str).collect();
@@ -2303,7 +2319,7 @@ impl Pane {
                 )
                 .child(ui::icon("plus", t.size.icon - 2.0, c.muted))
                 .child("another agent"),
-                has_others,
+                has_others && !saving,
                 |cx| {
                     model
                         .overview
@@ -2325,6 +2341,10 @@ impl Pane {
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
                                     pane.menu = None;
+                                    if pane.sending.as_deref() == Some("access-browser-save") {
+                                        cx.notify();
+                                        return;
+                                    }
                                     if let Some(new) = &mut pane.browsing.new {
                                         new.offered.push(name.clone());
                                         new.chosen.push(name.clone());
@@ -2448,17 +2468,23 @@ impl Pane {
                             el.child(ui::text(ui::mono(sites).text_color(c.muted), &t.text.key))
                         }),
                 )
-                .child(
-                    ui::switch("access-browser-new-keep", new.keep_on_sites).on_click(cx.listener(
-                        |pane, _, _, cx| {
+                .child({
+                    let switch = ui::switch("access-browser-new-keep", new.keep_on_sites);
+                    if saving {
+                        switch.opacity(c.pane_dim).cursor_default()
+                    } else {
+                        switch.on_click(cx.listener(|pane, _, _, cx| {
+                            if pane.sending.as_deref() == Some("access-browser-save") {
+                                return;
+                            }
                             if let Some(new) = &mut pane.browsing.new {
                                 new.keep_on_sites = !new.keep_on_sites;
                                 new.error = None;
                             }
                             cx.notify();
-                        },
-                    )),
-                ),
+                        }))
+                    }
+                }),
             )
     }
 }

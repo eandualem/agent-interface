@@ -1054,14 +1054,30 @@ impl Pane {
                         .unwrap_or_else(|| (vec![card_key], None, 0));
                     match result {
                         Ok(Applied::Decided(replies, None)) => {
-                            pane.note_drafts.remove(&card_key);
-                            if pane.noting == Some(card_key) {
-                                pane.noting = None;
-                                pane.note_field.update(cx, |field, cx| field.clear(cx));
-                            }
                             pane.notice = pane.model.as_mut().and_then(|model| {
                                 settle(model, Ok(Applied::Decided(replies, None)))
                             });
+                            let remaining_on_card = pane.model.as_ref().is_some_and(|model| {
+                                model::card_order(&model.pending, None).iter().any(|ids| {
+                                    model::card_key(ids) == card_key
+                                        || sent_ids.iter().any(|id| ids.contains(id))
+                                        || pane.note_drafts.get(&card_key).is_some_and(|draft| {
+                                            draft.ids.iter().any(|id| ids.contains(id))
+                                        })
+                                })
+                            });
+                            if !remaining_on_card {
+                                pane.note_drafts.remove(&card_key);
+                                if pane.noting == Some(card_key) {
+                                    pane.noting = None;
+                                    pane.note_field.update(cx, |field, cx| field.clear(cx));
+                                }
+                            } else if let Some(draft) = pane.note_drafts.get_mut(&card_key) {
+                                draft.error = None;
+                                if draft.text.is_empty() {
+                                    pane.note_drafts.remove(&card_key);
+                                }
+                            }
                             pane.prune_note_drafts(cx);
                         }
                         Ok(Applied::Decided(replies, Some(failure))) => {
@@ -1667,17 +1683,12 @@ impl Pane {
                             .as_ref()
                             .map(|m| m.id.trim())
                             .filter(|s| !s.is_empty());
-                        let agent_name = agent
-                            .machine
-                            .as_ref()
-                            .map(|m| m.name.trim())
-                            .filter(|s| !s.is_empty());
                         agent.grants.iter().any(|grant| {
                             let Grant::Folder {
                                 path,
                                 machine,
-                                machine_name,
                                 access: Access::Unknown,
+                                ..
                             } = grant
                             else {
                                 return false;
@@ -1687,17 +1698,10 @@ impl Pane {
                             }
                             let grant_id =
                                 machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                            let grant_name = machine_name
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty());
-                            let proven_different_machine = match (grant_id, agent_id) {
-                                (Some(g), Some(a)) => g != a,
-                                _ => match (grant_name, agent_name) {
-                                    (Some(g), Some(a)) => g != a,
-                                    _ => false,
-                                },
-                            };
+                            let proven_different_machine = matches!(
+                                (grant_id, agent_id),
+                                (Some(g), Some(a)) if g != a
+                            );
                             !proven_different_machine
                         })
                     }

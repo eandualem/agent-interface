@@ -388,6 +388,7 @@ impl Pane {
                             machine.as_deref(),
                             machine_name.as_deref(),
                             model.agent(&r.agent).and_then(|a| a.machine.as_ref()),
+                            model.overview_fresh,
                         )
                     )
                 }) =>

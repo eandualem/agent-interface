@@ -484,7 +484,7 @@ impl Pane {
                     .child(self.browsers_section(agent, model, cx))
                     .child(self.folders(agent, cx))
                     .child(self.secrets_and_docker(agent, cx))
-                    .children(self.other_access(agent)),
+                    .children(self.other_access(agent, &model.browsers.items)),
             )
             .child(ui::note_footer(
                 "Changes save to Agent Backbone immediately.",
@@ -1002,12 +1002,14 @@ impl Pane {
     /// Whether a request's effective machine is positively verified by machine
     /// ID to be this installation's own machine: grant machine ID when present,
     /// else false when the grant names only a display name, else agent machine
-    /// ID. Never matches display names or assumes omitted machines are local.
+    /// ID when `overview_fresh`. Never matches display names or assumes omitted
+    /// machines are local.
     pub(super) fn request_on_this_machine(
         &self,
         grant_machine: Option<&str>,
         grant_machine_name: Option<&str>,
         agent_machine: Option<&agent_interface_roster::Machine>,
+        overview_fresh: bool,
     ) -> bool {
         let local_id = self.connection.identity().installation_id.trim();
         if local_id.is_empty() {
@@ -1022,7 +1024,8 @@ impl Pane {
         {
             return false;
         }
-        agent_machine.is_some_and(|m| !m.id.trim().is_empty() && m.id.trim() == local_id)
+        overview_fresh
+            && agent_machine.is_some_and(|m| !m.id.trim().is_empty() && m.id.trim() == local_id)
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1261,6 +1264,7 @@ impl Pane {
                         machine.as_deref(),
                         machine_name.as_deref(),
                         agent.machine.as_ref(),
+                        model.overview_fresh,
                     )
             });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));
@@ -1635,14 +1639,25 @@ impl Pane {
         )
     }
 
-    /// Grants this version cannot fully read or change: shown read-only so
-    /// nothing on the agent's record is hidden.
-    fn other_access(&self, agent: &Agent) -> Option<Div> {
+    /// Grants this version cannot fully read or change, or browser grants
+    /// whose browser is absent from the read list: shown read-only so nothing
+    /// on the agent's record is hidden.
+    fn other_access(
+        &self,
+        agent: &Agent,
+        browsers: &[agent_interface_roster::profiles::browsers::Browser],
+    ) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let items: Vec<&Grant> = agent
             .grants
             .iter()
-            .filter(|grant| matches!(grant, Grant::Unknown | Grant::Browser { browser: None, .. }))
+            .filter(|grant| match grant {
+                Grant::Unknown | Grant::Browser { browser: None, .. } => true,
+                Grant::Browser {
+                    browser: Some(id), ..
+                } => !browsers.iter().any(|b| b.id == *id),
+                _ => false,
+            })
             .collect();
         if items.is_empty() {
             return None;
@@ -1656,14 +1671,31 @@ impl Pane {
                     browser: None,
                 } => (
                     "globe",
-                    "Unnamed browser",
+                    "Unnamed browser".to_owned(),
                     model::machine_label(
                         machine.as_deref(),
                         machine_name.as_deref(),
                         agent.machine.as_ref(),
                     ),
                 ),
-                _ => ("circle-help", "Unrecognized grant", None),
+                Grant::Browser {
+                    machine,
+                    machine_name,
+                    browser: Some(id),
+                } => (
+                    "globe",
+                    if id.trim().is_empty() {
+                        "Unnamed browser".to_owned()
+                    } else {
+                        id.clone()
+                    },
+                    model::machine_label(
+                        machine.as_deref(),
+                        machine_name.as_deref(),
+                        agent.machine.as_ref(),
+                    ),
+                ),
+                _ => ("circle-help", "Unrecognized grant".to_owned(), None),
             };
             card = card.child(
                 line(at == 0)
