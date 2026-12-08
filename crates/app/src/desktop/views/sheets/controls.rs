@@ -491,21 +491,7 @@ impl Sheets {
                     )),
             )
             .when(!compact, |row| {
-                row.child(
-                    Part::Who.frame().child(
-                        ui::text(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .font_family(t.font.mono.clone()),
-                            &t.text.status,
-                        )
-                        .child(entry.who.clone()),
-                    ),
-                )
-                .child(
+                row.child(listing::who_cell(entry.who.clone())).child(
                     Part::Rows.frame().child(
                         ui::text(
                             div().font_family(t.font.mono.clone()).text_color(c.text),
@@ -515,11 +501,7 @@ impl Sheets {
                     ),
                 )
             })
-            .child(
-                Part::When.frame().child(
-                    ui::text(div(), &t.text.status).child(super::super::listing::age(entry.at)),
-                ),
-            )
+            .child(listing::when_cell(entry.at))
             .child(actions)
             .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
     }
@@ -536,23 +518,12 @@ impl Sheets {
         let id = entry.key.clone();
         let (pin, ask) = (id.clone(), (id.clone(), record.title.clone()));
         vec![
-            if entry.pinned {
-                listing::action(
-                    SharedString::from(format!("sheet-{place}-unpin-{id}")),
-                    "pin-off",
-                    "Unpin",
-                )
-            } else {
-                listing::action(
-                    SharedString::from(format!("sheet-{place}-pin-{id}")),
-                    "pin",
-                    "Pin",
-                )
-            }
-            .on_click(cx.listener(move |s, _, _, cx| {
-                cx.stop_propagation();
-                super::super::pins::toggle_sheet(s.source.identity(), &pin, cx);
-            })),
+            listing::pin_action("sheet", place, &id, entry.pinned).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    super::super::pins::toggle_sheet(s.source.identity(), &pin, cx);
+                },
+            )),
             listing::action(
                 SharedString::from(format!("sheet-{place}-archive-{id}")),
                 "archive",

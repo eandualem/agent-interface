@@ -612,6 +612,47 @@ pub(super) fn action(
         .child(icon(name, t.size.icon, c.text_2))
 }
 
+/// A row's Who cell: who it is from, cut short to fit.
+pub(super) fn who_cell(who: String) -> Div {
+    let t = tokens();
+    Part::Who.frame().child(
+        text(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(t.font.mono.clone()),
+            &t.text.status,
+        )
+        .child(who),
+    )
+}
+
+/// A row's When cell: how long ago `at` was.
+pub(super) fn when_cell(at: f64) -> Div {
+    Part::When
+        .frame()
+        .child(text(div(), &tokens().text.status).child(age(at)))
+}
+
+/// Pin, or Unpin when `pinned`, for the `kind` item `id` shown in `place`.
+pub(super) fn pin_action(kind: &str, place: &str, id: &str, pinned: bool) -> Stateful<Div> {
+    if pinned {
+        action(
+            SharedString::from(format!("{kind}-{place}-unpin-{id}")),
+            "pin-off",
+            "Unpin",
+        )
+    } else {
+        action(
+            SharedString::from(format!("{kind}-{place}-pin-{id}")),
+            "pin",
+            "Pin",
+        )
+    }
+}
+
 /// Pin and archive over a card's corner: hidden, and taking no room,
 /// until the card is hovered or has the keyboard.
 pub(super) fn card_actions(group: SharedString, focused: bool, actions: Vec<Stateful<Div>>) -> Div {
