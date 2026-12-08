@@ -22,9 +22,6 @@ use std::{
     },
 };
 
-// The create-agent form's rendering, in choices/render.rs, names it from here.
-use super::agent_groups;
-
 mod accounts;
 mod choices;
 pub(super) mod flow;

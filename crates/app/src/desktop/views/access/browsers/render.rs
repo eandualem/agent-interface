@@ -479,7 +479,7 @@ impl Pane {
                         ),
                     ),
             )
-            .children(error.map(super::inline_error)),
+            .children(error.map(super::super::inline_error)),
         )
     }
 
@@ -717,7 +717,7 @@ impl Pane {
             .py(px(t.space.s8))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
-            .child(super::inline_error(format!("{agent_name}: {err}")).flex_1())
+            .child(super::super::inline_error(format!("{agent_name}: {err}")).flex_1())
             .when_some(retry, |el, change| {
                 el.child(
                     self.busy(
@@ -1380,7 +1380,7 @@ impl Pane {
                         )),
                 )
                 .child(steps)
-                .children(new.error.clone().map(super::inline_error))
+                .children(new.error.clone().map(super::super::inline_error))
                 .child(buttons),
         )
     }

@@ -20,7 +20,6 @@ use std::collections::HashMap;
 
 mod render;
 
-use super::inline_error;
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 
 /// The browsers view's own state.

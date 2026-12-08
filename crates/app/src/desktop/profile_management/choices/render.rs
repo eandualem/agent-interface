@@ -131,7 +131,7 @@ impl Render for Form {
                 ) = (&elsewhere, &self.elsewhere)
                     && let Some(at) = agent_interface_roster::views::epoch_seconds(at)
                 {
-                    let ago = super::super::agent_groups::relative_seen(
+                    let ago = crate::desktop::agent_groups::relative_seen(
                         agent_interface_roster::views::now() as f64 - at,
                     );
                     body = body.child(line(
@@ -308,7 +308,7 @@ impl Form {
                     self.machine.as_ref() == Some(&machine.id)
                 };
                 let label =
-                    super::super::agent_groups::machine_display_name(&machine.name, &machine.id);
+                    crate::desktop::agent_groups::machine_display_name(&machine.name, &machine.id);
                 let segment = ui::segment(
                     SharedString::from(format!("machine-{}", machine.id)),
                     label.clone(),
