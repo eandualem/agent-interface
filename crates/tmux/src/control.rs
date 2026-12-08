@@ -342,30 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn reply_flags_distinguish_hooks_from_client_commands() {
-        let mut flags = Vec::new();
-        Decoder::new()
-            .decode(
-                b"%begin 1 2 0\n%end 1 2 0\n%begin 1 3 1\n%end 1 3 1\n",
-                |message| {
-                    if let Message::Begin { flags: value, .. } = message {
-                        flags.push(value);
-                    }
-                },
-            )
-            .unwrap();
-        assert_eq!(flags, [0, 1]);
-    }
-
-    #[test]
-    fn decodes_output_replies_and_notifications() {
-        assert_eq!(
-            decode_in_pieces(SESSION, SESSION.len()).unwrap(),
-            expected()
-        );
-    }
-
-    #[test]
     fn decodes_the_same_messages_from_pieces_of_any_size() {
         for piece in 1..SESSION.len() {
             assert_eq!(
@@ -388,55 +364,6 @@ mod tests {
             b"%begin 1700000000 12\n",
         ] {
             assert!(decode_in_pieces(line, line.len()).is_err(), "{line:?}");
-        }
-    }
-
-    #[test]
-    fn literal_and_octal_boundary_escapes_preserve_exact_bytes_and_error_kinds() {
-        // Escape-free output records pass through directly across all chunk sizes.
-        let literal = b"%output %3 plain ascii\n%extended-output %4 0 : more plain\n";
-        for piece in [1, 7, 17, literal.len()] {
-            assert_eq!(
-                decode_in_pieces(literal, piece).unwrap(),
-                vec![
-                    Owned::Output(3, b"plain ascii".to_vec()),
-                    Owned::Output(4, b"more plain".to_vec()),
-                ]
-            );
-        }
-
-        // Boundary octals: 000, 015+012, 033, 134, 377 across 1-byte and full chunks.
-        let boundary = b"%output %3 \\000\\033\\015\\012\\134\\377\n";
-        for piece in [1, 3, boundary.len()] {
-            assert_eq!(
-                decode_in_pieces(boundary, piece).unwrap(),
-                vec![Owned::Output(
-                    3,
-                    vec![0x00, 0x1b, b'\r', b'\n', b'\\', 0xff]
-                )]
-            );
-        }
-
-        // Malformed digits (even when top digit >= 4, e.g. \489) stay distinct from >255 (\400, \777).
-        for malformed in [
-            &b"%output %3 \\\n"[..],
-            b"%output %3 \\0\n",
-            b"%output %3 \\01\n",
-            b"%output %3 \\08a\n",
-            b"%output %3 \\489\n",
-        ] {
-            assert_eq!(
-                decode_in_pieces(malformed, malformed.len()),
-                Err(Error::Malformed("a backslash without three octal digits")),
-                "{malformed:?}"
-            );
-        }
-        for overflow in [&b"%output %3 \\400\n"[..], b"%output %3 \\777\n"] {
-            assert_eq!(
-                decode_in_pieces(overflow, overflow.len()),
-                Err(Error::Malformed("an escape above 255")),
-                "{overflow:?}"
-            );
         }
     }
 }

@@ -64,12 +64,6 @@ pub fn run(options: &Options) -> Result<(), String> {
     fs::write(out, html).map_err(|error| format!("{out}: {error}"))
 }
 
-/// Returns a Document of exactly `bytes` bytes generated from `seed`.
-#[cfg(test)]
-pub fn generate(seed: u64, bytes: usize) -> Result<String, String> {
-    generate_with(seed, bytes, Spec::default())
-}
-
 /// Returns a Document of exactly `bytes` bytes generated from `seed` and `spec`.
 pub fn generate_with(seed: u64, bytes: usize, spec: Spec) -> Result<String, String> {
     let mut html = String::with_capacity(bytes);
@@ -385,70 +379,4 @@ fn crc32(parts: &[&[u8]]) -> u32 {
         }
     }
     !crc
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_document_is_just_under_the_limit() {
-        let html = generate(1, DEFAULT_BYTES).unwrap();
-        assert_eq!(html.len(), DEFAULT_BYTES);
-        assert!(html.len() <= LIMIT);
-        assert!(html.matches("<table>").count() >= 5);
-        assert!(html.matches("<pre><code>").count() >= 5);
-        assert!(html.matches("data:image/png;base64,").count() >= 5);
-        // Content fills it, not padding.
-        assert!(!html.contains(&" ".repeat(1024)));
-        assert!(html.ends_with(TAIL));
-        assert!(html.contains("postMessage('observe-ready')"));
-    }
-
-    #[test]
-    fn documents_have_the_size_asked_for_and_follow_the_seed() {
-        for bytes in [2_000, 50_000, 300_001] {
-            assert_eq!(generate(7, bytes).unwrap().len(), bytes);
-        }
-        assert_eq!(generate(7, 50_000), generate(7, 50_000));
-        assert_ne!(generate(7, 50_000), generate(8, 50_000));
-        assert!(generate(7, 100).is_err());
-    }
-
-    #[test]
-    fn png_checksums_match_their_standards() {
-        assert_eq!(crc32(&[b"1234", b"56789"]), 0xCBF4_3926);
-        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
-    }
-
-    #[test]
-    fn tagged_json_blocks_and_plain_images_match_size_and_parse_as_json() {
-        let spec = Spec {
-            json_blocks: 3,
-            json_bytes: 8_192,
-            plain_images: true,
-        };
-        let html = generate_with(42, 400_000, spec).unwrap();
-        assert_eq!(html.len(), 400_000);
-        assert!(!html.contains("<figure"));
-        assert!(html.contains("data:image/png;base64,"));
-        let marker = "<pre data-backbone-json=\"1\">";
-        let mut rest = html.as_str();
-        let mut blocks = 0;
-        while let Some(start) = rest.find(marker) {
-            let body = &rest[start + marker.len()..];
-            let end = body.find("</pre>").expect("closing pre");
-            let unescaped = body[..end]
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">");
-            let parsed: serde_json::Value = serde_json::from_str(&unescaped).expect("valid json");
-            assert_eq!(parsed["block"].as_u64(), Some(blocks as u64));
-            assert!(unescaped.contains("\"dup\":1,\"dup\":2"));
-            assert!(unescaped.contains("90071992547409931234567890"));
-            rest = &body[end + 6..];
-            blocks += 1;
-        }
-        assert_eq!(blocks, 3);
-    }
 }

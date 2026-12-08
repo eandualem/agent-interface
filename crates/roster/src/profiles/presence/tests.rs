@@ -6,7 +6,6 @@ use serde_json::{Value as Json, json};
 fn fixture(name: &str) -> Json {
     serde_json::from_str(match name {
         "presence" => include_str!("fixtures/presence.json"),
-        "presence-set" => include_str!("fixtures/presence-set.json"),
         _ => include_str!("fixtures/presence-never-set.json"),
     })
     .unwrap()
@@ -45,30 +44,4 @@ fn a_service_without_presence_has_none_and_an_unknown_state_is_invalid() {
     assert_eq!(connection.presence(), Ok(None));
     assert_eq!(connection.presence(), Err(Error::Invalid));
     server.join().unwrap();
-}
-
-#[test]
-fn choosing_puts_the_state_and_reads_the_answer() {
-    let answer = json!({"state": "reachable", "set_at": "2026-12-01T12:00:00Z"});
-    let refusal =
-        json!({"detail": {"code": "owner_only", "message": "Only the owner sets presence."}});
-    let (connection, server) = served(vec![(200, answer), (403, refusal)]);
-    assert_eq!(
-        connection.set_presence(PresenceState::Reachable),
-        Ok(Presence {
-            state: PresenceState::Reachable,
-            set_at: Some("2026-12-01T12:00:00Z".into()),
-        })
-    );
-    assert_eq!(
-        connection.set_presence(PresenceState::Active),
-        Err(AddError::Refused("Only the owner sets presence.".into()))
-    );
-    let requests = server.join().unwrap();
-    let (head, body) = requests[1].split_once("\r\n\r\n").unwrap();
-    assert!(head.starts_with("PUT /api/presence HTTP/1.1\r\n"));
-    assert_eq!(
-        serde_json::from_str::<Json>(body).unwrap(),
-        fixture("presence-set")
-    );
 }

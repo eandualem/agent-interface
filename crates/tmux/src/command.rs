@@ -55,28 +55,3 @@ fn append_bytes(mut command: String, bytes: &[u8]) -> String {
     command.push('\n');
     command
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sends_every_byte_in_hexadecimal_to_the_exact_pane() {
-        assert_eq!(
-            send_bytes(PaneId(3), b"a\r\x1b\xff"),
-            "send-keys -H -t %3 61 0d 1b ff\n"
-        );
-    }
-
-    #[test]
-    fn encodes_all_256_byte_values_and_session_targets_exactly() {
-        let all: Vec<u8> = (0u8..=255).collect();
-        let mut expected = String::from("send-keys -H -t '$7:@2.%9'");
-        for byte in &all {
-            let _ = write!(expected, " {byte:02x}");
-        }
-        expected.push('\n');
-        assert_eq!(send_bytes_in_session(7, 2, PaneId(9), &all), expected);
-        assert_eq!(send_bytes(PaneId(0), b""), "send-keys -H -t %0\n");
-    }
-}

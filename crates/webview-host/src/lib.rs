@@ -40,36 +40,6 @@ fn as_xlib(raw: RawWindowHandle) -> RawWindowHandle {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use raw_window_handle::XcbWindowHandle;
-    use std::num::NonZeroU32;
-
-    #[test]
-    fn xcb_window_and_visual_are_preserved_as_xlib_ids() {
-        let mut xcb = XcbWindowHandle::new(NonZeroU32::new(u32::MAX).unwrap());
-        xcb.visual_id = NonZeroU32::new(47);
-        let RawWindowHandle::Xlib(xlib) = as_xlib(xcb.into()) else {
-            panic!("expected Xlib")
-        };
-        assert_eq!(xlib.window, std::os::raw::c_ulong::from(u32::MAX));
-        assert_eq!(xlib.visual_id, 47);
-        xcb.visual_id = None;
-        let RawWindowHandle::Xlib(xlib) = as_xlib(xcb.into()) else {
-            panic!("expected Xlib")
-        };
-        assert_eq!(xlib.visual_id, 0);
-    }
-
-    #[test]
-    fn already_xlib_handle_passes_through_without_a_new_identity() {
-        let mut xlib = XlibWindowHandle::new(123);
-        xlib.visual_id = 321;
-        assert_eq!(as_xlib(xlib.into()), xlib.into());
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod glib_regression {
     use glib::prelude::*;

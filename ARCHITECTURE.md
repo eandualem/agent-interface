@@ -95,9 +95,7 @@ Development-only crates are separate: `test-support` provides disposable tmux
 fixtures, HTTP-over-Unix-socket stand-ins (`unix_http`), and trial environment
 guards (used as a dev-dependency by `tmux`, `roster`, and `app`), while `bench`
 runs measurements. `bench` also builds the stress test's libraries with `core`
-and writes them through `store`, so they pass the app's own schema checks. Its
-tests read the stress fixture's served records through `roster`, as a
-dev-dependency, so a served reply is checked against the app's own reader.
+and writes them through `store`, so they pass the app's own schema checks.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -1585,8 +1583,7 @@ build-time advisory exception are described below.
   taken from them, and no crate is added.
 - **`libghostty-vt`:** terminal emulation behind the `term` boundary, pinned with
   its native binding, `libghostty-vt-sys`, which `term` lists only to hold that
-  pin. Both MIT OR Apache-2.0; Ghostty's core is MIT-licensed. The benchmark's
-  tests also use `libghostty-vt` to encode input for a protocol probe.
+  pin. Both MIT OR Apache-2.0; Ghostty's core is MIT-licensed.
   The local `native/libghostty-vt-sys` patch (upstream's MIT licence kept in
   its `LICENSE`) lets `LIBGHOSTTY_VT_SYS_CACHE_DIR` move Zig's build cache out
   of Cargo's `OUT_DIR`; `.cargo/config.toml` sets it to `.native/zig-cache`,

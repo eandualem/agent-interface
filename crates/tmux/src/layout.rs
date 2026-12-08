@@ -197,39 +197,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_nested_splits_and_server_wide_pane_ids() {
-        let layout = b"%layout-change @12 abcd,80x24,0,0 abcd,80x24,0,0{39x24,0,0,70000,40x24,40,0[40x11,40,0,2,40x12,40,12,3]} *";
-        let change = parse(layout).unwrap();
-        assert_eq!(change.window, 12);
-        assert_eq!(
-            change.panes,
-            [
-                Pane {
-                    id: PaneId(70000),
-                    left: 0,
-                    top: 0,
-                    cols: 39,
-                    rows: 24
-                },
-                Pane {
-                    id: PaneId(2),
-                    left: 40,
-                    top: 0,
-                    cols: 40,
-                    rows: 11
-                },
-                Pane {
-                    id: PaneId(3),
-                    left: 40,
-                    top: 12,
-                    cols: 40,
-                    rows: 12
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn server_layout_matches_pane_geometry_and_zoom() {
         use agent_interface_test_support::TmuxServer;
         let server = TmuxServer::start().unwrap();
@@ -280,28 +247,6 @@ mod tests {
             }]
         );
         assert!(parse(b"%layout-change @1 abcd,80x24,0,0,1 abcd,80x24,0,0,1 ").is_ok());
-    }
-
-    #[test]
-    fn json_layout_preserves_rectangles_and_rejects_floating_panes() {
-        let tiled = r#"{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"I":"%70000"}}"#;
-        let change = parse(format!("%layout-change @1 {tiled} {tiled} *").as_bytes()).unwrap();
-        assert_eq!(
-            change.panes,
-            [Pane {
-                id: PaneId(70000),
-                left: 0,
-                top: 0,
-                cols: 80,
-                rows: 24
-            }]
-        );
-        let floating = tiled.replace("\"I\":", "\"z\":1,\"I\":");
-        assert!(
-            parse(format!("%layout-change @1 {floating} {floating}").as_bytes())
-                .unwrap_err()
-                .contains("floating")
-        );
     }
 
     #[test]

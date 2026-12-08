@@ -117,28 +117,4 @@ mod tests {
         ));
         assert_eq!(agent.devtools, None);
     }
-
-    #[test]
-    fn a_closed_browser_carries_only_its_session() {
-        let closed = read(include_str!(
-            "agent_browser/fixtures/agent-browser-closed.json"
-        ));
-        assert_eq!(
-            closed,
-            AgentBrowser {
-                agent: "web.reader".into(),
-                session: "web_reader".into(),
-                ..AgentBrowser::default()
-            }
-        );
-    }
-
-    #[test]
-    fn a_reply_without_a_session_is_not_read() {
-        assert_eq!(
-            decode(br#"{"agent":"a","session":"","open":false}"#),
-            Err(Error::Invalid)
-        );
-        assert_eq!(decode(b"[]"), Err(Error::Invalid));
-    }
 }

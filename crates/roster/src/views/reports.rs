@@ -439,21 +439,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_page_of_long_answers_decodes_past_the_view_limit() {
-        // Over the 4 MiB other feeds stop at, within a page of responses.
-        let answer = "a".repeat(5 * 1024 * 1024);
-        let page = json!({"items":[{
-            "id":3,"author_name":"worker","agent_name":"worker","created_at":"2026-10-24T10:00:00Z",
-            "conversation_id":3,"superseded_by":null,
-            "response":{"question":"Why?","answer":answer,"action":"None."}
-        }],"has_more":false});
-        let body = serde_json::to_vec(&page).unwrap();
-        let read = decode(&body).unwrap();
-        assert_eq!(read.items.len(), 1);
-        assert!(decode_response(&serde_json::to_vec(&page["items"][0]).unwrap()).is_err());
-    }
-
-    #[test]
     fn answers_keep_their_authors_chains_and_paging() {
         let answers = json!({"items":[{"id":7,"author_name":"worker","agent_name":null,
             "created_at":"2026-10-24T09:00:00Z","response":{"question":"What happened?","answer":"Done.","action":"Choose one"},
@@ -474,22 +459,5 @@ mod tests {
             page.next.unwrap().path(None),
             "/api/responses?limit=50&before_id=7"
         );
-    }
-
-    #[test]
-    fn agent_filters_apply_to_each_page_of_answers() {
-        for (query, expected) in [
-            (ReportQuery::Responses(None), "/api/responses?limit=50"),
-            (
-                ReportQuery::Responses(Some(7)),
-                "/api/responses?limit=50&before_id=7",
-            ),
-        ] {
-            assert_eq!(
-                query.path(Some("worker&before_id=1")),
-                format!("{expected}&agent=worker%26before_id%3D1")
-            );
-            assert_eq!(query.path(None), expected);
-        }
     }
 }

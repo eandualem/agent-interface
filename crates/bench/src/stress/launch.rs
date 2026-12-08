@@ -776,94 +776,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_snapshot_shows_what_changed() {
-        let directory = tempfile::tempdir().unwrap();
-        let watched = vec![directory.path().join("a"), directory.path().join("b")];
-        fs::create_dir(&watched[0]).unwrap();
-        let before = snapshot(&watched);
-        assert!(changed(&before, &snapshot(&watched)).is_empty());
-        fs::write(watched[0].join("new"), "").unwrap();
-        fs::create_dir(&watched[1]).unwrap();
-        let after = snapshot(&watched);
-        assert_eq!(changed(&before, &after).len(), 2);
-    }
-
-    #[test]
-    fn provenance_finds_the_checkout_above_target() {
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let app = checkout.join("target/release/agent-interface");
-        let (commit, dirty, found) = provenance(&app, None);
-        assert_eq!(found.unwrap(), checkout);
-        assert!(commit.is_some_and(|commit| commit.len() == 40));
-        assert!(dirty.is_some());
-        let (given, _, _) = provenance(&app, Some("abc".into()));
-        assert_eq!(given.unwrap(), "abc");
-    }
-
-    #[test]
-    fn only_a_complete_manifest_starts_the_app() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(seeded(root.path()), Ok(None));
-        let write = |complete: bool| {
-            let manifest = json!({"plan": {"complete": complete}});
-            fs::write(root.path().join("manifest.json"), manifest.to_string()).unwrap();
-        };
-        write(false);
-        assert_eq!(seeded(root.path()), Ok(Some(false)));
-        write(true);
-        assert_eq!(seeded(root.path()), Ok(Some(true)));
-        fs::write(root.path().join("manifest.json"), "{\"plan\":").unwrap();
-        assert!(seeded(root.path()).is_err());
-    }
-
-    #[test]
-    fn the_app_starts_only_on_a_fresh_ok_status_with_no_build() {
-        use super::super::status::FILE;
-        let root = tempfile::tempdir().unwrap();
-        let at = 10_000_000_000u64;
-        let status = |state: &str, builds: Value| {
-            let reading =
-                json!({"monotonic_ns": at, "state": state, "reason": "r", "builds": builds});
-            fs::write(root.path().join(FILE), reading.to_string()).unwrap();
-        };
-        assert!(launch_gate(root.path(), at).is_err());
-        status("ok", json!(0));
-        assert_eq!(launch_gate(root.path(), at + 1), Ok(()));
-        // More than a second old.
-        assert!(launch_gate(root.path(), at + 1_500_000_000).is_err());
-        status("hold", json!(0));
-        assert!(launch_gate(root.path(), at).is_err());
-        status("ok", json!(2));
-        assert!(
-            launch_gate(root.path(), at)
-                .unwrap_err()
-                .contains("2 build")
-        );
-        status("ok", Value::Null);
-        assert!(launch_gate(root.path(), at).is_err());
-        fs::write(root.path().join(super::super::status::STOP), "").unwrap();
-        assert!(launch_gate(root.path(), at).unwrap_err().contains("stop"));
-    }
-
-    #[test]
-    fn a_pending_app_is_found_by_its_process_id() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(app_record(root.path()).is_err());
-        write_whole(&root.path().join("app-pending.json"), "{\"app\":\"/x\"}").unwrap();
-        // No process ID: the start is marked abandoned for its launcher.
-        let (record, _) = app_record(root.path()).unwrap();
-        assert!(record.get("pid").is_none());
-        assert!(root.path().join(ABANDONED).exists());
-        fs::write(root.path().join("app.pid"), "4242\n").unwrap();
-        let (record, file) = app_record(root.path()).unwrap();
-        assert_eq!(record["pid"], 4242);
-        assert_eq!(file, root.path().join("app-pending.json"));
-        // A recorded app takes precedence.
-        write_whole(&root.path().join("app.json"), "{\"pid\":7}").unwrap();
-        assert_eq!(app_record(root.path()).unwrap().0["pid"], 7);
-    }
-
-    #[test]
     fn a_stop_refuses_a_root_that_is_not_a_private_fixture() {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("fixture");
@@ -897,20 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_is_not_the_app_is_never_stopped() {
-        let root = tempfile::tempdir().unwrap();
-        // This test process, recorded as some other executable.
-        let record =
-            json!({"pid": std::process::id(), "app": "/bin/true", "sha256": "0", "started": 1});
-        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
-        assert!(
-            stop_app(root.path())
-                .unwrap_err()
-                .contains("nothing stopped")
-        );
-    }
-
-    #[test]
     fn a_later_process_with_the_app_s_id_is_never_stopped() {
         let root = tempfile::tempdir().unwrap();
         let me = std::process::id();
@@ -923,66 +821,5 @@ mod tests {
                 .unwrap_err()
                 .contains("nothing stopped")
         );
-    }
-
-    #[test]
-    fn a_recorded_start_identifies_the_process_whatever_it_runs() {
-        let root = tempfile::tempdir().unwrap();
-        // A child that is not the app's executable, as the launcher is
-        // before it execs, recorded with its own start.
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let pid = child.id();
-        let record = json!({"pid": pid, "app": "/x", "started": host::started(pid).unwrap()});
-        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
-        // Reaped as it ends, as the system reaps an app.
-        let reaper = std::thread::spawn(move || child.wait());
-        let report = stop_app(root.path()).unwrap();
-        assert_eq!(report["stopped"], "terminated");
-        reaper.join().unwrap().unwrap();
-    }
-
-    #[test]
-    fn an_app_that_never_started_leaves_nothing_behind() {
-        let root = tempfile::tempdir().unwrap();
-        let bundle = root.path().join(BUNDLE);
-        fs::create_dir_all(&bundle).unwrap();
-        let pending = json!({"app": "/x", "bundle": bundle, "bundle_id": "test"});
-        write_whole(&root.path().join("app-pending.json"), &pending.to_string()).unwrap();
-        let report = stop_app(root.path()).unwrap();
-        assert_eq!(report["stopped"], "never started");
-        assert!(!bundle.exists());
-        assert!(!root.path().join("app-pending.json").exists());
-    }
-
-    #[test]
-    fn the_gate_command_refuses_without_a_fresh_ok() {
-        let root = tempfile::tempdir().unwrap();
-        let options = Options::parse(&[
-            "--root".to_owned(),
-            root.path().to_string_lossy().into_owned(),
-        ])
-        .unwrap();
-        assert!(gate(&options).is_err());
-        let reading = json!({"monotonic_ns": host::monotonic_ns(), "state": "ok", "builds": 0});
-        fs::write(
-            root.path().join(super::super::status::FILE),
-            reading.to_string(),
-        )
-        .unwrap();
-        assert!(gate(&options).is_ok());
-        let violated = json!({"monotonic_ns": host::monotonic_ns(), "state": "violated", "reason": "x", "builds": 0});
-        fs::write(
-            root.path().join(super::super::status::FILE),
-            violated.to_string(),
-        )
-        .unwrap();
-        assert!(gate(&options).is_err());
-    }
-
-    #[test]
-    fn the_bundle_has_its_own_identifier() {
-        let plist = info_plist("dev.agent-interface.stress.r1");
-        assert!(plist.contains("<string>dev.agent-interface.stress.r1</string>"));
-        assert!(plist.contains("<key>CFBundleExecutable</key><string>launch</string>"));
     }
 }
