@@ -33,8 +33,8 @@ pub use documents::{
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    AMENDMENT_UNREAD, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary,
-    Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
+    AMENDMENT_UNREAD, Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory,
+    PolicyLibrary, Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -1120,6 +1120,13 @@ impl Source {
         }
         let text = self.text.as_deref()?;
         Some(text.split_once(POLICY_PLACE).unwrap_or((text, "")))
+    }
+
+    /// Whether this is a brief with no words of its own: it only marks
+    /// where the policies go.
+    pub fn bare(&self) -> bool {
+        self.frame()
+            .is_some_and(|(before, after)| before.trim().is_empty() && after.trim().is_empty())
     }
 }
 
