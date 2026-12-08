@@ -48,6 +48,7 @@ impl Operation {
     }
 
     /// Restore under the current caller, however the app was launched this time.
+    #[cfg(test)]
     pub fn restore(client: &Client, bytes: &[u8]) -> Result<Self, Error> {
         Self::restore_for_history(Some(client), bytes)
     }
