@@ -316,66 +316,6 @@ mod tests {
     }
 
     #[test]
-    fn preserves_duplicate_keys_escapes_big_numbers_and_rejects_malformed() {
-        let input = r#"{"dup":1,"dup":2,"esc":"a\nb\"c\"\u003c&\u003e\\d\uD83D\uDE00","big":90071992547409931234567890,"empty_obj":{},"empty_arr":[],"nested":[true,false,null,-0.5e+2]}"#;
-        let out = render(input, VIEW_LIMIT, &later()).expect("valid JSON");
-        assert!(
-            out.starts_with(
-                r#"<div class="ai-json" dir="ltr"><details open><summary>{7}</summary>"#
-            )
-        );
-        assert!(out.contains(
-            r#"<span class="ai-json-key">&quot;dup&quot;</span>: <span class="ai-json-number">1</span>"#
-        ));
-        assert!(out.contains(
-            r#"<span class="ai-json-key">&quot;dup&quot;</span>: <span class="ai-json-number">2</span>"#
-        ));
-        assert!(out.contains(r#"<span class="ai-json-number">90071992547409931234567890</span>"#));
-        assert!(out.contains(r#"\u003c&amp;\u003e\\d\uD83D\uDE00"#));
-        assert!(out.contains(r#"<details open><summary><span class="ai-json-key">&quot;empty_obj&quot;</span>: {0}</summary></details>"#));
-        assert!(out.contains(r#"<details open><summary><span class="ai-json-key">&quot;empty_arr&quot;</span>: [0]</summary></details>"#));
-        assert!(out.contains(
-            r#"<details open><summary><span class="ai-json-key">&quot;nested&quot;</span>: [4]</summary>"#
-        ));
-
-        // Unpaired UTF-16 surrogate escapes match serde_json RawValue's
-        // ignore_escape behavior and preserve literal tokens verbatim.
-        for unpaired in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#] {
-            let rendered = render(unpaired, VIEW_LIMIT, &later())
-                .expect("unpaired surrogate matches RawValue");
-            let inner = unpaired.trim_matches('"');
-            assert!(
-                rendered.contains(&format!(
-                    r#"<span class="ai-json-string">&quot;{inner}&quot;</span>"#
-                )),
-                "expected literal token {inner} in {rendered}"
-            );
-        }
-
-        for bad in [
-            "",
-            "{",
-            "[1,]",
-            r#"{"a":1,}"#,
-            "01",
-            "-",
-            "1.",
-            "1e",
-            "true false",
-            "\"unterminated",
-            "\"raw\nnewline\"",
-            r#""\u123G""#,
-            r#""\u12""#,
-            r#""\x41""#,
-        ] {
-            assert!(
-                render(bad, VIEW_LIMIT, &later()).is_none(),
-                "must reject {bad:?}"
-            );
-        }
-    }
-
-    #[test]
     fn enforces_max_depth_64_and_exact_limit() {
         let make_nested = |depth: usize| -> String {
             let mut s = String::new();

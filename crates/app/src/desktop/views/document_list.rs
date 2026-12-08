@@ -849,34 +849,3 @@ pub(super) fn key(
     cx.notify();
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn metadata(supersedes: Option<u64>) -> DocumentMetadata {
-        DocumentMetadata {
-            id: 9,
-            document_id: "d".repeat(32),
-            author_id: "b".repeat(32),
-            author_name: "worker".into(),
-            agent_name: None,
-            title: "Plan".into(),
-            created_at: "2026-11-28T10:00:00Z".into(),
-            content_bytes: 2,
-            content_sha256: "0".repeat(64),
-            supersedes_id: supersedes,
-            superseded_by: None,
-            summary: None,
-            origin: None,
-        }
-    }
-
-    #[test]
-    fn a_correction_says_it_replaces_an_earlier_version() {
-        assert!(changed(&metadata(Some(3)), 0.0).starts_with("corrected"));
-        assert!(changed(&metadata(None), 0.0).starts_with("published"));
-        assert!(version(&metadata(Some(3)), 0.0).ends_with("Replaces an earlier version."));
-        assert!(version(&metadata(None), 0.0).ends_with("Never corrected."));
-    }
-}

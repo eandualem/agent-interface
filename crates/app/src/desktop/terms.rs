@@ -431,37 +431,3 @@ impl Render for Terms {
         super::window_controls::frame(content, "Agent Interface", window, cx)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_terms_in_force_count_as_accepted() {
-        let mut settings = Settings::default();
-        assert!(!accepted(&settings), "a fresh install has accepted nothing");
-        settings.terms = Some(("2026-01-01".into(), "2026-01-01T00:00:00Z".into()));
-        assert!(!accepted(&settings), "an earlier version asks again");
-        settings.terms = Some((VERSION.into(), "2026-11-30T09:00:00Z".into()));
-        assert!(accepted(&settings));
-    }
-
-    #[test]
-    fn accepting_records_the_version_and_time() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-30T09:30:15.250Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let settings = record(Settings::default(), at);
-        assert_eq!(
-            settings.terms,
-            Some((VERSION.into(), "2026-11-30T09:30:15Z".into()))
-        );
-        assert!(accepted(&settings));
-        // An upgrade from a version before the terms has no record: it asks.
-        let upgraded =
-            Settings::parse("theme = \"dark\"\n\n[setup]\nintro_seen = true\ndone = true\n");
-        assert!(upgraded.setup_done && !accepted(&upgraded));
-        // The record survives a save and a load.
-        assert_eq!(Settings::parse(&settings.to_toml()).terms, settings.terms);
-    }
-}

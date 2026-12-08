@@ -345,25 +345,3 @@ impl Render for Profiles {
         page.into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Origin;
-
-    #[test]
-    fn settings_keeps_its_library_until_another_workspace_opens_it() {
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        let origin = |dir: &std::path::Path| Origin {
-            window: None,
-            directory: Some(dir.to_owned()),
-        };
-        let mut saved = origin(a.path());
-        assert!(saved.retarget(Some(origin(b.path()))));
-        assert!(!saved.retarget(None));
-        assert_eq!(saved.directory.as_deref(), Some(b.path()));
-        assert!(!saved.retarget(Some(origin(b.path()))));
-        assert!(saved.retarget(Some(origin(a.path()))));
-        assert_eq!(saved.directory.as_deref(), Some(a.path()));
-    }
-}

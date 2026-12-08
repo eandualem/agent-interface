@@ -826,8 +826,8 @@ forward and closes each link by replacing only entries within its own label.
 Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
 source, dropping the entries used longest ago when full, so a frame that draws
 unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
-against 555 µs to parse (release build, the ignored `parse_cost` test in
-`views/markdown.rs`). Table columns share the width by their longest cell.
+against 555 µs to parse (release build, measured 13 Nov 2026 with a
+since-removed test). Table columns share the width by their longest cell.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.

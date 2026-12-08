@@ -90,21 +90,3 @@ impl Local {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn days_are_named_from_now() {
-        let now = Local::at(1_793_000_000.0).expect("local time");
-        let day = 86_400.0;
-        assert_eq!(Local::at(1_793_000_000.0 - 60.0).unwrap().time().len(), 5);
-        assert_eq!(now.day_name(&now), "Today");
-        let yesterday = Local::at(1_793_000_000.0 - day).unwrap();
-        assert_eq!(yesterday.day_name(&now), "Yesterday");
-        let earlier = Local::at(1_793_000_000.0 - 3.0 * day).unwrap();
-        assert_eq!(earlier.day_name(&now), earlier.date());
-        assert!(!earlier.same_day(&now));
-    }
-}

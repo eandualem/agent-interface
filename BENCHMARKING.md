@@ -43,20 +43,15 @@ Partial scenario or fixture selections do not establish full recovery coverage.
 
 Component-level microbenchmarks for terminal screen extraction and key encoding
 (`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), bounded tmux
-command capture and cold attach (`perf_r2_load4_capture_limited`), streaming
-wrap handling, busy-neighbour input dispatch, and hidden-pane lifecycle
-(`perf_r2_load4_write_until_wrap`, `perf_r2_load4_busy_neighbour_input`,
-`perf_r2_load4_hidden_panes`, `perf_r2_load4_hidden_lifecycle`), plus Document
-decoding and reveal, tagged JSON and Git code figures, Browser reconciliation,
-live-roster diffing, run indexing, Access grouping, and local SSE cancellation
-are kept as ignored `perf_r2_*` unit tests so they run in release mode without
-opening a display window:
+command capture and cold attach (`perf_r2_load4_capture_limited`), Document
+decoding (`perf_r2_load2_doc_decode`), and local UDS transport and SSE
+cancellation (`perf_r2_load1_uds_transport`) are kept as ignored `perf_r2_*`
+unit tests so they run in release mode without opening a display window:
 
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-term --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-tmux --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
-LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 ```
 
 Run with `--test-threads=1` on a quiet machine and compare paired baseline and

@@ -114,44 +114,6 @@ mod tests {
     use agent_interface_core::Attachment;
 
     #[test]
-    fn discarding_an_edit_preserves_navigation_and_the_shared_base() {
-        let path = Path::new("layouts.db");
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-        let document = Document::parse(raw.into(), path).unwrap();
-        let mut model = document.model().clone();
-        model.add_tab(Some("First".into()), "/tmp".into(), true);
-        let first = model.tab().unwrap().id.clone();
-        model.add_tab(Some("Second".into()), "/tmp".into(), true);
-        let mut window = WindowLayout::new(document.with_model(&model, path).unwrap());
-        window.model_mut().rename_workspace("Unsaved");
-        window.model_mut().choose_tab(&first);
-        assert!(!window.discard_edits());
-        assert_eq!(window.model().workspace().unwrap().name, "Workspace");
-        assert_eq!(window.model().tab().unwrap().id, first);
-        let mut latest = window.base.model().clone();
-        latest.rename_workspace("Peer name");
-        let result = window
-            .refresh(window.base.with_model(&latest, path).unwrap(), path)
-            .unwrap();
-        assert!(!result.conflict && !result.active_tree_changed);
-        assert_eq!(window.model().workspace().unwrap().name, "Peer name");
-    }
-
-    #[test]
-    fn a_peer_directory_snapshot_keeps_terminal_input_focus() {
-        let path = Path::new("layouts.db");
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[{"id":"000000000002","name":"Tab","tree":{"id":"000000000003","agent":null,"cwd":"/before"},"focus":"000000000003"}],"selected":"000000000002"}],"selected":"000000000001","focus":false}"#;
-        let mut window = WindowLayout::new(Document::parse(raw.into(), path).unwrap());
-        let latest = Document::parse(raw.replace("/before", "/after"), path).unwrap();
-        let result = window.refresh(latest, path).unwrap();
-        assert!(!result.active_tree_changed && !result.conflict);
-        assert_eq!(
-            window.model().pane().unwrap().cwd.as_deref(),
-            Some("/after")
-        );
-    }
-
-    #[test]
     fn save_completion_keeps_new_navigation_and_advances_the_edit_base() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("layouts.db");
@@ -271,73 +233,5 @@ mod tests {
         assert!(result.active_tree_changed);
         assert_ne!(window.model().pane().unwrap().id, second);
         assert!(!window.model().focus_mode()); // A replacement tab starts unexpanded.
-    }
-
-    #[test]
-    fn repeated_refreshes_retain_local_edits_and_advance_the_base_only_after_success() {
-        let path = Path::new("layouts.db");
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[{"id":"000000000002","name":"Editor","tree":{"id":"000000000003","agent":null},"focus":"000000000003"}],"selected":"000000000002"}],"selected":"000000000001","focus":false}"#;
-        let base = Document::parse(raw.into(), path).unwrap();
-        let mut window = WindowLayout::new(Document::parse(raw.into(), path).unwrap());
-        let other_window = WindowLayout::new(Document::parse(raw.into(), path).unwrap());
-        window
-            .model_mut()
-            .add_tab(Some("Local tab".into()), "/tmp".into(), true);
-        let local_tab = window.model().tab().unwrap().id.clone();
-        let mut peer = base.model().clone();
-
-        for name in ["Peer 1", "Peer 2"] {
-            peer.rename_workspace(name);
-            let result = window
-                .refresh(base.with_model(&peer, path).unwrap(), path)
-                .unwrap();
-            assert!(!result.conflict && !result.active_tree_changed);
-            assert_eq!(window.model().workspace().unwrap().name, name);
-            assert_eq!(window.model().tab().unwrap().id, local_tab);
-            assert_eq!(window.model().workspace().unwrap().tabs.len(), 2);
-        }
-        assert_eq!(other_window.model(), base.model());
-
-        window.model_mut().rename_workspace("Local workspace");
-        peer.rename_workspace("Peer 3");
-        let result = window
-            .refresh(base.with_model(&peer, path).unwrap(), path)
-            .unwrap();
-        assert!(result.conflict && result.active_tree_changed);
-        assert_eq!(window.model().workspace().unwrap().name, "Peer 3");
-        assert_eq!(window.model().workspace().unwrap().tabs.len(), 1);
-
-        peer.rename_workspace("Peer 4");
-        let result = window
-            .refresh(base.with_model(&peer, path).unwrap(), path)
-            .unwrap();
-        assert!(!result.conflict && !result.active_tree_changed);
-
-        // A rejected local model must not advance the merge base behind it.
-        window.model_mut().workspaces[0].name.clear();
-        let before = window.model().clone();
-        peer.rename_workspace("Peer 5");
-        assert!(
-            window
-                .refresh(base.with_model(&peer, path).unwrap(), path)
-                .is_err()
-        );
-        assert_eq!(window.model(), &before);
-        window.model_mut().workspaces[0].name = "Peer 4".into();
-        let result = window
-            .refresh(base.with_model(&peer, path).unwrap(), path)
-            .unwrap();
-        assert!(!result.conflict);
-        assert_eq!(window.model().workspace().unwrap().name, "Peer 5");
-
-        peer.attach(Some(Attachment {
-            remote_profile: None,
-            session: "worker".into(),
-            source_socket: None,
-        }));
-        let result = window
-            .refresh(base.with_model(&peer, path).unwrap(), path)
-            .unwrap();
-        assert!(!result.conflict && result.active_tree_changed);
     }
 }

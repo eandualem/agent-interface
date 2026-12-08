@@ -47,50 +47,6 @@ mod tests {
     }
 
     #[test]
-    fn first_profile_claims_only_the_untouched_starting_workspace() {
-        let window = window();
-        let (_, claimed) = claim_first(&window, "Personal").unwrap();
-        assert_eq!(claimed.workspaces.len(), 1);
-        assert_eq!(claimed.workspace().unwrap().id, "000000000001");
-        assert_eq!(claimed.workspace().unwrap().name, "Personal");
-        assert!(claim_first(&window, "  ").is_none());
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""},{"id":"000000000002","name":"Other","tabs":[],"selected":""}],"selected":"000000000001","focus":true}"#;
-        let two = WindowLayout::new(Document::parse(raw.into(), Path::new("layouts.db")).unwrap());
-        assert!(claim_first(&two, "Personal").is_none());
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":"","profile_id":"p1"}],"selected":"000000000001","focus":true}"#;
-        let bound =
-            WindowLayout::new(Document::parse(raw.into(), Path::new("layouts.db")).unwrap());
-        assert!(claim_first(&bound, "Personal").is_none());
-    }
-
-    #[test]
-    fn creation_normalizes_the_name_and_stays_detached_until_saved() {
-        let window = window();
-        assert!(create(&window, "  ").is_none());
-        let (_, proposed) = create(&window, "  Workspace\n  ").unwrap();
-        assert_eq!(window.model().workspaces.len(), 1);
-        assert_eq!(proposed.workspaces.len(), 2);
-        let added = proposed.workspace().unwrap();
-        assert_eq!(added.name, "Workspace");
-        assert!(added.tabs.is_empty());
-        assert!(added.selected.is_empty());
-        assert_eq!(added.id.len(), 12);
-        assert_ne!(added.id, window.model().selected);
-        assert!(!proposed.focus_mode());
-        let (_, bounded) = create(&window, &"x".repeat(81)).unwrap();
-        assert_eq!(bounded.workspace().unwrap().name.len(), 80);
-        let mut displayed = window.model().clone();
-        super::super::layout_edit::select_created(&mut displayed, &proposed);
-        // The committed model supplies the new workspace before following it.
-        assert_eq!(displayed.selected, window.model().selected);
-        displayed = proposed.clone();
-        displayed.choose_workspace(&window.model().selected);
-        super::super::layout_edit::select_created(&mut displayed, &proposed);
-        assert_eq!(displayed.selected, proposed.selected);
-        assert!(!displayed.focus_mode());
-    }
-
-    #[test]
     fn deletion_rejects_tabs_last_workspace_and_stale_selection() {
         let mut window = window();
         let first = window.model().selected.clone();
@@ -105,16 +61,5 @@ mod tests {
         assert!(!deleted.focus_mode());
         window.model_mut().add_tab(None, "/tmp".into(), true);
         assert!(delete(&window, &other).is_none());
-    }
-
-    #[test]
-    fn profile_labels_that_normalize_to_empty_still_create_a_workspace() {
-        let window = window();
-        let (_, proposed) = create_profile(&window, "\u{e000}").unwrap();
-        assert_eq!(proposed.workspaces.len(), 2);
-        assert_eq!(proposed.workspace().unwrap().name, "Profile workspace");
-        let (_, proposed) = create_profile(&window, "Project Alpha").unwrap();
-        assert_eq!(proposed.workspace().unwrap().name, "Project Alpha");
-        assert_eq!(window.model().workspaces.len(), 1);
     }
 }

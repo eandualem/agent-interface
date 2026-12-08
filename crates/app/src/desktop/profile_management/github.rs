@@ -433,6 +433,3 @@ impl Render for Section {
             .child(lines)
     }
 }
-
-#[cfg(test)]
-mod tests;

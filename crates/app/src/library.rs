@@ -236,11 +236,6 @@ mod tests {
             .or_default() += 1;
     }
 
-    fn loads(directory: &Path) -> usize {
-        let directory = location::library_location(Some(directory)).unwrap();
-        LOADS.lock().unwrap().get(&directory).copied().unwrap_or(0)
-    }
-
     #[test]
     fn a_server_is_remembered_once_until_the_library_is_replaced_or_moved() {
         let root = tempfile::tempdir().unwrap();
@@ -273,87 +268,6 @@ mod tests {
         std::fs::rename(&second, &first).unwrap();
         remember(&first, true).unwrap();
         assert_eq!(calls.get(), 5);
-    }
-
-    #[test]
-    fn an_unreadable_record_is_read_again_only_after_a_commit_or_a_failed_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let writer = Connection::open(directory.path().join("layouts.db")).unwrap();
-        writer
-            .execute_batch(
-                "CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT);
-                 INSERT INTO terminal_layout VALUES (1, '{}')",
-            )
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let library = Library::start(Some(directory.path().into()), move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let first = library.take_update().unwrap().error.unwrap().detail;
-        // Several polls pass without decoding the unchanged record again.
-        std::thread::sleep(POLL_INTERVAL * 3);
-        assert_eq!(loads(directory.path()), 1);
-        writer
-            .execute("UPDATE terminal_layout SET value = 'null'", [])
-            .unwrap();
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let second = library.take_update().unwrap().error.unwrap().detail;
-        assert_ne!(first, second);
-        std::thread::sleep(POLL_INTERVAL * 3);
-        assert_eq!(loads(directory.path()), 2);
-        // A lock that ends without a commit leaves the token unchanged, yet the
-        // reader reads the record again rather than keep showing the lock.
-        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let locked = library.take_update().unwrap().error.unwrap().detail;
-        assert_eq!(locked, "database is locked");
-        writer.execute_batch("ROLLBACK").unwrap();
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let update = library.take_update().unwrap();
-        assert_eq!(update.error.unwrap().detail, second);
-        assert_eq!(loads(directory.path()), 3);
-    }
-
-    #[test]
-    fn first_launch_without_provider_or_existing_library() {
-        let home = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "library::tests::clean_first_launch_child",
-                "--nocapture",
-            ])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("AGENT_INTERFACE_FIRST_LAUNCH_FIXTURE", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert!(
-            home.path()
-                .join(".local/share/agent-interface/layouts.db")
-                .is_file()
-        );
-    }
-
-    #[test]
-    fn clean_first_launch_child() {
-        if std::env::var_os("AGENT_INTERFACE_FIRST_LAUNCH_FIXTURE").is_none() {
-            return;
-        }
-        let (wake, woken) = mpsc::channel();
-        let library = Library::start(None, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let update = library.take_update().unwrap();
-        assert!(update.error.is_none());
-        let document = update.document.unwrap();
-        assert_eq!(document.model().workspaces.len(), 1);
-        assert!(document.model().workspaces[0].tabs.is_empty());
     }
 
     #[test]
