@@ -24,7 +24,7 @@ use crate::record::{self, Recording};
 use crate::stats::{self, Summary};
 
 /// The engine the pass or fail decision is about.
-const LEADING: &str = "libghostty-vt";
+const LEADING: &str = crate::engine::NAME;
 /// The rate the ASCII payload must reach, in MB/s.
 const ASCII_TARGET: f64 = 200.0;
 /// How many times tmux's own rate every payload must reach.
@@ -49,8 +49,6 @@ struct EngineResult {
     reads: usize,
     copied: usize,
     history: usize,
-    /// Whether the child reported the revision it was built from.
-    revision: bool,
     peak_rss: u64,
     screen: String,
 }
@@ -131,17 +129,6 @@ pub fn run(options: &Options) -> Result<(), String> {
     fs::write(out.join("raw.tsv"), raw(&results)).map_err(|error| error.to_string())?;
     print!("{summary}");
     Ok(())
-}
-
-/// Runs a replay child for the engine this program measures, as `run`
-/// starts it.
-pub fn replay_child(options: &Options) -> Result<(), String> {
-    use crate::child;
-
-    match options.required("engine")? {
-        "libghostty-vt" => child::run(options),
-        other => Err(format!("this program does not measure {other}")),
-    }
 }
 
 fn list(options: &Options, name: &str, default: &[&str]) -> Vec<String> {
@@ -236,7 +223,7 @@ fn replay(
 ) -> Result<EngineResult, String> {
     let this = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(&this);
-    command.args(["replay", "--engine", engine]);
+    command.arg("replay");
     let output = command
         .arg("--wire")
         .arg(wire)
@@ -263,7 +250,6 @@ fn replay(
         reads: 0,
         copied: 0,
         history: 0,
-        revision: false,
         peak_rss: 0,
         screen: fs::read_to_string(screen).map_err(|error| error.to_string())?,
     };
@@ -275,16 +261,6 @@ fn replay(
                 .map_err(|_| format!("{engine}: unexpected line {line:?}"))
         };
         match key {
-            "engine" => {}
-            // A replay program built from other code would measure that code.
-            "revision" if value != env!("BENCH_REVISION") => {
-                return Err(format!(
-                    "{engine}: built from {value}, but this program from {}; \
-                     build both programs together",
-                    env!("BENCH_REVISION")
-                ));
-            }
-            "revision" => result.revision = true,
             "history" => result.history = number()? as usize,
             "run" => result.times.push(Duration::from_nanos(number()?)),
             "pane_bytes" => result.pane_bytes = number()? as usize,
@@ -293,12 +269,6 @@ fn replay(
             "peak_rss" => result.peak_rss = number()?,
             _ => return Err(format!("{engine}: unexpected line {line:?}")),
         }
-    }
-    if !result.revision {
-        return Err(format!(
-            "{engine}: the replay program does not say what it was built from; \
-             build both programs together"
-        ));
     }
     Ok(result)
 }
