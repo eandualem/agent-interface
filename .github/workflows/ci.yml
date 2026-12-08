@@ -4,7 +4,7 @@
 #
 # Each job stays under five minutes: lints, tests and the Linux graphical
 # checks run on runners of their own, in parallel. The graphical checks run
-# the debug app that the Linux test job built, so they compile nothing.
+# the debug app that the Linux build job built, so they compile nothing.
 name: CI
 
 on:
@@ -68,6 +68,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            .native/zig-cache
           key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
           # A new lockfile starts from the last build of this kind, not from nothing.
           restore-keys: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
@@ -94,6 +95,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            .native/zig-cache
           key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
   # macOS has a job of its own so the Linux graphical parts never wait on it.
