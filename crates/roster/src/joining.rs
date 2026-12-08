@@ -1,7 +1,7 @@
-//! Joining a profile another machine is home to, from this machine: where a
-//! join stands and its changes, all on this machine's own service socket. That socket names no profile, since none is
-//! joined yet; the service answers only its own user, and only outside an
-//! agent's terminal. Starting, retrying and cancelling a join go through
+//! Joining a profile another machine is home to, from this machine: the
+//! changes of a join, followed on this machine's own service socket. That
+//! socket names no profile, since none is joined yet; the service answers
+//! only its own user, and only outside an agent's terminal. Starting, retrying and cancelling a join go through
 //! `backbone setup` instead.
 
 use std::{
@@ -12,14 +12,8 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{
-    RESPONSE_LIMIT,
-    profiles::stream::Frames,
-    transport::local::{self, Response},
-};
+use crate::{profiles::stream::Frames, transport::local};
 
-/// How long one read may take.
-const WAIT: Duration = Duration::from_secs(10);
 /// How long the push stream may stay silent before it counts as broken.
 const QUIET: Duration = Duration::from_secs(45);
 
@@ -91,17 +85,15 @@ impl Step {
     }
 }
 
-/// Why a read gave no progress.
+/// Why following the joins ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The service started no such join since it started.
-    UnknownJoin,
     /// The service refused the call as not this machine's operator: the app
     /// runs inside an agent's terminal.
     Forbidden,
     /// Another refusal, with its status.
     Refused(u16),
-    /// An ID or answer this app can't use.
+    /// A socket path this app can't use.
     Invalid,
     /// The service could not be reached.
     Unavailable,
@@ -136,19 +128,6 @@ impl Machine {
         }
     }
 
-    /// Where the join `join_id` stands.
-    pub fn progress(&self, join_id: &str) -> Result<Progress, Error> {
-        id(join_id)?;
-        let response = local::service_response(
-            self.socket()?,
-            &format!("/api/machine/joins/{join_id}"),
-            RESPONSE_LIMIT,
-            WAIT,
-        )
-        .map_err(unreached)?;
-        answer(response, join_id)
-    }
-
     /// Follow every join of this machine's service until `live` is false,
     /// calling `changed` with each one's progress: first where each stands,
     /// then each change. The stream does not resume, so a stream opened again
@@ -171,7 +150,6 @@ impl Machine {
                 frames.push(bytes, &mut |kind, data| {
                     if kind == b"join.progress"
                         && let Ok(progress) = serde_json::from_slice::<Progress>(data)
-                        && id(&progress.join_id).is_ok()
                     {
                         changed(progress);
                     }
@@ -189,68 +167,3 @@ impl Machine {
         self.socket.to_str().ok_or(Error::Invalid)
     }
 }
-
-/// A join ID: 32 lowercase hexadecimal digits.
-fn id(value: &str) -> Result<(), Error> {
-    if value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        Ok(())
-    } else {
-        Err(Error::Invalid)
-    }
-}
-
-fn unreached(_: Option<u16>) -> Error {
-    Error::Unavailable
-}
-
-/// The progress of `join_id` in a successful answer, or the refusal's meaning.
-fn answer(response: Response, join_id: &str) -> Result<Progress, Error> {
-    if response.body.len() > RESPONSE_LIMIT {
-        return Err(Error::Invalid);
-    }
-    match response.status {
-        200 => {
-            let progress: Progress =
-                serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-            if progress.join_id == join_id {
-                Ok(progress)
-            } else {
-                Err(Error::Invalid)
-            }
-        }
-        403 => Err(Error::Forbidden),
-        404 => {
-            #[derive(Deserialize)]
-            struct Refusal {
-                detail: Detail,
-            }
-            #[derive(Deserialize)]
-            struct Detail {
-                code: String,
-                #[serde(default)]
-                join_id: Option<String>,
-            }
-            let detail = serde_json::from_slice::<Refusal>(&response.body)
-                .map(|refusal| refusal.detail)
-                .ok();
-            Err(match detail {
-                // A service without the route refuses `not_found` without
-                // naming a join.
-                Some(detail)
-                    if detail.code == "not_found" && detail.join_id.as_deref() == Some(join_id) =>
-                {
-                    Error::UnknownJoin
-                }
-                _ => Error::Refused(404),
-            })
-        }
-        status => Err(Error::Refused(status)),
-    }
-}
-
-#[cfg(test)]
-mod tests;

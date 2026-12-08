@@ -1,6 +1,6 @@
 //! Joining a profile another machine is home to, from this machine: the
 //! `backbone setup` requests in the operator context the client captured,
-//! and this machine's service, where the join's number is confirmed.
+//! and this machine's service, where the join is followed.
 
 use super::{Client, Error, setup::execute};
 use agent_interface_roster::{
@@ -56,8 +56,8 @@ impl Join {
         )
     }
 
-    /// This machine's service, where the join's number is confirmed and its
-    /// changes are followed: the one the client's environment names.
+    /// This machine's service, where the join's changes are followed: the one
+    /// the client's environment names.
     pub fn machine(&self) -> Option<Machine> {
         self.client.machine()
     }

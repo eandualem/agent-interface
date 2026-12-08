@@ -2819,8 +2819,8 @@ reached through the roster crate's `joining` module at
 `<Backbone folder>/service.sock`, the folder found as Agent Backbone finds it
 (`BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
 `~/.local/share/backbone`). Its routes name no profile, since none is joined
-yet: `GET /api/machine/joins/{join_id}` and the push stream's `join.progress`
-events, whose `waiting_for_approval` step carries the fingerprint. The service
+yet: its push stream's `join.progress` events, whose `waiting_for_approval`
+step carries the fingerprint. The service
 answers only its own user and refuses a caller inside an agent's terminal.
 
 While a join waits for a person, the page follows `join.progress` on a thread
@@ -2840,13 +2840,11 @@ shows; Back again leaves at once. A page
 closed with a join in progress, by Back again, another Settings tab or the
 window, sends the cancellation from a thread of its own a few times. Quitting
 the app, or closing its last window, first waits up to three seconds for those
-cancellations' first attempt. The confirmation itself is checked once more the
-moment its request would go out, so a cancellation during the read sends
-nothing; after a broken stream, the page asks again once it follows the stream
-anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
+cancellations' first attempt. After a broken stream, the page asks again once
+it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. A join code typed on
 the page starts the same request with `{"by":"code","code":…}` instead; the
-code approves the join, so it has no number to confirm.
+code approves the join, so it has no fingerprint to check.
 
 ### Adding a machine
 
