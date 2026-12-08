@@ -715,21 +715,34 @@ Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents**, **Requests** (with how many wait) and **Browsers**.
 
-Under **MAIN AGENTS**, agents that are asking for something come first, then
-those running, so neither is folded away under **Show N more agents**. Choose an agent to see and change its role, place,
-confinement, GitHub repositories, browsers, folders and secrets. Its
-**BROWSERS** section lists the browser requests it is waiting on, with
+The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
+**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role
+appear under **MAIN AGENTS** so none are hidden). Under **MAIN AGENTS**, agents
+that are asking for something come first, then those running, so neither is
+folded away under **Show N more agents**. Choose an agent to see and change its
+role (including **Reviewer**), place, confinement, GitHub repositories, browsers,
+folders and secrets. Machine badges throughout Access use the machine name or ID
+reported by Agent Backbone rather than assuming the local host.
+
+Its **BROWSERS** section lists the browser requests it is waiting on, with
 **Review**, or **Make it** when the browser asked for doesn't exist yet on this
-computer, and a switch for each named browser. A named browser is a Chrome profile of its
-own that you sign in to once; an agent given it opens those sites signed in,
-in tabs of its own, and never sees a password. Make one under **Browsers**
-with **New browser**.
+computer, and a switch for each named browser. A named browser is a separate
+Chrome profile that you sign in to once; an agent holding a browser can act in
+its signed-in sessions. Make one under **Browsers** with **New browser**.
 
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
-**You** set this agent apart from it. Only you, or the top orchestrator for an
-agent below it, can change it; an agent never sets its own, and agents below it
-don't inherit it.
+**You** set this agent apart from it. Agent Backbone enforces who may change it
+and applies the refusal if a change isn't allowed; agents below it don't inherit
+an override.
+
+When a form submission fails — adding a repository or folder, deciding a request
+with a note, or creating, saving or cancelling a new browser — the form stays
+open with your typed values preserved and shows Agent Backbone's refusal inline.
+If Agent Backbone reports a role, confinement mode, GitHub identity mode,
+repository reach, grant or access level that this version doesn't recognize,
+Access displays it read-only (with unrecognized grants listed under **OTHER
+ACCESS**) rather than hiding it or letting you overwrite it.
 
 ## Pro
 
