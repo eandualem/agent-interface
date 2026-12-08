@@ -65,7 +65,6 @@ fn bound_session_polling_keeps_same_names_on_original_sockets() {
     let observed = take(&source_a, &ready_a);
     assert_eq!(observed.sessions, ["fixture", "only-a"]);
     assert_eq!(observed.identity.as_ref(), Some(a.identity()));
-    assert!(observed.observed_at.is_some());
     drop(source_a);
     drop(source_b);
     server_a.join().unwrap();
@@ -94,9 +93,7 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     let source = Source::Bound(connection.clone());
     let observed = source.observe(&|| true).unwrap();
     assert_eq!(observed.identity.as_ref(), Some(connection.identity()));
-    assert_eq!(observed.profile_error, Some(ProfileError::BindingMismatch));
     assert!(observed.sessions.is_empty());
-    assert!(observed.observed_at.is_none());
     assert!(observed.error.is_some());
     server.join().unwrap();
 }

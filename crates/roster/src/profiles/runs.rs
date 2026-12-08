@@ -1,8 +1,8 @@
 //! Work an agent runs in the background on the Rust service, such as a
 //! review, a build or a test. `GET /api/runs` lists only the active runs,
 //! queued or running; a run leaves the list when it ends. `GET
-//! /api/runs/{run_id}` reads one run, ended or not. An older service has
-//! neither route. Nothing here starts, cancels or retries a run.
+//! /api/runs/{run_id}` reads one run, ended or not. Nothing here starts,
+//! cancels or retries a run.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
