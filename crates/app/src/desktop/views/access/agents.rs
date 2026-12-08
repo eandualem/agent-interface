@@ -1874,9 +1874,13 @@ impl Pane {
                 |pane, _, event: &NameEvent, window, cx| match event {
                     NameEvent::Save => pane.submit_secret(window, cx),
                     NameEvent::Cancel => pane.close_secret(window, cx),
+                    // Replace was offered for the name Backbone checked, so
+                    // another name is checked anew.
                     NameEvent::Changed(_) => {
                         if let Some(form) = &mut pane.secret {
                             form.error = None;
+                            form.exists = false;
+                            form.replace = false;
                         }
                         cx.notify();
                     }
@@ -2002,9 +2006,13 @@ impl Pane {
                         )
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.menu = None;
-                            if let Some(form) = &mut pane.secret {
+                            if let Some(form) = &mut pane.secret
+                                && form.machine.as_deref() != Some(id.as_str())
+                            {
                                 form.machine = Some(id.clone());
                                 form.error = None;
+                                form.exists = false;
+                                form.replace = false;
                             }
                             cx.notify();
                         }))

@@ -893,15 +893,24 @@ impl Pane {
                     && let Err(failure) = &result
                     && let Some(form) = &mut pane.secret
                 {
-                    // The form names a machine, which is what is not found.
+                    // Only a machine the form chose, other than the agent's
+                    // own, can be what is not found.
+                    let own = pane
+                        .model
+                        .as_ref()
+                        .and_then(|model| model.agent(&form.agent))
+                        .and_then(|agent| agent.machine.as_ref())
+                        .map(|machine| machine.id.as_str());
+                    let chosen = form.machine.as_deref().filter(|id| Some(*id) != own);
                     form.error = Some(match failure {
-                        Failure::Refused(refused) if refused.code == "not_found" => {
+                        Failure::Refused(refused)
+                            if refused.code == "not_found" && chosen.is_some() =>
+                        {
                             "That machine is no longer in this profile. Choose another.".into()
                         }
                         failure => refusal(failure.clone()),
                     });
                     pane.notice = None;
-                    pane.read(cx);
                     cx.notify();
                     return;
                 }
