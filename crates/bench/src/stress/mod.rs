@@ -10,6 +10,8 @@
 //! - `stress stop` stops that app by its exact process ID.
 //! - `stress guard` reads the host's terminal and memory counts where the
 //!   load's own process may not, and keeps the run within its limits.
+//! - `stress gate` succeeds only if the app may start now; the bundle's
+//!   launcher runs it just before it starts the app.
 //! - `stress observe` sends commands to an observation build of the app and
 //!   keeps its receipts.
 
@@ -35,6 +37,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
         Some("guard") => status::guard(&options()?),
         Some("gate") => launch::gate(&options()?),
         Some("observe") => observe::observe(&options()?),
-        _ => Err("stress needs run, guard, launch, stop or observe".into()),
+        _ => Err("stress needs run, guard, gate, launch, stop or observe".into()),
     }
 }
