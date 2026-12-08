@@ -73,8 +73,13 @@ jobs:
           # A new lockfile starts from the last build of this kind, not from nothing.
           restore-keys: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
 
+      # The app's build script runs `git status`, which rewrites a fresh
+      # checkout's index; that made the next Cargo command rebuild the app.
+      # Refreshing the index first, seconds after the checkout, settles it.
       - name: Prepare patched terminal source
-        run: python3 scripts/prepare-native.py
+        run: |
+          python3 scripts/prepare-native.py
+          git update-index -q --refresh
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
