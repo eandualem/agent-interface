@@ -81,11 +81,6 @@ impl Operation {
         self.prepared.bytes()
     }
 
-    /// Whether the original create request asks for this computer's Git identity.
-    pub fn copies_git_identity(&self) -> bool {
-        self.prepared.copies_git_identity()
-    }
-
     /// A previously validated terminal result, retained through private recovery.
     pub fn terminal(&self) -> Option<&Receipt> {
         self.prepared.terminal()

@@ -65,8 +65,6 @@ pub struct Snapshot {
     pub identity: Option<Identity>,
     /// Validated terminal receipt, returned only after durable storage.
     pub terminal: Option<Receipt>,
-    /// Whether the original create request asks for this computer's Git identity.
-    pub copies_git_identity: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,7 +90,6 @@ impl Stored {
             display_name: self.operation.display_name(),
             identity: self.operation.identity().cloned(),
             terminal: self.operation.terminal().cloned(),
-            copies_git_identity: self.operation.copies_git_identity(),
         }
     }
 }
