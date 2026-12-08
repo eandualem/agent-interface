@@ -66,8 +66,9 @@ only, which is enough for backtraces and keeps `target/` small.
 runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test --no-run` and `cargo build`, removes unused build artifacts from
 `target/debug` (deleting `target/debug/incremental` once it passes 1 GiB), and
-then runs `cargo nextest run` (forwarding any arguments after `--`). It skips
-pruning when a pre-sweep step fails, the target directory is outside the
+then runs `cargo nextest run` (forwarding any arguments after `--`). If a
+pre-sweep step fails, it exits without pruning or running nextest; it skips
+pruning (and still runs nextest) when the target directory is outside the
 checkout, or another build holds its locks or writes to it before the sweep.
 
 Before submitting a change, run the local checks:

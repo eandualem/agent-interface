@@ -313,8 +313,9 @@ a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
 profiles) machine, where an offline row offers **Resume** and **Start** while
 other states offer **Restart** and **Stop**, and Option-click (Alt-click on
 Linux) opens a registered agent's card beside the pane;
-**Activity** shows a timeline of the last hour beside recent deliveries and
-events filtered by kind; **Usage** summarizes recorded token counts by agent,
+**Activity** shows a timeline of the last hour above recent deliveries and
+events, filtered by **All**, **Deliveries**, **GitHub** or **Held or
+expired**; **Usage** summarizes recorded token counts by agent,
 model or CLI and expands a row to show its session totals; **Skills** lists the
 shared skill catalog plus repository and user-level skills sampled from agent
 previews (up to 32 agents; plugin skills are not listed), opens shared skills

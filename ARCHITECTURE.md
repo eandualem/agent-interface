@@ -1220,7 +1220,7 @@ captured operator environment; other methods and controllers on that client
 also invoke `backbone pro`, `backbone runtimes`, `backbone profiles create`,
 and `backbone setup` under the same captured executable and environment. It
 preserves managed-agent identity so the provider's operator boundary still
-applies. Short-lived read commands through `Client::output` (`profiles
+applies. Short-lived commands through `Client::output` (`profiles
 list/show`, `backbone pro` and `backbone runtimes`) use a nonblocking pipe to
 bound retained output and supply backpressure, with bounded duration and
 cancellation, and own a process group cleaned before reaping its leader so
@@ -3172,7 +3172,7 @@ with the captured discovery executable and caller context. It names no profile:
 what it lists is this machine's. For another machine in a multi-machine
 profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
 falling back to the profile's default tool when an older service does not serve
-that route. Add agent excludes `"shell"` and offers installed runtimes marked
+that route or the remote machine runs an older Agent Backbone. Add agent excludes `"shell"` and offers installed runtimes marked
 `setup_supported`, submitting `POST /api/agents/start`
 (`roster::profiles::setup::start`); first-agent setup offers installed runtimes
 among Claude Code, Codex and Antigravity. Catalogs keep authentication
