@@ -47,11 +47,14 @@ jobs:
       # build against, and a virtual display for the terminal font check.
       - name: Install tmux and GPUI's libraries (Linux)
         if: runner.os == 'Linux'
-        run: >-
-          sudo apt-get update && sudo apt-get install -y tmux pkg-config
-          libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
-          libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth
-          libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+        uses: ./.github/actions/linux-packages
+        with:
+          set: test
+          arguments: >-
+            tmux pkg-config
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers
 
       - name: Install tmux (macOS)
         if: runner.os == 'macOS'
@@ -79,8 +82,13 @@ jobs:
           # A new lockfile starts from the last build of this kind, not from nothing.
           restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
 
+      # The app's build script runs `git status`, which rewrites a fresh
+      # checkout's index; that made the next Cargo command rebuild the app.
+      # Refreshing the index first, seconds after the checkout, settles it.
       - name: Prepare patched terminal source
-        run: python3 scripts/prepare-native.py
+        run: |
+          python3 scripts/prepare-native.py
+          git update-index -q --refresh
 
       - name: Test
         run: cargo nextest run --workspace --locked
@@ -130,10 +138,13 @@ jobs:
       # The libraries GPUI's Wayland and X11 backends and the webview build against.
       - name: Install GPUI's libraries (Linux)
         if: runner.os == 'Linux'
-        run: >-
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
-          libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
-          libx11-xcb-dev libwebkit2gtk-4.1-dev
+        uses: ./.github/actions/linux-packages
+        with:
+          set: build
+          arguments: >-
+            --no-install-recommends pkg-config
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libx11-xcb-dev libwebkit2gtk-4.1-dev
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
