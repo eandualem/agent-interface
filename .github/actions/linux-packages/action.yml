@@ -1,12 +1,13 @@
-# Installs Ubuntu packages, keeping the archives it downloads in the Actions
-# cache. A slow Ubuntu mirror once kept a job downloading for its whole
-# 15 minutes. The time limits below now fail such a step within about six
-# minutes, and the cache usually means there is nothing to download.
+# Installs Ubuntu packages, keeping apt's package lists and the archives it
+# downloads in the Actions cache. A slow Ubuntu mirror once kept a job
+# downloading for its whole 15 minutes, and later timed out apt-get update.
 #
-# The entry for a package set is keyed by the exact versions apt would
-# install, so a package update saves a new entry, restored from the last one.
+# With a cache entry, the install runs offline from the cached lists and
+# archives. Only when there is no entry, or apt cannot install from it
+# without downloading (say, a runner image now has newer libraries), does the
+# step go to the network, within the time limits below, and save a new entry.
 name: Install Linux packages
-description: apt-get install with the downloaded archives kept in the Actions cache
+description: apt-get install from package lists and archives kept in the Actions cache
 inputs:
   set:
     description: The name of this package set in the cache key
@@ -17,33 +18,38 @@ inputs:
 runs:
   using: composite
   steps:
-    # Within its 150 s, apt can give up on a stalled source and go on.
-    - id: plan
-      shell: bash
-      run: |
-        sudo timeout 150 apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
-        plan=$(apt-get install -s -y ${{ inputs.arguments }})
-        versions=$({ grep '^Inst ' <<< "$plan" || true; } | sha256sum | cut -c1-16)
-        echo "key=apt-${{ inputs.set }}-${{ runner.arch }}-$versions" >> "$GITHUB_OUTPUT"
-
+    # The key never matches exactly, so the newest entry of this set is restored.
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
-        path: ~/apt-archives
-        key: ${{ steps.plan.outputs.key }}
+        path: |
+          ~/apt-archives
+          ~/apt-lists
+        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: apt-${{ inputs.set }}-${{ runner.arch }}-
 
-    - shell: bash
+    # Within its 150 s, apt can give up on a stalled source and go on.
+    - id: install
+      shell: bash
       run: |
-        mkdir -p ~/apt-archives/partial
-        apt=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Dir::Cache::Archives="$HOME/apt-archives")
-        sudo timeout 240 apt-get install -y "${apt[@]}" ${{ inputs.arguments }}
-        sudo apt-get autoclean "${apt[@]}"
-        sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
-        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+        mkdir -p ~/apt-archives/partial ~/apt-lists/partial
+        apt=(-o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists")
+        net=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+        if [ -n "${{ steps.restore.outputs.cache-matched-key }}" ] &&
+          sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; then
+          echo "offline=true" >> "$GITHUB_OUTPUT"
+        else
+          sudo timeout 150 apt-get update "${apt[@]}" "${net[@]}"
+          sudo timeout 240 apt-get install -y "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}
+          sudo apt-get autoclean "${apt[@]}"
+        fi
+        sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock ~/apt-lists/partial ~/apt-lists/lock
+        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives ~/apt-lists
 
-    - if: steps.restore.outputs.cache-hit != 'true'
+    - if: steps.install.outputs.offline != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
-        path: ~/apt-archives
-        key: ${{ steps.plan.outputs.key }}
+        path: |
+          ~/apt-archives
+          ~/apt-lists
+        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
