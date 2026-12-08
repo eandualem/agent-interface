@@ -142,8 +142,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # tmux, the app's runtime libraries, and the virtual desktop and tools
-      # that drive and read it.
+      # tmux, the app's runtime libraries, the virtual desktop and tools that
+      # drive and read it, and the AppArmor profile the next step may load.
       - name: Install tmux, the app's libraries and the desktop tools
         uses: ./.github/actions/linux-packages
         with:
@@ -153,12 +153,11 @@ jobs:
             libfontconfig1 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
             libx11-xcb1 libwebkit2gtk-4.1-0 fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
             x11-xserver-utils imagemagick dbus-x11 tesseract-ocr tesseract-ocr-eng
-            libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles
 
       - name: Prepare distribution sandbox support (Ubuntu)
         run: |
           if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
-            sudo apt-get install -y apparmor-profiles
             sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
           fi
 

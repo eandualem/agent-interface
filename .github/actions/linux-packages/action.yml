@@ -2,10 +2,12 @@
 # downloads in the Actions cache. A slow Ubuntu mirror once kept a job
 # downloading for its whole 15 minutes, and later timed out apt-get update.
 #
-# With a cache entry, the install runs offline from the cached lists and
-# archives. Only when there is no entry, or apt cannot install from it
-# without downloading (say, a runner image now has newer libraries), does the
-# step go to the network, within the time limits below, and save a new entry.
+# The lists are shared by every package set of an architecture and renewed
+# weekly; the archives are kept per set. With this week's lists and the set's
+# archives, the install runs offline. Otherwise it downloads what is missing,
+# and updates the lists only when this week's are missing or cannot serve
+# the install. Lists are saved only after an update that fetched all of them;
+# when the update fails, older cached lists and archives still install offline.
 name: Install Linux packages
 description: apt-get install from package lists and archives kept in the Actions cache
 inputs:
@@ -18,15 +20,27 @@ inputs:
 runs:
   using: composite
   steps:
-    # The key never matches exactly, so the newest entry of this set is restored.
-    - id: restore
+    - id: keys
+      shell: bash
+      run: |
+        echo "lists=apt-lists-${{ runner.arch }}-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+        echo "archives=apt-archives-${{ inputs.set }}-${{ runner.arch }}-" >> "$GITHUB_OUTPUT"
+
+    # The keys never match exactly, so the newest entry is restored.
+    - id: lists
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
-        path: |
-          ~/apt-archives
-          ~/apt-lists
-        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: apt-${{ inputs.set }}-${{ runner.arch }}-
+        path: ~/apt-lists
+        key: ${{ steps.keys.outputs.lists }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ steps.keys.outputs.lists }}
+          apt-lists-${{ runner.arch }}-
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.keys.outputs.archives }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.keys.outputs.archives }}
 
     # Within its 150 s, apt can give up on a stalled source and go on.
     - id: install
@@ -35,21 +49,41 @@ runs:
         mkdir -p ~/apt-archives/partial ~/apt-lists/partial
         apt=(-o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists")
         net=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-        if [ -n "${{ steps.restore.outputs.cache-matched-key }}" ] &&
-          sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; then
-          echo "offline=true" >> "$GITHUB_OUTPUT"
-        else
-          sudo timeout 150 apt-get update "${apt[@]}" "${net[@]}"
-          sudo timeout 240 apt-get install -y "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}
+        offline() { sudo apt-get install -y --no-download "${apt[@]}" ${{ inputs.arguments }}; }
+        online() {
+          sudo timeout 240 apt-get install -y "${apt[@]}" "${net[@]}" ${{ inputs.arguments }} || return
           sudo apt-get autoclean "${apt[@]}"
+          echo "archives=true" >> "$GITHUB_OUTPUT"
+        }
+        lists='${{ steps.lists.outputs.cache-matched-key }}'
+        [ -n "$lists" ] || sudo cp -a /var/lib/apt/lists/. ~/apt-lists/
+        installed=false
+        if [[ "$lists" == '${{ steps.keys.outputs.lists }}'* ]]; then
+          if offline || online; then
+            installed=true
+          elif [ $? -eq 124 ]; then
+            exit 124
+          fi
+        fi
+        if ! $installed; then
+          if sudo timeout 150 apt-get update --error-on=any "${apt[@]}" "${net[@]}"; then
+            echo "lists=true" >> "$GITHUB_OUTPUT"
+            online
+          elif ! { [ -n "$lists" ] && offline; }; then
+            online
+          fi
         fi
         sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock ~/apt-lists/partial ~/apt-lists/lock
         sudo chown -R "$(id -u):$(id -g)" ~/apt-archives ~/apt-lists
 
-    - if: steps.install.outputs.offline != 'true'
+    - if: steps.install.outputs.lists == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
       with:
-        path: |
-          ~/apt-archives
-          ~/apt-lists
-        key: apt-${{ inputs.set }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ~/apt-lists
+        key: ${{ steps.keys.outputs.lists }}${{ github.run_id }}-${{ github.run_attempt }}
+
+    - if: steps.install.outputs.archives == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.keys.outputs.archives }}${{ github.run_id }}-${{ github.run_attempt }}
