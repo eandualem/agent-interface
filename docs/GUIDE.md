@@ -762,11 +762,14 @@ opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents** and **Browsers**.
 
 The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
-**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role
-appear under **MAIN AGENTS** so none are hidden). Under **MAIN AGENTS**, agents
+**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
+with an unrecognized role, or in an unknown swarm appear under **MAIN AGENTS**
+so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **Show N
 more agents**. Choose an agent to see and change its role (including
-**Reviewer**) and place, then its access in two parts. Machine badges
+**Reviewer**) and place, then its access in two parts. Role and **Answers to**
+are offered for change only while the agents read is fresh, and **Answers to**
+requires a role first. Machine badges
 throughout Access use the machine name or ID reported by Agent Backbone rather
 than assuming the local host.
 
@@ -778,11 +781,12 @@ capabilities it starts with; **Make it ROLE** confirms it.
 - **CONFINEMENT**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
-  that switching starts a fresh CLI session and turns **Skip prompts** off,
+  when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Backbone's warning, before **Switch to MODE** confirms it.
-  **Skip prompts**, offered only unsandboxed, lets its CLI run commands
-  without asking for permission; a warning beside it says that, with it on,
-  neither OS confinement nor permission prompts protect the machine.
+  **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
+  Agent Backbone), lets its CLI run commands
+  without asking for permission; a warning below it says that, with it on,
+  neither OS confinement nor permission prompts protect this machine.
 - **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
   as recommended for collaboration, and a granted repository moves to
@@ -790,18 +794,20 @@ capabilities it starts with; **Make it ROLE** confirms it.
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
 - **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
-  read, write, or **External, read-only** for one outside the profile's
+  **Read**, **Write**, or **External, read-only** for one outside the profile's
   Dedicated Workspace Root. **Add a secret** takes a name, a value and the
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files other agents hold, with
-  their machines, and gives the chosen one to this agent without its value
-  being typed again.
+  existing secret** lists the variables and files other agents hold on a known
+  machine that this agent does not already hold, with their machines, and gives
+  the chosen one to this agent without its value being typed again.
 
-Each grant shows its status: active in the agent's launch, configured for its
-next launch, path missing, revocation pending, or recorded only because the
-agent runs unsandboxed. A revocation Agent Backbone can't complete at once shows
+Each grant shows its status badge: **Active in launch**, **Configured (next
+launch)** (recorded and enforced from the agent's next launch, when the agent
+is offline or the grant was added after its current launch started), **Path
+missing**, **Revocation pending**, **Recorded only (unsandboxed)**, or **Status
+unknown**. A revocation Agent Backbone can't complete at once shows
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
@@ -834,13 +840,18 @@ refusal shown inline (and open repository and folder drafts are preserved
 across navigation until confirmed or cancelled). Refusals say why in plain
 words: which capability is missing, that the agent is outside the scope, that
 an agent can't change its own access or manage one of its own role or above,
+that only the profile's owner can change it,
 that a folder is outside the Dedicated Workspace Root, that a machine is
 unreachable or gone, or that the agent changed underneath the edit, with what
 changed; the agent is then shown as it is now. If Agent Backbone reports a role, confinement mode, scope, grant,
-status, capability, repository reach or access level that this version
-doesn't recognize, or an access record of a newer kind, Access displays it
-read-only (with unrecognized grants listed under **OTHER ACCESS**) rather than
-hiding it or letting you overwrite it.
+status, capability, repository reach, GitHub identity or access level that this version
+doesn't recognize, or an access record of a newer kind or missing required
+fields, Access displays it read-only (with unrecognized grants, and browser
+grants not in the currently read browsers list, listed under **OTHER ACCESS**)
+rather than hiding it or letting you overwrite it. If a change returns an
+unreadable reply or an uncertain outcome (where Agent Backbone may already
+have applied it), Access likewise keeps that agent read-only until a fresh read
+replaces it.
 
 ## Pro
 

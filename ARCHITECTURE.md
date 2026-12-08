@@ -650,41 +650,52 @@ depend on Backbone. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes. `roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
-a status, its repository reach, target scope and capabilities, at a schema
-version and revision) from the agents endpoint, and sends the Access pane's
-changes on the same binding, each through its own route: a grant, a
-revocation by grant ID, a capability, the target scope, confinement and its
+a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
+or added after launch started, `PathMissing`, `RevocationPending`,
+`RecordedOnly` or `Unknown` — its repository reach, target scope and
+capabilities, at a schema version and revision) from the agents endpoint, and
+sends the Access pane's changes on the same binding, each through its own
+route: a grant (including granting an existing secret variable or file held by
+another agent on a known machine, gathered in the pane from the agents list),
+a revocation by grant ID, a capability, the target scope, confinement and its
 skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
 edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Backbone's sentence for each capability and the mode's warning.
 The pane reads it on selection, on an `agent.access` event with a newer
-revision on its push stream, and after a resync. Switching mode first reads
-its preflight, and choosing a role first reads that role's defaults. Every
-write returns the agent's record, which the pane applies unless the one it
+revision on its push stream, and after a resync, alongside a three-second poll
+while visible. Switching mode first reads
+its preflight, and choosing a role first reads that role's defaults. Access-record
+writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences
 keeps those shown. Revisions belong to a registration: a name the list shows
 registered anew takes the list's record whole, and the forms open for it
 close. A record missing a part it needs, or holding one of the wrong type, is
-shown and never written. A record that changed underneath a write comes back with
-the refusal and is shown as it is now, with what changed. One function turns
-Backbone's refusal codes (`outside_authority` with its reason,
-`outside_workspace_root`, `invalid_request`, `secret_exists`,
-`machine_unreachable`, `mode_incompatible`, a stale revision) into sentences;
-any other refusal shows Backbone's message. A secret's value is wiped from the
+shown and never written; a write or agent-record read whose reply cannot be
+decoded, names another agent, fails with an uncertain outcome (`outcome_unknown`
+or `internal`), or omits a targeted agent in a bulk-edit reply likewise calls
+`AgentAccess::mark_incomplete()`, keeping that agent read-only (at its highest
+seen revision) until a fresh read replaces it. A record that changed underneath
+a write comes back with the refusal and is shown as it is now, with what
+changed (or read-only if the stale reply lacks a complete record for that
+agent). One function turns Backbone's refusal codes (`outside_authority` with
+its reason, `outside_workspace_root`, `invalid_request`, `secret_exists`,
+`machine_not_found`, `machine_unreachable`, `mode_incompatible`, a stale
+revision) into sentences; any other refusal shows Backbone's message. A secret's value is wiped from the
 form once sent. `roster::profiles::browsers` reads and
 changes Backbone's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
-and follows their `browser.changed` events, with `agent.access`, on the push
+and follows their `browser.changed` events, with `agent.access` and `resync`, on the push
 stream on a worker of the pane's own while it lives. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
-fails closed to read-only display for unrecognized roles, modes, reaches,
-grants or access levels, and for a whole record at a schema version it does
-not know (never sending unknown values back). Role and placement are offered
+fails closed to read-only display for unrecognized roles, modes, scopes, reaches,
+grants, statuses, capabilities, GitHub identity values or access levels, and
+for a whole record at a schema version it does not know (never sending unknown
+values back). Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
@@ -839,8 +850,12 @@ display metadata and never authorize local file reads. Cancellation and binding
 refusals stop the chain. Repository and runtime-local skills are excluded, and
 native library navigation remains separate from this reader. The one write is
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
-identity: it retires one of the owner's policies or restores an edited built-in
-one, and the catalog's `has_default` says which the reader offers.
+identity: it retires one of the owner's policies (answered with JSON `null`,
+closing the reader) or restores an edited built-in one (answered with the
+default `text`, shown in place while re-reading its latest snapshot to anchor
+discussion), while an unreadable success reply surfaces as `outcome_unknown`.
+The catalog's `built_in` hides both actions for an unedited built-in default,
+and `has_default` selects between **Restore default** and **Delete**.
 
 Disposable Unix-socket checks cover the handshake, follow-up request headers,
 independent roster
@@ -3012,7 +3027,8 @@ makes also re-reads the Secrets list, where the gate reports a mode's missing or
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 `rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
-credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
+credential (a present malformed field fails closed to `Unknown` and renders
+read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
 elsewhere. Agent Backbone's GitHub identity fixtures are copied byte for byte
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
