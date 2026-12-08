@@ -3291,8 +3291,9 @@ uses its own controller and journal with the same durable recovery boundary.
 
 Recovered controller state crosses a fresh directory-sync barrier before it is
 returned or treated as terminal. A visible record alone cannot establish durable
-completion after an earlier post-rename sync failure. The journal's ordinary
-read remains a storage inspection; `read_durable` provides this recovery barrier.
+completion after an earlier post-rename sync failure. The journal's plain read,
+which only tests use, inspects storage without that barrier; `read_durable`
+provides it.
 
 Setup terminal observations have a separate private checkpoint from request
 intent. They retain the request, action, sequence and bounded outcome/retry
