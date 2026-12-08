@@ -197,8 +197,13 @@ has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
 Backbone, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
-GitHub appears as yours, they read what your token reads, GitHub can't narrow
-your token to each agent, and searches and notifications don't work for them.
+GitHub appears as yours, and their searches, notifications and granted
+repositories read with your token, so they read what it reads. Agent Backbone
+refuses their writes to repositories granted **Read** or not granted, pushes to
+repositories granted **Read + issues**, and writes naming no repository. Other
+writes carry your token, so **Read + issues** doesn't stop code changes through
+GitHub's API: your token's own scope is the only limit there, and a
+fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
 token is stored. The row says which one agents act as now and whether that
 credential is missing. Only the profile's owner can change it. When a
@@ -591,17 +596,20 @@ another.
 
 ### Approve a machine that asks to join
 
-While a machine asks to join the profile of the current workspace, the sidebar
-shows a **JOIN REQUESTS** section above **CONNECTIONS**, and the workspace's
-slot is marked as needing you. Each request names the machine, the time it
-lapses and its six-digit number. Check that the asking machine shows the same
-number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
-profile shows the request, and it goes away on all of them once it is answered,
-lapses or the machine gives it up. The section then says briefly how it ended,
-unless the app was out of touch with Agent Backbone at the time.
-The oldest two requests show at a time, with a count of the rest. Agent
-Backbone shows join requests only to an app you opened yourself, not one
-started from an agent's terminal; such an app says so instead.
+While a machine asks to join a workspace's profile, the workspace's slot in
+the sidebar is marked as needing you, and **Waiting on You** lists the request
+above the decisions. Each request names the machine, the time it lapses, its
+fingerprint (`SHA256:` and groups of four characters) and, when an agent
+started the join, that agent. Check that the asking machine shows the same
+fingerprint, then choose **Approve**, or **Deny** to refuse it. A request this
+app may not answer says that only an approver with the Machines capability
+can, and has no buttons. Every machine of the profile shows the request, and it
+goes away on all of them once it is answered, lapses or the machine gives it
+up. Waiting on You then says briefly how it ended, unless the app was out of
+touch with Agent Backbone at the time. Agent Backbone lists join requests to
+the owner and the profile's agents, and only the owner or an agent with the
+Machines capability may answer them. If it refuses this app the list, Waiting
+on You says so instead.
 
 On another network, use a join code instead. On a machine of the profile,
 choose **Get a join code** under **Machines** and copy the code; it works once,
@@ -742,25 +750,67 @@ records that change nothing.
 
 ## Access and named browsers
 
-**Access** shows what each agent in a profile may reach, who it answers to,
-and what it has asked for. Open it from Jump (type `access` or `browsers`) or
+**Access** shows what each agent in a profile may reach and who it answers
+to. Open it from Jump (type `access` or `browsers`) or
 in an empty pane, by typing its name or under **Configure & monitor**. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
-between **Agents**, **Requests** (with how many wait) and **Browsers**.
+between **Agents** and **Browsers**.
 
 The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
 **MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role
 appear under **MAIN AGENTS** so none are hidden). Under **MAIN AGENTS**, agents
-that are asking for something come first, then those running, so neither is
-folded away under **Show N more agents**. Choose an agent to see and change its
-role (including **Reviewer**), place, confinement, GitHub repositories, browsers,
-folders and secrets. Machine badges throughout Access use the machine name or ID
-reported by Agent Backbone rather than assuming the local host.
+that are running come first, so none of them is folded away under **Show N
+more agents**. Choose an agent to see and change its role (including
+**Reviewer**) and place, then its access in two parts. Machine badges
+throughout Access use the machine name or ID reported by Agent Backbone rather
+than assuming the local host.
 
-Its **BROWSERS** section lists the browser requests it is waiting on, with
-**Review**, or **Make it** when the browser asked for doesn't exist yet on this
-computer, and a switch for each named browser. A named browser is a separate
+Choosing a role first shows what an agent of that role manages and the
+capabilities it starts with; **Make it ROLE** confirms it.
+
+**PERSONAL EXECUTION ACCESS** is what the agent itself may reach:
+
+- **CONFINEMENT**: **Sandboxed** keeps it OS-confined to its workspace and its
+  grants; **Unsandboxed** runs it without OS confinement. Choosing the other
+  mode first checks what switching does: it lists why it can't switch, or says
+  that switching starts a fresh CLI session and turns **Skip prompts** off,
+  with Agent Backbone's warning, before **Switch to MODE** confirms it.
+  **Skip prompts**, offered only unsandboxed, lets its CLI run commands
+  without asking for permission; a warning beside it says that, with it on,
+  neither OS confinement nor permission prompts protect the machine.
+- **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
+  issues** or **Write**. **Read + issues** is chosen first when adding one,
+  as recommended for collaboration, and a granted repository moves to
+  another level in one click. When the agent reaches more on it through its
+  role, as its own repository or through profile-wide reach, the row says so
+  beside the grant's level.
+- **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
+  read, write, or **External, read-only** for one outside the profile's
+  Dedicated Workspace Root. **Add a secret** takes a name, a value and the
+  machine it is kept on; if one of that name exists there, **Replace** offers
+  to overwrite it. The value is never kept after it is sent: a failed add
+  keeps the name and machine and asks for the value again.
+
+Each grant shows its status: active in the agent's launch, configured for its
+next launch, path missing, revocation pending, or recorded only because the
+agent runs unsandboxed. A revocation Agent Backbone can't complete at once shows
+**Revocation pending** with its reason, and one it hasn't said is done shows
+**Revocation not confirmed yet**.
+
+**MANAGEMENT SCOPE & CAPABILITIES** is what the agent may do for others:
+whether it manages no agents, a team of named agents (added and removed
+there), or the whole profile, and the eleven capabilities, each with Agent
+Backbone's sentence on what it lets this agent do. A capability can be switched
+only once that sentence has been read.
+
+**Bulk edit**, in the agent list's toolbar, makes one change to several agents:
+choose them in the list, then add a repository, folder or Docker grant, revoke
+one grant or, chosen as such, every grant of a kind, or set a capability.
+**Apply** shows each agent's result, and lists any chosen agent it was not
+sent to, with why. Agents this version can't change can't be chosen.
+
+Its **BROWSERS** section has a switch for each named browser. A named browser is a separate
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
@@ -770,15 +820,20 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
-When a form submission fails — adding a repository or folder, deciding a request
-with a note, creating, saving or cancelling a new browser, adding a browser user
-or giver, or confirming a browser deletion — the form or selection stays intact
-with Agent Backbone's refusal shown inline (and open repository, folder, and
-request-note drafts are preserved across navigation until confirmed or
-cancelled). If Agent Backbone reports a role, confinement mode, GitHub identity
-mode, repository reach, request state, grant or access level that this version
-doesn't recognize, Access displays it read-only (with unrecognized grants listed
-under **OTHER ACCESS**) rather than hiding it or letting you overwrite it.
+When a form submission fails — adding a grant or secret, a bulk edit,
+creating, saving or cancelling a new browser, adding a browser user or giver,
+or confirming a browser deletion — the form or selection stays intact with the
+refusal shown inline (and open repository and folder drafts are preserved
+across navigation until confirmed or cancelled). Refusals say why in plain
+words: which capability is missing, that the agent is outside the scope, that
+an agent can't change its own access or manage one of its own role or above,
+that a folder is outside the Dedicated Workspace Root, that a machine is
+unreachable or gone, or that the agent changed underneath the edit, with what
+changed; the agent is then shown as it is now. If Agent Backbone reports a role, confinement mode, scope, grant,
+status, capability, repository reach or access level that this version
+doesn't recognize, or an access record of a newer kind, Access displays it
+read-only (with unrecognized grants listed under **OTHER ACCESS**) rather than
+hiding it or letting you overwrite it.
 
 ## Pro
 
@@ -885,8 +940,10 @@ responses** reads further back.
 ### Waiting on You
 
 **Waiting on You** holds the decisions your orchestrators put to you, oldest
-first, as one queue. Each card says who asks and what it is about, the
-question and a short outline, and the options; the recommended one says so.
+first, as one queue, under any machines asking to join the profile (see
+[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join)).
+Each card says who asks and what it is about, the question and a short
+outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan

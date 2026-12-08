@@ -101,24 +101,6 @@ pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
 }
 
-/// An uppercase section label with an optional trailing control.
-pub fn section(label: &'static str) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .h(px(t.size.section_label))
-            .pl(px(t.space.s18))
-            .pr(px(t.space.s10))
-            .text_color(c.muted),
-        &t.text.label,
-    )
-    .child(label)
-}
-
 /// A key or shortcut in a keycap.
 pub fn keycap(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());

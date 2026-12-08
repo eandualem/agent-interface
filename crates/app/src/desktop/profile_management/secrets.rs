@@ -17,7 +17,7 @@ use agent_interface_roster::profiles::{
 use field::{Event, Masked, wipe};
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
-mod field;
+pub(in crate::desktop) mod field;
 
 /// GitHub's token, which agents use for GitHub. Its row is always first,
 /// set or not.

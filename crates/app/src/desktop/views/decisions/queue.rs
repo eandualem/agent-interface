@@ -13,6 +13,7 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    join_requests::{self, Requests},
     name::NameField,
 };
 
@@ -28,10 +29,13 @@ pub(super) fn queue(
         .iter()
         .filter(|d| d.state == DecisionState::Open)
         .collect();
+    let joins = joins(pane, cx);
+    let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let mut list = column()
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
+        .children(joins.map(|(_, group)| group))
         .child(
             div()
                 .flex()
@@ -73,7 +77,7 @@ pub(super) fn queue(
     {
         list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
-    if open.is_empty() {
+    if open.is_empty() && joining == 0 {
         list = list.child(
             div()
                 .py(px(t.space.s28 * 2.0))
@@ -129,6 +133,47 @@ pub(super) fn queue(
         )
         .child(submit_bar(pane, &open, &answers, cx))
         .into_any_element()
+}
+
+/// Machines asking to join the pane's profile, oldest first, each answered
+/// on its own, with what came of the last answer or why none can be read;
+/// and how many wait.
+fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui::Div)> {
+    if pane.reports.waiting.joins.is_none() {
+        let requests = Requests::shared(pane.connection.as_ref()?, cx);
+        let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
+        pane.reports.waiting.joins = Some((requests, redraw));
+    }
+    let (entity, _) = pane.reports.waiting.joins.as_ref()?;
+    let requests = entity.read(cx);
+    if requests.waiting.is_empty() && requests.closed.is_none() && requests.refused.is_none() {
+        return None;
+    }
+    let (t, c) = (tokens(), colors());
+    let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.row).child(text);
+    let waiting = requests.waiting.len();
+    let group = column()
+        .gap(px(t.space.s8))
+        .when(waiting > 0, |el| {
+            el.child(
+                ui::text(div().text_color(c.text), &t.text.figure)
+                    .text_size(px(t.size.decision_heading))
+                    .child(if waiting == 1 {
+                        "1 machine is asking to join".to_owned()
+                    } else {
+                        format!("{waiting} machines are asking to join")
+                    }),
+            )
+        })
+        .children(requests.refused.map(|refused| meta(refused.into())))
+        .children(
+            requests
+                .waiting
+                .iter()
+                .map(|request| join_requests::card(entity, request, cx)),
+        )
+        .children(requests.closed.clone().map(meta));
+    Some((waiting, group))
 }
 
 /// The confirmation after a submission.
