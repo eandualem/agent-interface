@@ -142,7 +142,6 @@ struct TabMenu {
     workspace: String,
     tab: Tab,
     shell: Option<AttachmentTarget>,
-    creation: Option<creation_origin::Target>,
 }
 
 impl TabMenu {
