@@ -274,8 +274,8 @@ impl Flow {
         cx.notify();
     }
 
-    /// The Git choice saved with a first profile made or asked for before the
-    /// app last closed: the name and email typed then, else none.
+    /// The Git choice saved with a first profile made before the app last
+    /// closed: the name and email typed then, else none.
     pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
         self.chosen = Some(match typed {
             Some((name, email)) => {
@@ -318,7 +318,7 @@ impl Flow {
     /// folded, as they are optional.
     fn found_identity(&mut self, computer: (String, String), cx: &mut Context<Self>) {
         let (name, email) = computer.clone();
-        // A recovered request's typed values stay in the fields.
+        // The values typed for a profile carried on with stay in the fields.
         if !matches!(self.chosen, Some(Identity::Typed(..))) {
             self.git
                 .name

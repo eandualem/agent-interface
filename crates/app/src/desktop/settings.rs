@@ -88,7 +88,7 @@ pub struct Settings {
     pub setup_done: bool,
     /// The first profile first run made, until its guide starts.
     pub setup_profile: Option<String>,
-    /// The Git name and email typed for that request, set once it is made.
+    /// The Git name and email typed for that profile, if any.
     pub setup_identity: Option<(String, String)>,
     /// The workspaces whose Connections peer list was minimised, each by
     /// its profile and workspace (see `views::connections`).
