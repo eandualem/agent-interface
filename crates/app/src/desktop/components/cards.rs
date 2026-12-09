@@ -572,7 +572,10 @@ pub fn setup_stage(
                 // As wide as the column, or the stage when it is narrower.
                 .w_full()
                 .max_w(px(t.size.setup_column))
-                .mt(px(top))
+                // Padding, not margin: GPUI scrolls over its children's own
+                // bounds, so a margin above the column could never be
+                // scrolled past and the column's foot would stay hidden.
+                .pt(px(top))
                 .pb(px(t.size.titlebar))
                 .flex()
                 .flex_col()

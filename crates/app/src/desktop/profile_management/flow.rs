@@ -1090,10 +1090,7 @@ impl Flow {
             .children(self.error.clone().map(|error| {
                 div()
                     .pt(px(t.space.s10))
-                    .flex()
-                    .justify_center()
-                    .text_center()
-                    .child(meta(error, c.attention_text))
+                    .child(meta(error, c.attention_text).w_full().text_center())
             }))
             .when(!self.first, |el| {
                 el.child(

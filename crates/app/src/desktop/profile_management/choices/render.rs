@@ -825,17 +825,12 @@ impl Form {
                 .children(status.map(|status| {
                     div()
                         .pt(px(t.space.s10))
-                        .flex()
-                        .justify_center()
-                        .child(note(status.into(), false))
+                        .child(note(status.into(), false).w_full().text_center())
                 }))
                 .children(problem.map(|problem| {
                     div()
                         .pt(px(t.space.s10))
-                        .flex()
-                        .justify_center()
-                        .text_center()
-                        .child(note(problem.into(), true))
+                        .child(note(problem.into(), true).w_full().text_center())
                 }))
                 .child(
                     div()

@@ -243,7 +243,7 @@ impl Render for Terms {
                         .gap(px(t.space.s10))
                         .child(div().pt(px(t.space.s6)).child(ui::dot(c.accent)))
                         .child(
-                            ui::text(div().flex_1().text_color(c.text_2), &t.text.row)
+                            ui::text(div().flex_1().min_w_0().text_color(c.text_2), &t.text.row)
                                 .child(*point),
                         ),
                 )
@@ -273,8 +273,8 @@ impl Render for Terms {
                 ),
             )
             .child(
-                div().pt(px(t.space.s12)).flex().justify_center().text_center().child(
-                    ui::text(div().text_color(c.muted), &t.text.meta).child(SharedString::from(
+                div().pt(px(t.space.s12)).child(
+                    ui::text(div().w_full().text_center().text_color(c.muted), &t.text.meta).child(SharedString::from(
                         format!(
                             "Accept means you agree to the Terms of Service and Privacy Policy, version {VERSION}."
                         ),
