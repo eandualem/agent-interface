@@ -2850,16 +2850,27 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 Agent Backbone holds the Pro licence and enforces every limit; the app has no
 gating logic and keeps no Pro state of its own. It speaks to Agent Backbone
 through the `backbone` command line, as for other machine-level work:
-`backbone pro status --json` for the plan, and `pro signup`, `pro verify` and
-`pro forget` for the account. The roster crate's `pro` module reads the status
-body and the refusal body (`{"detail": {"code", "feature", ...}}`) into types,
+`backbone pro status --json` for the plan, `pro login start`, `status`,
+`complete` and `cancel` to sign in on the website, and `pro forget` for the
+account. The roster crate's `pro` module reads the status, login start and
+login status bodies and the refusal body (`{"detail": {"code", "feature",
+...}}`, also a failed login's `error`) into types,
 and the screens key what they show off the refusal's code and feature, never its
 message. The command runner in `crates/app/src/profiles.rs` reads stdout to the
 end on a non-zero exit, so a refused command's body reaches the app; every other
 caller still treats any non-zero exit as a failure.
 
-Settings › Pro reads the status each time the page opens. Sign-up passes the
-accepted terms version and time from settings. A profile create refused with
+Agent Backbone owns the whole browser sign-in: the PKCE exchange, its loopback
+listener and storing the licence. The app registers no URL scheme and holds no
+secret. Settings › Pro reads the status each time the page opens. **Upgrade /
+Sign in** runs `pro login start`, opens the returned page in the browser and
+asks `pro login status ID` once a second, on a task the page owns, until the
+login completes, fails, expires or is cancelled. Polls are reads, outside the
+page's one-request-at-a-time guard. The login is held with that task; dropping
+it, by **Cancel** or because Settings closed, stops polling and sends `pro
+login cancel ID` in the background, unless the login already ended. A one-time
+code pasted from the website goes to `pro login complete ID --code-stdin` on
+stdin, never in arguments, notes or logs. A profile create refused with
 `pro_required` is recorded with that code, and New Profile then offers sign-up.
 A refusal over the profile's socket with that code, such as a Connections
 request, reads as the feature's sentence and where to sign up, instead of the
