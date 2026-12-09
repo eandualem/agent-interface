@@ -1460,4 +1460,187 @@ mod tests {
         ));
         assert!(registry.entries.is_empty());
     }
+
+    #[test]
+    fn reconcile_caps_concurrency_shares_in_flight_profile_and_inherit_drops_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = crate::desktop::tests::write_test_script(
+            root.path(),
+            "provider",
+            "#!/bin/sh\nexit 1\n",
+        );
+        let client = Client::new(bin, "/usr/bin:/bin".into()).unwrap();
+
+        let mut layout = Layout::initial("/work".into());
+        layout.workspaces[0].profile_id = Some("profile-a".into());
+        layout.add_workspace("A-copy".into());
+        layout.workspaces[1].profile_id = Some("profile-a".into());
+        layout.add_workspace("B".into());
+        layout.workspaces[2].profile_id = Some("profile-b".into());
+        layout.add_workspace("C".into());
+        layout.workspaces[3].profile_id = Some("profile-c".into());
+
+        let mut registry = Registry::default();
+        // Workspaces 0 and 1 share profile-a (1 attempt); concurrency cap is 2 so profile-c waits.
+        let work = registry.reconcile(&layout, Some(&client));
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].workspace, layout.workspaces[0].id);
+        assert_eq!(work[1].workspace, layout.workspaces[2].id);
+
+        // Failing profile-a propagates the failure to both waiting workspaces on profile-a.
+        let mut iter = work.into_iter();
+        let first = iter.next().unwrap().run();
+        assert!(registry.accept(first));
+        assert!(registry.failure(&layout.workspaces[0]).is_some());
+        assert!(registry.failure(&layout.workspaces[1]).is_some());
+
+        // Inheriting drops failed results so a new window retries them fresh, while keeping Ok bindings.
+        let (_dir, conn_b) = provider_joined("b");
+        assert!(registry.bind(&layout.workspaces[2], conn_b.clone()));
+        let inherited = registry.inherit();
+        assert!(inherited.failure(&layout.workspaces[0]).is_none());
+        assert!(matches!(
+            inherited.route(&layout.workspaces[2]),
+            Route::Bound(c) if c.connection_key() == conn_b.connection_key()
+        ));
+
+        // rebind matches exact workspace id and previous profile_id; standalone stays None for adoption.
+        let mut plain = Layout::initial("/work".into());
+        let ws_id = plain.workspaces[0].id.clone();
+        assert!(rebind(&mut plain, &ws_id, Some("profile-a"), "profile-b").is_none());
+        assert!(
+            rebind(&mut plain, &ws_id, None, "profile-b")
+                .unwrap()
+                .profile_id
+                .is_none()
+        );
+        plain.workspaces[0].profile_id = Some("profile-a".into());
+        assert_eq!(
+            rebind(&mut plain, &ws_id, Some("profile-a"), "profile-b")
+                .unwrap()
+                .profile_id
+                .as_deref(),
+            Some("profile-b")
+        );
+    }
+
+    #[test]
+    fn browser_profile_scoping_folders_retire_panes_and_first_open_gating() {
+        let (_a_dir, conn_a) = provider_joined("a");
+        let (_b_dir, conn_b) = provider_joined("b");
+        let directory = tempfile::tempdir().unwrap();
+        drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
+        let mut store =
+            agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(None, "/".into(), true);
+        model.add_tab(None, "/repo/one".into(), true);
+        model.add_tab(None, "/repo/one".into(), true);
+        model.add_workspace("Second".into());
+        model.add_tab(None, "/repo/two".into(), true);
+        let first_ws = model.workspaces[0].id.clone();
+        model.choose_workspace(&first_ws);
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+        let mut browser = Browser {
+            layout: Some(crate::library::WindowLayout::new(store.load().unwrap())),
+            ..Default::default()
+        };
+        // workspace_folders excludes "/" and deduplicates repeated cwds in layout order.
+        assert_eq!(
+            browser.workspace_folders(),
+            vec![
+                std::path::PathBuf::from("/repo/one"),
+                std::path::PathBuf::from("/repo/two"),
+            ]
+        );
+
+        // Standalone workspace is available and owns its focused pane.
+        let focused_pane = browser
+            .layout
+            .as_ref()
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .id
+            .clone();
+        assert!(!browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_some());
+        assert!(matches!(
+            browser.pane_owner(&focused_pane),
+            Some(Owner::Standalone)
+        ));
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "standalone-agent".into());
+        browser.retire_profile_panes();
+        assert_eq!(
+            browser.browser_panes.get(&focused_pane).map(String::as_str),
+            Some("standalone-agent")
+        );
+
+        // Switching the workspace to a profile without a connection makes it unavailable
+        // and hides keyboard_pane; profile_failure reports missing Backbone client first.
+        browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
+            Some("profile-a".into());
+        assert!(browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_none());
+        browser.profile_client = Some(Err(()));
+        assert!(
+            browser
+                .profile_failure()
+                .unwrap()
+                .contains("could not be found")
+        );
+        browser.profile_client = None;
+
+        // Binding the workspace changes pane owners from Standalone -> Bound(A),
+        // retiring tracked panes, resetting focus, and surfacing any binding report.
+        let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+        assert!(browser.workspace_profiles.bind(&space, conn_a.clone()));
+        assert!(!browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_some());
+        browser.binding_report = Some((first_ws.clone(), "1 earlier shell keeps running.".into()));
+        browser.reset_focus = false;
+        browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
+        assert!(browser.reset_focus);
+        let notice = browser.save_notice.as_deref().unwrap();
+        assert!(notice.contains("workspace binding changed"), "{notice}");
+        assert!(
+            notice.contains("1 earlier shell keeps running."),
+            "{notice}"
+        );
+        assert!(browser.binding_report.is_none());
+
+        // Rebinding to another profile changes Owner(A) -> Owner(B) and retires panes again.
+        browser.save_notice = None;
+        browser.reset_focus = false;
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "profile-a-agent".into());
+        browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
+            Some("profile-b".into());
+        let space_b = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+        assert!(browser.workspace_profiles.bind(&space_b, conn_b));
+        browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
+        assert!(browser.reset_focus);
+        assert!(browser.save_notice.is_some());
+
+        // first_open_answer defers Ok while a save is running and suppresses further answers until saved.
+        browser.saving = true;
+        assert_eq!(browser.first_open_answer(Ok(())), None);
+        assert!(browser.first_open_saving);
+        assert_eq!(browser.first_open_answer(Err("late")), None);
+        browser.first_open_saving = false;
+        browser.saving = false;
+        assert_eq!(browser.first_open_answer(Ok(())), Some(Ok(())));
+        assert_eq!(
+            browser.first_open_answer(Err("failed")),
+            Some(Err("failed"))
+        );
+    }
 }

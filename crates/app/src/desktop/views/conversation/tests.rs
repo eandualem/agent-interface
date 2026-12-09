@@ -185,3 +185,126 @@ fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
         Some(&Redelivery::Note("not loaded".into()))
     );
 }
+
+#[test]
+fn stored_receive_preserves_locally_sent_entries_bridges_overlap_and_drops_earlier_on_gap() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let mut stored = Stored::new(
+        stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+        Kind::Response,
+    );
+
+    // Initial page sets earlier_cursor and fetched IDs.
+    stored.receive(page(&[10, 11], Some("cur-1")));
+    assert_eq!(stored.last(), Some(11));
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-1"));
+
+    // Simulate a locally sent entry (id 15, not in `fetched`) appended to the page.
+    let local_sent = page(&[15], None).entries.pop().unwrap();
+    stored.page.as_mut().unwrap().entries.push(local_sent);
+
+    // Next overlapping poll (11, 12) preserves local entry 15 (newer than 12) and moves scrolled-off 10 into `earlier`.
+    stored.receive(page(&[11, 12], Some("cur-2")));
+    assert_eq!(stored.last(), Some(12));
+    assert_eq!(
+        stored.earlier.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![10]
+    );
+    assert_eq!(
+        stored
+            .page
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![11, 12, 15]
+    );
+    // Continuity preserved: earlier_cursor stays at the older page's cursor.
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-1"));
+
+    // A non-overlapping page with `older: Some(...)` indicates a gap: clears `earlier` and resets `earlier_cursor`.
+    stored.receive(page(&[40, 41], Some("cur-gap")));
+    assert!(stored.earlier.is_empty());
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-gap"));
+    // Entry 15 is older than newest (41), so it is no longer carried as unsynced local tail.
+    assert_eq!(
+        stored
+            .page
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![40, 41]
+    );
+}
+
+#[test]
+fn stored_unsettled_rotates_in_chunks_of_fifty_and_kept_images_prioritize_requested() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let mut stored = Stored::new(
+        stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+        Kind::Response,
+    );
+
+    // 60 unsettled entries (Pending / Held / tracked in redelivery) plus 10 delivered entries.
+    for id in 1..=70u64 {
+        let delivery = if id <= 30 {
+            "pending"
+        } else if id <= 55 {
+            "held"
+        } else {
+            "delivered"
+        };
+        stored.earlier.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": "msg",
+                "delivery": delivery,
+            }))
+            .unwrap(),
+        );
+    }
+    for id in 56..=60u64 {
+        stored
+            .redelivery
+            .insert(id, Redelivery::Note("retry me".into()));
+    }
+
+    let first = stored.unsettled();
+    assert_eq!(first.len(), 50);
+    assert_eq!(first[0], 1);
+    assert_eq!(first[49], 50);
+
+    // Second poll rotates through the remaining 10 and wraps around to fill 50.
+    let second = stored.unsettled();
+    assert_eq!(second.len(), 50);
+    assert_eq!(second[0], 51);
+    assert_eq!(second[9], 60);
+    assert_eq!(second[10], 1);
+
+    // kept_images puts still-held requested IDs latest-first, then newest held IDs up to SHOWN_IMAGES without duplicates.
+    let total_held = SHOWN_IMAGES + 10;
+    let held_owned: Vec<String> = (1..=total_held).map(|i| format!("img-{i}")).collect();
+    let held: Vec<&str> = held_owned.iter().map(String::as_str).collect();
+    let tail_a = format!("img-{}", SHOWN_IMAGES + 3);
+    let tail_b = format!("img-{}", SHOWN_IMAGES + 7);
+    let requested = VecDeque::from([
+        tail_a.clone(),
+        "img-gone".to_owned(),
+        "img-2".to_owned(),
+        tail_b.clone(),
+    ]);
+    let kept = attachments::kept_images(&held, &requested);
+    let mut expected = vec![tail_b, "img-2".to_owned(), tail_a, "img-1".to_owned()];
+    expected.extend((3..=SHOWN_IMAGES).map(|i| format!("img-{i}")));
+    assert_eq!(kept, expected);
+}

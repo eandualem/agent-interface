@@ -992,4 +992,168 @@ mod tests {
         text.replace(None, " Straße\u{a0}\u{200b} ", false);
         assert_eq!(text.value, " Straße ");
     }
+
+    #[test]
+    fn multiline_chat_and_limited_fields_enforce_enter_filtering_and_overflow_clearing() {
+        let plain = gpui::Modifiers::none();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..gpui::Modifiers::none()
+        };
+        let command = if cfg!(target_os = "macos") {
+            gpui::Modifiers {
+                platform: true,
+                ..gpui::Modifiers::none()
+            }
+        } else {
+            gpui::Modifiers {
+                control: true,
+                ..gpui::Modifiers::none()
+            }
+        };
+        let command_alt = gpui::Modifiers {
+            alt: true,
+            ..command
+        };
+
+        let single = Text::default();
+        assert_eq!(enter(&single, plain), Some(Enter::Send));
+        assert_eq!(enter(&single, shift), None);
+        assert_eq!(enter(&single, command), None);
+
+        let mut multi = Text::multiline("first");
+        assert_eq!(enter(&multi, plain), Some(Enter::Newline));
+        assert_eq!(enter(&multi, shift), Some(Enter::Newline));
+        assert_eq!(enter(&multi, command), Some(Enter::Send));
+        assert_eq!(enter(&multi, command_alt), None);
+
+        // Multiline keeps newlines and tabs, strips other control characters, and has no 80-char cap.
+        let long = format!("\n\t{}\r\x07", "x".repeat(100));
+        multi.cursor = multi.value.len();
+        multi.anchor = multi.cursor;
+        multi.replace(None, &long, false);
+        assert_eq!(multi.value, format!("first\n\t{}", "x".repeat(100)));
+
+        let chat = Text {
+            feedback: true,
+            chat: true,
+            ..Text::default()
+        };
+        assert_eq!(enter(&chat, plain), Some(Enter::Send));
+        assert_eq!(enter(&chat, shift), Some(Enter::Newline));
+        assert_eq!(enter(&chat, command), Some(Enter::Send));
+
+        // A limited field trims multi-character pastes, keeps a single typed space,
+        // and clears the entire value instead of truncating on overflow.
+        let mut limited = Text {
+            limit: Some(6),
+            ..Text::default()
+        };
+        limited.replace(None, "  ab12  ", false);
+        assert_eq!(limited.value, "ab12");
+        limited.replace(None, " ", false);
+        assert_eq!(limited.value, "ab12 ");
+        limited.replace(None, "too-long", false);
+        assert_eq!(limited.value, "");
+        assert_eq!((limited.anchor, limited.cursor), (0, 0));
+    }
+
+    #[test]
+    fn utf16_selection_accessible_run_ime_compose_and_image_paste_paths_stay_accurate() {
+        let mut text = Text {
+            value: "A😀e\u{301}語".into(),
+            anchor: 5,
+            cursor: 1,
+            ..Text::default()
+        };
+        // Reversed selection normalizes min..max and round-trips UTF-16 <-> bytes across surrogates.
+        assert_eq!(text.selection(), 1..5);
+        assert_eq!(text.utf16(1..5), 1..3);
+        assert_eq!(text.bytes(0..99), 0..text.value.len());
+
+        // Accessible run maps anchor and cursor to character indices.
+        text.anchor = 5;
+        text.cursor = 8;
+        let (_, anchor_idx, cursor_idx) = text.accessible_run();
+        assert_eq!((anchor_idx, cursor_idx), (2, 4));
+
+        // IME compose marks inserted text and applies its UTF-16 sub-selection.
+        text.compose(Some(1..3), "a😀b", Some(Range { start: 3, end: 1 }));
+        assert_eq!(text.value, "Aa😀be\u{301}語");
+        assert_eq!(text.marked, Some(1..7));
+        assert_eq!((text.anchor, text.cursor), (6, 2));
+        assert_eq!(text.selection(), 2..6);
+
+        // holds_images accepts only all-image external paths (including HEIC/HEIF).
+        let image_paths = ClipboardItem::new_string(String::new());
+        assert!(!holds_images(&image_paths));
+        let only_images = ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![
+                    std::path::PathBuf::from("/tmp/a.png"),
+                    std::path::PathBuf::from("/tmp/b.HEIC"),
+                ]
+                .into(),
+            ))],
+        };
+        assert!(holds_images(&only_images));
+        let mixed_paths = ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![
+                    std::path::PathBuf::from("/tmp/a.png"),
+                    std::path::PathBuf::from("/tmp/notes.txt"),
+                ]
+                .into(),
+            ))],
+        };
+        assert!(!holds_images(&mixed_paths));
+    }
+
+    #[gpui::test]
+    fn read_only_name_field_blocks_key_and_ime_edits(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|window, cx| {
+            let mut field = NameField::feedback(window, cx);
+            field.set_value("hello\nworld", cx);
+            field.set_read_only(true);
+            field
+        });
+        let field = window.root(cx).unwrap();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(0usize));
+        let counted = events.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&field, move |_, event: &NameEvent, _| {
+                if matches!(event, NameEvent::Changed(_)) {
+                    *counted.borrow_mut() += 1;
+                }
+            })
+        });
+
+        window
+            .update(cx, |field, window, cx| {
+                // Read-only blocks direct input handler mutations and key events.
+                field.replace_text_in_range(None, "blocked", window, cx);
+                field.replace_and_mark_text_in_range(None, "ime", None, window, cx);
+                field.key(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(field.value(), "hello\nworld");
+                assert!(!field.composing());
+
+                // Unlocking permits IME composition and unmark_text emits Changed for multiline fields.
+                field.set_read_only(false);
+                field.replace_and_mark_text_in_range(None, "!", None, window, cx);
+                assert!(field.composing());
+                assert_eq!(field.value(), "hello\nworld!");
+                field.unmark_text(window, cx);
+                assert!(!field.composing());
+            })
+            .unwrap();
+        assert_eq!(*events.borrow(), 2);
+    }
 }

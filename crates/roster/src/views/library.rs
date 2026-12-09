@@ -1097,4 +1097,54 @@ mod tests {
             ..Member::default()
         }
     }
+
+    #[test]
+    fn scope_category_and_reason_classify_policies_and_skills_deterministically() {
+        // Category rules: empty -> None; All/Persistent -> Universal; Tag (without All/Persistent) -> Domain;
+        // swarm-only -> Swarm; single role (+ optional swarm) -> Roles; multiple roles -> Universal.
+        assert_eq!(Category::of(&[]), None);
+        assert_eq!(
+            Category::of(&[Scope::of("all"), Scope::of("security")]),
+            Some(Category::Universal)
+        );
+        assert_eq!(
+            Category::of(&[Scope::of("security"), Scope::of("role:main")]),
+            Some(Category::Domain)
+        );
+        assert_eq!(
+            Category::of(&[Scope::of("swarm"), Scope::of("swarm-role:coder")]),
+            Some(Category::Swarm)
+        );
+        assert_eq!(
+            Category::of(&[Scope::of("role:reviewer"), Scope::of("swarm-member")]),
+            Some(Category::Roles)
+        );
+        assert_eq!(
+            Category::of(&[Scope::of("role:main"), Scope::of("role:reviewer")]),
+            Some(Category::Universal)
+        );
+
+        // Reason::of precedence: `all` -> first matching tag in skill order -> case-insensitive `agent:NAME`.
+        let tags = vec!["web".to_owned(), "rust".to_owned()];
+        assert_eq!(
+            Reason::of(&["rust".into(), "all".into()], "Worker", &tags),
+            Some(Reason::All)
+        );
+        assert_eq!(
+            Reason::of(&["rust".into(), "web".into()], "Worker", &tags),
+            Some(Reason::Tag("rust".into()))
+        );
+        assert_eq!(
+            Reason::of(&["agent:worker".into()], "Worker", &tags),
+            Some(Reason::Direct)
+        );
+        assert_eq!(Reason::of(&["other".into()], "Worker", &tags), None);
+
+        // Loadout::decode fills empty store skill path with skill name so skills stay distinguishable.
+        let decoded = Loadout::decode(
+            br#"{"skills":[{"name":"lint","path":""},{"name":"fmt","path":"/store/fmt"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(decoded.skills[0].path, "lint");
+    }
 }

@@ -1545,25 +1545,11 @@ mod tests {
     /// each call and prints `reply`, and its outcome is unknown until there is
     /// one.
     fn provider(root: &std::path::Path) -> Client {
-        use std::os::unix::fs::PermissionsExt;
-        // Executing a file that any process holds open for writing fails on Linux
-        // with ETXTBSY, and a child another test thread forks while this one writes
-        // inherits the descriptor. So `cp` writes the executed file, in its own
-        // process, and this process never opens it for writing.
-        let source = root.join("provider.sh");
-        std::fs::write(
-            &source,
+        let provider = crate::desktop::tests::write_test_script(
+            root,
+            "provider",
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
-        )
-        .unwrap();
-        let provider = root.join("provider");
-        let copied = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&provider)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         Client::new(provider, "/usr/bin:/bin".into()).unwrap()
     }
     fn made(root: &std::path::Path) {
@@ -1704,5 +1690,115 @@ mod tests {
             Err(controller::Error::Missing)
         ));
         assert!(!root.join("calls").exists());
+    }
+
+    #[test]
+    fn identity_prefill_and_script_guard_profile_folder_and_quote_git_args() {
+        // missing_identity fills only keys that are empty in host Git config;
+        // already-set or unreadable keys are left untouched.
+        let fills =
+            missing_identity(
+                ("Ada O'Brien".into(), "ada@example.com".into()),
+                |key| match key {
+                    "user.name" => Some(String::new()),
+                    "user.email" => Some("existing@example.com".into()),
+                    _ => None,
+                },
+            );
+        assert_eq!(fills, vec![("user.name", "Ada O'Brien".into())]);
+
+        let unreadable = missing_identity(("Ada".into(), "ada@example.com".into()), |_| None);
+        assert!(unreadable.is_empty());
+
+        // Execute the generated identity_script under /bin/sh with a stub `git` to prove
+        // GIT_CONFIG_GLOBAL outside the profile folder or with `..` traversal is ignored,
+        // while an in-folder config receives exact shell-quoted arguments and self-deletes.
+        let root = tempfile::tempdir().unwrap();
+        let bin_dir = root.path().join("bin");
+        let profile_dir = root.path().join("profile-home");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let log = root.path().join("git.log");
+        let _git_bin = crate::desktop::tests::write_test_script(
+            &bin_dir,
+            "git",
+            "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$GIT_LOG\"\nprintf '\\n' >> \"$GIT_LOG\"\n",
+        );
+        let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
+        let folder = profile_dir.to_str().unwrap();
+
+        // Outside folder and traversal paths must exit without calling git.
+        for bad_target in [
+            root.path().join("other/gitconfig"),
+            profile_dir.join("sub/../gitconfig"),
+        ] {
+            let script_path = root.path().join("run-bad.sh");
+            std::fs::write(
+                &script_path,
+                identity_script("Ada O'Brien", "a$b@example.com", folder),
+            )
+            .unwrap();
+            let status = std::process::Command::new("/bin/sh")
+                .arg(&script_path)
+                .env("PATH", &path_env)
+                .env("GIT_LOG", &log)
+                .env("GIT_CONFIG_GLOBAL", &bad_target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!script_path.exists(), "script must remove itself");
+            assert!(!log.exists(), "git must not run for {bad_target:?}");
+        }
+
+        // Valid in-folder GIT_CONFIG_GLOBAL writes each quoted argument as a single token
+        // without shell expansion.
+        let script_path = root.path().join("run-ok.sh");
+        std::fs::write(
+            &script_path,
+            identity_script("Ada O'Brien", "a$HOME@example.com", folder),
+        )
+        .unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .arg(&script_path)
+            .env("PATH", &path_env)
+            .env("GIT_LOG", &log)
+            .env("GIT_CONFIG_GLOBAL", profile_dir.join("gitconfig"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!script_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "config|--global|user.name|Ada O'Brien|\nconfig|--global|user.email|a$HOME@example.com|\n"
+        );
+    }
+
+    #[test]
+    fn wait_for_first_distinguishes_removed_vs_present_profiles() {
+        let list_root = tempfile::tempdir().unwrap();
+        let client = provider(list_root.path());
+        std::fs::write(
+            list_root.path().join("reply"),
+            serde_json::json!({
+                "profiles": [
+                    {
+                        "state": "failed",
+                        "profile_id": "other-prof",
+                        "display_name": "Other"
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err_ready: Ready = std::sync::Arc::new(|_| Err("timed out".into()));
+        assert_eq!(
+            wait_for_first(&err_ready, &client, "prof-1"),
+            Err(("timed out".into(), true))
+        );
+        assert_eq!(
+            wait_for_first(&err_ready, &client, "other-prof"),
+            Err(("timed out".into(), false))
+        );
     }
 }

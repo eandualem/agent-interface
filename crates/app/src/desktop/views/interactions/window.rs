@@ -112,3 +112,41 @@ impl TimeWindow {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_windows_advance_on_explicit_at_while_custom_windows_stay_fixed_and_clamp_to_history()
+     {
+        let hour = TimeWindow::new(Preset::Hour, 10_000.0);
+        assert_eq!(hour.start, 6_400.0);
+        assert_eq!(hour.end, 10_000.0);
+
+        let advanced = hour.at(12_000.0);
+        assert_eq!(advanced.preset, Preset::Hour);
+        assert_eq!(advanced.start, 8_400.0);
+        assert_eq!(advanced.end, 12_000.0);
+
+        // Build two unambiguous local timestamps via Local::at().input() so the test is timezone-independent.
+        let t1 = 1_760_000_000.0;
+        let t2 = t1 + 7_200.0;
+        let t_mid = t1 + 3_600.0;
+        let s1 = Local::at(t1).expect("t1").input();
+        let s2 = Local::at(t2).expect("t2").input();
+
+        let clamped = TimeWindow::custom(&s1, &s2, Some(t_mid)).expect("clamped custom window");
+        assert_eq!(clamped.preset, Preset::Custom);
+        assert_eq!(clamped.start, t_mid);
+        assert_eq!(clamped.end, Local::parse_input(&s2).unwrap());
+
+        // Custom windows never move when `at` is called on a refresh.
+        assert_eq!(clamped.at(t2 + 9_999.0), clamped);
+
+        // Invalid syntax, inverted bounds, or history past end are rejected.
+        assert!(TimeWindow::custom("not-a-date", &s2, None).is_err());
+        assert!(TimeWindow::custom(&s2, &s1, None).is_err());
+        assert!(TimeWindow::custom(&s1, &s2, Some(t2 + 60.0)).is_err());
+    }
+}

@@ -457,3 +457,128 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn import_file_merges_included_parents_infers_lightness_maps_colours_and_rejects_bad_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("base.json");
+        let child = dir.path().join("my-custom-color-theme.json");
+        fs::write(
+            &parent,
+            r##"{
+                // Parent sets dark type, base editor background, and a sidebar colour child overrides
+                "type": "dark",
+                "colors": {
+                    "editor.background": "#101218",
+                    "sideBar.background": "#111111",
+                    "foreground": "#e8ecf4",
+                    "terminal.ansiRed": "#ff5566",
+                }
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            &child,
+            r##"{
+                "include": "base.json",
+                "colors": {
+                    "sideBar.background": "#161922",
+                    "button.background": "#3b82f6",
+                    "editor.foreground": "#f0f4ff",
+                    // Low-contrast descriptionForeground should be rejected in favour of mixed muted colour
+                    "descriptionForeground": "#101218",
+                }
+            }"##,
+        )
+        .unwrap();
+
+        let (name, json_text) = import_file(&child, None, None).expect("import theme with parent");
+        // Stem strips `-color-theme` and turns hyphens into spaces.
+        assert_eq!(name, "my custom");
+        let parsed: serde_json::Value = serde_json::from_str(&json_text).expect("valid full_json");
+        assert_eq!(parsed["color"]["surface"], "#101218");
+        assert_eq!(parsed["color"]["panel"], "#161922");
+        assert_eq!(parsed["color"]["accent"], "#3b82f6");
+        // Low-contrast descriptionForeground was discarded in favour of a valid hex muted colour.
+        let muted = parsed["color"]["muted"].as_str().expect("muted hex colour");
+        assert!(muted.starts_with('#') && muted.len() == 7, "{muted}");
+        assert_ne!(muted, "#101218");
+        // Parent's terminal ANSI red carried through into palette[1].
+        assert_eq!(parsed["terminal"]["palette"][1], "#ff5566");
+
+        // File without a `colors` map is rejected.
+        let no_colors = dir.path().join("empty.json");
+        fs::write(&no_colors, r#"{"name": "Not a theme"}"#).unwrap();
+        assert!(import_file(&no_colors, None, None).is_err());
+
+        // Cyclic includes hit MAX_INCLUDES and return an error instead of looping forever.
+        let loop_a = dir.path().join("loop-a.json");
+        let loop_b = dir.path().join("loop-b.json");
+        fs::write(&loop_a, r#"{"include": "loop-b.json", "colors": {}}"#).unwrap();
+        fs::write(&loop_b, r#"{"include": "loop-a.json", "colors": {}}"#).unwrap();
+        let err = import_file(&loop_a, None, None).unwrap_err();
+        assert!(err.message.contains("too many parent themes"));
+
+        // Lightness inferred from bright editor.background when neither file nor caller specifies type.
+        let bright = dir.path().join("bright.json");
+        fs::write(
+            &bright,
+            r##"{"colors": {"editor.background": "#fafbfc", "foreground": "#111"}}"##,
+        )
+        .unwrap();
+        let (bright_name, bright_json) =
+            import_file(&bright, None, Some("  ")).expect("bright theme");
+        assert_eq!(bright_name, "Imported");
+        let bright_val: serde_json::Value = serde_json::from_str(&bright_json).unwrap();
+        assert_eq!(bright_val["extends"], "light");
+        assert_eq!(bright_val["color"]["surface"], "#fafbfc");
+        assert_eq!(bright_val["color"]["text"], "#111111");
+    }
+
+    #[test]
+    fn chosen_in_resolves_theme_from_settings_and_extension_nls_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        fs::write(
+            &settings,
+            r#"{
+                // JSONC comment in VS Code user settings
+                "workbench.colorTheme": "Quiet Light Localized",
+            }"#,
+        )
+        .unwrap();
+        let ext_root = dir.path().join("extensions");
+        let theme_ext = ext_root.join("theme-ext");
+        fs::create_dir_all(&theme_ext).unwrap();
+        fs::write(
+            theme_ext.join("package.json"),
+            r#"{
+                "contributes": {
+                    "themes": [
+                        {
+                            "label": "%theme.label%",
+                            "uiTheme": "vs",
+                            "path": "./themes/quiet.json"
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            theme_ext.join("package.nls.json"),
+            r#"{"theme.label": "Quiet Light Localized"}"#,
+        )
+        .unwrap();
+
+        let chosen = chosen_in(&settings, &[ext_root]).expect("found chosen theme");
+        assert_eq!(chosen.name, "Quiet Light Localized");
+        assert_eq!(chosen.path, theme_ext.join("./themes/quiet.json"));
+        assert_eq!(chosen.light, Some(true));
+    }
+}

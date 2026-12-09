@@ -539,3 +539,232 @@ impl Offer {
         move_folder(staged.path(), &self.config)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terms() -> (String, String) {
+        ("2026-01".into(), "2026-01-01T00:00:00Z".into())
+    }
+
+    #[test]
+    fn offer_detects_earlier_library_moves_both_folders_and_records_acceptance() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let data_home = base.join("share");
+        let cfg_home = base.join("config");
+        let old_lib = data_home.join("tmux-workspaces");
+        let old_cfg = cfg_home.join("tmux-workspaces");
+        fs::create_dir_all(&old_lib).unwrap();
+        fs::create_dir_all(&old_cfg).unwrap();
+        fs::write(old_lib.join("layouts.db"), b"sqlite-stub").unwrap();
+        fs::write(old_cfg.join("settings.toml"), b"theme = \"dark\"\n").unwrap();
+
+        let new_settings = cfg_home.join("agent-interface").join("settings.toml");
+
+        // Explicit data dir or AGENT_INTERFACE_DATA_DIR skips the offer.
+        assert!(
+            Offer::launch_from(
+                Some(root.path()),
+                None,
+                Some(new_settings.clone()),
+                Some(data_home.as_os_str().to_owned()),
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            Offer::launch_from(
+                None,
+                Some(OsString::from("/custom")),
+                Some(new_settings.clone()),
+                Some(data_home.as_os_str().to_owned()),
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        let offer = Offer::launch_from(
+            None,
+            None,
+            Some(new_settings.clone()),
+            Some(data_home.as_os_str().to_owned()),
+            None,
+        )
+        .unwrap()
+        .expect("detected earlier library offer");
+        assert!(!offer.resuming);
+        assert_eq!(offer.earlier, old_lib);
+        assert_eq!(offer.destination, data_home.join("agent-interface"));
+        assert!(offer.settings_move().is_some());
+
+        let mut remembered = None;
+        offer
+            .apply_with(Choice::Move, &terms(), |path| {
+                remembered = Some(path.to_path_buf());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(remembered.as_deref(), Some(old_lib.as_path()));
+        assert!(!old_lib.exists());
+        assert_eq!(
+            fs::read(data_home.join("agent-interface/layouts.db")).unwrap(),
+            b"sqlite-stub"
+        );
+        assert!(!old_cfg.exists());
+        assert_eq!(
+            fs::read(cfg_home.join("agent-interface/settings.toml")).unwrap(),
+            b"theme = \"dark\"\n"
+        );
+        assert_eq!(acceptance(&new_settings), Some(terms()));
+        assert_eq!(in_place_library(&new_settings).unwrap(), None);
+        assert!(!cfg_home.join(PENDING).exists());
+
+        // Subsequent launch finds destination already present and returns no offer.
+        assert!(
+            Offer::launch_from(
+                None,
+                None,
+                Some(new_settings),
+                Some(data_home.as_os_str().to_owned()),
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn in_place_and_not_now_leave_earlier_folder_intact_and_custom_rejects_unexpected_files() {
+        let root = tempfile::tempdir().unwrap();
+        let data_home = root.path().join("share");
+        let cfg_home = root.path().join("config");
+        let custom_lib = root.path().join("custom-lib");
+        fs::create_dir_all(&custom_lib).unwrap();
+        fs::write(custom_lib.join("layouts.db"), b"db").unwrap();
+        fs::write(custom_lib.join("unrelated-user-file.txt"), b"keep").unwrap();
+
+        let new_settings = cfg_home.join("agent-interface/settings.toml");
+        let offer = Offer::launch_from(
+            None,
+            None,
+            Some(new_settings.clone()),
+            Some(data_home.as_os_str().to_owned()),
+            Some(custom_lib.as_os_str().to_owned()),
+        )
+        .unwrap()
+        .expect("custom offer");
+
+        // Custom folder containing unexpected files refuses Move (check_source fails),
+        // but InPlace succeeds and records the canonical in-place library path.
+        assert!(offer.move_problem().is_err());
+        assert!(
+            offer
+                .apply_with(Choice::Move, &terms(), |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(fs::read(custom_lib.join("layouts.db")).unwrap(), b"db");
+        assert_eq!(
+            fs::read(custom_lib.join("unrelated-user-file.txt")).unwrap(),
+            b"keep"
+        );
+
+        offer
+            .apply_with(Choice::InPlace, &terms(), |_| Ok(()))
+            .unwrap();
+        assert_eq!(acceptance(&new_settings), Some(terms()));
+        assert_eq!(
+            in_place_library(&new_settings).unwrap(),
+            Some(custom_lib.canonicalize().unwrap())
+        );
+
+        // NotNow on a fresh folder records only acceptance and leaves library unmoved.
+        let cfg_home2 = root.path().join("config2");
+        let settings2 = cfg_home2.join("agent-interface/settings.toml");
+        let offer2 = Offer::launch_from(
+            None,
+            None,
+            Some(settings2.clone()),
+            Some(data_home.as_os_str().to_owned()),
+            Some(custom_lib.as_os_str().to_owned()),
+        )
+        .unwrap()
+        .expect("second offer");
+        offer2
+            .apply_with(Choice::NotNow, &terms(), |_| Ok(()))
+            .unwrap();
+        assert_eq!(acceptance(&settings2), Some(terms()));
+        assert_eq!(in_place_library(&settings2).unwrap(), None);
+        assert!(custom_lib.join("layouts.db").is_file());
+    }
+
+    #[test]
+    fn resuming_pending_move_supports_cancel_and_fresh_settings_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let data_home = root.path().join("share");
+        let cfg_home = root.path().join("config");
+        let old_lib = data_home.join("tmux-workspaces");
+        fs::create_dir_all(&old_lib).unwrap();
+        fs::create_dir_all(&cfg_home).unwrap();
+        fs::write(old_lib.join("layouts.db"), b"db").unwrap();
+
+        let new_settings = cfg_home.join("agent-interface/settings.toml");
+        let offer = Offer::launch_from(
+            None,
+            None,
+            Some(new_settings.clone()),
+            Some(data_home.as_os_str().to_owned()),
+            None,
+        )
+        .unwrap()
+        .expect("initial offer");
+
+        // Simulate a crash after the library moved to destination, leaving the pending marker
+        // and no destination config folder yet.
+        publish(&cfg_home.join(PENDING), &offer.folders).unwrap();
+        move_folder(&offer.earlier, &offer.destination).unwrap();
+
+        let resumed = Offer::launch_from(
+            None,
+            None,
+            Some(new_settings.clone()),
+            Some(data_home.as_os_str().to_owned()),
+            None,
+        )
+        .unwrap()
+        .expect("resumed offer");
+        assert!(resumed.resuming);
+        assert!(resumed.can_use_fresh_settings());
+        assert!(resumed.recovery_status().contains("Your library has moved"));
+
+        // FreshSettings creates the destination config with acceptance and removes the pending marker.
+        resumed
+            .apply_with(Choice::FreshSettings, &terms(), |_| Ok(()))
+            .unwrap();
+        assert_eq!(acceptance(&new_settings), Some(terms()));
+        assert!(!cfg_home.join(PENDING).exists());
+
+        // Cancel on a separate pending move removes only the pending file without moving folders.
+        let cfg_home2 = root.path().join("config2");
+        fs::create_dir_all(&cfg_home2).unwrap();
+        publish(&cfg_home2.join(PENDING), &offer.folders).unwrap();
+        let resumed2 = Offer::detect(
+            offer.destination.clone(),
+            cfg_home2.join("agent-interface"),
+            &offer.earlier,
+            false,
+        )
+        .unwrap()
+        .expect("resumed for cancel");
+        resumed2.cancel().unwrap();
+        assert!(!cfg_home2.join(PENDING).exists());
+        assert_eq!(
+            fs::read(offer.destination.join("layouts.db")).unwrap(),
+            b"db"
+        );
+        assert!(!cfg_home2.join("agent-interface").exists());
+    }
+}

@@ -1278,3 +1278,205 @@ impl Browser {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_store::Store;
+
+    fn saved_browser(profile_id: Option<&str>) -> (tempfile::TempDir, Browser) {
+        let directory = tempfile::tempdir().unwrap();
+        drop(Store::open_or_create(directory.path()).unwrap());
+        let mut store = Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(Some("First".into()), "/work".into(), true);
+        model.workspaces[0].profile_id = profile_id.map(str::to_owned);
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+        let browser = Browser {
+            layout: Some(WindowLayout::new(store.load().unwrap())),
+            directory: Some(directory.path().to_owned()),
+            ..Default::default()
+        };
+        (directory, browser)
+    }
+
+    #[test]
+    fn own_shells_launch_directory_swarm_source_and_apply_follow_profile_and_conflict_rules() {
+        let (_dir, conn) = crate::roster::content::tests::provider_joined("a");
+
+        // Standalone workspace: no own_shells, no swarm_source.
+        let (standalone_dir, mut standalone) = saved_browser(None);
+        let leaf = standalone
+            .layout
+            .as_ref()
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .clone();
+        assert!(standalone.own_shells([&leaf]).is_none());
+        assert!(
+            standalone
+                .swarm_source(&standalone.layout.as_ref().unwrap().model().workspaces[0])
+                .is_none()
+        );
+
+        // Bound workspace: profile launch_directory is "/", swarm_source and own_shells require binding.
+        let (_bound_dir, mut bound) = saved_browser(Some("profile-a"));
+        let leaf_b = bound
+            .layout
+            .as_ref()
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .clone();
+        assert_eq!(bound.launch_directory().as_deref(), Some("/"));
+        assert!(bound.own_shells([&leaf_b]).is_none());
+        assert!(
+            bound
+                .swarm_source(&bound.layout.as_ref().unwrap().model().workspaces[0])
+                .is_none()
+        );
+
+        let space = bound.layout.as_ref().unwrap().model().workspaces[0].clone();
+        assert!(bound.workspace_profiles.bind(&space, conn.clone()));
+        let (shell_conn, ids) = bound.own_shells([&leaf_b]).unwrap();
+        assert!(shell_conn.connection_key() == conn.connection_key());
+        assert_eq!(ids, vec![leaf_b.id.clone()]);
+        assert_eq!(
+            bound.swarm_source(&space).as_deref(),
+            conn.tmux_socket().to_str()
+        );
+
+        // apply sets reset_focus when an external refresh changes the active tree or conflicts.
+        let mut store = Store::open_existing_writable(standalone_dir.path()).unwrap();
+        let mut peer_base = store.load().unwrap();
+        let mut peer_model = peer_base.model().clone();
+        peer_model.split(agent_interface_core::Direction::Right, "/work".into(), true);
+        assert!(!store.save(&mut peer_base, &peer_model).unwrap().conflict);
+        standalone.reset_focus = false;
+        standalone.apply(Update {
+            document: Some(store.load().unwrap()),
+            error: None,
+        });
+        assert!(standalone.reset_focus);
+        assert!(standalone.error.is_none());
+        assert_eq!(
+            standalone
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaf_count(),
+            2
+        );
+
+        // Unsaved local edit colliding with a peer update reports conflict and sets reset_focus.
+        standalone
+            .layout
+            .as_mut()
+            .unwrap()
+            .model_mut()
+            .rename_workspace("Local");
+        let mut peer_base = store.load().unwrap();
+        let mut peer_model = peer_base.model().clone();
+        peer_model.rename_workspace("Peer");
+        assert!(!store.save(&mut peer_base, &peer_model).unwrap().conflict);
+        standalone.reset_focus = false;
+        standalone.apply(Update {
+            document: Some(store.load().unwrap()),
+            error: None,
+        });
+        assert!(standalone.reset_focus);
+        assert!(
+            standalone
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("The library changed"))
+        );
+    }
+
+    #[gpui::test]
+    fn close_checked_and_open_swarm_tab_enforce_target_reuse_and_cleanup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_conn_dir, conn) = crate::roster::content::tests::provider_joined("a");
+        let (dir, initial) = saved_browser(Some("profile-a"));
+        let window = cx.add_window(|_, _| initial);
+
+        // close_checked with None shells executes the close callback immediately without pending state.
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ran_flag = ran.clone();
+        window
+            .update(cx, |browser, window, cx| {
+                browser.close_checked(None, window, cx, move |_, _, _| {
+                    ran_flag.set(true);
+                    true
+                });
+                assert!(!browser.close_pending);
+            })
+            .unwrap();
+        assert!(ran.get());
+
+        // open_swarm_tab rejects a stale/missing target and rejects an unbound workspace.
+        window
+            .update(cx, |browser, window, cx| {
+                browser.open_swarm_tab(("lead", "swarm-1", &["coder".into()]), None, window, cx);
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("destination changed"))
+                );
+                browser.save_notice = None;
+                let target = browser.creation_target();
+                browser.open_swarm_tab(
+                    ("lead", "swarm-1", &["coder".into()]),
+                    target.as_ref(),
+                    window,
+                    cx,
+                );
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("session source is unavailable"))
+                );
+
+                // Bind the workspace and add a tab already showing the swarm's members:
+                // open_swarm_tab selects that existing tab instead of saving a duplicate.
+                let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+                assert!(browser.workspace_profiles.bind(&space, conn.clone()));
+                let first_tab = space.tabs[0].id.clone();
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                assert!(model.add_tab(Some("swarm-1".into()), "/".into(), true));
+                assert!(model.attach(Some(Attachment {
+                    remote_profile: None,
+                    session: "coder".into(),
+                    source_socket: conn.tmux_socket().to_str().map(str::to_owned),
+                })));
+                let existing_swarm_tab = model.tab().unwrap().id.clone();
+                assert!(model.choose_tab(&first_tab));
+                browser.save_notice = None;
+                let target = browser.creation_target();
+                browser.open_swarm_tab(
+                    ("lead", "swarm-1", &["coder".into()]),
+                    target.as_ref(),
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    browser.layout.as_ref().unwrap().model().tab().unwrap().id,
+                    existing_swarm_tab
+                );
+                assert!(!browser.saving);
+            })
+            .unwrap();
+        let _ = dir;
+    }
+}

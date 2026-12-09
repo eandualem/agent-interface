@@ -102,6 +102,21 @@ impl Probe {
             .find(|(name, _)| *name == command)
             .map(|(_, path)| path)
     }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        path_env: impl Into<String>,
+        found: Vec<(&'static str, PathBuf)>,
+        tmux: Option<PathBuf>,
+        backbone: Backbone,
+    ) -> Self {
+        Self {
+            path_env: path_env.into(),
+            found,
+            tmux,
+            backbone,
+        }
+    }
 }
 
 /// Ask the user's login shell, as a new terminal pane would, so tools added

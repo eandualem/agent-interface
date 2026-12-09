@@ -1653,6 +1653,14 @@ build-time advisory exception are described below.
   drag as pointer input, so a drop just after typing would reach no pane. A window keeps the minimum size it opened with until reopened.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
+- **GPUI test support:** the app's dev-dependency on `gpui` turns on its
+  `test-support` feature, so view tests run headless in a `TestAppContext`
+  (onboarding's first-run choices, text fields). Cargo leaves the feature out
+  of normal and release builds. It adds these crates to test builds only:
+  `atomic`, `bit-set`, `bit-vec`, `borsh`, `borsh-derive`, `convert_case`,
+  `crossbeam-queue`, `fixedbitset`, `fnv`, `futures-concurrency`, `pollster`,
+  `postage`, `proptest`, `proptest-macro`, `quick-error`, `rand_xorshift`,
+  `rusty-fork`, `unarray` and `wait-timeout`, each MIT, Apache-2.0 or both.
 - **`raw-window-handle` 0.6.2:** the window handle traits that wrapper
   forwards. MIT OR Apache-2.0 OR Zlib, pinned exactly; GPUI already builds
   this version, so it adds no package.

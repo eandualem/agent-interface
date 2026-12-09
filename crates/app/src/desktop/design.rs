@@ -620,3 +620,13 @@ pub fn to_hex(colour: Rgba) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_design_tokens_parse_and_validate_for_dark_and_light_themes() {
+        bases(SOURCE).expect("bundled tokens.toml should parse and validate for dark and light");
+    }
+}

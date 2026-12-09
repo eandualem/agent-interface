@@ -201,3 +201,173 @@ fn a_moved_workspace_is_stored_and_merges_or_conflicts_with_another_writer() {
         ["Alpha", "Bravo", "Gamma"]
     );
 }
+
+#[test]
+fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
+    use super::{landing_at, pin_tab_proposal, reorder_tab_proposal};
+    use gpui::{Bounds, point, px, size};
+
+    // landing_at splits each target at its midpoint on the axis and rejects clipped points.
+    let row = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(40.)));
+    let visible = Bounds::new(point(px(0.), px(25.)), size(px(120.), px(100.)));
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(22.)), false),
+        None
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(35.)), false),
+        Some(false)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(45.)), false),
+        Some(true)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(40.), px(35.)), true),
+        Some(false)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(80.), px(35.)), true),
+        Some(true)
+    );
+
+    // Pinning/unpinning and crossing the pinned boundary via drag.
+    let directory = library(&[("Work", &["One", "Two", "Three"]), ("Other", &[])]);
+    let mut lib = store(directory.path());
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let space = layout.model().workspace().unwrap();
+    let ws_id = space.id.clone();
+    let other_ws = layout.model().workspaces[1].id.clone();
+    let tab_ids: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
+
+    // Pin "One" via pin_tab_proposal.
+    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let tabs = &layout.model().workspace().unwrap().tabs;
+    assert!(tabs[0].pinned && !tabs[1].pinned && !tabs[2].pinned);
+
+    // Dropping an unpinned tab onto a pinned tab pins it; dropping onto itself or another
+    // workspace yields None.
+    assert!(reorder_tab_proposal(&layout, &ws_id, &tab_ids[1], &tab_ids[1], false).is_none());
+    assert!(reorder_tab_proposal(&layout, &other_ws, &tab_ids[1], &tab_ids[0], false).is_none());
+    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0]).is_none());
+
+    let (mut base, proposed) =
+        reorder_tab_proposal(&layout, &ws_id, &tab_ids[2], &tab_ids[0], true).unwrap();
+    assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let tabs = &layout.model().workspace().unwrap().tabs;
+    assert_eq!(tab_names(layout.model()), ["One", "Three", "Two"]);
+    assert!(tabs[0].pinned && tabs[1].pinned && !tabs[2].pinned);
+
+    // Dropping a pinned tab onto an unpinned tab unpins it.
+    let (_, proposed) =
+        reorder_tab_proposal(&layout, &ws_id, &tab_ids[0], &tab_ids[1], true).unwrap();
+    let unpinned = proposed
+        .workspace()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_ids[0])
+        .unwrap();
+    assert!(!unpinned.pinned);
+
+    // Unpinning via pin_tab_proposal toggles pinned -> unpinned.
+    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    let toggled = proposed
+        .workspace()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_ids[0])
+        .unwrap();
+    assert!(!toggled.pinned);
+}
+
+#[test]
+fn attention_and_attachment_state_respect_profile_server_boundaries() {
+    use super::{AgentState, Browser, tab_needs_you_in};
+    use agent_interface_core::Attachment;
+    use std::collections::HashMap;
+
+    let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
+    let socket = connection.tmux_socket().to_path_buf();
+    let socket_str = socket.to_string_lossy().into_owned();
+
+    let directory = library(&[("Work", &["SameServer", "OtherServer", "DefaultServer"])]);
+    let mut lib = store(directory.path());
+    let mut base = lib.load().unwrap();
+    let mut model = base.model().clone();
+    model.workspaces[0].profile_id = Some("profile-a".into());
+    let tab_ids: Vec<String> = model.workspaces[0]
+        .tabs
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert!(model.choose_tab(&tab_ids[0]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some(socket_str.clone()),
+    })));
+    assert!(model.choose_tab(&tab_ids[1]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some("/tmp/foreign-tmux.sock".into()),
+    })));
+    assert!(model.choose_tab(&tab_ids[2]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: None,
+    })));
+    assert!(!lib.save(&mut base, &model).unwrap().conflict);
+
+    let mut states = HashMap::new();
+    states.insert("helper".to_owned(), AgentState::NeedsYou);
+    let saved = lib.load().unwrap();
+    let tabs = &saved.model().workspaces[0].tabs;
+    assert!(tab_needs_you_in(&tabs[0], &states, &socket));
+    assert!(
+        !tab_needs_you_in(&tabs[1], &states, &socket),
+        "same-name session on another tmux server must not propagate profile attention"
+    );
+    assert!(tab_needs_you_in(&tabs[2], &states, &socket));
+
+    states.insert("helper".to_owned(), AgentState::Working);
+    assert!(!tab_needs_you_in(&tabs[0], &states, &socket));
+
+    // Browser::is_profile_server and attachment_state enforce the bound profile's server.
+    let mut browser = Browser {
+        layout: Some(crate::library::WindowLayout::new(saved)),
+        ..Default::default()
+    };
+    let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+    // Before binding, the workspace is unavailable so no socket matches.
+    assert!(!browser.is_profile_server(None));
+    assert!(!browser.is_profile_server(Some(&socket_str)));
+
+    assert!(browser.workspace_profiles.bind(&space, connection));
+    assert!(browser.is_profile_server(None));
+    assert!(browser.is_profile_server(Some(&socket_str)));
+    assert!(!browser.is_profile_server(Some("/tmp/foreign-tmux.sock")));
+
+    let same = Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some(socket_str),
+    };
+    let foreign = Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some("/tmp/foreign-tmux.sock".into()),
+    };
+    assert_eq!(
+        browser.attachment_state(&same, Some(&states)),
+        Some(AgentState::Working)
+    );
+    assert_eq!(browser.attachment_state(&foreign, Some(&states)), None);
+    assert_eq!(browser.attachment_state(&same, None), None);
+}

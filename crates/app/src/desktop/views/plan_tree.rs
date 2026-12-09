@@ -2068,3 +2068,117 @@ fn links(
     }
     list
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_roster::views::agent_plans::{Closed, NodeState};
+    use serde_json::json;
+
+    fn node(id: &str, state: NodeState, shown_as: Shown, work: Option<Vec<Node>>) -> Node {
+        let mut n: Node = serde_json::from_value(json!({
+            "node_id": id,
+            "title": id,
+        }))
+        .unwrap();
+        n.state = state;
+        n.shown_as = shown_as;
+        n.work = work;
+        n
+    }
+
+    fn plan(author_id: &str, directions: Vec<Node>, closed: Vec<Node>) -> Plan {
+        Plan {
+            author_id: author_id.into(),
+            author_name: author_id.into(),
+            agent_name: Some(author_id.into()),
+            revision_id: "r1".into(),
+            updated_at: String::new(),
+            why: Vec::new(),
+            directions,
+            closed: Closed {
+                count: closed.len() as u64,
+                items: closed,
+                older: None,
+            },
+        }
+    }
+
+    #[test]
+    fn kept_prunes_missing_agent_direction_and_work_while_preserving_unloaded_closed_direction() {
+        let w1 = node("w1", NodeState::Active, Shown::Now, None);
+        let d_open = node("d1", NodeState::Active, Shown::Now, Some(vec![w1]));
+        let d_closed_unloaded = node("d-closed", NodeState::Done, Shown::Done, None);
+        let full = plan("a1", vec![d_open], vec![d_closed_unloaded]);
+        let fleet = Fleet {
+            plans: vec![full.clone()],
+        };
+
+        let focus_work = Focus {
+            author: "a1".into(),
+            direction: Some("d1".into()),
+            work: Some("w1".into()),
+        };
+
+        // Agent missing from fleet returns None.
+        let gone_agent = Focus {
+            author: "missing".into(),
+            direction: Some("d1".into()),
+            work: None,
+        };
+        assert_eq!(kept(gone_agent, &fleet, Some(&full)), None);
+
+        // Before the full plan is loaded, an existing agent's focus is kept intact.
+        assert_eq!(
+            kept(focus_work.clone(), &fleet, None),
+            Some(focus_work.clone())
+        );
+
+        // Existing direction + work stays at level 3.
+        assert_eq!(
+            kept(focus_work.clone(), &fleet, Some(&full)),
+            Some(focus_work)
+        );
+
+        // Missing work under a loaded direction steps back to level 2.
+        let missing_work = Focus {
+            author: "a1".into(),
+            direction: Some("d1".into()),
+            work: Some("w-gone".into()),
+        };
+        assert_eq!(
+            kept(missing_work, &fleet, Some(&full)),
+            Some(Focus {
+                author: "a1".into(),
+                direction: Some("d1".into()),
+                work: None,
+            })
+        );
+
+        // Closed direction whose work hasn't been fetched yet (`work: None`) preserves work focus.
+        let closed_focus = Focus {
+            author: "a1".into(),
+            direction: Some("d-closed".into()),
+            work: Some("w-closed".into()),
+        };
+        assert_eq!(
+            kept(closed_focus.clone(), &fleet, Some(&full)),
+            Some(closed_focus)
+        );
+
+        // Missing direction steps all the way back to level 1 (plan).
+        let missing_dir = Focus {
+            author: "a1".into(),
+            direction: Some("d-gone".into()),
+            work: Some("w1".into()),
+        };
+        assert_eq!(
+            kept(missing_dir, &fleet, Some(&full)),
+            Some(Focus {
+                author: "a1".into(),
+                direction: None,
+                work: None,
+            })
+        );
+    }
+}

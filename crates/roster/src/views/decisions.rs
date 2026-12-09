@@ -615,4 +615,179 @@ mod tests {
         assert_eq!(history.items[0].state, DecisionState::Withdrawn);
         assert!(history.items[0].closed_at().is_some());
     }
+
+    #[test]
+    fn decision_fitting_and_submit_enforce_limits_and_distinguish_refused_from_unknown() {
+        let draft = |id: &str, note: Option<String>| AnswerDraft {
+            decision_id: id.into(),
+            revision: 1,
+            option_id: Some("opt-1".into()),
+            note,
+        };
+
+        // fitting caps at MOST_ANSWERS and measures serialized JSON bytes (not char count),
+        // so escaped/multibyte notes whose serialized form crosses BODY_LIMIT are rejected.
+        let many: Vec<AnswerDraft> = (0..MOST_ANSWERS + 5)
+            .map(|i| draft(&format!("d-{i}"), None))
+            .collect();
+        assert_eq!(fitting(&many), MOST_ANSWERS);
+
+        let escaped_note = "\"".repeat(BODY_LIMIT / 2);
+        assert!(escaped_note.len() < BODY_LIMIT);
+        assert_eq!(fitting(&[draft("d-big", Some(escaped_note))]), 0);
+
+        // Empty submission is refused locally without hitting the wire.
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        assert!(matches!(
+            submit(&conn, &[], "req-0"),
+            Err(SubmitError::Refused(_))
+        ));
+
+        let queue = page(include_str!("fixtures/decisions.json"));
+        let sample_decision: serde_json::Value =
+            serde_json::from_str::<serde_json::Value>(include_str!("fixtures/decisions.json"))
+                .unwrap()["items"][0]
+                .clone();
+
+        let reply = |status: u16, body: serde_json::Value| {
+            let text = body.to_string();
+            format!(
+                "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+        };
+        let replies = vec![
+            // 1. Mixed 200 results: one accepted, one refused with reason.
+            reply(
+                200,
+                serde_json::json!({
+                    "results": [
+                        {"result": "accepted", "decision": sample_decision},
+                        {"result": "refused", "reason": "revised", "decision": null}
+                    ]
+                }),
+            ),
+            // 2. 200 where accepted lacks its decision -> SubmitError::Unknown.
+            reply(
+                200,
+                serde_json::json!({"results": [{"result": "accepted", "decision": null}]}),
+            ),
+            // 3. 413 with no detail message -> Refused("These answers are too long...")
+            reply(413, serde_json::json!({})),
+            // 4. 503 refuses before storing -> Refused with server message.
+            reply(
+                503,
+                serde_json::json!({"detail": {"message": "Temporarily unavailable"}}),
+            ),
+            // 5. 500 server error -> SubmitError::Unknown (safe to retry under same request_id).
+            reply(500, serde_json::json!({"detail": {"message": "boom"}})),
+        ];
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            listener.set_nonblocking(true).unwrap();
+            replies
+                .into_iter()
+                .map(|r| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && std::time::Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            Err(error) => panic!("fixture accept: {error}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut raw = Vec::new();
+                    while !raw.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        raw.push(byte[0]);
+                    }
+                    let mut request = String::from_utf8(raw).unwrap();
+                    if let Some(len) = request.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    }) {
+                        let mut body = vec![0; len];
+                        stream.read_exact(&mut body).unwrap();
+                        request.push_str(&String::from_utf8(body).unwrap());
+                    }
+                    stream.write_all(r.as_bytes()).unwrap();
+                    request
+                })
+                .collect::<Vec<String>>()
+        });
+
+        // Deliberately non-ascending IDs ("019b..." before "000-second") prove submission order is preserved.
+        let pair = [
+            draft(&queue.items[0].decision_id, Some("Ship it".into())),
+            draft("000-second", None),
+        ];
+        assert!(pair[0].decision_id > pair[1].decision_id);
+        let judged = submit(&conn, &pair, "req-1").unwrap();
+        assert_eq!(judged.len(), 2);
+        assert!(
+            matches!(&judged[0], Judged::Accepted(d) if d.decision_id == queue.items[0].decision_id)
+        );
+        assert!(
+            matches!(&judged[1], Judged::Refused { reason, decision: None } if reason == "revised")
+        );
+
+        let one = [draft("d-1", None)];
+        assert_eq!(submit(&conn, &one, "req-2"), Err(SubmitError::Unknown));
+        assert_eq!(
+            submit(&conn, &one, "req-3"),
+            Err(SubmitError::Refused(
+                "These answers are too long to send together.".into()
+            ))
+        );
+        assert_eq!(
+            submit(&conn, &one, "req-4"),
+            Err(SubmitError::Refused("Temporarily unavailable".into()))
+        );
+        assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (idx, req_id) in ["req-1", "req-2", "req-3", "req-4", "req-5"]
+            .iter()
+            .enumerate()
+        {
+            assert!(requests[idx].starts_with("POST /api/decisions/answers HTTP/1.1\r\n"));
+            assert!(
+                requests[idx]
+                    .to_ascii_lowercase()
+                    .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+            );
+        }
+        let submitted: serde_json::Value =
+            serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            submitted,
+            serde_json::json!({
+                "answers": [
+                    {
+                        "decision_id": queue.items[0].decision_id,
+                        "revision": 1,
+                        "option_id": "opt-1",
+                        "note": "Ship it",
+                    },
+                    {
+                        "decision_id": "000-second",
+                        "revision": 1,
+                        "option_id": "opt-1",
+                    }
+                ]
+            })
+        );
+    }
 }

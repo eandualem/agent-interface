@@ -83,6 +83,7 @@ objc2.workspace = true
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "NSAccessibility", "NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
 agent-interface-test-support = { path = "../test-support" }
 

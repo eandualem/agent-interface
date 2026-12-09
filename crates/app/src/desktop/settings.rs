@@ -1048,4 +1048,136 @@ mod tests {
         );
         assert!(load_from(&alias).is_err());
     }
+
+    #[test]
+    fn settings_toml_round_trips_valid_values_and_ignores_invalid_or_out_of_range_fields() {
+        let size = &super::super::design::builtin(false).size;
+        let sidebar = *sidebar_widths_in(size).start() + 10;
+        let conversation = *conversation_widths_in(size).start() + 20;
+        let settings = Settings {
+            logging: crate::diagnostics::Level::Debug,
+            theme: "light".into(),
+            font_size: 15.0,
+            interface_size: 125,
+            shortcuts: super::super::shortcuts::Bindings::from_entries([(
+                "new-tab",
+                "cmd-shift-t",
+            )]),
+            sidebar_width: Some(sidebar),
+            conversation_width: Some(conversation),
+            pane_headers: PaneHeaders::Hover,
+            intro_seen: true,
+            setup_done: true,
+            setup_profile: Some("prof_1-a".into()),
+            setup_identity: Some(("Ada \"L\"".into(), String::new())),
+            minimised_peer_lists: vec!["prof-a/ws-1".into(), "ws-2".into()],
+            terms: Some(("2026-01".into(), "2026-01-02T03:04:05Z".into())),
+        };
+        let parsed = Settings::parse(&settings.to_toml());
+        assert_eq!(parsed, settings);
+
+        // Malformed TOML falls back entirely to defaults.
+        assert_eq!(Settings::parse("theme = ["), Settings::default());
+
+        // Parsing without saved widths avoids resolving theme sizes on startup.
+        let mut resolved = false;
+        let no_widths =
+            Settings::parse_with_theme_size("theme = 'light'\nfont_size = 12\n", |_| {
+                resolved = true;
+                size.clone()
+            });
+        assert!(!resolved);
+        assert_eq!(no_widths.theme, "light");
+        assert_eq!(no_widths.font_size, 12.0);
+
+        // Invalid or out-of-range fields revert to defaults while valid siblings keep parsing.
+        let low_sidebar = sidebar_widths_in(size).start().saturating_sub(1);
+        let high_conversation = *conversation_widths_in(size).end() + 1;
+        let mixed = format!(
+            "logging = 'verbose'\n\
+             theme = '../escape'\n\
+             font_size = 8\n\
+             interface_size = 105\n\
+             sidebar_width = {low_sidebar}\n\
+             conversation_width = {high_conversation}\n\
+             pane_headers = 'sometimes'\n\
+             [setup]\n\
+             intro_seen = true\n\
+             profile = 'bad/id'\n\
+             git_name = 'Only Name'\n\
+             [terms]\n\
+             version = 'v1'\n\
+             accepted_at = \"bad\\u0007time\"\n"
+        );
+        let parsed = Settings::parse(&mixed);
+        let defaults = Settings::default();
+        assert_eq!(parsed.logging, defaults.logging);
+        assert_eq!(parsed.theme, defaults.theme);
+        assert_eq!(parsed.font_size, defaults.font_size);
+        assert_eq!(parsed.interface_size, defaults.interface_size);
+        assert_eq!(parsed.sidebar_width, None);
+        assert_eq!(parsed.conversation_width, None);
+        assert_eq!(parsed.pane_headers, defaults.pane_headers);
+        assert!(parsed.intro_seen);
+        assert!(!parsed.setup_done);
+        assert_eq!(parsed.setup_profile, None);
+        assert_eq!(parsed.setup_identity, None);
+        assert_eq!(parsed.terms, None);
+    }
+
+    #[test]
+    fn settings_path_prefers_xdg_then_home_then_account_directory() {
+        assert_eq!(
+            path_from(Some("/xdg".into()), Some("/home/u".into()), || Some(
+                PathBuf::from("/acct")
+            ),),
+            Some(PathBuf::from("/xdg/agent-interface/settings.toml"))
+        );
+        assert_eq!(
+            path_from(Some("".into()), Some("/home/u".into()), || Some(
+                PathBuf::from("/acct")
+            ),),
+            Some(PathBuf::from(
+                "/home/u/.config/agent-interface/settings.toml"
+            ))
+        );
+        assert_eq!(
+            path_from(None, Some("".into()), || Some(PathBuf::from("/acct"))),
+            Some(PathBuf::from("/acct/.config/agent-interface/settings.toml"))
+        );
+        assert_eq!(path_from(None, None, || None), None);
+    }
+
+    #[test]
+    fn peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
+        // Parse deduplicates to the newest occurrence, drops control/empty keys,
+        // and keeps only the newest MAX_PEER_LISTS entries.
+        let mut raw = String::from("[connections]\nminimised = [\"\", \"bad\\u0007\", \"dup\", ");
+        for i in 0..(MAX_PEER_LISTS + 3) {
+            raw.push_str(&format!("\"k-{i}\", "));
+        }
+        raw.push_str("\"dup\"]\n");
+        let parsed = Settings::parse(&raw);
+        assert_eq!(parsed.minimised_peer_lists.len(), MAX_PEER_LISTS);
+        assert_eq!(parsed.minimised_peer_lists.last().unwrap(), "dup");
+        assert_eq!(parsed.minimised_peer_lists.first().unwrap(), "k-4");
+
+        // Live per-profile peer list tracking forgets only the target workspace across profiles.
+        Settings::default().apply();
+        set_peer_list_minimised("prof-a/ws-1", true);
+        set_peer_list_minimised("prof-b/ws-1", true);
+        set_peer_list_minimised("ws-1", true);
+        set_peer_list_minimised("prof-a/ws-2", true);
+        set_peer_list_minimised("ws-10", true);
+        assert!(peer_list_minimised("prof-a/ws-1"));
+        assert!(forget_peer_list_of("ws-1"));
+        assert!(!peer_list_minimised("prof-a/ws-1"));
+        assert!(!peer_list_minimised("prof-b/ws-1"));
+        assert!(!peer_list_minimised("ws-1"));
+        assert!(peer_list_minimised("prof-a/ws-2"));
+        assert!(peer_list_minimised("ws-10"));
+        assert!(!forget_peer_list_of("ws-1"));
+        set_peer_list_minimised("prof-a/ws-2", false);
+        assert!(!peer_list_minimised("prof-a/ws-2"));
+    }
 }

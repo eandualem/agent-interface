@@ -222,3 +222,173 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     assert_eq!(id(2).as_deref(), Some(first));
     assert_eq!(id(3).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
 }
+
+#[test]
+fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() {
+    use agent_interface_roster::profiles::{Error as ProfileError, setup::start::Readiness};
+
+    // Prepared, Submitted-unknown, and Started statuses.
+    let mut s = snapshot();
+    s.phase = Phase::Prepared;
+    assert_eq!(status(&s), "Saved, not submitted");
+    assert_eq!(saved_open(Some(&s)), Some(true));
+    assert_eq!(
+        main_button(None, Some(&s)),
+        Some(("Try again", Then::Replay))
+    );
+
+    s.phase = Phase::Submitted;
+    assert_eq!(status(&s), "Setup outcome not confirmed");
+    assert_eq!(then(Some(&s)), Then::Replay);
+
+    // Started snapshot reports "Agent started" and produces no error outcome.
+    let mut ready = event(&s);
+    ready.code = Some("agent_ready".into());
+    ready.ready_agent = Some("worker".into());
+    s.first_result = Some(ready);
+    assert!(started(&s));
+    assert_eq!(status(&s), "Agent started");
+    assert!(outcome(&s).is_none());
+
+    // Old Backbone refusing `orchestrator` gets the targeted upgrade/More-options remedy.
+    let mut old_backbone = event(&s);
+    old_backbone.status = "action_required".into();
+    old_backbone.code = Some("invalid_request".into());
+    old_backbone.retry = Some("new_request".into());
+    old_backbone.message = Some("unknown field `orchestrator`".into());
+    s.first_result = Some(old_backbone);
+    let (text, code) = outcome(&s).unwrap();
+    assert_eq!(code, "invalid_request");
+    assert!(text.contains("backbone upgrade"), "{text}");
+    assert_eq!(
+        main_button(None, Some(&s)),
+        Some(("Start a new request", Then::Fresh))
+    );
+
+    // Unknown retry token keeps request open without offering replay (Then::Wait -> None button).
+    let mut unknown_retry = event(&s);
+    unknown_retry.status = "action_required".into();
+    unknown_retry.code = Some("service_unavailable".into());
+    unknown_retry.retry = Some("future_mode".into());
+    s.first_result = Some(unknown_retry);
+    assert!(!s.closed());
+    assert_eq!(then(Some(&s)), Then::Wait);
+    assert_eq!(main_button(None, Some(&s)), None);
+    let (text, _) = outcome(&s).unwrap();
+    assert!(text.contains("backbone up --detach"), "{text}");
+    assert!(text.contains("kept open and not sent again"), "{text}");
+
+    // Served main_button distinguishes unknown outcome (Replay) vs stopped (Fresh).
+    let unknown = Some(Answer::Unknown(Some("lost reply".into())));
+    let stopped = Some(Answer::Stopped("conflict".into()));
+    assert_eq!(
+        main_button(Some(&unknown), None),
+        Some(("Try again", Then::Replay))
+    );
+    assert_eq!(
+        main_button(Some(&stopped), None),
+        Some(("Try again", Then::Fresh))
+    );
+
+    // Served answer mapping covers started, exited-with-reason, refused, and binding change.
+    assert_eq!(
+        answer(Ok(Started {
+            ok: true,
+            name: "guide".into(),
+            ready: Readiness::NotWaited,
+            reason: None,
+            evidence: vec![],
+        })),
+        Answer::Started("guide".into())
+    );
+    assert!(matches!(
+        answer(Ok(Started {
+            ok: false,
+            name: "guide".into(),
+            ready: Readiness::NotWaited,
+            reason: None,
+            evidence: vec![],
+        })),
+        Answer::Stopped(why) if why.contains("exited right after starting")
+    ));
+    assert_eq!(
+        answer(Err(AddError::Refused("bad folder".into()))),
+        Answer::Stopped("bad folder".into())
+    );
+    assert_eq!(
+        answer(Err(AddError::Connection(ProfileError::Refused(422)))),
+        Answer::Stopped("The profile refused the start (422).".into())
+    );
+    assert!(matches!(
+        answer(Err(AddError::Connection(ProfileError::BindingMismatch))),
+        Answer::Stopped(why) if why.contains("service changed")
+    ));
+}
+
+#[test]
+fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
+    let s = snapshot();
+    let make_progress = |key: &str, profile: &str, req: &str, rev: u64, seq: u64| Progress {
+        key: key.into(),
+        revision: rev,
+        event: Event {
+            profile_id: profile.into(),
+            request_id: req.into(),
+            sequence: seq,
+            ..event(&s)
+        },
+    };
+
+    let valid = make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 1);
+    assert!(!progress_matches(None, None, &s.key, &valid));
+    assert!(progress_matches(Some(&s), None, &s.key, &valid));
+
+    // Reject wrong key, profile, request_id, or non-advancing revision vs snapshot.
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress("other", &s.profile_id, &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, "other", &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, "other", s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision, 9)
+    ));
+
+    // Against previous progress: require higher revision, or same revision with higher sequence.
+    assert!(!progress_matches(
+        Some(&s),
+        Some(&valid),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(progress_matches(
+        Some(&s),
+        Some(&valid),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 2)
+    ));
+    let ahead = make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 2, 0);
+    assert!(progress_matches(Some(&s), Some(&valid), &s.key, &ahead));
+    // A lower revision with a much higher sequence must still be rejected.
+    assert!(!progress_matches(
+        Some(&s),
+        Some(&ahead),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 99)
+    ));
+}

@@ -41,6 +41,11 @@ impl Clock {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn origin(&self) -> Option<Instant> {
+        self.0.get().1
+    }
+
     /// Count a painted frame; the second one starts the clock.
     fn tick(&self) {
         let (painted, start) = self.0.get();

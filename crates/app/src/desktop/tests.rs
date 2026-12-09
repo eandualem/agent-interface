@@ -5,6 +5,32 @@ use crate::library::Update;
 use agent_interface_core::Direction;
 use agent_interface_store::{Document, Error, Store};
 
+/// Write an executable test script at `dir/{name}` without this process holding
+/// the target open for writing.
+///
+/// Executing a file that any process holds open for writing fails on Linux with
+/// ETXTBSY, and a child another test thread forks while this one writes inherits
+/// the descriptor. Writing a sibling `.sh` file and copying it with `/bin/cp`
+/// keeps the executed file out of this process's write descriptors.
+pub(in crate::desktop) fn write_test_script(
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let source = dir.join(format!("{name}.sh"));
+    std::fs::write(&source, body).unwrap();
+    let target = dir.join(name);
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(&source)
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+    target
+}
+
 #[test]
 fn close_pane_preserves_siblings_and_rejects_a_refreshed_target() {
     let directory = tempfile::tempdir().unwrap();
