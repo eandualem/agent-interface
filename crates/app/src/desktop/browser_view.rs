@@ -2547,7 +2547,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn entity_input_handler_tracks_utf16_marked_composition_and_clears_on_replace_or_unmark(
+    fn entity_input_handler_tracks_utf16_marked_composition_and_clears_on_unmark(
         cx: &mut gpui::TestAppContext,
     ) {
         let (view, vcx) = cx
@@ -2568,11 +2568,21 @@ mod tests {
             bv.unmark_text(window, cx);
             assert_eq!(bv.marked_text_range(window, cx), None);
             assert!(!bv.composing());
+        });
+    }
 
+    #[gpui::test]
+    fn entity_input_handler_clears_marked_composition_on_replace(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = cx
+            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, window, cx| {
             bv.replace_and_mark_text_in_range(None, "😀", None, window, cx);
             assert_eq!(bv.marked_text_range(window, cx), Some(0..2));
             bv.replace_text_in_range(None, "😀語", window, cx);
             assert_eq!(bv.marked_text_range(window, cx), None);
+            assert!(!bv.composing());
             assert!(bv.typed.is_none());
         });
     }

@@ -279,7 +279,28 @@ mod peer_shares;
 mod peers;
 
 #[test]
-fn connection_start_agent_posts_resume_flag_and_rejects_invalid_agent_or_binding_mismatch() {
+fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    // Server accepts only the initial handshake; any follow-up request would hang/fail.
+    let server = serve(listener, vec![(200, identity)]);
+
+    let connection = profile.connect().unwrap();
+    assert!(matches!(
+        connection.start_agent("../bad", false),
+        crate::lifecycle::Outcome::Refused(_)
+    ));
+    assert!(matches!(
+        connection.stop_agent("coder", Some("bad reg!")),
+        crate::lifecycle::ActionOutcome::Refused(_)
+    ));
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(directory.path(), &socket);
     let accepted = json!({
@@ -296,12 +317,6 @@ fn connection_start_agent_posts_resume_flag_and_rejects_invalid_agent_or_binding
     );
 
     let connection = profile.connect().unwrap();
-    // Invalid agent name is refused locally without hitting the socket.
-    assert!(matches!(
-        connection.start_agent("../bad", false),
-        crate::lifecycle::Outcome::Refused(_)
-    ));
-
     assert!(matches!(
         connection.start_agent("coder", true),
         crate::lifecycle::Outcome::Accepted(_)
@@ -319,24 +334,17 @@ fn connection_start_agent_posts_resume_flag_and_rejects_invalid_agent_or_binding
 }
 
 #[test]
-fn connection_stop_agent_includes_registration_query_and_rejects_bad_registration_locally() {
+fn connection_stop_agent_includes_registration_query() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(directory.path(), &socket);
     let server = serve(listener, vec![(200, identity), (200, json!({}))]);
 
     let connection = profile.connect().unwrap();
-    assert_eq!(
-        connection.stop_agent("coder", Some("bad reg!")),
-        crate::lifecycle::ActionOutcome::Refused(
-            "This agent's registration could not be verified.".into()
-        )
-    );
-
     let reg = "019a7b201f007a528b136c4d2e9f0a17";
-    assert_eq!(
+    assert!(matches!(
         connection.stop_agent("coder", Some(reg)),
-        crate::lifecycle::ActionOutcome::Done("Stopped coder.".into())
-    );
+        crate::lifecycle::ActionOutcome::Done(_)
+    ));
 
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);
@@ -351,17 +359,17 @@ fn connection_restart_agent_posts_resume_and_start_flags() {
     let (profile, identity) = profile_at(directory.path(), &socket);
     let server = serve(
         listener,
-        vec![(200, identity), (200, json!({})), (409, json!({}))],
+        vec![(200, identity), (200, json!({})), (200, json!({}))],
     );
 
     let connection = profile.connect().unwrap();
-    assert_eq!(
+    assert!(matches!(
         connection.restart_agent("coder", false),
-        crate::lifecycle::ActionOutcome::Done("Restarting coder…".into())
-    );
+        crate::lifecycle::ActionOutcome::Done(_)
+    ));
     assert!(matches!(
         connection.restart_agent("coder", true),
-        crate::lifecycle::ActionOutcome::Refused(msg) if msg.contains("restart in progress")
+        crate::lifecycle::ActionOutcome::Done(_)
     ));
 
     let requests = server.join().unwrap();

@@ -220,11 +220,9 @@ fn request_bytes_match_service_fixtures_and_expose_cancel_only_for_join() {
         value(discover.bytes(Action::Discover).unwrap()),
         value(include_bytes!("../fixtures/setup-discover-profiles.json"))
     );
-    assert!(discover.bytes(Action::Join).is_none());
     assert!(discover.bytes(Action::Cancel).is_none());
 
     let join = from_discovery();
-    assert!(join.bytes(Action::Discover).is_none());
     assert_eq!(
         value(join.bytes(Action::Join).unwrap()),
         value(include_bytes!(
@@ -273,10 +271,8 @@ fn request_constructors_reject_invalid_ids_homes_and_codes() {
 }
 
 #[test]
-fn stream_rejects_out_of_sequence_foreign_request_and_trailing_lines_after_result() {
+fn stream_rejects_non_increasing_sequence_numbers() {
     let request = from_discovery();
-
-    // Non-increasing sequence number poisons the stream.
     let mut seq_stream = request.stream(Action::Join);
     let step2 = format!(
         "{}\n",
@@ -287,8 +283,11 @@ fn stream_rejects_out_of_sequence_foreign_request_and_trailing_lines_after_resul
     );
     assert_eq!(seq_stream.push(step2.as_bytes()).unwrap().len(), 1);
     assert!(seq_stream.push(step2.as_bytes()).is_err());
+}
 
-    // Foreign request_id poisons the stream.
+#[test]
+fn stream_rejects_line_with_foreign_request_id() {
+    let request = from_discovery();
     let mut foreign = request.stream(Action::Join);
     let other_req = format!(
         "{}\n",
@@ -298,8 +297,11 @@ fn stream_rejects_out_of_sequence_foreign_request_and_trailing_lines_after_resul
         })
     );
     assert!(foreign.push(other_req.as_bytes()).is_err());
+}
 
-    // Trailing line after a terminal result poisons the stream.
+#[test]
+fn stream_rejects_trailing_line_after_result() {
+    let request = from_discovery();
     let mut trailing = request.stream(Action::Join);
     let denied = result(
         "join_profile",
@@ -320,9 +322,18 @@ fn stream_rejects_out_of_sequence_foreign_request_and_trailing_lines_after_resul
 }
 
 #[test]
-fn stream_finish_without_result_returns_invalid() {
+fn stream_finish_after_progress_without_result_returns_invalid() {
     let request = from_discovery();
-    assert!(request.stream(Action::Join).finish().is_err());
+    let mut stream = request.stream(Action::Join);
+    let progress = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 1,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert_eq!(stream.push(progress.as_bytes()).unwrap().len(), 1);
+    assert!(stream.finish().is_err());
 }
 
 #[test]

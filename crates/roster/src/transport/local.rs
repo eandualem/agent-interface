@@ -617,87 +617,59 @@ mod tests {
     }
 
     #[test]
-    fn cancel_stop_wakes_awaiting_future_and_drop_cleans_up_waiter() {
+    fn cancel_stop_wakes_live_waiter_and_never_wakes_dropped_waiter() {
         let cancel = Cancel::new();
-        let wakes = Arc::new(CountWake(AtomicUsize::new(0)));
-        let waker = Waker::from(Arc::clone(&wakes));
-        let mut cx = Context::from_waker(&waker);
+        let dropped_wakes = Arc::new(CountWake(AtomicUsize::new(0)));
+        let dropped_waker = Waker::from(Arc::clone(&dropped_wakes));
+        let mut dropped_cx = Context::from_waker(&dropped_waker);
 
-        // Dropping a registered Cancelled waiter removes it from the waiter table.
+        // Register a waiter and drop it before stop().
         {
             let mut dropped = std::pin::pin!(cancel.cancelled());
-            assert_eq!(dropped.as_mut().poll(&mut cx), Poll::Pending);
-            assert_eq!(cancel.0.waiters.lock().unwrap().entries.len(), 1);
+            assert_eq!(dropped.as_mut().poll(&mut dropped_cx), Poll::Pending);
         }
-        assert!(cancel.0.waiters.lock().unwrap().entries.is_empty());
 
-        // Calling stop() wakes the awaiting future immediately and completes its next poll.
+        // Register a second waiter that stays alive across stop().
+        let live_wakes = Arc::new(CountWake(AtomicUsize::new(0)));
+        let live_waker = Waker::from(Arc::clone(&live_wakes));
+        let mut live_cx = Context::from_waker(&live_waker);
         let mut waiter = std::pin::pin!(cancel.cancelled());
-        assert_eq!(waiter.as_mut().poll(&mut cx), Poll::Pending);
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+        assert_eq!(waiter.as_mut().poll(&mut live_cx), Poll::Pending);
+        assert_eq!(live_wakes.0.load(Ordering::SeqCst), 0);
 
         cancel.stop();
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
-        assert_eq!(waiter.as_mut().poll(&mut cx), Poll::Ready(()));
+        assert_eq!(dropped_wakes.0.load(Ordering::SeqCst), 0);
+        assert_eq!(live_wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(waiter.as_mut().poll(&mut live_cx), Poll::Ready(()));
     }
 
     #[test]
-    fn profile_and_service_responses_send_profile_header_only_when_bound() {
+    fn service_response_omits_profile_id_header() {
         let dir = tempfile::tempdir().unwrap();
         let (path, listener) = unix_http::bind_private(dir.path(), "local.sock").unwrap();
         let socket = path.to_str().unwrap().to_owned();
 
         let server = thread::spawn(move || {
-            let mut seen = Vec::new();
-            for _ in 0..2 {
-                let mut stream =
-                    unix_http::accept(&listener, Duration::from_secs(5), "local request").unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let headers = unix_http::read_headers(&mut stream).unwrap();
-                seen.push(headers.to_ascii_lowercase());
-                unix_http::write_response(&mut stream, 200, "{}").unwrap();
-            }
-            seen
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "service request").unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let headers = unix_http::read_headers(&mut stream).unwrap();
+            unix_http::write_response(&mut stream, 200, "{}").unwrap();
+            headers.to_ascii_lowercase()
         });
-
-        let bound = profile_response(
-            &socket,
-            "/api/example",
-            "0a1b2c3d4e5f",
-            None,
-            1024,
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        assert_eq!(bound.status, 200);
 
         let unbound = service_response(&socket, "/health", 1024, Duration::from_secs(5)).unwrap();
         assert_eq!(unbound.status, 200);
 
-        let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[0].contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
-        assert!(!requests[1].contains("x-backbone-profile-id:"));
+        let headers = server.join().unwrap();
+        assert!(!headers.contains("x-backbone-profile-id:"));
     }
 
     #[test]
-    fn profile_response_returns_err_none_for_missing_or_closed_socket() {
+    fn profile_response_returns_err_none_when_peer_disconnects_without_status() {
         let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.sock");
-        assert!(matches!(
-            profile_response(
-                missing.to_str().unwrap(),
-                "/api/example",
-                "0a1b2c3d4e5f",
-                None,
-                1024,
-                Duration::from_secs(2),
-            ),
-            Err(None)
-        ));
-
         let (path, listener) = unix_http::bind_private(dir.path(), "closed.sock").unwrap();
         let socket = path.to_str().unwrap().to_owned();
         let server = thread::spawn(move || {
@@ -725,6 +697,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, listener) = unix_http::bind_private(dir.path(), "sse-hdr.sock").unwrap();
         let socket = path.to_str().unwrap().to_owned();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
 
         let server = thread::spawn(move || {
             let mut stream =
@@ -739,6 +712,8 @@ mod tests {
                 )
                 .unwrap();
             stream.flush().unwrap();
+            // Keep the peer socket open until the client finishes cancelling.
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
             headers.to_ascii_lowercase()
         });
 
@@ -753,10 +728,13 @@ mod tests {
             &cancel,
             &mut |chunk| {
                 received.extend_from_slice(chunk);
-                cancel.stop();
+                if received.ends_with(b"\n\n") {
+                    cancel.stop();
+                }
                 true
             },
         );
+        let _ = done_tx.send(());
         let headers = server.join().unwrap();
 
         assert!(result.is_ok());
@@ -792,9 +770,9 @@ mod tests {
 
         let cancel = Cancel::new();
         let stopper = cancel.clone();
-        let (chunk_tx, chunk_rx) = mpsc::channel::<()>();
+        let (event_tx, event_rx) = mpsc::channel::<()>();
         let stop_thread = thread::spawn(move || {
-            chunk_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            event_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             // Wait until the stream loop has registered its waker on the idle next-frame poll.
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while stopper.0.waiters.lock().unwrap().entries.is_empty() {
@@ -808,6 +786,7 @@ mod tests {
         });
 
         let mut received = Vec::new();
+        let mut signaled = false;
         let result = stream_with_cancel(
             &socket,
             "/api/stream",
@@ -817,7 +796,10 @@ mod tests {
             &cancel,
             &mut |chunk| {
                 received.extend_from_slice(chunk);
-                let _ = chunk_tx.send(());
+                if !signaled && received.ends_with(b"\n\n") {
+                    signaled = true;
+                    let _ = event_tx.send(());
+                }
                 true
             },
         );

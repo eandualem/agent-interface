@@ -1998,6 +1998,21 @@ exit 2
             "credential_reference": {"type": "socket"},
             "accounts": "own"
         });
+        // Route /api/profile explicitly so FakeBackbone records the verification handshake.
+        server.route(
+            "GET",
+            "/api/profile",
+            crate::desktop::tests::FakeReply::ok(serde_json::json!({
+                "protocol_version": 2,
+                "backbone_version": entry["backbone_version"],
+                "profile_id": server.profile_id(),
+                "display_name": "Work",
+                "instance_id": "instance-flow-new",
+                "machine": {"id": "machine-flow-new", "name": "laptop"},
+                "home": true,
+            })),
+        );
+        let cursor = server.request_cursor();
         let client = flow_cli(&root, &entry, Some(&entry));
 
         let (flow, cx) = cx.add_window_view(|window, cx| {
@@ -2033,6 +2048,7 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
 
+        server.wait_for_request(cursor, "GET", "/api/profile");
         assert_eq!(*bound.borrow(), Some(expected_identity));
         flow.read_with(cx, |view, _| {
             assert!(view.screen == Screen::Guide);
@@ -2100,12 +2116,19 @@ exit 2
             assert!(view.stalled.is_none());
         });
         let args = std::fs::read_to_string(root.join("args.log")).unwrap();
-        let creates: Vec<&str> = args
+        let request_ids: Vec<&str> = args
             .lines()
             .filter(|line| line.starts_with("profiles create "))
+            .map(|line| {
+                line.split_whitespace()
+                    .skip_while(|part| *part != "--request-id")
+                    .nth(1)
+                    .expect("profiles create invocation must carry --request-id")
+            })
             .collect();
-        assert_eq!(creates.len(), 2);
-        assert_eq!(creates[0], creates[1]);
+        assert_eq!(request_ids.len(), 2);
+        assert!(!request_ids[0].is_empty());
+        assert_eq!(request_ids[0], request_ids[1]);
     }
 
     #[gpui::test]

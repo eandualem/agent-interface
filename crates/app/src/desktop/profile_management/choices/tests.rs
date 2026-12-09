@@ -391,9 +391,8 @@ fn choose_folder_auto_fills_agent_name_from_folder_basename(cx: &mut gpui::TestA
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    form.update_in(cx, |view, _, cx| {
+    form.read_with(cx, |view, cx| {
         assert_eq!(view.name.read(cx).value(), "my-project");
-        assert!(view.can_start(cx));
     });
 }
 
@@ -450,7 +449,11 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
     cx.refresh().unwrap();
     cx.run_until_parked();
 
+    // Move runtime away from default ("claude") to "codex" before submitting.
     form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
         view.project = Some(project.clone());
         view.name
             .update(cx, |field, cx| field.set_value("worker", cx));
@@ -463,7 +466,6 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
     cx.run_until_parked();
 
     form.update_in(cx, |view, _, cx| {
-        assert!(view.can_start(cx));
         let ticket = view.ticket.0.clone();
         view.submit(&ticket, cx);
     });
@@ -476,7 +478,7 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
         .expect("served request must be captured on Submit");
     let body: Value = serde_json::to_value(&request.start).unwrap();
     assert_eq!(body["name"], "worker");
-    assert_eq!(body["runtime"], "claude");
+    assert_eq!(body["runtime"], "codex");
     assert_eq!(body["watch"], json!(["org/repo"]));
     assert_eq!(body["dir"], project.display().to_string());
 }
@@ -573,6 +575,15 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
             cx,
         )
     });
+    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = submitted.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, event: &Event, _| {
+            if matches!(event, Event::Submit) {
+                flag.set(true);
+            }
+        })
+    });
     cx.refresh().unwrap();
     cx.run_until_parked();
 
@@ -599,7 +610,16 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(!submitted.get());
+    assert!(form.update(cx, |view, _| view.take_served()).is_none());
 }
 
 fn setup_guide_fixture(
@@ -684,16 +704,34 @@ fn setup_guide_fixture(
 }
 
 #[gpui::test]
-fn guide_mode_prefers_signed_in_tool_over_unsigned_first_tool(cx: &mut gpui::TestAppContext) {
+fn guide_mode_switches_from_initial_tool_to_signed_in_tool_when_accounts_arrive(
+    cx: &mut gpui::TestAppContext,
+) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-pref");
+    std::fs::create_dir(&project).unwrap();
     let (_server, guide_profile, connection, client) =
         setup_guide_fixture("choices-guide-pref", &root, None);
 
+    // Start in guide mode without a connection so initial selection picks the
+    // first catalog entry ("codex"), keeping project inside the tempdir.
     let (form, cx) = cx.add_window_view(|window, cx| {
         let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
-        form.as_guide(false, Some(connection), window, cx);
+        form.project = Some(project);
+        form.as_guide(false, None, window, cx);
         form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    form.read_with(cx, |view, _| {
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+    });
+
+    // Attaching the connection reads account statuses and switches selection to
+    // the signed-in runtime ("claude").
+    form.update_in(cx, |view, window, cx| {
+        view.as_guide(false, Some(connection), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -733,6 +771,8 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
+        // Set project before first draw/as_guide so ambient HOME is never read.
+        form.project = Some(project);
         form.as_guide(false, Some(connection), window, cx);
         form
     });
@@ -749,8 +789,6 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
 
     form.update_in(cx, |view, _, cx| {
-        // Override the default home folder so setup stays inside the test tempdir.
-        view.project = Some(project);
         let ticket = view.ticket.0.clone();
         view.submit(&ticket, cx);
     });

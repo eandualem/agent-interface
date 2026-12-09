@@ -418,12 +418,19 @@ mod gpui_tests {
             cx.executor().allow_parking();
             let server = FakeBackbone::start(label);
             let doc_value: serde_json::Value = serde_json::from_str(DOCUMENT_FIXTURE).unwrap();
+            let mut other_doc = doc_value.clone();
+            other_doc["id"] = serde_json::json!(40);
+            other_doc["document_id"] = serde_json::json!("019a7b2c5d107c3e9a412f6b8c0d1e20");
+            other_doc["title"] = serde_json::json!("Release checklist");
             let sheet_value: serde_json::Value = serde_json::from_str(SHEET_FIXTURE).unwrap();
+            let mut other_sheet = sheet_value.clone();
+            other_sheet["sheet_id"] = serde_json::json!("019a7e200b107c229d345e6f7a8b9c00");
+            other_sheet["title"] = serde_json::json!("Budget forecast");
             server.route(
                 "GET",
                 "/api/documents?limit=100",
                 FakeReply::ok(serde_json::json!({
-                    "items": [doc_value],
+                    "items": [other_doc, doc_value],
                     "has_more": false,
                     "next_before_id": null,
                 })),
@@ -432,7 +439,7 @@ mod gpui_tests {
                 "GET",
                 "/api/sheets?limit=50",
                 FakeReply::ok(serde_json::json!({
-                    "items": [sheet_value],
+                    "items": [other_sheet, sheet_value],
                     "next_cursor": null,
                 })),
             );
@@ -635,6 +642,13 @@ mod gpui_tests {
         vcx.simulate_input("queue");
         vcx.run_until_parked();
         vcx.refresh().unwrap();
+        assert_eq!(
+            harness
+                .window
+                .read_with(&vcx, |pane, _| pane.query.clone())
+                .unwrap(),
+            "queue"
+        );
         // First Escape clears the query while staying inside Documents scope.
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
@@ -767,6 +781,17 @@ mod gpui_tests {
         vcx.simulate_keystrokes("enter");
         vcx.run_until_parked();
         assert!(harness.events.borrow().is_empty());
+
+        // Deliberate navigation re-arms selection so Enter opens the remaining match.
+        vcx.simulate_keystrokes("down enter");
+        vcx.run_until_parked();
+        let events = harness.events.borrow();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            NewPaneEvent::Connections(Some(Selection::Request(id))) if id == "peer-zeta-b"
+        ));
+        drop(events);
         harness.close(&mut vcx);
     }
 

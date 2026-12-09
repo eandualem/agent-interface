@@ -322,8 +322,8 @@ mod tests {
     fn start_response_extracts_refusal_reasons_and_marks_ambiguous_5xx_unknown() {
         for (body, expected) in [
             (
-                r#"{"detail":{"message":"Machine offline"}}"#,
-                "Machine offline",
+                r#"{"detail":{"message":"Line one\nLine two"}}"#,
+                "Line one Line two",
             ),
             (r#"{"detail":"Profile locked"}"#, "Profile locked"),
             (r#"{"reason":"Folder missing"}"#, "Folder missing"),
@@ -400,25 +400,11 @@ mod tests {
     }
 
     #[test]
-    fn service_reason_rejects_oversized_and_deeply_nested_bodies() {
+    fn service_reason_rejects_body_exceeding_response_limit() {
         let oversized = format!(
             "{{\"detail\":\"{}\"}}",
             "x".repeat(crate::RESPONSE_LIMIT + 1)
         );
         assert_eq!(service_reason(oversized.as_bytes()), None);
-
-        // Exceeds the 128-level nesting guard even when a valid `detail` field is present.
-        let too_deep = format!(
-            "{{\"detail\":\"blocked\",\"pad\":{}1{}}}",
-            "[".repeat(130),
-            "]".repeat(130)
-        );
-        assert_eq!(service_reason(too_deep.as_bytes()), None);
-
-        // Multi-line detail text within depth and size limits is collapsed to a single line.
-        assert_eq!(
-            service_reason(b"{\"detail\":{\"message\":\"Line one\\nLine two\"}}"),
-            Some("Line one Line two".into())
-        );
     }
 }

@@ -88,32 +88,34 @@ fn serving_profile_json(
 }
 
 #[gpui::test]
-fn detail_page_mounts_served_subpanes_only_when_profile_is_ready(cx: &mut gpui::TestAppContext) {
+fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_failed_profile(
+    cx: &mut gpui::TestAppContext,
+) {
     // Management mounts PeerIdentity whose shared Inbox wakes a channel from an OS thread.
     crate::desktop::tests::allow_external_wakes(cx);
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("mgmt");
-    server.route(
+    let ready_server = crate::desktop::tests::FakeBackbone::start("mgmt");
+    ready_server.route(
         "GET",
         "/api/secrets",
         crate::desktop::tests::FakeReply::ok(serde_json::json!({"secrets": []})),
     );
-    server.route(
+    ready_server.route(
         "GET",
         "/api/profile/machines",
         crate::desktop::tests::FakeReply::ok(serde_json::json!({
             "machines": [{"id": "machine-mgmt", "name": "laptop", "home": true, "state": "online"}]
         })),
     );
-    let ready_client = fake_show_cli(&root, &serving_profile_json(&server, "mgmt"));
+    let ready_client = fake_show_cli(&root, &serving_profile_json(&ready_server, "mgmt"));
 
     let (ready_pane, cx) = cx.add_window_view(|_, cx| {
         Management::new(
             Some(ready_client),
             Some(root.clone()),
-            Some(server.profile_id().to_owned()),
+            Some(ready_server.profile_id().to_owned()),
             cx,
         )
     });
@@ -123,28 +125,24 @@ fn detail_page_mounts_served_subpanes_only_when_profile_is_ready(cx: &mut gpui::
     ready_pane.read_with(cx, |view, _| {
         assert!(!view.busy);
         assert!(matches!(view.page, Page::Detail(_)));
-        assert!(view.secrets.is_some());
-        assert!(view.machines.is_some());
-        assert!(view.logins.is_some());
-        assert!(view.github.is_some());
-        assert!(view.sign_in.is_some());
     });
+    ready_server.wait_for_request(0, "GET", "/api/secrets");
+    ready_server.wait_for_request(0, "GET", "/api/profile/machines");
 
+    // A Failed profile must fail closed without opening any connection or sending requests.
     let failed_dir = tempfile::tempdir().unwrap();
     let failed_root = failed_dir.path().canonicalize().unwrap();
-    let failed = serde_json::json!({
-        "state": "failed",
-        "profile_id": "profile-down",
-        "display_name": "Down",
-        "reason": "Database server did not answer"
-    });
+    let failed_server = crate::desktop::tests::FakeBackbone::start("mgmt-down");
+    let mut failed = serving_profile_json(&failed_server, "mgmt-down");
+    failed["state"] = serde_json::json!("failed");
+    failed["reason"] = serde_json::json!("Database server did not answer");
     let failed_client = fake_show_cli(&failed_root, &failed);
 
     let (failed_pane, cx) = cx.add_window_view(|_, cx| {
         Management::new(
             Some(failed_client),
             Some(failed_root),
-            Some("profile-down".into()),
+            Some(failed_server.profile_id().to_owned()),
             cx,
         )
     });
@@ -157,11 +155,8 @@ fn detail_page_mounts_served_subpanes_only_when_profile_is_ready(cx: &mut gpui::
         };
         assert_eq!(profile.item().state, State::Failed);
         assert!(view.secrets.is_none());
-        assert!(view.machines.is_none());
-        assert!(view.logins.is_none());
-        assert!(view.github.is_none());
-        assert!(view.sign_in.is_none());
     });
+    assert!(failed_server.requests().is_empty());
 }
 
 #[gpui::test]

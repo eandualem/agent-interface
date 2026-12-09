@@ -681,12 +681,12 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
 }
 
 /// Enable cross-thread wakes from real OS threads (e.g. background saves,
-/// `input_queue`, or FakeBackbone-backed workers) without parking on timers.
+/// `input_queue`, or FakeBackbone-backed workers).
 ///
 /// Calling `allow_parking()` sets `gpui-pre-scheduler`'s `parking_allowed_once`
-/// flag, which disables `assert_correct_thread` for external wakes, and
-/// immediately calling `forbid_parking()` keeps `run_until_parked()` deterministic
-/// so it never blocks on wall-clock waits.
+/// flag, which disables cross-thread `assert_correct_thread`, while immediately
+/// calling `forbid_parking()` keeps `run_until_parked()` draining runnable work
+/// without advancing simulated time.
 pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     cx.executor().forbid_parking();
@@ -797,7 +797,7 @@ impl BrowserHarness {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
-            let _ = vcx.refresh();
+            vcx.refresh().expect("Browser window refresh failed");
             if self.window.read_with(vcx, |b, _| check(b)).unwrap() {
                 return;
             }
@@ -819,15 +819,17 @@ impl BrowserHarness {
     }
 
     pub fn close(self, vcx: &mut gpui::VisualTestContext) {
-        let _ = self.window.update(vcx, |browser, window, cx| {
-            browser.stop_reader(cx);
-            for (chooser, _) in browser.new_panes.values() {
-                chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
-            }
-            browser.new_panes.clear();
-            browser.views.clear();
-            window.remove_window();
-        });
+        self.window
+            .update(vcx, |browser, window, cx| {
+                browser.stop_reader(cx);
+                for (chooser, _) in browser.new_panes.values() {
+                    chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+                }
+                browser.new_panes.clear();
+                browser.views.clear();
+                window.remove_window();
+            })
+            .expect("Browser window close update failed");
         vcx.run_until_parked();
         drop(self.server);
         drop(self.dir);

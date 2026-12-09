@@ -1269,18 +1269,27 @@ mod tests {
     }
 
     #[test]
-    fn move_workspace_returns_false_for_self_drop_missing_id_and_unchanged_order() {
+    fn move_workspace_reorders_preserving_selection_and_leaves_no_ops_unchanged() {
         let mut model = Layout::initial("/tmp".into());
         let w1 = model.workspaces[0].id.clone();
         model.add_workspace("Two".into());
         let w2 = model.workspaces[1].id.clone();
+        model.add_workspace("Three".into());
+        let w3 = model.workspaces[2].id.clone();
+        assert!(model.choose_workspace(&w2));
+        let original = model.clone();
 
         assert!(!model.move_workspace(&w1, &w1, false));
         assert!(!model.move_workspace("missing", &w1, false));
         assert!(!model.move_workspace(&w1, "missing", true));
-        // w1 is already immediately before w2; moving before w2 is a no-op.
         assert!(!model.move_workspace(&w1, &w2, false));
         assert!(!model.move_workspace(&w2, &w1, true));
+        assert_eq!(model, original);
+
+        assert!(model.move_workspace(&w3, &w1, false));
+        let order: Vec<&str> = model.workspaces.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(order, vec![w3.as_str(), w1.as_str(), w2.as_str()]);
+        assert_eq!(model.selected, w2);
     }
 
     #[test]
@@ -1372,34 +1381,31 @@ mod tests {
     }
 
     #[test]
-    fn fill_pane_fills_empty_pane_once_and_refuses_already_filled_pane() {
+    fn show_view_enforces_single_connections_pane_across_workspace_tabs() {
         let mut model = Layout::initial("/tmp".into());
-        model.add_tab(Some("Empty".into()), "/tmp".into(), true);
-        let tab = model.tab().unwrap().id.clone();
+        model.add_tab(Some("First".into()), "/tmp".into(), true);
+        let tab1 = model.tab().unwrap().id.clone();
         let pane1 = model.pane().unwrap().id.clone();
-
-        assert!(model.fill_pane(&tab, &pane1, None));
-        assert!(!model.pane().unwrap().empty);
-        assert!(!model.fill_pane(&tab, &pane1, None));
-    }
-
-    #[test]
-    fn show_view_enforces_empty_guard_and_single_connections_pane_per_workspace() {
-        let mut model = Layout::initial("/tmp".into());
-        model.add_tab(Some("Empty".into()), "/tmp".into(), true);
-        let tab = model.tab().unwrap().id.clone();
-        let pane1 = model.pane().unwrap().id.clone();
-        assert!(model.split(Direction::Right, "/tmp".into(), true));
+        model.add_tab(Some("Second".into()), "/tmp".into(), true);
+        let tab2 = model.tab().unwrap().id.clone();
         let pane2 = model.pane().unwrap().id.clone();
 
-        assert!(model.show_view(&tab, &pane1, View::of(ViewKind::Connections)));
+        assert!(model.choose_tab(&tab1));
+        assert!(model.show_view(&tab1, &pane1, View::of(ViewKind::Connections)));
+        assert!(model.choose_tab(&tab2));
+        // A second Connections pane in another tab of the same workspace is refused
+        // and leaves that target pane empty; other views still open there.
+        assert!(!model.show_view(&tab2, &pane2, View::of(ViewKind::Connections)));
+        let target = model.pane().unwrap();
+        assert_eq!(target.id, pane2);
+        assert!(target.empty);
+        assert_eq!(target.view, None);
+
+        assert!(model.show_view(&tab2, &pane2, View::of(ViewKind::Policies)));
         assert_eq!(
             model.pane().unwrap().view,
-            Some(View::of(ViewKind::Connections))
+            Some(View::of(ViewKind::Policies))
         );
-        // Second Connections pane in the same workspace is refused; other views still succeed.
-        assert!(!model.show_view(&tab, &pane2, View::of(ViewKind::Connections)));
-        assert!(model.show_view(&tab, &pane2, View::of(ViewKind::Policies)));
     }
 
     #[test]

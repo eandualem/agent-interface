@@ -2246,9 +2246,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn key_down_sends_printable_control_arrow_and_paste_inputs_to_backend(
-            cx: &mut TestAppContext,
-        ) {
+        fn paste_shortcut_and_arrow_key_dispatch_to_focused_pane(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
             vcx.write_to_clipboard(ClipboardItem::new_string("pasted text".into()));
@@ -2258,7 +2256,7 @@ mod tests {
             });
             vcx.refresh().unwrap();
 
-            vcx.simulate_keystrokes("a ctrl-c up");
+            vcx.simulate_keystrokes("up");
             let paste_chord = if cfg!(target_os = "macos") {
                 "cmd-v"
             } else {
@@ -2266,22 +2264,14 @@ mod tests {
             };
             vcx.simulate_keystrokes(paste_chord);
 
-            let sent = backend.wait_sent(4);
+            let sent = backend.wait_sent(2);
             assert_eq!(sent[0].0, PaneId(1));
             assert!(matches!(
                 &sent[0].1,
-                Input::Key(KeyPress { key, text, control: false, .. })
-                    if key == "a" && text.as_deref() == Some("a")
-            ));
-            assert!(matches!(
-                &sent[1].1,
-                Input::Key(KeyPress { key, control: true, .. }) if key == "c"
-            ));
-            assert!(matches!(
-                &sent[2].1,
                 Input::Key(KeyPress { key, control: false, .. }) if key == "up"
             ));
-            assert!(matches!(&sent[3].1, Input::Paste(text) if text == "pasted text"));
+            assert_eq!(sent[1].0, PaneId(1));
+            assert!(matches!(&sent[1].1, Input::Paste(text) if text == "pasted text"));
         }
 
         #[gpui::test]
@@ -2342,6 +2332,13 @@ mod tests {
             vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
             vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
             vcx.refresh().unwrap();
+            assert!(view.read_with(vcx, |term, _| {
+                term.grid
+                    .borrow()
+                    .selection
+                    .as_ref()
+                    .is_some_and(|sel| !sel.is_empty())
+            }));
 
             // Escape clears the selection and is consumed; a following sentinel
             // key proves Escape itself was never queued to the backend.
@@ -2358,10 +2355,67 @@ mod tests {
 
         #[gpui::test]
         fn drop_files_targets_hovered_pane_and_ignores_drop_outside_pane(cx: &mut TestAppContext) {
-            let backend = TestBackend::with_text(PaneId(1), b"prompt$ ");
-            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            crate::desktop::tests::allow_external_wakes(cx);
+            let left_pane = PaneId(1);
+            let right_pane = PaneId(2);
+            let mut left_term = agent_interface_term::Terminal::new(20, 10, 0).unwrap();
+            left_term.write(b"left$ ");
+            let mut left_screen = Screen::default();
+            left_term.read_screen(&mut left_screen).unwrap();
+            let mut right_term = agent_interface_term::Terminal::new(20, 10, 0).unwrap();
+            right_term.write(b"right$ ");
+            let mut right_screen = Screen::default();
+            right_term.read_screen(&mut right_screen).unwrap();
+            let layout = vec![
+                PaneLayout {
+                    id: left_pane,
+                    left: 0,
+                    top: 0,
+                    cols: 20,
+                    rows: 10,
+                },
+                PaneLayout {
+                    id: right_pane,
+                    left: 20,
+                    top: 0,
+                    cols: 20,
+                    rows: 10,
+                },
+            ];
+            let backend = Arc::new(TestBackend {
+                pending: Mutex::new(Some(Update {
+                    layout: layout.clone(),
+                    screens: vec![(left_pane, left_screen), (right_pane, right_screen)],
+                })),
+                sent: Mutex::new(Vec::new()),
+                sent_cv: Condvar::new(),
+                visible: Mutex::new(Vec::new()),
+                sizes: Mutex::new(Vec::new()),
+                ignore_size_calls: AtomicUsize::new(0),
+                closed: AtomicBool::new(false),
+                finished: AtomicBool::new(false),
+                failure: Mutex::new(None),
+            });
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let backend_for_view = Arc::clone(&backend);
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                TerminalView::embedded(
+                    backend_for_view,
+                    layout,
+                    left_pane,
+                    test_appearance(),
+                    wake_rx,
+                    cx,
+                )
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
 
-            let (outside, inside) = view.read_with(vcx, |term, _| {
+            // Focus stays on the left pane while pointer hovers outside, then over the right pane.
+            view.update_in(vcx, |term, window, cx| term.focus_terminal(window, cx));
+            vcx.refresh().unwrap();
+
+            let (outside, inside_right) = view.read_with(vcx, |term, _| {
                 let grid = term.grid.borrow();
                 let bounds = grid.bounds.expect("terminal painted with bounds");
                 (
@@ -2370,20 +2424,31 @@ mod tests {
                         bounds.origin.y + bounds.size.height + px(20.0),
                     ),
                     point(
-                        bounds.origin.x + grid.cell.width * 2.0,
+                        bounds.origin.x + grid.cell.width * 22.0,
                         bounds.origin.y + grid.cell.height * 0.5,
                     ),
                 )
             });
 
+            // Drop outside all panes sends nothing; a following sentinel key proves
+            // only the sentinel arrived on the focused left pane.
             let ignored_drop =
                 ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
             vcx.simulate_mouse_move(outside, None, Modifiers::none());
             view.update_in(vcx, |term, window, cx| {
                 term.drop_files(&ignored_drop, window, cx);
             });
+            vcx.simulate_keystrokes("x");
+            let sent = backend.wait_sent(1);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, left_pane);
+            assert!(matches!(
+                &sent[0].1,
+                Input::Key(KeyPress { key, .. }) if key == "x"
+            ));
 
-            vcx.simulate_mouse_move(inside, None, Modifiers::none());
+            // Dropping while hovering the unfocused right pane routes the paste to the right pane.
+            vcx.simulate_mouse_move(inside_right, None, Modifiers::none());
             let dropped = ExternalPaths(
                 [
                     PathBuf::from("/tmp/plain.txt"),
@@ -2396,11 +2461,11 @@ mod tests {
                 term.drop_files(&dropped, window, cx);
             });
 
-            let sent = backend.wait_sent(1);
-            assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0].0, PaneId(1));
+            let sent = backend.wait_sent(2);
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[1].0, right_pane);
             assert!(matches!(
-                &sent[0].1,
+                &sent[1].1,
                 Input::Paste(text) if text == "'/tmp/plain.txt' '/tmp/my file'\\''s.txt'"
             ));
         }

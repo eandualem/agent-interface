@@ -726,8 +726,6 @@ impl Render for ThemeEditor {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
-
     use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -735,30 +733,16 @@ mod tests {
     fn mount_editor<'a>(
         initial: &str,
         cx: &'a mut TestAppContext,
-    ) -> (
-        gpui::Entity<ThemeEditor>,
-        Rc<RefCell<Vec<&'static str>>>,
-        &'a mut VisualTestContext,
-    ) {
+    ) -> (gpui::Entity<ThemeEditor>, &'a mut VisualTestContext) {
         let initial = initial.to_owned();
-        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
-        let sink = events.clone();
         let (view, vcx) = cx.add_window_view(move |window, cx| {
             let editor = ThemeEditor::new(&initial, cx);
             window.focus(&editor.focus, cx);
-            let entity = cx.entity();
-            cx.subscribe(&entity, move |_, _, event, _| {
-                sink.borrow_mut().push(match event {
-                    EditorEvent::Changed => "changed",
-                    EditorEvent::Save => "save",
-                });
-            })
-            .detach();
             editor
         });
         vcx.refresh().unwrap();
         vcx.run_until_parked();
-        (view, events, vcx)
+        (view, vcx)
     }
 
     fn cmd_key(key: &str) -> String {
@@ -781,7 +765,7 @@ mod tests {
     fn typing_coalesces_into_one_undo_step_while_set_value_creates_its_own_step(
         cx: &mut TestAppContext,
     ) {
-        let (view, _events, vcx) = mount_editor("{", cx);
+        let (view, vcx) = mount_editor("{", cx);
         // Move caret to end of "{" before typing.
         vcx.simulate_keystrokes("right");
         vcx.simulate_input("a");
@@ -810,7 +794,7 @@ mod tests {
 
     #[gpui::test]
     fn new_edit_after_undo_clears_redo_stack(cx: &mut TestAppContext) {
-        let (view, _events, vcx) = mount_editor("{", cx);
+        let (view, vcx) = mount_editor("{", cx);
         view.update_in(vcx, |editor, _, cx| {
             editor.set_value("{\"x\": 1}", cx);
         });
@@ -831,7 +815,7 @@ mod tests {
     fn show_mistake_moves_caret_to_error_location_and_clears_on_edit(cx: &mut TestAppContext) {
         let source = "{\n  \"name\": \"Bad\",\n  \"bg\": oops\n}";
         let expected_offset = jsonc::offset(source, 3, 9);
-        let (view, _events, vcx) = mount_editor(source, cx);
+        let (view, vcx) = mount_editor(source, cx);
 
         view.update_in(vcx, |editor, _, cx| {
             editor.show_mistake(Some(3), Some(9), cx);
@@ -854,7 +838,7 @@ mod tests {
 
     #[gpui::test]
     fn word_navigation_moves_caret_across_word_boundaries(cx: &mut TestAppContext) {
-        let (view, _events, vcx) = mount_editor("alpha beta_two gamma", cx);
+        let (view, vcx) = mount_editor("alpha beta_two gamma", cx);
         assert_eq!(view.read_with(vcx, |e, _| e.text.cursor), 0);
 
         vcx.simulate_keystrokes(&word_key("right"));
@@ -872,7 +856,7 @@ mod tests {
 
     #[gpui::test]
     fn clipboard_copy_cut_and_paste_round_trip_selected_text(cx: &mut TestAppContext) {
-        let (view, _events, vcx) = mount_editor("hello world", cx);
+        let (view, vcx) = mount_editor("hello world", cx);
         vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
 
         // Select "hello", copy it, move to end of line, and paste.

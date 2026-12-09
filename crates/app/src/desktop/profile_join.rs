@@ -983,7 +983,7 @@ exit $(/bin/cat "$exit_file")
     }
 
     #[gpui::test]
-    fn choosing_announced_profile_shows_fingerprint_then_completes_join_under_same_request_id(
+    fn choosing_announced_profile_awaits_approval_and_completes_under_same_request_id(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();

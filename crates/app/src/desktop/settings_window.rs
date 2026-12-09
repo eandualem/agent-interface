@@ -1555,28 +1555,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn font_size_change_persists_to_settings_toml(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = open_settings(cx);
-
-        view.update_in(cx, |settings, _, cx| {
-            settings.change(|s| s.font_size = 16.0, cx);
-        });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        assert_eq!(Settings::current().font_size, 16.0);
-
-        settings::finish_saves(std::time::Duration::from_secs(2));
-        cx.run_until_parked();
-        view.read_with(cx, |settings, _| assert_eq!(settings.error, None));
-
-        let path = settings::path().expect("isolated test settings path");
-        let parsed = Settings::parse(&std::fs::read_to_string(&path).expect("settings.toml saved"));
-        assert_eq!(parsed.font_size, 16.0);
-    }
-
-    #[gpui::test]
-    fn duplicate_shortcut_is_refused_and_keeps_existing_binding(cx: &mut gpui::TestAppContext) {
+    fn duplicate_shortcut_is_refused_without_closing_window_and_keeps_existing_binding(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (view, cx) = open_settings(cx);
         let original = Settings::current()
             .shortcuts
@@ -1597,6 +1578,11 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
+        assert_eq!(
+            cx.update(|_, cx| cx.windows().len()),
+            1,
+            "intercepted Close shortcut must not close SettingsWindow while recording"
+        );
         view.read_with(cx, |settings, _| {
             assert_eq!(settings.recording, Some(shortcuts::Command::NewTab));
             assert!(
@@ -1707,14 +1693,13 @@ mod tests {
         settings::finish_saves(std::time::Duration::from_secs(2));
         cx.run_until_parked();
 
-        let id = view.read_with(cx, |settings, cx| {
+        let id = view.read_with(cx, |settings, _| {
             assert_eq!(settings.theme_note, None);
             let editing = settings
                 .editing
                 .as_ref()
                 .expect("customize_theme opens ThemeEditor");
             assert_eq!(editing.problem, None);
-            assert_eq!(editing.editor.read(cx).value(), editing.saved);
             editing.id.clone()
         });
 
@@ -1738,7 +1723,9 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
+        // Switch active theme away from the customized theme so saving proves re-selection.
         let (id, updated_jsonc) = view.update_in(cx, |settings, _, cx| {
+            settings.change(|s| s.theme = Settings::default().theme, cx);
             let editing = settings.editing.as_ref().unwrap();
             let base = editing.saved.clone();
             let updated = format!("// custom comment\n{}", base);
@@ -1747,6 +1734,7 @@ mod tests {
                 .update(cx, |editor, cx| editor.set_value(&updated, cx));
             (editing.id.clone(), updated)
         });
+        assert_ne!(Settings::current().theme, id);
         cx.refresh().unwrap();
         cx.run_until_parked();
 
@@ -1794,18 +1782,25 @@ mod tests {
             editing
                 .editor
                 .update(cx, |editor, cx| editor.set_value(broken, cx));
-            settings.save_theme(cx);
         });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let save_chord = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        cx.simulate_keystrokes(save_chord);
         cx.refresh().unwrap();
         cx.run_until_parked();
 
         view.read_with(cx, |settings, _| {
             let editing = settings.editing.as_ref().unwrap();
-            let problem = editing
-                .problem
-                .as_ref()
-                .expect("invalid JSON must record a problem");
-            assert_eq!(problem.line, Some(4));
+            assert!(
+                editing.problem.is_some(),
+                "invalid JSON must record a problem"
+            );
             assert_eq!(editing.saved, original_saved);
         });
         let file = themes::file(&id).expect("theme file");

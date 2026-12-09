@@ -1757,7 +1757,8 @@ mod tests {
                 .unwrap();
             harness.wait_for_save(&mut vcx);
 
-            // Full empty read while inline name editing is active defers closing.
+            // Full empty read while inline name editing is active defers closing
+            // without starting or queueing a save.
             harness.agents.as_ref().unwrap().update(Snapshot {
                 swarms_read: true,
                 swarms: Vec::new(),
@@ -1774,12 +1775,37 @@ mod tests {
                         .edit_workspace_name()
                         .unwrap();
                     browser.edit_name(Some(target), false, window, cx);
-                    browser.close_finished_swarm_tabs(cx)
+                    let changed = browser.close_finished_swarm_tabs(cx);
+                    assert!(!browser.saving);
+                    assert!(browser.pending_save.is_none());
+                    changed
                 })
                 .unwrap();
             assert!(!changed);
             assert!(
                 harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-edit")
+            );
+
+            // Once editing ends, the next check closes the finished swarm tab.
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            let closed = harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    assert!(browser.editing.is_none());
+                    browser.close_finished_swarm_tabs(cx)
+                })
+                .unwrap();
+            assert!(closed);
+            harness.wait_for_save(&mut vcx);
+            assert!(
+                !harness
                     .reload_model()
                     .workspace()
                     .unwrap()
@@ -1840,6 +1866,7 @@ mod tests {
         #[gpui::test]
         fn close_pane_removes_focused_pane_from_split_tab_and_persists(cx: &mut TestAppContext) {
             let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let surviving_id = harness.reload_model().pane().unwrap().id.clone();
 
             harness
                 .window
@@ -1848,7 +1875,10 @@ mod tests {
                 })
                 .unwrap();
             harness.wait_for_save(&mut vcx);
-            assert_eq!(harness.reload_model().tab().unwrap().tree.leaf_count(), 2);
+            let after_split = harness.reload_model();
+            let closed_id = after_split.pane().unwrap().id.clone();
+            assert_ne!(closed_id, surviving_id);
+            assert_eq!(after_split.tab().unwrap().tree.leaf_count(), 2);
 
             harness
                 .window
@@ -1858,7 +1888,17 @@ mod tests {
                 .unwrap();
             harness.wait_for_save(&mut vcx);
 
-            assert_eq!(harness.reload_model().tab().unwrap().tree.leaf_count(), 1);
+            let remaining: Vec<String> = harness
+                .reload_model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaves()
+                .into_iter()
+                .map(|leaf| leaf.id.clone())
+                .collect();
+            assert_eq!(remaining, vec![surviving_id]);
+            assert!(!remaining.contains(&closed_id));
             harness.close(&mut vcx);
         }
 

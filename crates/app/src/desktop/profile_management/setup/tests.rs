@@ -467,7 +467,6 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
     cx: &mut gpui::TestAppContext,
 ) {
-    let dir = tempfile::tempdir().unwrap();
     let server = crate::desktop::tests::FakeBackbone::start("setup-elsewhere");
     server.enqueue(
         "POST",
@@ -477,7 +476,15 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
     let request = Request {
         profile: server.profile(),
         connection: Some(server.connection()),
-        start: Start::new("worker", dir.path(), "claude", None, None).unwrap(),
+        start: Start::on_machine(
+            "worker",
+            "buildbox01",
+            "acme/app",
+            Some("claude"),
+            None,
+            None,
+        )
+        .unwrap(),
         create: None,
         request_id: "019a7c105c407a108b203c40d5e6f702".into(),
         elsewhere: Some("build-box".into()),
@@ -520,9 +527,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
 }
 
 #[gpui::test]
-fn served_start_unknown_outcome_retries_under_same_request_id_and_emits_open_agent(
-    cx: &mut gpui::TestAppContext,
-) {
+fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let server = crate::desktop::tests::FakeBackbone::start("setup-retry");
     server.enqueue(
@@ -550,15 +555,6 @@ fn served_start_unknown_outcome_retries_under_same_request_id_and_emits_open_age
     };
 
     let (pane, cx) = cx.add_window_view(|_, cx| Pane::served(request, "Back", cx));
-    let opened = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    let opened_ref = opened.clone();
-    let _sub = cx.update(|_, cx| {
-        cx.subscribe(&pane, move |_, event: &Open, _| {
-            if let Open::Agent { name, .. } = event {
-                *opened_ref.borrow_mut() = Some(name.clone());
-            }
-        })
-    });
     cx.refresh().unwrap();
     cx.run_until_parked();
 
@@ -570,7 +566,6 @@ fn served_start_unknown_outcome_retries_under_same_request_id_and_emits_open_age
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    assert_eq!(opened.borrow().as_deref(), Some("worker"));
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -638,8 +633,9 @@ fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
         .enqueue(setup_prepared_fixture(&root, profile_id, request_id))
         .unwrap();
 
-    let (pane, cx) =
-        cx.add_window_view(|_, cx| Pane::new(client, root.clone(), Some(profile_id.into()), cx));
+    let pane_client = client.clone();
+    let (pane, cx) = cx
+        .add_window_view(|_, cx| Pane::new(pane_client, root.clone(), Some(profile_id.into()), cx));
     cx.refresh().unwrap();
     cx.run_until_parked();
 
@@ -681,4 +677,12 @@ fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
         Page::History { rows, .. } => assert!(rows.is_empty()),
         _ => panic!("expected empty Page::History after forget"),
     });
+
+    // Reopen the journal from disk to prove the forgotten record is persisted as removed.
+    let reopened = journal::Journal::open(&root.join("profile-setup")).unwrap();
+    let reopened_controller = Controller::new(reopened, &client);
+    assert!(matches!(
+        reopened_controller.read(&saved.key),
+        Err(crate::profiles::setup_controller::Error::Missing)
+    ));
 }
