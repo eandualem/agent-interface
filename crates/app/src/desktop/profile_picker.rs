@@ -629,4 +629,302 @@ mod tests {
         assert!(!fresh.load(Ordering::Acquire));
         assert!(!large.load(Ordering::Acquire));
     }
+
+    fn serving_entry(
+        label: &str,
+        socket: &std::path::Path,
+        tmux_socket: &std::path::Path,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": format!("profile-{label}"),
+            "display_name": label,
+            "instance_id": format!("instance-{label}"),
+            "machine": {"id": format!("machine-{label}"), "name": "laptop"},
+            "home": true,
+            "socket": socket,
+            "tmux_socket": tmux_socket,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own",
+        })
+    }
+
+    fn fake_cli(
+        dir: &std::path::Path,
+        list_output: Option<&serde_json::Value>,
+        show_output: Option<&serde_json::Value>,
+    ) -> Client {
+        let list_file = dir.join("list.json");
+        if let Some(list) = list_output {
+            std::fs::write(&list_file, list.to_string()).unwrap();
+        }
+        let show_file = dir.join("show.json");
+        if let Some(show) = show_output {
+            std::fs::write(&show_file, show.to_string()).unwrap();
+        }
+        let script = r#"#!/bin/sh
+if [ "$1" = "profiles" ] && [ "$2" = "list" ]; then
+    if [ -f "$LIST_FILE" ]; then
+        /bin/cat "$LIST_FILE"
+        exit 0
+    fi
+    exit 1
+fi
+if [ "$1" = "profiles" ] && [ "$2" = "show" ]; then
+    if [ -f "$SHOW_FILE" ]; then
+        /bin/cat "$SHOW_FILE"
+        exit 0
+    fi
+    exit 1
+fi
+exit 2
+"#;
+        let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+        Client::for_test(
+            executable,
+            dir.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("LIST_FILE".into(), list_file.into_os_string()),
+                ("SHOW_FILE".into(), show_file.into_os_string()),
+            ],
+        )
+    }
+
+    #[gpui::test]
+    fn keyboard_navigation_skips_unready_profiles_and_emits_new_profile_with_typed_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("unused.sock");
+        let tmux = dir.path().join("tmux.sock");
+        let list = serde_json::json!({
+            "profiles": [
+                serving_entry("one", &sock, &tmux),
+                {"state": "failed", "profile_id": "profile-broken", "display_name": "Broken", "reason": "stopped"},
+                {"state": "inactive", "profile_id": "profile-locked", "display_name": "Locked", "code": "pro_required"},
+                serving_entry("two", &sock, &tmux),
+            ]
+        });
+        let client = fake_cli(dir.path(), Some(&list), None);
+
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let choices = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = choices.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, choice: &Choice, _| {
+                let label = match choice {
+                    Choice::NewProfile { name } => format!("new:{name}"),
+                    Choice::Selected { name, .. } => format!("selected:{name}"),
+                    Choice::Plain { name } => format!("plain:{name}"),
+                    Choice::Cancel => "cancel".into(),
+                };
+                recorded.borrow_mut().push(label);
+            })
+        });
+        picker.update_in(cx, |view, window, cx| {
+            let handle = view.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| {
+            assert_eq!(view.catalog.focused.as_deref(), Some("profile-one"));
+            assert!(!view.on_new);
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, _| {
+            assert_eq!(view.catalog.focused.as_deref(), Some("profile-two"));
+            assert!(!view.on_new);
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, _| assert!(view.on_new));
+
+        cx.simulate_keystrokes("up");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, _| {
+            assert!(!view.on_new);
+            assert_eq!(view.catalog.focused.as_deref(), Some("profile-two"));
+        });
+
+        cx.simulate_input("Alpha");
+        cx.simulate_keystrokes("down enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| assert!(view.closed));
+        assert_eq!(*choices.borrow(), vec!["new:Alpha".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn selecting_a_ready_profile_verifies_socket_and_emits_selected_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let server = crate::desktop::tests::FakeBackbone::start("picker");
+        let expected_identity = server.connection().identity().clone();
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serving_entry("picker", &api_sock, &tmux);
+        let dir = tempfile::tempdir().unwrap();
+        let client = fake_cli(
+            dir.path(),
+            Some(&serde_json::json!({"profiles": [entry]})),
+            Some(&entry),
+        );
+
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let picked: std::rc::Rc<
+            std::cell::RefCell<Option<(agent_interface_roster::profiles::Identity, String)>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let recorded = picked.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, choice: &Choice, _| {
+                if let Choice::Selected { selected, name } = choice {
+                    *recorded.borrow_mut() =
+                        Some((selected.connection().identity().clone(), name.clone()));
+                }
+            })
+        });
+        picker.update_in(cx, |view, window, cx| {
+            let handle = view.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("Ship");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| assert!(view.closed));
+        assert_eq!(*picked.borrow(), Some((expected_identity, "Ship".into())));
+    }
+
+    #[gpui::test]
+    fn failed_verification_surfaces_selection_error_until_escape_cancels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let server = crate::desktop::tests::FakeBackbone::start("mismatch");
+        server.route(
+            "GET",
+            "/api/profile",
+            crate::desktop::tests::FakeReply::ok(serde_json::json!({
+                "protocol_version": 2,
+                "profile_id": "profile-other",
+                "instance_id": "instance-mismatch",
+                "machine": {"id": "machine-mismatch", "name": "laptop"}
+            })),
+        );
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serving_entry("mismatch", &api_sock, &tmux);
+        let dir = tempfile::tempdir().unwrap();
+        let client = fake_cli(
+            dir.path(),
+            Some(&serde_json::json!({"profiles": [entry]})),
+            Some(&entry),
+        );
+
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = cancelled.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, choice: &Choice, _| {
+                assert!(matches!(choice, Choice::Cancel));
+                flag.set(true);
+            })
+        });
+        picker.update_in(cx, |view, window, cx| {
+            let handle = view.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| {
+            assert!(!view.closed);
+            assert_eq!(
+                view.selection_error,
+                Some((
+                    "profile-mismatch".into(),
+                    Error::Profile(agent_interface_roster::profiles::Error::BindingMismatch),
+                ))
+            );
+            assert_eq!(
+                view.row_meta(&view.catalog.items[0]),
+                ("Didn't start".into(), true)
+            );
+        });
+        assert!(!cancelled.get());
+
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| assert!(view.closed));
+        assert!(cancelled.get());
+    }
+
+    #[gpui::test]
+    fn unavailable_profiles_emit_plain_workspace_only_when_name_is_non_empty(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let client = fake_cli(dir.path(), None, None);
+
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let emitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = emitted.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, choice: &Choice, _| {
+                if let Choice::Plain { name } = choice {
+                    recorded.borrow_mut().push(name.clone());
+                }
+            })
+        });
+        picker.update_in(cx, |view, window, cx| {
+            let handle = view.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| {
+            assert_eq!(view.catalog.error, Some(Error::CommandFailed));
+        });
+
+        // Empty name refuses Enter so no nameless plain workspace is created.
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, _| assert!(!view.closed));
+        assert!(emitted.borrow().is_empty());
+
+        cx.simulate_input("Local");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        picker.read_with(cx, |view, _| assert!(view.closed));
+        assert_eq!(*emitted.borrow(), vec!["Local".to_owned()]);
+    }
 }

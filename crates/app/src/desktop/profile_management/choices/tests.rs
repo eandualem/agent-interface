@@ -323,3 +323,415 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     assert!(!may_start(None, true, || true));
     assert!(may_start(None, false, || true));
 }
+
+fn fake_runtimes_cli(
+    dir: &std::path::Path,
+    runtimes_json: &Value,
+    setup_result: Option<(i32, &Value)>,
+) -> Client {
+    let runtimes_file = dir.join("runtimes.json");
+    std::fs::write(&runtimes_file, runtimes_json.to_string()).unwrap();
+    let setup_file = dir.join("setup_reply.json");
+    let setup_exit = dir.join("setup_exit");
+    if let Some((code, body)) = setup_result {
+        std::fs::write(&setup_file, body.to_string()).unwrap();
+        std::fs::write(&setup_exit, code.to_string()).unwrap();
+    }
+    let script = r#"#!/bin/sh
+if [ "$1" = "runtimes" ]; then
+    /bin/cat "$RUNTIMES_FILE"
+    exit 0
+fi
+if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
+    req=$(/bin/cat "$3")
+    req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+    /usr/bin/sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
+    printf '\n'
+    exit $(/bin/cat "$SETUP_EXIT")
+fi
+exit 2
+"#;
+    let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+    Client::for_test(
+        executable,
+        dir.to_path_buf(),
+        vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("RUNTIMES_FILE".into(), runtimes_file.into_os_string()),
+            ("SETUP_FILE".into(), setup_file.into_os_string()),
+            ("SETUP_EXIT".into(), setup_exit.into_os_string()),
+        ],
+    )
+}
+
+#[gpui::test]
+fn add_agent_form_auto_fills_name_from_folder_and_submits_served_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("my-project");
+    std::fs::create_dir(&project).unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices");
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "machines": [{
+                "id": "machine-choices",
+                "name": "laptop",
+                "home": true,
+                "state": "online"
+            }]
+        })),
+    );
+    let wire = json!({
+        "schema_version": 1,
+        "items": [
+            {"id": "claude", "display_name": "Claude Code", "available": true, "setup_supported": true,
+             "models": ["opus", "sonnet"], "efforts": [], "authentication": "authenticated"},
+            {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true,
+             "models": ["o3"], "efforts": [], "authentication": "not_authenticated"}
+        ]
+    });
+    let client = fake_runtimes_cli(dir.path(), &wire, None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = submitted.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, event: &Event, _| {
+            if matches!(event, Event::Submit) {
+                flag.set(true);
+            }
+        })
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert!(matches!(view.state, State::Ready { .. }));
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(!view.can_start(cx));
+    });
+
+    // Picking a folder auto-fills the agent name from the folder basename.
+    let picked_project = project.clone();
+    form.update_in(cx, |view, _, cx| view.choose_folder(cx));
+    cx.simulate_path_prompt_response(move |_| Some(vec![picked_project]));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.name.read(cx).value(), "my-project");
+        view.more = true;
+        view.model = Some("opus".into());
+        view.repository
+            .update(cx, |field, cx| field.set_value("org/repo", cx));
+        cx.notify();
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(submitted.get());
+    let request = form
+        .update(cx, |view, _| view.take_served())
+        .expect("served request must be captured on Submit");
+    let body: Value = serde_json::to_value(&request.start).unwrap();
+    assert_eq!(body["name"], "my-project");
+    assert_eq!(body["runtime"], "claude");
+    assert_eq!(body["model"], "opus");
+    assert_eq!(body["watch"], json!(["org/repo"]));
+    assert_eq!(body["dir"], project.display().to_string());
+}
+
+#[gpui::test]
+fn add_agent_form_blocks_submission_when_repository_format_is_invalid(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("demo");
+    std::fs::create_dir(&project).unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-invalid-repo");
+    let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = submitted.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, event: &Event, _| {
+            if matches!(event, Event::Submit) {
+                flag.set(true);
+            }
+        })
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        view.project = Some(project);
+        view.name
+            .update(cx, |field, cx| field.set_value("worker", cx));
+        view.more = true;
+        view.repository
+            .update(cx, |field, cx| field.set_value("not a valid repo", cx));
+        cx.notify();
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(!submitted.get());
+    form.read_with(cx, |view, _| assert!(!view.finished));
+}
+
+#[gpui::test]
+fn switching_to_remote_machine_loads_remote_tools_and_blocks_existing_agent_name(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-remote");
+    let remote_id = "remotedesk01";
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "machines": [
+                {"id": "machine-choices-remote", "name": "laptop", "home": true, "state": "online"},
+                {"id": remote_id, "name": "build-box", "home": false, "state": "online"}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/agents",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "items": [{"name": "existing", "runtime": "claude"}]
+        })),
+    );
+    server.route(
+        "GET",
+        &format!("/api/profile/machines/{remote_id}/runtimes"),
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": remote_id,
+            "machine_name": "build-box",
+            "checked_at": "2026-11-27T16:00:00Z",
+            "items": [{
+                "id": "codex",
+                "display_name": "Codex",
+                "available": true,
+                "setup_supported": true,
+                "models": ["o3"],
+                "efforts": [],
+                "authentication": "unknown"
+            }]
+        })),
+    );
+    let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.machines.len(), 2);
+        view.choose_machine(Some(remote_id.into()), cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        view.place
+            .update(cx, |field, cx| field.set_value("acme/backend", cx));
+        cx.notify();
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.name.read(cx).value(), "backend");
+        assert!(view.can_start(cx));
+    });
+
+    // Using a name already taken on the profile is blocked on a remote machine.
+    form.update_in(cx, |view, _, cx| {
+        view.name
+            .update(cx, |field, cx| field.set_value("existing", cx));
+        cx.notify();
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+}
+
+#[gpui::test]
+fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-guide");
+    let profile_id = "0a1b2c3d4e5f";
+    let tmux = server.connection().tmux_socket().to_path_buf();
+    let api_sock = tmux.parent().unwrap().join("api.sock");
+    let identity = json!({
+        "protocol_version": 2,
+        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+        "profile_id": profile_id,
+        "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+        "home": true
+    });
+    server.route(
+        "GET",
+        "/api/profile",
+        crate::desktop::tests::FakeReply::ok(&identity),
+    );
+    let guide_profile = Profile::parse(
+        &serde_json::to_vec(&json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": identity["backbone_version"],
+            "profile_id": profile_id,
+            "display_name": "Work",
+            "instance_id": identity["instance_id"],
+            "machine": identity["machine"],
+            "home": true,
+            "socket": api_sock,
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    server.route(
+        "GET",
+        "/api/profile/accounts/status?runtime=codex",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "profile_id": profile_id,
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "runtime": "codex",
+            "storage": "missing"
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/accounts/status?runtime=claude",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "profile_id": profile_id,
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "runtime": "claude",
+            "storage": "present"
+        })),
+    );
+    let wire = json!({
+        "schema_version": 1,
+        "items": [
+            {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true,
+             "models": [], "efforts": [], "authentication": "unknown"},
+            {"id": "claude", "display_name": "Claude Code", "available": true, "setup_supported": true,
+             "models": [], "efforts": [], "authentication": "unknown"}
+        ]
+    });
+    let ready_event = json!({
+        "schema_version": 3,
+        "request_id": "__REQ_ID__",
+        "seq": 2,
+        "type": "result",
+        "action": "first_agent",
+        "status": "completed",
+        "code": "agent_ready",
+        "message": "orchestrator is ready",
+        "data": {
+            "agent_name": "orchestrator",
+            "ready": "ready",
+            "launch_id": "019a8f3f2c4d7e5f9a0b1c2d3e4f5a6b",
+            "evidence": "starting"
+        },
+        "completed_steps": ["preflight", "launch", "ready"],
+        "retry": "none"
+    });
+    let client = fake_runtimes_cli(&root, &wire, Some((0, &ready_event)));
+    let connection = guide_profile.connect().unwrap();
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
+        form.as_guide(false, Some(connection), window, cx);
+        form
+    });
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None::<(String, String)>));
+    let recorded = opened.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, event: &Event, _| {
+            if let Event::Opened(Open::Agent { profile_id, name }) = event {
+                *recorded.borrow_mut() = Some((profile_id.clone(), name.clone()));
+            }
+        })
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.project = Some(project);
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *opened.borrow(),
+        Some((profile_id.to_owned(), "orchestrator".into()))
+    );
+}

@@ -173,6 +173,39 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(client, directory, workspace, home, None, window, cx)
+    }
+
+    #[cfg(test)]
+    fn for_test(
+        client: Client,
+        directory: Option<PathBuf>,
+        workspace: String,
+        home: Option<String>,
+        computer: (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            client,
+            directory,
+            workspace,
+            home,
+            Some(computer),
+            window,
+            cx,
+        )
+    }
+
+    fn build(
+        client: Client,
+        directory: Option<PathBuf>,
+        workspace: String,
+        home: Option<String>,
+        computer: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let git_name = cx.new(|cx| NameField::bare("", window, cx));
         let git_email = cx.new(|cx| NameField::bare("", window, cx));
@@ -180,16 +213,18 @@ impl Flow {
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
-        let work = cx
-            .background_executor()
-            .spawn(async { computer_identity() });
-        cx.spawn(async move |this, cx| {
-            let computer = work.await;
-            let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
-        })
-        .detach();
+        if computer.is_none() {
+            let work = cx
+                .background_executor()
+                .spawn(async { computer_identity() });
+            cx.spawn(async move |this, cx| {
+                let computer = work.await;
+                let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
+            })
+            .detach();
+        }
         window.focus(&name.read(cx).focus.clone(), cx);
-        Self {
+        let mut flow = Self {
             client,
             directory,
             workspace,
@@ -220,7 +255,11 @@ impl Flow {
             adopted: None,
             chosen: None,
             arrived: None,
+        };
+        if let Some(computer) = computer {
+            flow.found_identity(computer, cx);
         }
+        flow
     }
 
     /// Make this the person's first profile: it says so, suggests a name
@@ -1800,5 +1839,336 @@ mod tests {
             wait_for_first(&err_ready, &client, "other-prof"),
             Err(("timed out".into(), false))
         );
+    }
+
+    fn flow_cli(
+        root: &std::path::Path,
+        show_json: &serde_json::Value,
+        create_reply: Option<&serde_json::Value>,
+    ) -> Client {
+        let show_file = root.join("show.json");
+        std::fs::write(&show_file, show_json.to_string()).unwrap();
+        let create_file = root.join("create.json");
+        if let Some(reply) = create_reply {
+            std::fs::write(&create_file, reply.to_string()).unwrap();
+        }
+        let runtimes_file = root.join("runtimes.json");
+        std::fs::write(
+            &runtimes_file,
+            serde_json::json!({
+                "schema_version": 1,
+                "items": [{
+                    "id": "claude",
+                    "display_name": "Claude Code",
+                    "available": true,
+                    "setup_supported": true,
+                    "models": [],
+                    "efforts": [],
+                    "authentication": "authenticated"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let script = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$ARGS_FILE"
+if [ "$1" = "profiles" ] && [ "$2" = "create" ]; then
+    [ -f "$CREATE_FILE" ] || exit 4
+    /bin/cat "$CREATE_FILE"
+    exit 0
+fi
+if [ "$1" = "profiles" ] && [ "$2" = "show" ]; then
+    /bin/cat "$SHOW_FILE"
+    exit 0
+fi
+if [ "$1" = "runtimes" ]; then
+    /bin/cat "$RUNTIMES_FILE"
+    exit 0
+fi
+exit 2
+"#;
+        let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+        Client::for_test(
+            executable,
+            root.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("ARGS_FILE".into(), root.join("args.log").into_os_string()),
+                ("CREATE_FILE".into(), create_file.into_os_string()),
+                ("SHOW_FILE".into(), show_file.into_os_string()),
+                ("RUNTIMES_FILE".into(), runtimes_file.into_os_string()),
+            ],
+        )
+    }
+
+    #[gpui::test]
+    fn tab_navigation_cycles_between_profile_name_and_git_identity_fields(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = provider(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Missing host git config auto-opens the Git identity fields for New profile.
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.open);
+            assert!(view.name.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.name.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("Ada");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.email.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("ada@example.com");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.name.read(cx).focus.is_focused(window));
+            assert_eq!(
+                view.identity(cx),
+                Identity::Typed("Ada".into(), "ada@example.com".into())
+            );
+        });
+
+        cx.simulate_keystrokes("shift-tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.email.read(cx).focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn creating_a_new_profile_verifies_socket_emits_bind_and_opens_guide_screen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-new");
+        let expected_identity = server.connection().identity().clone();
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Work",
+            "instance_id": "instance-flow-new",
+            "machine": {"id": "machine-flow-new", "name": "laptop"},
+            "home": true,
+            "socket": api_sock,
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        let client = flow_cli(&root, &entry, Some(&entry));
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        let bound = std::rc::Rc::new(std::cell::RefCell::new(
+            None::<agent_interface_roster::profiles::Identity>,
+        ));
+        let bound_ref = bound.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if let Event::Bind(selected) = event {
+                    *bound_ref.borrow_mut() = Some(selected.connection().identity().clone());
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        // Second frame creates the pending guide form inside the window.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(*bound.borrow(), Some(expected_identity));
+        flow.read_with(cx, |view, _| {
+            assert!(view.screen == Screen::Guide);
+            assert!(view.form.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn unconfirmed_create_stalls_and_retrying_resends_same_request_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-retry");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Staging",
+            "instance_id": "instance-flow-retry",
+            "machine": {"id": "machine-flow-retry", "name": "laptop"},
+            "home": true,
+            "socket": api_sock,
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        let client = flow_cli(&root, &entry, None);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root.clone()),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("Staging");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        flow.read_with(cx, |view, _| {
+            assert!(view.screen == Screen::Name);
+            assert!(matches!(view.stalled, Some(Stalled::Unconfirmed(_))));
+            assert!(view.error.is_some());
+        });
+
+        // Once the service answers on retry, the exact same request ID is resent.
+        std::fs::write(root.join("create.json"), entry.to_string()).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        flow.read_with(cx, |view, _| {
+            assert!(view.screen == Screen::Guide);
+            assert!(view.stalled.is_none());
+        });
+        let args = std::fs::read_to_string(root.join("args.log")).unwrap();
+        let creates: Vec<&str> = args
+            .lines()
+            .filter(|line| line.starts_with("profiles create "))
+            .collect();
+        assert_eq!(creates.len(), 2);
+        assert_eq!(creates[0], creates[1]);
+    }
+
+    #[gpui::test]
+    fn escape_closes_new_profile_flow(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = provider(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            )
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if matches!(event, Event::Close) {
+                    flag.set(true);
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(closed.get());
+    }
+
+    #[gpui::test]
+    fn first_run_profile_flow_ignores_escape(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = provider(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            let mut flow = Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            );
+            flow.for_first_run(None, cx);
+            flow
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if matches!(event, Event::Close) {
+                    flag.set(true);
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(!closed.get());
     }
 }

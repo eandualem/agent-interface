@@ -792,3 +792,480 @@ fn fingerprint(value: &str) -> impl IntoElement {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(value.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const HOME_KEY: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
+    const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
+
+    /// Build a scripted fake `backbone setup --file <req> --jsonl` executable.
+    /// Each `(exit_code, json_template)` entry is served in FIFO order; any
+    /// `__REQ_ID__` placeholder is replaced with the `request_id` sent by the app.
+    fn fake_setup_cli(
+        dir: &std::path::Path,
+        replies: &[(i32, serde_json::Value)],
+    ) -> (Client, std::path::PathBuf) {
+        let capture = dir.join("captured_requests.jsonl");
+        let counter = dir.join("counter");
+        std::fs::write(&counter, "0").unwrap();
+        for (index, (exit_code, body)) in replies.iter().enumerate() {
+            std::fs::write(dir.join(format!("reply_{index}.json")), body.to_string()).unwrap();
+            std::fs::write(dir.join(format!("exit_{index}")), exit_code.to_string()).unwrap();
+        }
+        let script = r#"#!/bin/sh
+if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
+    exit 9
+fi
+req=$(/bin/cat "$3")
+printf '%s\n' "$req" >> "$CAPTURE_FILE"
+req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+idx=$(/bin/cat "$COUNTER_FILE")
+next=$((idx + 1))
+printf '%s' "$next" > "$COUNTER_FILE"
+reply_file="$STATE_DIR/reply_${idx}.json"
+exit_file="$STATE_DIR/exit_${idx}"
+if [ ! -f "$reply_file" ]; then
+    exit 1
+fi
+/usr/bin/sed "s/__REQ_ID__/$req_id/g" "$reply_file"
+printf '\n'
+exit $(/bin/cat "$exit_file")
+"#;
+        let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+        let client = Client::for_test(
+            executable,
+            dir.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("STATE_DIR".into(), dir.as_os_str().to_os_string()),
+                ("COUNTER_FILE".into(), counter.into_os_string()),
+                ("CAPTURE_FILE".into(), capture.clone().into_os_string()),
+            ],
+        );
+        (client, capture)
+    }
+
+    fn read_captured(path: &std::path::Path) -> Vec<serde_json::Value> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("valid captured request JSON"))
+            .collect()
+    }
+
+    fn discovered_reply(profiles: serde_json::Value) -> (i32, serde_json::Value) {
+        (
+            0,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 1,
+                "type": "result",
+                "action": "discover_profiles",
+                "status": "completed",
+                "code": "discovered",
+                "message": "discovered",
+                "data": {"profiles": profiles},
+                "completed_steps": ["preflight", "service", "discover"],
+                "retry": "same_request"
+            }),
+        )
+    }
+
+    fn team_announced() -> serde_json::Value {
+        json!({
+            "profile_id": "1a2b3c4d5e6f",
+            "profile_name": "Team",
+            "home": HOME_KEY,
+            "addresses": ["192.168.1.20:7480"]
+        })
+    }
+
+    fn approval_required_reply() -> (i32, serde_json::Value) {
+        (
+            3,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 2,
+                "type": "result",
+                "action": "join_profile",
+                "status": "action_required",
+                "code": "approval_required",
+                "message": "approve on Team",
+                "data": {
+                    "join_id": "__REQ_ID__",
+                    "profile_id": "1a2b3c4d5e6f",
+                    "profile_name": "Team",
+                    "fingerprint": FINGERPRINT,
+                    "exchange": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90",
+                    "expires_at": "2026-11-17T12:05:00Z"
+                },
+                "completed_steps": ["preflight", "service"],
+                "retry": "same_request"
+            }),
+        )
+    }
+
+    fn joined_reply() -> (i32, serde_json::Value) {
+        (
+            0,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 3,
+                "type": "result",
+                "action": "join_profile",
+                "status": "completed",
+                "code": "joined",
+                "message": "joined Team",
+                "data": {
+                    "backbone_dir": "/tmp/backbone",
+                    "profile": {
+                        "protocol_version": 2,
+                        "backbone_version": "0.3.0",
+                        "profile_id": "1a2b3c4d5e6f",
+                        "display_name": "Team",
+                        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c6e",
+                        "machine": {"id": "7c1d3e5f9a2b4c68", "name": "desktop"},
+                        "home": false,
+                        "socket": "/tmp/backbone/profiles/1a2b3c4d5e6f/api.sock",
+                        "tmux_socket": "/tmp/backbone/profiles/1a2b3c4d5e6f/tmux.sock",
+                        "credential_reference": {"type": "socket"}
+                    },
+                    "service_state": "running",
+                    "health": "healthy"
+                },
+                "completed_steps": ["preflight", "service", "join", "profile"],
+                "retry": "none"
+            }),
+        )
+    }
+
+    #[gpui::test]
+    fn failed_discovery_surfaces_look_failed_and_retrying_lists_announced_profiles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, _) = fake_setup_cli(
+            dir.path(),
+            &[
+                (1, json!({"error": "unavailable"})),
+                discovered_reply(json!([team_announced()])),
+            ],
+        );
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::LookFailed(_)));
+        });
+
+        pane.update_in(cx, |view, _, cx| view.look(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => {
+                assert_eq!(profiles.len(), 1);
+                assert_eq!(profiles[0].profile_name, "Team");
+                assert_eq!(profiles[0].profile_id, "1a2b3c4d5e6f");
+            }
+            _ => panic!("expected Stage::Found after retry"),
+        });
+    }
+
+    #[gpui::test]
+    fn choosing_announced_profile_shows_fingerprint_then_completes_join_under_same_request_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                approval_required_reply(),
+                joined_reply(),
+            ],
+        );
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Waiting(pending) => {
+                assert_eq!(pending.profile_name, "Team");
+                assert_eq!(pending.fingerprint, FINGERPRINT);
+            }
+            _ => panic!("expected Stage::Waiting with fingerprint"),
+        });
+
+        pane.update_in(cx, |view, _, cx| view.ask(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Ended { title, joined, .. } => {
+                assert_eq!(title.as_ref(), "Joined");
+                assert!(*joined);
+            }
+            _ => panic!("expected Stage::Ended joined"),
+        });
+
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1]["action"], "join_profile");
+        assert_eq!(sent[2]["action"], "join_profile");
+        assert_eq!(sent[1]["request_id"], sent[2]["request_id"]);
+    }
+
+    #[gpui::test]
+    fn denied_join_ends_as_not_approved(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let denied = (
+            1,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 2,
+                "type": "result",
+                "action": "join_profile",
+                "status": "failed",
+                "code": "join_denied",
+                "message": "denied",
+                "data": {"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"},
+                "completed_steps": ["preflight", "service"],
+                "retry": "new_request"
+            }),
+        );
+        let (client, _) = fake_setup_cli(
+            dir.path(),
+            &[discovered_reply(json!([team_announced()])), denied],
+        );
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Ended { title, joined, .. } => {
+                assert_eq!(title.as_ref(), "Not approved");
+                assert!(!joined);
+            }
+            _ => panic!("expected denied Stage::Ended"),
+        });
+    }
+
+    #[gpui::test]
+    fn expired_join_ends_as_lapsed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let expired = (
+            1,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 2,
+                "type": "result",
+                "action": "join_profile",
+                "status": "failed",
+                "code": "join_expired",
+                "message": "expired",
+                "data": {"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"},
+                "completed_steps": ["preflight", "service"],
+                "retry": "new_request"
+            }),
+        );
+        let (client, _) = fake_setup_cli(
+            dir.path(),
+            &[discovered_reply(json!([team_announced()])), expired],
+        );
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Ended { title, joined, .. } => {
+                assert_eq!(title.as_ref(), "The request lapsed");
+                assert!(!joined);
+            }
+            _ => panic!("expected expired Stage::Ended"),
+        });
+    }
+
+    #[gpui::test]
+    fn join_with_code_rejects_malformed_input_locally_and_surfaces_used_code_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let code_used = (
+            1,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 2,
+                "type": "result",
+                "action": "join_profile",
+                "status": "failed",
+                "code": "join_failed",
+                "message": "code already used",
+                "data": {"reason": "code_used"},
+                "completed_steps": ["preflight", "service"],
+                "retry": "new_request"
+            }),
+        );
+        let (client, capture) =
+            fake_setup_cli(dir.path(), &[discovered_reply(json!([])), code_used]);
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.update_in(cx, |view, window, cx| view.ask_for_code(window, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // A code longer than Backbone accepts is rejected locally before running setup.
+        pane.update_in(cx, |view, _, cx| {
+            view.code
+                .as_ref()
+                .unwrap()
+                .0
+                .update(cx, |field, cx| field.set_value(&"X".repeat(300), cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |view, _| {
+            assert_eq!(view.note.as_deref(), Some("That isn\u{2019}t a join code."));
+            assert!(view.code.is_some());
+        });
+        assert_eq!(read_captured(&capture).len(), 1);
+
+        // Replace with a valid code, press Enter, and verify the code_used refusal message.
+        pane.update_in(cx, |view, _, cx| {
+            view.code
+                .as_ref()
+                .unwrap()
+                .0
+                .update(cx, |field, cx| field.set_value("JOIN-CODE-99", cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Ended {
+                title,
+                note,
+                joined,
+            } => {
+                assert_eq!(title.as_ref(), "Couldn't join");
+                assert_eq!(
+                    note.as_ref(),
+                    "That join code was used already. Get a new one."
+                );
+                assert!(!joined);
+            }
+            _ => panic!("expected code_used Stage::Ended"),
+        });
+
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["action"], "join_profile");
+        assert_eq!(sent[1]["join"]["code"], "JOIN-CODE-99");
+    }
+
+    #[gpui::test]
+    fn back_during_waiting_join_cancels_same_request_and_emits_back(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let cancelled = (
+            0,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 3,
+                "type": "result",
+                "action": "cancel_join_profile",
+                "status": "completed",
+                "code": "join_cancelled",
+                "message": "cancelled",
+                "data": {"cancelled_request_id": "__REQ_ID__", "can_start_new_request": true},
+                "completed_steps": ["cancel"],
+                "retry": "new_request"
+            }),
+        );
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                approval_required_reply(),
+                cancelled,
+            ],
+        );
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        let back_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let count = back_count.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, _: &Back, _| {
+                count.set(count.get() + 1);
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        pane.update_in(cx, |view, _, cx| view.back(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(back_count.get(), 1);
+        pane.read_with(cx, |view, _| assert!(!view.join_live()));
+
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1]["action"], "join_profile");
+        assert_eq!(sent[2]["action"], "cancel_join_profile");
+        assert_eq!(sent[1]["request_id"], sent[2]["request_id"]);
+    }
+}

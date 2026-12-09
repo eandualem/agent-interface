@@ -49,3 +49,269 @@ fn unknown_storage_and_submission_never_enable_replacement_submission() {
     }
     assert!(Command::Read.allowed(Some(&snapshot)));
 }
+
+fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Client {
+    let show_file = root.join("show.json");
+    std::fs::write(&show_file, show_json.to_string()).unwrap();
+    let script = "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ]; then\n    /bin/cat \"$SHOW_FILE\"\n    exit 0\nfi\nexit 1\n";
+    let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+    Client::for_test(
+        executable,
+        root.to_path_buf(),
+        vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("SHOW_FILE".into(), show_file.into_os_string()),
+        ],
+    )
+}
+
+fn serving_profile_json(
+    server: &crate::desktop::tests::FakeBackbone,
+    label: &str,
+) -> serde_json::Value {
+    let tmux = server.connection().tmux_socket().to_path_buf();
+    let api_sock = tmux.parent().unwrap().join("api.sock");
+    serde_json::json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+        "profile_id": server.profile_id(),
+        "display_name": label,
+        "instance_id": format!("instance-{label}"),
+        "machine": {"id": format!("machine-{label}"), "name": "laptop"},
+        "home": true,
+        "socket": api_sock,
+        "tmux_socket": tmux,
+        "credential_reference": {"type": "socket"},
+        "accounts": "own"
+    })
+}
+
+#[gpui::test]
+fn detail_page_loads_serving_profile_mounts_subpanes_and_escapes_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Management mounts PeerIdentity whose shared Inbox wakes a channel from an OS thread.
+    cx.executor().allow_parking();
+    cx.executor().forbid_parking();
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("mgmt");
+    server.route(
+        "GET",
+        "/api/secrets",
+        crate::desktop::tests::FakeReply::ok(serde_json::json!({"secrets": []})),
+    );
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        crate::desktop::tests::FakeReply::ok(serde_json::json!({
+            "machines": [{"id": "machine-mgmt", "name": "laptop", "home": true, "state": "online"}]
+        })),
+    );
+    let client = fake_show_cli(&root, &serving_profile_json(&server, "mgmt"));
+
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(
+            Some(client),
+            Some(root),
+            Some(server.profile_id().to_owned()),
+            cx,
+        )
+    });
+    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = backed.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, _: &Back, _| {
+            flag.set(true);
+        })
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(!view.busy);
+        assert!(matches!(view.page, Page::Detail(_)));
+        assert!(view.secrets.is_some());
+        assert!(view.machines.is_some());
+        assert!(view.logins.is_some());
+        assert!(view.github.is_some());
+        assert!(view.sign_in.is_some());
+    });
+
+    pane.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
+    cx.simulate_keystrokes("escape");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    assert!(backed.get());
+}
+
+#[gpui::test]
+fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    cx.executor().forbid_parking();
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("mgmt-signin");
+    let status_path = "/api/profile/accounts/status?runtime=claude";
+    server.enqueue(
+        "GET",
+        status_path,
+        crate::desktop::tests::FakeReply::ok(serde_json::json!({
+            "schema_version": 1,
+            "profile_id": server.profile_id(),
+            "instance_id": "instance-mgmt-signin",
+            "runtime": "claude",
+            "storage": "missing"
+        })),
+    );
+    server.route(
+        "GET",
+        status_path,
+        crate::desktop::tests::FakeReply::ok(serde_json::json!({
+            "schema_version": 1,
+            "profile_id": server.profile_id(),
+            "instance_id": "instance-mgmt-signin",
+            "runtime": "claude",
+            "storage": "present"
+        })),
+    );
+    let client = fake_show_cli(&root, &serving_profile_json(&server, "mgmt-signin"));
+
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(
+            Some(client),
+            Some(root),
+            Some(server.profile_id().to_owned()),
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    // Notification for another profile must not trigger a status re-read here.
+    pane.update_in(cx, |view, _, cx| {
+        view.sign_in_ended("other-profile", "claude", cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    assert!(
+        server.requests()[cursor..]
+            .iter()
+            .all(|req| req.path != status_path)
+    );
+
+    pane.update_in(cx, |view, _, cx| {
+        view.sign_in_ended(server.profile_id(), "claude", cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let recheck = server.wait_for_request(cursor, "GET", status_path);
+    assert_eq!(
+        recheck.header("X-Backbone-Profile-ID"),
+        Some(server.profile_id())
+    );
+}
+
+#[gpui::test]
+fn failed_profile_detail_shows_reason_without_mounting_served_subpanes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let failed = serde_json::json!({
+        "state": "failed",
+        "profile_id": "profile-down",
+        "display_name": "Down",
+        "reason": "Database server did not answer"
+    });
+    let client = fake_show_cli(&root, &failed);
+
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(Some(client), Some(root), Some("profile-down".into()), cx)
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        let Page::Detail(profile) = &view.page else {
+            panic!("expected Page::Detail for failed profile");
+        };
+        assert_eq!(profile.item().state, State::Failed);
+        assert_eq!(
+            state_line(profile.item()).as_ref(),
+            "Database server did not answer"
+        );
+        assert!(view.secrets.is_none());
+        assert!(view.machines.is_none());
+        assert!(view.logins.is_none());
+        assert!(view.github.is_none());
+        assert!(view.sign_in.is_none());
+    });
+}
+
+#[gpui::test]
+fn history_opens_unreadable_operation_record_and_forgetting_removes_only_that_record(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let journal_dir = root.join("profile-operations");
+    let journal = journal::Journal::open(&journal_dir).unwrap();
+    let dummy_client = fake_show_cli(&root, &serde_json::json!({}));
+    let controller = Controller::new(journal, &dummy_client);
+    let readable = agent_interface_roster::profiles::operations::Prepared::create(
+        "019a8f3f1a2b7c3d8e4f5a6b7c8d9e21",
+        "Work",
+    )
+    .unwrap();
+    let readable_key = controller.enqueue(readable).unwrap().key;
+    let corrupt_key = Controller::key("019a8f3f1a2b7c3d8e4f5a6b7c8d9e22");
+    crate::profiles::controller::tests::save_unreadable(&journal_dir, &corrupt_key);
+    drop(controller);
+
+    let (pane, cx) = cx.add_window_view(|_, cx| Management::new(None, Some(root), None, cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => assert_eq!(rows.len(), 2),
+        _ => panic!("expected Page::History"),
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.open_record(&corrupt_key, &ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.page,
+            Page::Operation {
+                ref key,
+                snapshot: None
+            } if key == &corrupt_key
+        ));
+        assert!(view.error.is_some_and(unreadable));
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.forget(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, readable_key);
+        }
+        _ => panic!("expected Page::History with remaining readable record"),
+    });
+}
