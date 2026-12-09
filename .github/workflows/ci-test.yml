@@ -39,9 +39,12 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
 
+      # Zig's package cache, .zig-cache, is kept with Cargo's below: the
+      # action's own cache would restore it and save a new copy every run.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
 
       - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
         with:
@@ -62,6 +65,11 @@ jobs:
 
       - name: Install tmux (macOS)
         if: runner.os == 'macOS'
+        # The runner's Homebrew is recent: updating it or cleaning up after
+        # the install only adds time.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install tmux
 
       - name: Show tool versions
@@ -82,6 +90,7 @@ jobs:
             ~/.cargo/git/db
             target
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
           # A new lockfile starts from the last build of this kind, not from nothing.
           restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
@@ -95,7 +104,17 @@ jobs:
           git update-index -q --refresh
 
       - name: Test
-        run: cargo nextest run --workspace --locked
+        run: cargo nextest run --workspace --locked --timings
+
+      # What each crate took to compile on this runner, to find what slows the job.
+      - name: Keep the compile timings
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: cargo-timings-test-${{ inputs.os }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: GLib optimized regression (Linux)
         if: runner.os == 'Linux'
@@ -106,6 +125,12 @@ jobs:
         run: >-
           xvfb-run -a cargo nextest run --workspace --locked --run-ignored only
           -E 'test(=desktop::terminal::tests::linux_terminal_font_has_uniform_ascii_cells)'
+
+      # A new entry keeps only the dependencies' artifacts: every run rebuilds
+      # the workspace's own crates, and older dependency builds would pile up.
+      - name: Prune the build for a new cache entry
+        if: "!cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'"
+        run: python3 scripts/prune_ci_cache.py
 
       # Under a key of its own, so the next passing run still saves the complete
       # build under the real key; restore-keys finds this one meanwhile.
@@ -119,6 +144,7 @@ jobs:
             ~/.cargo/git/db
             target
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
   # Builds the app while the tests run. It starts from the test job's cache,
@@ -138,6 +164,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
 
       # The libraries GPUI's Wayland and X11 backends and the webview build against.
       - name: Install GPUI's libraries (Linux)
@@ -158,6 +185,7 @@ jobs:
             ~/.cargo/git/db
             target
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
           restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
 
