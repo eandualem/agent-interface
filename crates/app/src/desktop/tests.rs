@@ -114,15 +114,19 @@ impl RouteKey {
 #[derive(Default)]
 struct ServerState {
     routes: std::collections::HashMap<RouteKey, FakeReply>,
+    prefixes: Vec<(String, String, FakeReply)>,
     queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
     recorded: Vec<RecordedRequest>,
+    peer_stream: bool,
 }
 
 /// Route-table HTTP-over-Unix-socket fake Agent Backbone server for desktop tests.
 ///
-/// Automatically serves `GET /health`, `GET /api/profile`, and `GET /api/stream*`
-/// (404) unless explicitly routed or enqueued, excluding auto-served boilerplate
-/// from [`Self::requests`]. Unmatched requests return 404 and are still recorded.
+/// Automatically serves `GET /health`, `GET /api/profile`, and default 404
+/// `GET /api/stream*` unless explicitly routed, enqueued, or enabled via
+/// [`Self::enable_peer_stream`]. Default boilerplate replies are excluded from
+/// [`Self::requests`], whereas an enabled held peer stream and unmatched 404
+/// requests are recorded.
 pub(in crate::desktop) struct FakeBackbone {
     socket_path: PathBuf,
     profile_id: String,
@@ -131,6 +135,8 @@ pub(in crate::desktop) struct FakeBackbone {
     connection: agent_interface_roster::profiles::Connection,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     server: Option<std::thread::JoinHandle<()>>,
     _dir: tempfile::TempDir,
 }
@@ -181,8 +187,12 @@ impl FakeBackbone {
 
         let shared = Arc::new((Mutex::new(ServerState::default()), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let sse_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let sse_threads = Arc::new(Mutex::new(Vec::new()));
         let server_shared = Arc::clone(&shared);
         let server_stop = Arc::clone(&stop);
+        let server_sse_stop = Arc::clone(&sse_stop);
+        let server_sse_threads = Arc::clone(&sse_threads);
         let identity_body = identity.to_string();
         let health_body = json!({"version": MINIMUM_BACKBONE.to_string()}).to_string();
 
@@ -193,6 +203,8 @@ impl FakeBackbone {
                     listener,
                     server_shared,
                     server_stop,
+                    server_sse_stop,
+                    server_sse_threads,
                     identity_body,
                     health_body,
                 );
@@ -209,6 +221,8 @@ impl FakeBackbone {
             connection,
             shared,
             stop,
+            sse_stop,
+            sse_threads,
             server: Some(server),
             _dir: dir,
         }
@@ -232,6 +246,30 @@ impl FakeBackbone {
     pub fn route(&self, method: &str, path: &str, reply: FakeReply) {
         let mut state = self.shared.0.lock().expect("lock fake backbone state");
         state.routes.insert(RouteKey::new(method, path), reply);
+    }
+
+    /// Standing reply served for `(method, path)` when no queued or exact route
+    /// matches, selecting the longest matching prefix. Re-routing the same
+    /// `(method, prefix)` updates its reply in place.
+    pub fn route_prefix(&self, method: &str, prefix: &str, reply: FakeReply) {
+        let method = method.to_ascii_uppercase();
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        if let Some(slot) = state
+            .prefixes
+            .iter_mut()
+            .find(|(m, p, _)| *m == method && *p == prefix)
+        {
+            slot.2 = reply;
+        } else {
+            state.prefixes.push((method, prefix.to_owned(), reply));
+        }
+    }
+
+    /// Answer `GET /api/stream*` with an HTTP 200 `text/event-stream` hello event
+    /// held open on a stoppable thread until [`FakeBackbone`] drops.
+    pub fn enable_peer_stream(&self) {
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.peer_stream = true;
     }
 
     /// One-shot reply consumed in FIFO order before any standing route for the
@@ -306,8 +344,22 @@ impl FakeBackbone {
 impl Drop for FakeBackbone {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
+        {
+            let mut stopped = self.sse_stop.0.lock().expect("lock fake backbone sse stop");
+            *stopped = true;
+            self.sse_stop.1.notify_all();
+        }
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
         if let Some(handle) = self.server.take() {
+            let _ = handle.join();
+        }
+        let threads: Vec<_> = std::mem::take(
+            &mut *self
+                .sse_threads
+                .lock()
+                .expect("lock fake backbone sse threads"),
+        );
+        for handle in threads {
             let _ = handle.join();
         }
     }
@@ -317,6 +369,8 @@ fn serve_loop(
     listener: std::os::unix::net::UnixListener,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     identity_body: String,
     health_body: String,
 ) {
@@ -338,17 +392,27 @@ fn serve_loop(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        handle_connection(stream, &shared, &identity_body, &health_body);
+        handle_connection(
+            stream,
+            &shared,
+            &sse_stop,
+            &sse_threads,
+            &identity_body,
+            &health_body,
+        );
     }
 }
 
 fn handle_connection(
     mut stream: std::os::unix::net::UnixStream,
     shared: &std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    sse_stop: &std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    sse_threads: &std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     identity_body: &str,
     health_body: &str,
 ) {
     use agent_interface_test_support::unix_http;
+    use std::io::Write;
 
     let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
         return;
@@ -362,40 +426,86 @@ fn handle_connection(
         return;
     };
 
-    let (reply, is_boilerplate) = {
-        let mut state = shared.0.lock().expect("lock fake backbone state");
-        let key = RouteKey::new(&method, &path);
-        if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
-            (queued, false)
-        } else if let Some(exact) = state.routes.get(&key).cloned() {
-            (exact, false)
-        } else if key.method == "GET" && key.path == "/api/profile" {
-            (FakeReply::raw(200, identity_body), true)
-        } else if key.method == "GET" && key.path == "/health" {
-            (FakeReply::raw(200, health_body), true)
-        } else if key.method == "GET"
-            && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
-        {
-            (FakeReply::raw(404, ""), true)
-        } else {
-            (FakeReply::raw(404, ""), false)
-        }
-    };
-
-    if !is_boilerplate {
-        let (lock, condvar) = &**shared;
-        let mut state = lock.lock().expect("lock fake backbone state");
-        state.recorded.push(RecordedRequest {
-            method,
-            path,
-            headers,
-            body,
-        });
-        condvar.notify_all();
+    enum Action {
+        Reply(FakeReply),
+        HoldPeerStream,
     }
 
-    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
-    drop(stream);
+    let action = {
+        let (lock, condvar) = &**shared;
+        let mut state = lock.lock().expect("lock fake backbone state");
+        let key = RouteKey::new(&method, &path);
+        let (action, is_boilerplate) =
+            if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
+                (Action::Reply(queued), false)
+            } else if let Some(exact) = state.routes.get(&key).cloned() {
+                (Action::Reply(exact), false)
+            } else if let Some(prefix_reply) = state
+                .prefixes
+                .iter()
+                .filter(|(m, p, _)| *m == key.method && key.path.starts_with(p.as_str()))
+                .max_by_key(|(_, p, _)| p.len())
+                .map(|(_, _, r)| r.clone())
+            {
+                (Action::Reply(prefix_reply), false)
+            } else if key.method == "GET" && key.path == "/api/profile" {
+                (Action::Reply(FakeReply::raw(200, identity_body)), true)
+            } else if key.method == "GET" && key.path == "/health" {
+                (Action::Reply(FakeReply::raw(200, health_body)), true)
+            } else if key.method == "GET"
+                && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
+            {
+                if state.peer_stream {
+                    (Action::HoldPeerStream, false)
+                } else {
+                    (Action::Reply(FakeReply::raw(404, "")), true)
+                }
+            } else {
+                (Action::Reply(FakeReply::raw(404, "")), false)
+            };
+
+        if !is_boilerplate {
+            state.recorded.push(RecordedRequest {
+                method,
+                path,
+                headers,
+                body,
+            });
+            condvar.notify_all();
+        }
+        action
+    };
+
+    match action {
+        Action::Reply(reply) => {
+            let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+            drop(stream);
+        }
+        Action::HoldPeerStream => {
+            let stop_sse = std::sync::Arc::clone(sse_stop);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-peer-sse".into())
+                .spawn(move || {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
+                    );
+                    let _ = stream.flush();
+                    let mut guard = stop_sse.0.lock().expect("lock fake backbone sse stop");
+                    while !*guard {
+                        guard = stop_sse
+                            .1
+                            .wait(guard)
+                            .expect("wait on fake backbone sse stop");
+                    }
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake backbone sse threads")
+                    .push(handle);
+            }
+        }
+    }
 }
 
 fn parse_request(
