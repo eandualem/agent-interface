@@ -72,6 +72,20 @@ pub(super) fn jump_chord() -> String {
         .to_text()
 }
 
+pub(super) fn next_tab_chord() -> String {
+    shortcuts::current()
+        .chord(shortcuts::Command::NextTab)
+        .expect("default NextTab binding")
+        .to_text()
+}
+
+pub(super) fn next_workspace_chord() -> String {
+    shortcuts::current()
+        .chord(shortcuts::Command::NextWorkspace)
+        .expect("default NextWorkspace binding")
+        .to_text()
+}
+
 pub(super) fn register_app_actions(cx: &mut gpui::App) {
     cx.clear_key_bindings();
     cx.bind_keys(launch::application_bindings(&shortcuts::current()));
@@ -318,6 +332,22 @@ pub(super) fn reload_layout(dir: &Path) -> Layout {
     store.load().expect("load layouts.db").model().clone()
 }
 
+/// Drop guard that stops the private test-only ordinary-shell tmux server
+/// created for `dir` (under `/tmp/ai-tests-*`) even if a test panics.
+pub(super) struct LibraryShellGuard(PathBuf);
+
+impl LibraryShellGuard {
+    pub(super) fn new(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+}
+
+impl Drop for LibraryShellGuard {
+    fn drop(&mut self) {
+        kill_library_shell_server(&self.0);
+    }
+}
+
 /// Stop the private test-only ordinary-shell tmux server created for `dir`
 /// (under `/tmp/ai-tests-*`), if any, without ever touching any non-test server.
 pub(super) fn kill_library_shell_server(dir: &Path) {
@@ -332,7 +362,10 @@ pub(super) fn kill_library_shell_server(dir: &Path) {
         socket_str.starts_with("/tmp/ai-tests-"),
         "refusing to stop non-test tmux socket {socket_str}"
     );
-    let _ = std::process::Command::new("tmux")
+    let Ok(tmux_bin) = agent_interface_tmux::connection::tmux_binary() else {
+        return;
+    };
+    let _ = std::process::Command::new(tmux_bin)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .args(["-S"])
@@ -466,8 +499,8 @@ pub(super) fn route_default_backbone(server: &FakeBackbone) {
     );
     server.route(
         "GET",
-        "/api/profile/presence",
-        FakeReply::ok(json!({ "state": "available", "updated_at": "2026-04-12T10:00:00Z" })),
+        "/api/presence",
+        FakeReply::ok(json!({ "state": "active", "set_at": "2026-11-28T22:15:00Z" })),
     );
     server.route(
         "GET",
@@ -578,9 +611,10 @@ pub(super) fn seed_library(dir: &Path, workspaces: &[(&str, Option<&str>, bool)]
 }
 
 /// Open a bound [`Browser`] with a single workspace bound to `server`.
+/// `Browser.source` is intentionally unavailable so bound panes must route
+/// exclusively through `connection.tmux_socket()`.
 pub(super) fn open_bound_browser(
     server: &FakeBackbone,
-    tmux_socket: PathBuf,
     empty_pane: bool,
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
@@ -589,7 +623,12 @@ pub(super) fn open_bound_browser(
         dir.path(),
         &[("Workspace", Some(server.profile_id()), empty_pane)],
     );
-    let (window, mut vcx) = open_browser(Some(dir.path().to_owned()), Ok(tmux_socket), None, cx);
+    let (window, mut vcx) = open_browser(
+        Some(dir.path().to_owned()),
+        Err("no standalone tmux source".into()),
+        None,
+        cx,
+    );
     wait_for_browser_loaded(window, &mut vcx);
     bind_workspace(window, &mut vcx, 0, server);
     (dir, window, vcx)
@@ -670,7 +709,7 @@ impl TwoProfileBrowser {
 
         let (window, mut vcx) = open_browser(
             Some(dir.path().to_owned()),
-            Ok(tmux_a.socket().unwrap()),
+            Err("no standalone tmux source".into()),
             None,
             cx,
         );

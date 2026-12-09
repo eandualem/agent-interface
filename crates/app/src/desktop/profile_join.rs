@@ -228,17 +228,14 @@ impl Pane {
         self.follow();
     }
 
-    /// Show the field a join code is typed in.
     #[cfg(test)]
-    pub(super) fn ask_for_code_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_for_code(window, cx);
+    pub(super) fn is_looking(&self) -> bool {
+        matches!(self.stage, Stage::Looking)
     }
 
     #[cfg(test)]
-    pub(super) fn set_code_for_test(&mut self, value: &str, cx: &mut Context<Self>) {
-        if let Some((field, _)) = &self.code {
-            field.update(cx, |field, cx| field.set_value(value, cx));
-        }
+    pub(super) fn ask_for_code_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_code(window, cx);
     }
 
     #[cfg(test)]
@@ -258,6 +255,7 @@ impl Pane {
         self.back(cx);
     }
 
+    /// Show the field a join code is typed in.
     fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() || self.join_live() {
             return;

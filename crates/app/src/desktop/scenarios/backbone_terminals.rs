@@ -1,5 +1,5 @@
 //! Bound Backbone terminal, watch-only remote stream, swarm tiling, and outage
-//! black-box scenarios (7-10).
+//! black-box scenarios (8-10; former #7 folded into #10).
 //!
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/access/fixtures/agents.json`
@@ -44,100 +44,18 @@ fn local_agents_fixture(backbone: &FakeBackbone, state: &str) -> Value {
     parsed
 }
 
-/// Scenario 7:
-/// Bound Browser reads agents from `FakeBackbone`, lists them in the sidebar,
-/// and opening an agent attaches its live tmux session in a pane displaying its
-/// live output.
-#[gpui::test]
-fn connected_profile_lists_agents_in_sidebar_and_opens_local_terminal(cx: &mut TestAppContext) {
-    let tmux = TmuxServer::start().expect("start tmux server");
-    start_tmux_session(&tmux, "worker", "LOCAL_AGENT_LIVE_707");
-    let tmux_socket = tmux.socket().expect("tmux socket");
-
-    let backbone = FakeBackbone::start_with_tmux("bt-local", Some(tmux_socket.clone()));
-    route_default_backbone(&backbone);
-    backbone.route(
-        "GET",
-        "/api/agents",
-        FakeReply::ok(local_agents_fixture(&backbone, "busy")),
-    );
-
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
-
-    // Wait for real LiveAgents polling FakeBackbone to populate the sidebar roster.
-    wait_until(&mut vcx, window, |browser, _| {
-        browser.active_agents().is_some_and(|agents| {
-            agents
-                .names()
-                .is_some_and(|names| names.iter().any(|name| name == "worker"))
-        })
-    });
-
-    // Verify sidebar lists "worker" with its live status.
-    window
-        .read_with(&vcx, |browser, _| {
-            let agents = browser.active_agents().expect("active agents");
-            assert!(
-                agents
-                    .names()
-                    .is_some_and(|names| names.iter().any(|n| n == "worker"))
-            );
-            assert_eq!(agents.get("worker").state, AgentState::Working);
-        })
-        .expect("check sidebar roster");
-
-    // Open "worker" into the empty pane via real attach_into flow.
-    let pane_id = window
-        .update(&mut vcx, |browser, window, cx| {
-            let pane_id = browser
-                .layout
-                .as_ref()
-                .unwrap()
-                .model()
-                .pane()
-                .unwrap()
-                .id
-                .clone();
-            assert!(
-                browser.attach_into(&pane_id, "worker", None, window, cx),
-                "opening local worker agent must start layout save"
-            );
-            pane_id
-        })
-        .expect("open worker into pane");
-    wait_for_save(window, &mut vcx);
-
-    window
-        .read_with(&vcx, |browser, _| {
-            let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
-            assert_eq!(leaf.id, pane_id);
-            assert_eq!(
-                leaf.attachment.as_ref().map(|a| a.session.as_str()),
-                Some("worker")
-            );
-        })
-        .expect("verify attached worker leaf");
-
-    wait_for_terminal_text(window, &mut vcx, &pane_id, "LOCAL_AGENT_LIVE_707");
-
-    close_browser(window, &mut vcx);
-    drop(backbone);
-    drop(tmux);
-    drop(dir);
-}
-
 /// Scenario 8:
 /// Open a remote-machine agent in Browser whose `FakeBackbone`
 /// `POST /api/terminals/open` upgrades to `backbone-terminal-v1` with
 /// `access = "watch"` -> verify watch-only status, verify `TerminalView`
-/// drag-selection/copy and scroll work, and verify keyboard typing/paste send
-/// zero input frames to `FakeBackbone`.
+/// drag-selection/copy and scroll work, and verify keyboard typing/paste
+/// surface the watch-only refusal and send zero input frames to `FakeBackbone`.
 #[gpui::test]
 fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut TestAppContext) {
-    let tmux = TmuxServer::start().expect("start dummy local tmux");
-    let tmux_socket = tmux.socket().expect("tmux socket");
+    let tmux_dir = tempfile::tempdir().expect("dummy tmux socket dir");
+    let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-remote", Some(tmux_socket.clone()));
+    let backbone = FakeBackbone::start_with_tmux("bt-remote", Some(tmux_socket));
     route_default_backbone(&backbone);
 
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
@@ -166,7 +84,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
         initial_output.into_bytes(),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
     wait_until(&mut vcx, window, |browser, _| {
         browser.active_agents().is_some_and(|agents| {
@@ -299,14 +217,59 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
             .is_some_and(|top| top < top_before)
     });
 
-    // Attempt keyboard typing and paste while watch-only -> zero input frames sent to FakeBackbone.
+    // Attempt keyboard typing and paste while watch-only -> surfaces watch-only
+    // refusal and sends zero input frames to FakeBackbone.
     focus_terminal_pane(window, &mut vcx, &pane_id);
     type_terminal_text(&mut vcx, "WATCH_BLOCKED_KEYS");
     vcx.simulate_keystrokes("enter");
     vcx.write_to_clipboard(ClipboardItem::new_string("WATCH_BLOCKED_PASTE".into()));
     vcx.simulate_keystrokes(paste_chord());
-    vcx.run_until_parked();
-    vcx.refresh().expect("refresh after blocked watch input");
+
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .terminals
+            .get(&pane_id)
+            .and_then(|t| t.read(cx).terminal_view())
+            .is_some_and(|view| {
+                let v = view.read(cx);
+                v.input_error()
+                    .or_else(|| v.input_rejection())
+                    .is_some_and(|msg| msg.to_ascii_lowercase().contains("watch-only"))
+            })
+    });
+
+    // Fence the zero-input-frame check by switching to the first tab (hiding the
+    // remote pane, which sends a `pause` control frame on the same ordered socket)
+    // and waiting until FakeBackbone's reader thread records that `pause` frame.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let first_tab = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspace()
+                .unwrap()
+                .tabs[0]
+                .id
+                .clone();
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_tab(&first_tab))
+            );
+            cx.notify();
+        })
+        .expect("hide remote pane to flush control stream");
+    wait_until(&mut vcx, window, |_, _| {
+        received_frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "pause")
+    });
 
     let frames = received_frames.lock().unwrap().clone();
     assert!(
@@ -316,15 +279,15 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
 
     close_browser(window, &mut vcx);
     drop(backbone);
-    drop(tmux);
+    drop(tmux_dir);
     drop(dir);
 }
 
 /// Scenario 9:
-/// Click a running swarm in the bound sidebar -> Browser tiles initiator and
-/// members on real tmux in a saved tab (persisted to `layouts.db`, live output
-/// visible); then remove the swarm from `FakeBackbone`'s next roster read and
-/// verify the swarm tab auto-closes.
+/// Choose a running swarm from the empty-pane chooser (`NewPaneEvent::Swarm`) ->
+/// Browser tiles initiator and members on real tmux in a saved tab (persisted to
+/// `layouts.db`, live output visible); then remove the swarm from `FakeBackbone`'s
+/// next roster read and verify the swarm tab auto-closes.
 #[gpui::test]
 fn swarm_opened_from_sidebar_tiles_members_then_auto_closes_when_finished(cx: &mut TestAppContext) {
     let swarms_json: Value = serde_json::from_str(SWARMS_FIXTURE).expect("parse swarms fixture");
@@ -345,7 +308,7 @@ fn swarm_opened_from_sidebar_tiles_members_then_auto_closes_when_finished(cx: &m
     }
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-swarm", Some(tmux_socket.clone()));
+    let backbone = FakeBackbone::start_with_tmux("bt-swarm", Some(tmux_socket));
     route_default_backbone(&backbone);
 
     let local_machine_id = backbone.connection().identity().installation_id.clone();
@@ -367,27 +330,45 @@ fn swarm_opened_from_sidebar_tiles_members_then_auto_closes_when_finished(cx: &m
     );
     backbone.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
-    // Wait for real roster poll to load the running swarm.
+    // Wait for real roster poll to load the running swarm and mount the empty-pane chooser.
+    let empty_pane_id = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .expect("empty pane id");
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .active_agents()
             .is_some_and(|agents| agents.swarms().iter().any(|s| s.name == swarm_name))
+            && browser.new_panes.contains_key(&empty_pane_id)
     });
 
-    // Click the running swarm in the bound sidebar -> opens tiled tab.
-    window
-        .update(&mut vcx, |browser, window, cx| {
-            let target = browser.creation_target();
-            browser.open_swarm_tab(
-                (&initiator, &swarm_name, &members),
-                target.as_ref(),
-                window,
-                cx,
-            );
+    // Search for the running swarm in the empty-pane chooser and press Enter
+    // (emits real NewPaneEvent::Swarm -> Browser::open_swarm_tab).
+    let chooser = window
+        .read_with(&vcx, |browser, _| {
+            browser.new_panes[&empty_pane_id].0.clone()
         })
-        .expect("open swarm tab from sidebar");
+        .expect("empty pane chooser entity");
+    chooser.update_in(&mut vcx, |pane, window, cx| {
+        pane.focus_search_for_test(window, cx);
+    });
+    vcx.refresh().expect("draw focused chooser");
+    vcx.simulate_input(&swarm_name);
+    wait_until(&mut vcx, window, |_, cx| {
+        chooser.read(cx).offers_swarm(&swarm_name)
+    });
+    vcx.simulate_keystrokes("enter");
     wait_for_save(window, &mut vcx);
 
     // Verify saved tab persisted to layouts.db with initiator + all members tiled.
@@ -466,11 +447,12 @@ fn swarm_opened_from_sidebar_tiles_members_then_auto_closes_when_finished(cx: &m
     drop(dir);
 }
 
-/// Scenario 10:
-/// Bound Browser with a live local tmux terminal pane -> switch `FakeBackbone`
-/// to HTTP 500 mid-session -> sidebar surfaces unavailable/not-answering instead
-/// of stale-as-current while typing a new command in the local terminal executes
-/// and renders on screen.
+/// Scenario 10 (includes former #7):
+/// Bound Browser reads agents from `FakeBackbone`, lists them in the sidebar,
+/// opens a local agent's live tmux session (persisting attachment to `layouts.db`),
+/// then switches `FakeBackbone` to HTTP 500 mid-session -> sidebar surfaces
+/// unavailable/not-answering instead of stale-as-current while typing a new
+/// command in the local terminal executes and renders on screen.
 #[gpui::test]
 fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
     cx: &mut TestAppContext,
@@ -479,7 +461,7 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
     start_tmux_session(&tmux, "worker", "BEFORE_OUTAGE_101");
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-5xx", Some(tmux_socket.clone()));
+    let backbone = FakeBackbone::start_with_tmux("bt-5xx", Some(tmux_socket));
     route_default_backbone(&backbone);
     backbone.route(
         "GET",
@@ -487,13 +469,16 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
         FakeReply::ok(local_agents_fixture(&backbone, "busy")),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
-    // Wait for initial healthy roster read, then open "worker" local terminal.
+    // Wait for initial healthy roster read listing "worker", then open "worker" local terminal.
     wait_until(&mut vcx, window, |browser, _| {
-        browser
-            .active_agents()
-            .is_some_and(|agents| agents.get("worker").state == AgentState::Working)
+        browser.active_agents().is_some_and(|agents| {
+            agents
+                .names()
+                .is_some_and(|names| names.iter().any(|n| n == "worker"))
+                && agents.get("worker").state == AgentState::Working
+        })
     });
     let pane_id = window
         .update(&mut vcx, |browser, window, cx| {
@@ -511,6 +496,17 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
         })
         .expect("open worker");
     wait_for_save(window, &mut vcx);
+
+    let persisted = reload_layout(dir.path());
+    assert_eq!(
+        persisted
+            .pane()
+            .and_then(|leaf| leaf.attachment.as_ref())
+            .map(|a| a.session.as_str()),
+        Some("worker"),
+        "attached local agent session must persist to layouts.db"
+    );
+
     wait_for_terminal_ready(window, &mut vcx, &pane_id);
     wait_for_terminal_text(window, &mut vcx, &pane_id, "BEFORE_OUTAGE_101");
 

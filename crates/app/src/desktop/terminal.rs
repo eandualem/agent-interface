@@ -653,6 +653,11 @@ impl LiveTerminal {
         self.access
     }
 
+    #[cfg(test)]
+    pub(super) fn emit_refresh_profile_for_test(&mut self, cx: &mut Context<Self>) {
+        cx.emit(RefreshProfile);
+    }
+
     pub fn new(
         target: Target,
         selected: Option<SessionWindow>,

@@ -3,7 +3,6 @@
 //!
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/access/fixtures/agents.json`
-//! - `crates/roster/src/profiles/access/fixtures/swarms.json`
 //! - `SECURITY.md` (fail-closed access schema/mode/capability checks and
 //!   skip-prompts clearing on confinement switch)
 
@@ -18,13 +17,15 @@ use super::{
     start_tmux_session, wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
-    Browser, pane_cards,
+    Browser,
     tests::{FakeBackbone, FakeReply},
-    views::access,
+    views::ViewPane,
 };
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/access/fixtures/agents.json");
+
+const UNKNOWN_GRANT_ID: &str = "019c0000000070008000000000009999";
 
 fn all_consequences() -> serde_json::Map<String, Value> {
     let mut map = serde_json::Map::new();
@@ -49,59 +50,76 @@ fn access_record_from_fixture(agents_json: &Value, name: &str) -> Value {
     record
 }
 
-fn find_access_pane(
+fn find_access_view(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
-) -> Entity<access::Pane> {
+) -> Entity<ViewPane> {
     wait_until(vcx, window, |browser, cx| {
         browser
             .views
             .values()
-            .any(|(vp, _)| vp.read(cx).access_pane().is_some())
+            .any(|(vp, _)| vp.read(cx).has_access_pane())
     });
     window
         .read_with(vcx, |browser, cx| {
             browser
                 .views
                 .values()
-                .find_map(|(vp, _)| vp.read(cx).access_pane())
-                .expect("Access pane mounted")
+                .find_map(|(vp, _)| vp.read(cx).has_access_pane().then(|| vp.clone()))
+                .expect("Access ViewPane mounted")
         })
-        .expect("read Access pane")
+        .expect("read Access ViewPane")
 }
 
 /// Scenario 11:
 /// Open Access from bound Browser.
-/// - Agent X has unsupported schema / unknown mode / missing capability key ->
-///   locked read-only as a whole with zero writes sent.
-/// - Switch to Agent Y with an unknown grant -> only that grant row is locked
-///   under OTHER ACCESS while adding a valid grant sends the atomic mutation.
-/// - FakeBackbone replies `409 stale_revision` carrying rev 2 -> open draft
-///   stays intact, refusal names what changed, and record refreshes to rev 2.
+/// - Three distinct fail-closed agents (`agent-bad-schema` with schema_version 99,
+///   `agent-bad-mode` with unknown mode `"container"`, `agent-missing-cap` missing
+///   the `docker` capability key) each lock read-only as a whole, refuse `submit_add`
+///   with the read-only error, and send zero write requests.
+/// - Switch to Agent Y with an unknown grant -> only that grant row is partitioned
+///   under OTHER ACCESS and cannot be changed or revoked (attempting revoke sends
+///   zero writes), while adding a valid grant sends the atomic mutation.
+/// - FakeBackbone replies `409 stale_revision` carrying rev 2 -> open draft stays
+///   intact, refusal names what changed, and record refreshes to rev 2.
 #[gpui::test]
 fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppContext) {
-    let tmux = TmuxServer::start().expect("start tmux");
-    let tmux_socket = tmux.socket().expect("tmux socket");
+    let tmux_dir = tempfile::tempdir().expect("dummy tmux dir");
+    let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("acc-lock", Some(tmux_socket.clone()));
+    let backbone = FakeBackbone::start_with_tmux("acc-lock", Some(tmux_socket));
     route_default_backbone(&backbone);
 
     let mut agents_json: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
     let local_machine = backbone.connection().identity().installation_id.clone();
 
-    // Agent X ("worker" -> renamed "agent-x"): unsupported schema, unknown mode, missing capability key.
-    let mut agent_x = agents_json["items"][0].clone();
-    agent_x["name"] = json!("agent-x");
-    agent_x["session"] = json!("agent-x");
-    agent_x["machine"]["id"] = json!(local_machine);
-    agent_x["access_schema_version"] = json!(99);
-    agent_x["mode"] = json!("quantum_future_mode");
-    agent_x["capabilities"]
+    let template = agents_json["items"][0].clone();
+
+    // 1. Unsupported schema_version (valid mode, all capability keys present).
+    let mut bad_schema = template.clone();
+    bad_schema["name"] = json!("agent-bad-schema");
+    bad_schema["session"] = json!("agent-bad-schema");
+    bad_schema["machine"]["id"] = json!(local_machine);
+    bad_schema["access_schema_version"] = json!(99);
+
+    // 2. Unknown mode (valid schema_version, all capability keys present).
+    let mut bad_mode = template.clone();
+    bad_mode["name"] = json!("agent-bad-mode");
+    bad_mode["session"] = json!("agent-bad-mode");
+    bad_mode["machine"]["id"] = json!(local_machine);
+    bad_mode["mode"] = json!("container");
+
+    // 3. Missing required capability key (valid schema_version and mode).
+    let mut missing_cap = template;
+    missing_cap["name"] = json!("agent-missing-cap");
+    missing_cap["session"] = json!("agent-missing-cap");
+    missing_cap["machine"]["id"] = json!(local_machine);
+    missing_cap["capabilities"]
         .as_object_mut()
         .unwrap()
         .remove("docker");
 
-    // Agent Y ("reviewer" -> renamed "agent-y"): valid schema/mode/capabilities, plus an unknown grant.
+    // 4. Agent Y: valid schema/mode/capabilities, plus one unknown grant row.
     let mut agent_y = agents_json["items"][1].clone();
     agent_y["name"] = json!("agent-y");
     agent_y["session"] = json!("agent-y");
@@ -111,7 +129,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": "019c0000000070008000000000009999",
+            "id": UNKNOWN_GRANT_ID,
             "grant": {
                 "kind": "cloud_bucket",
                 "bucket": "prod-secrets",
@@ -125,15 +143,27 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
             "status_detail": null
         }));
 
-    agents_json["items"] = json!([agent_x, agent_y]);
-    let agent_x_access = access_record_from_fixture(&agents_json, "agent-x");
+    agents_json["items"] = json!([bad_schema, bad_mode, missing_cap, agent_y]);
+    let bad_schema_access = access_record_from_fixture(&agents_json, "agent-bad-schema");
+    let bad_mode_access = access_record_from_fixture(&agents_json, "agent-bad-mode");
+    let missing_cap_access = access_record_from_fixture(&agents_json, "agent-missing-cap");
     let agent_y_access = access_record_from_fixture(&agents_json, "agent-y");
 
     backbone.route("GET", "/api/agents", FakeReply::ok(&agents_json));
     backbone.route(
         "GET",
-        "/api/agents/agent-x/access",
-        FakeReply::ok(&agent_x_access),
+        "/api/agents/agent-bad-schema/access",
+        FakeReply::ok(&bad_schema_access),
+    );
+    backbone.route(
+        "GET",
+        "/api/agents/agent-bad-mode/access",
+        FakeReply::ok(&bad_mode_access),
+    );
+    backbone.route(
+        "GET",
+        "/api/agents/agent-missing-cap/access",
+        FakeReply::ok(&missing_cap_access),
     );
     backbone.route(
         "GET",
@@ -141,7 +171,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
         FakeReply::ok(&agent_y_access),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
     // Open Access from bound Browser.
     window
@@ -152,65 +182,105 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
         .expect("open Access from Browser");
     wait_for_save(window, &mut vcx);
 
-    let access_pane = find_access_pane(window, &mut vcx);
+    let view_pane = find_access_view(window, &mut vcx);
 
-    // Wait for Access to load Agent X's record.
-    wait_until(&mut vcx, window, |_, cx| {
-        access_pane
-            .read(cx)
-            .agent_access("agent-x")
-            .is_some_and(|a| !a.consequences.is_empty())
-    });
-
-    // Agent X must fail closed (read-only as a whole) with zero writes sent.
+    // Check each of the three fail-closed guards independently so no guard masks another.
     let write_cursor = backbone.request_cursor();
-    access_pane.read_with(&vcx, |pane, _| {
-        let x = pane.agent_access("agent-x").expect("agent-x loaded");
-        assert!(
-            !x.writable(),
-            "unsupported schema / unknown mode / missing capability key must lock agent-x read-only"
-        );
-        assert_eq!(x.mode, Mode::Unknown);
+    for (idx, name) in ["agent-bad-schema", "agent-bad-mode", "agent-missing-cap"]
+        .into_iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            let sel_cursor = backbone.request_cursor();
+            view_pane.update_in(&mut vcx, |pane, window, cx| {
+                pane.access_select_agent_for_test(name, window, cx);
+            });
+            wait_for_request(
+                &backbone,
+                &mut vcx,
+                sel_cursor,
+                "GET",
+                &format!("/api/agents/{name}/access"),
+            );
+        }
+        wait_until(&mut vcx, window, |_, cx| {
+            let p = view_pane.read(cx);
+            p.access_selected_agent(cx).as_deref() == Some(name)
+                && p.access_agent(name, cx)
+                    .is_some_and(|a| !a.consequences.is_empty())
+        });
+        view_pane.read_with(&vcx, |pane, cx| {
+            assert_eq!(pane.access_selected_agent(cx).as_deref(), Some(name));
+            let record = pane
+                .access_agent(name, cx)
+                .expect("fail-closed agent loaded");
+            assert!(
+                !record.writable(),
+                "{name} must fail closed (read-only as a whole)"
+            );
+            if name == "agent-bad-mode" {
+                assert_eq!(record.mode, Mode::Unknown);
+            }
+        });
+        view_pane.update_in(&mut vcx, |pane, window, cx| {
+            pane.access_start_add_repo_for_test(
+                RepositoryAccess::Write,
+                "example/nope",
+                window,
+                cx,
+            );
+            assert!(
+                !pane.access_submit_add_for_test(cx),
+                "submit_add on fail-closed {name} must return false"
+            );
+        });
+        vcx.refresh().expect("draw fail-closed refusal");
+        view_pane.read_with(&vcx, |pane, cx| {
+            let err = pane
+                .access_add_error_text(cx)
+                .expect("read-only agent must show inline refusal");
+            assert!(
+                err.contains("can't change this"),
+                "{name} refusal must explain read-only lock; got: {err:?}"
+            );
+        });
+    }
+
+    // Switch to Agent Y and wait for its GET /access to fence any prior async work.
+    let y_cursor = backbone.request_cursor();
+    view_pane.update_in(&mut vcx, |pane, window, cx| {
+        pane.access_select_agent_for_test("agent-y", window, cx);
     });
-    // Attempting submit_add on a locked agent must refuse without sending any write.
-    access_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.start_add_repo_for_test(RepositoryAccess::Write, "example/nope", window, cx);
-        let _ = pane.submit_add_for_test(cx);
+    wait_for_request(
+        &backbone,
+        &mut vcx,
+        y_cursor,
+        "GET",
+        "/api/agents/agent-y/access",
+    );
+    wait_until(&mut vcx, window, |_, cx| {
+        let p = view_pane.read(cx);
+        p.access_selected_agent(cx).as_deref() == Some("agent-y")
+            && p.access_agent("agent-y", cx)
+                .is_some_and(|a| !a.consequences.is_empty())
     });
-    vcx.run_until_parked();
-    vcx.refresh().expect("refresh after read-only check");
-    let mutations_on_x: Vec<_> = backbone
+
+    // Fenced zero-writes check covering all three fail-closed agents.
+    let mutations_before_y: Vec<_> = backbone
         .requests()
         .into_iter()
         .skip(write_cursor)
         .filter(|req| matches!(req.method.as_str(), "POST" | "PUT" | "DELETE"))
         .collect();
     assert!(
-        mutations_on_x.is_empty(),
-        "fail-closed agent-x must send zero write requests; saw: {mutations_on_x:?}"
+        mutations_before_y.is_empty(),
+        "fail-closed agents must send zero write requests; saw: {mutations_before_y:?}"
     );
 
-    // Switch to Agent Y: writable overall, with its unknown grant locked under OTHER ACCESS.
-    let cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.select_agent_for_test("agent-y", window, cx);
-    });
-    wait_for_request(
-        &backbone,
-        &mut vcx,
-        cursor,
-        "GET",
-        "/api/agents/agent-y/access",
-    );
-    wait_until(&mut vcx, window, |_, cx| {
-        let p = access_pane.read(cx);
-        p.selected_agent_name() == Some("agent-y")
-            && p.agent_access("agent-y")
-                .is_some_and(|a| !a.consequences.is_empty())
-    });
-
-    access_pane.read_with(&vcx, |pane, _| {
-        let y = pane.agent_access("agent-y").expect("agent-y loaded");
+    // Agent Y: writable overall, while its unknown grant is partitioned into OTHER ACCESS
+    // and is neither changeable nor revocable (attempting revoke sends zero writes).
+    view_pane.read_with(&vcx, |pane, cx| {
+        let y = pane.access_agent("agent-y", cx).expect("agent-y loaded");
         assert!(
             y.writable(),
             "agent-y with an unknown grant must remain writable for known fields"
@@ -222,11 +292,25 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
             .iter()
             .filter(|g| matches!(g.grant, Grant::Unknown))
             .count();
+        assert_eq!(unknown_grants, 1);
         assert_eq!(
-            unknown_grants, 1,
-            "unknown grant row must be preserved as Grant::Unknown (OTHER ACCESS)"
+            pane.access_other_grant_ids("agent-y", cx),
+            vec![UNKNOWN_GRANT_ID.to_owned()],
+            "unknown grant must be partitioned into OTHER ACCESS"
+        );
+        assert!(
+            !pane.access_is_grant_changeable("agent-y", UNKNOWN_GRANT_ID, cx),
+            "unknown grant under OTHER ACCESS must not be changeable or revocable"
         );
     });
+    let revoke_cursor = backbone.request_cursor();
+    view_pane.update(&mut vcx, |pane, cx| {
+        assert!(
+            !pane.access_revoke_grant_for_test("agent-y", UNKNOWN_GRANT_ID, cx),
+            "revoking an unknown grant must be refused locally"
+        );
+    });
+    vcx.run_until_parked();
 
     // Enqueue 409 stale_revision carrying rev 2 with a capability change.
     let mut rev2_y = agent_y_access.clone();
@@ -249,10 +333,10 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
 
     // Add a valid repository grant on Agent Y -> sends atomic POST /api/agents/agent-y/grant.
     let grant_cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.start_add_repo_for_test(RepositoryAccess::Write, "example/extra", window, cx);
+    view_pane.update_in(&mut vcx, |pane, window, cx| {
+        pane.access_start_add_repo_for_test(RepositoryAccess::Write, "example/extra", window, cx);
         assert!(
-            pane.submit_add_for_test(cx),
+            pane.access_submit_add_for_test(cx),
             "valid grant on writable agent-y must submit"
         );
     });
@@ -262,6 +346,17 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
         grant_cursor,
         "POST",
         "/api/agents/agent-y/grant",
+    );
+    // Verify no DELETE/revoke slipped through before the valid grant POST.
+    let revokes: Vec<_> = backbone
+        .requests()
+        .into_iter()
+        .skip(revoke_cursor)
+        .filter(|r| r.method == "DELETE")
+        .collect();
+    assert!(
+        revokes.is_empty(),
+        "attempting to revoke unknown grant must send zero DELETE requests; saw: {revokes:?}"
     );
     assert_eq!(
         req.json(),
@@ -276,24 +371,26 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
 
     // Wait for 409 stale_revision to settle.
     wait_until(&mut vcx, window, |_, cx| {
-        let p = access_pane.read(cx);
-        !p.is_sending() && p.agent_access("agent-y").is_some_and(|a| a.revision == 2)
+        let p = view_pane.read(cx);
+        !p.access_is_sending(cx)
+            && p.access_agent("agent-y", cx)
+                .is_some_and(|a| a.revision == 2)
     });
 
     // Verify open draft stays intact, refusal names what changed, and record refreshed to rev 2.
-    access_pane.read_with(&vcx, |pane, cx| {
+    view_pane.read_with(&vcx, |pane, cx| {
         assert!(
-            pane.add_form_open(),
+            pane.access_add_form_open(cx),
             "stale_revision must keep the add-grant form open"
         );
         assert_eq!(
-            pane.add_draft_value(cx),
+            pane.access_add_draft_value(cx),
             "example/extra",
             "stale_revision must preserve what the user typed"
         );
         let refusal = pane
-            .add_error_text()
-            .or_else(|| pane.notice_text().map(|(t, _)| t))
+            .access_add_error_text(cx)
+            .or_else(|| pane.access_notice_text(cx).map(|(t, _)| t))
             .expect("stale_revision must surface a refusal message");
         assert!(
             refusal.to_ascii_lowercase().contains("capabilities"),
@@ -303,14 +400,14 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
             refusal.contains("nothing typed was lost"),
             "refusal must reassure draft was preserved; got: {refusal:?}"
         );
-        let y = pane.agent_access("agent-y").unwrap();
+        let y = pane.access_agent("agent-y", cx).unwrap();
         assert_eq!(y.revision, 2);
         assert_eq!(y.capabilities.get(Capability::Docker.key()), Some(&true));
     });
 
     close_browser(window, &mut vcx);
     drop(backbone);
-    drop(tmux);
+    drop(tmux_dir);
     drop(dir);
 }
 
@@ -319,16 +416,17 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
 /// alongside Access in Browser:
 /// - Verify `Skip prompts` is absent on sandboxed agents.
 /// - Switch the unsandboxed agent (with `Skip prompts` ON) to `Sandboxed`
-///   through preflight (reset + `Skip prompts` cleared notices).
-/// - Observe the terminal pane header shield flip to `Starts sandboxed` and
-///   `Skip prompts` disappear.
+///   through preflight (reset + `Skip prompts` cleared notices) via the shared
+///   `confirm_switch` handler.
+/// - Observe the terminal pane header shield (via the shared `tab_leaf_agents`
+///   -> `mode_shield` path) flip to `Starts sandboxed` and `Skip prompts` disappear.
 #[gpui::test]
 fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut TestAppContext) {
     let tmux = TmuxServer::start().expect("start tmux server");
     start_tmux_session(&tmux, "worker", "MODE_AGENT_READY");
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("acc-mode", Some(tmux_socket.clone()));
+    let backbone = FakeBackbone::start_with_tmux("acc-mode", Some(tmux_socket));
     route_default_backbone(&backbone);
 
     let local_machine = backbone.connection().identity().installation_id.clone();
@@ -359,7 +457,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         FakeReply::ok(&reviewer_access),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
     // Wait for roster to report worker as Unsandboxed.
     wait_until(&mut vcx, window, |browser, _| {
@@ -387,12 +485,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     wait_for_save(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &term_pane_id, "MODE_AGENT_READY");
 
-    // Verify terminal pane header shield initially reports "Starts unsandboxed".
+    // Verify terminal pane header shield (through Browser's real leaf_agents path) reports "Starts unsandboxed".
     window
         .read_with(&vcx, |browser, _| {
-            let mode = browser.active_agents().unwrap().get("worker").mode;
             assert_eq!(
-                pane_cards::mode_shield(mode),
+                browser.pane_header_shield(&term_pane_id),
                 Some(("shield-x", "Starts unsandboxed"))
             );
         })
@@ -407,18 +504,18 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         .expect("open Access alongside terminal");
     wait_for_save(window, &mut vcx);
 
-    let access_pane = find_access_pane(window, &mut vcx);
+    let view_pane = find_access_view(window, &mut vcx);
     wait_until(&mut vcx, window, |_, cx| {
-        access_pane
+        view_pane
             .read(cx)
-            .agent_access("worker")
+            .access_agent("worker", cx)
             .is_some_and(|a| !a.consequences.is_empty())
     });
 
     // Verify Skip prompts is absent on sandboxed agent ("reviewer").
     let cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.select_agent_for_test("reviewer", window, cx);
+    view_pane.update_in(&mut vcx, |pane, window, cx| {
+        pane.access_select_agent_for_test("reviewer", window, cx);
     });
     wait_for_request(
         &backbone,
@@ -428,24 +525,26 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         "/api/agents/reviewer/access",
     );
     wait_until(&mut vcx, window, |_, cx| {
-        access_pane.read(cx).selected_agent_name() == Some("reviewer")
-            && access_pane
-                .read(cx)
-                .agent_access("reviewer")
+        let p = view_pane.read(cx);
+        p.access_selected_agent(cx).as_deref() == Some("reviewer")
+            && p.access_agent("reviewer", cx)
                 .is_some_and(|a| !a.consequences.is_empty())
     });
-    access_pane.read_with(&vcx, |pane, _| {
-        assert_eq!(pane.agent_access("reviewer").unwrap().mode, Mode::Sandboxed);
+    view_pane.read_with(&vcx, |pane, cx| {
+        assert_eq!(
+            pane.access_agent("reviewer", cx).unwrap().mode,
+            Mode::Sandboxed
+        );
         assert!(
-            !pane.shows_skip_prompts("reviewer"),
+            !pane.access_shows_skip_prompts("reviewer", cx),
             "Skip prompts must be absent on sandboxed agents"
         );
     });
 
     // Select unsandboxed "worker" (Skip prompts ON) and run preflight to Sandboxed.
     let cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.select_agent_for_test("worker", window, cx);
+    view_pane.update_in(&mut vcx, |pane, window, cx| {
+        pane.access_select_agent_for_test("worker", window, cx);
     });
     wait_for_request(
         &backbone,
@@ -455,13 +554,13 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         "/api/agents/worker/access",
     );
     wait_until(&mut vcx, window, |_, cx| {
-        access_pane.read(cx).selected_agent_name() == Some("worker")
+        view_pane.read(cx).access_selected_agent(cx).as_deref() == Some("worker")
     });
-    access_pane.read_with(&vcx, |pane, _| {
-        let w = pane.agent_access("worker").unwrap();
+    view_pane.read_with(&vcx, |pane, cx| {
+        let w = pane.access_agent("worker", cx).unwrap();
         assert_eq!(w.mode, Mode::Unsandboxed);
         assert!(w.unsandboxed_skip_prompts);
-        assert!(pane.shows_skip_prompts("worker"));
+        assert!(pane.access_shows_skip_prompts("worker", cx));
     });
 
     backbone.route(
@@ -479,8 +578,8 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     );
 
     let preflight_cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, _, cx| {
-        pane.start_switch_for_test("worker", Mode::Sandboxed, cx);
+    view_pane.update(&mut vcx, |pane, cx| {
+        pane.access_start_switch_for_test("worker", Mode::Sandboxed, cx);
     });
     wait_for_request(
         &backbone,
@@ -490,10 +589,10 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         "/api/agents/worker/mode/preflight?mode=sandboxed",
     );
     wait_until(&mut vcx, window, |_, cx| {
-        matches!(access_pane.read(cx).preflight_result(), Some(Ok(_)))
+        matches!(view_pane.read(cx).access_preflight_result(cx), Some(Ok(_)))
     });
-    access_pane.read_with(&vcx, |pane, _| {
-        let preflight = pane.preflight_result().unwrap().unwrap();
+    view_pane.read_with(&vcx, |pane, cx| {
+        let preflight = pane.access_preflight_result(cx).unwrap().unwrap();
         assert!(preflight.compatible);
         assert!(preflight.native_session_resets);
         assert!(preflight.session_reset_notice.is_some());
@@ -503,7 +602,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         );
     });
 
-    // Confirm mode switch to Sandboxed.
+    // Confirm mode switch to Sandboxed through the real Confirm button handler (`confirm_switch`).
     let mut sandboxed_worker = worker_access.clone();
     sandboxed_worker["access_revision"] = json!(2);
     sandboxed_worker["mode"] = json!("sandboxed");
@@ -530,8 +629,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     );
 
     let put_cursor = backbone.request_cursor();
-    access_pane.update_in(&mut vcx, |pane, _, cx| {
-        pane.confirm_switch_for_test("worker", Mode::Sandboxed, cx);
+    view_pane.update(&mut vcx, |pane, cx| {
+        assert!(
+            pane.access_confirm_switch_for_test(cx),
+            "confirm_switch must send PUT /mode when preflight passed as compatible"
+        );
     });
     wait_for_request(
         &backbone,
@@ -543,37 +645,28 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
 
     // Wait for Access pane to reflect Sandboxed & Skip prompts cleared.
     wait_until(&mut vcx, window, |_, cx| {
-        let p = access_pane.read(cx);
-        !p.is_sending()
-            && !p.is_switching()
-            && p.agent_access("worker")
+        let p = view_pane.read(cx);
+        !p.access_is_sending(cx)
+            && !p.access_is_switching(cx)
+            && p.access_agent("worker", cx)
                 .is_some_and(|a| a.mode == Mode::Sandboxed && !a.unsandboxed_skip_prompts)
     });
-    access_pane.read_with(&vcx, |pane, _| {
+    view_pane.read_with(&vcx, |pane, cx| {
         assert!(
-            !pane.shows_skip_prompts("worker"),
+            !pane.access_shows_skip_prompts("worker", cx),
             "Skip prompts must disappear after switching to Sandboxed"
         );
-        let (notice, refused) = pane.notice_text().expect("session reset notice shown");
+        let (notice, refused) = pane
+            .access_notice_text(cx)
+            .expect("session reset notice shown");
         assert!(!refused);
         assert!(notice.contains("sandboxed"));
     });
 
     // Wait for Browser's live roster to observe the updated mode and flip the terminal pane header shield.
     wait_until(&mut vcx, window, |browser, _| {
-        browser
-            .active_agents()
-            .is_some_and(|agents| agents.get("worker").mode == Some(Mode::Sandboxed))
+        browser.pane_header_shield(&term_pane_id) == Some(("shield-check", "Starts sandboxed"))
     });
-    window
-        .read_with(&vcx, |browser, _| {
-            let mode = browser.active_agents().unwrap().get("worker").mode;
-            assert_eq!(
-                pane_cards::mode_shield(mode),
-                Some(("shield-check", "Starts sandboxed"))
-            );
-        })
-        .expect("verify terminal pane header shield flipped to Starts sandboxed");
 
     close_browser(window, &mut vcx);
     drop(backbone);

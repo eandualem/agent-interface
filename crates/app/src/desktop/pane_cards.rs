@@ -672,10 +672,18 @@ impl Browser {
         )
         .child(label)
     }
+    #[cfg(test)]
+    pub(super) fn pane_header_shield(&self, leaf_id: &str) -> Option<(&'static str, &'static str)> {
+        let model = self.layout.as_ref()?.model();
+        let tab = model.tab()?;
+        let (_, leaf_agents) = self.tab_leaf_agents(model, tab);
+        let (_, mode) = leaf_agents.get(leaf_id)?;
+        mode_shield(*mode)
+    }
 }
 
 /// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
-pub(super) fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
+fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
     match mode {
         // Agent Backbone's setting applies from the agent's next start;
         // a session already running keeps how it started.

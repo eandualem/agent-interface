@@ -38,7 +38,7 @@ use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
 use source::Source;
 
-pub(super) mod access;
+mod access;
 mod activity;
 mod additions;
 mod agent;
@@ -379,8 +379,183 @@ impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
     #[cfg(test)]
-    pub(in crate::desktop) fn access_pane(&self) -> Option<Entity<access::Pane>> {
-        self.access.clone()
+    pub(in crate::desktop) fn has_access_pane(&self) -> bool {
+        self.access.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_agent(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.access.as_ref()?.read(cx).agent_access(name)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_selected_agent(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .selected_agent_name()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_sending(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_sending())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_switching(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_switching())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_preflight_result(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.access.as_ref()?.read(cx).preflight_result()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_form_open(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).add_form_open())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_draft_value(&self, cx: &gpui::App) -> String {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).add_draft_value(cx))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_error_text(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .add_error_text()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_notice_text(&self, cx: &gpui::App) -> Option<(String, bool)> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .notice_text()
+            .map(|(text, refused)| (text.to_owned(), refused))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_shows_skip_prompts(&self, name: &str, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).shows_skip_prompts(name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_other_grant_ids(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Vec<String> {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).other_access_grant_ids(name))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_grant_changeable(
+        &self,
+        name: &str,
+        grant_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_grant_changeable(name, grant_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_revoke_grant_for_test(
+        &mut self,
+        name: &str,
+        grant_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.revoke_grant_for_test(name, grant_id, cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.select_agent_for_test(name, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_add_repo_for_test(
+        &mut self,
+        access_level: agent_interface_roster::profiles::access::RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| {
+                p.start_add_repo_for_test(access_level, value, window, cx)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_submit_add_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.submit_add_for_test(cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: agent_interface_roster::profiles::access::Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.start_switch_for_test(agent, mode, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_confirm_switch_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.confirm_switch_for_test(cx)))
     }
 
     #[cfg(test)]
@@ -392,6 +567,21 @@ impl ViewPane {
                     .map(|item| item.decision_id.clone())
                     .collect(),
             ),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_decision_sources(
+        &self,
+        decision_id: &str,
+    ) -> Option<Vec<agent_interface_roster::views::decisions::Link>> {
+        match &self.data {
+            Some(Data::Decisions(page)) => page
+                .items
+                .iter()
+                .find(|item| item.decision_id == decision_id)
+                .map(|item| item.context.clone()),
             _ => None,
         }
     }

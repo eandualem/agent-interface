@@ -449,9 +449,7 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
             entity.update(cx, |requests, cx| requests.answer(&id, approve, cx));
         }
     };
-    let until = lapses(&request.expires_at)
-        .map(|at| format!("until {at}"))
-        .unwrap_or_default();
+    let (heading, until, fingerprint) = card_summary(request);
     let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
     let answers = if request.can_approve {
         div()
@@ -492,13 +490,13 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .text_color(c.text)
-                        .child(format!("{} wants to join", request.machine_name)),
+                        .child(heading),
                 )
                 .child(
                     ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(until),
                 ),
         )
-        .child(ui::mono(request.fingerprint.clone()))
+        .child(ui::mono(fingerprint))
         .child(meta(
             "Approve only if the joining machine shows this fingerprint.".into(),
         ))
@@ -512,6 +510,15 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
             ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
         }))
         .child(answers)
+}
+
+/// The heading, expiry label, and SHA256 fingerprint shown on a join request card.
+pub(super) fn card_summary(request: &Request) -> (String, String, String) {
+    let heading = format!("{} wants to join", request.machine_name);
+    let until = lapses(&request.expires_at)
+        .map(|at| format!("until {at}"))
+        .unwrap_or_default();
+    (heading, until, request.fingerprint.clone())
 }
 
 /// When a request lapses, on this machine's clock.

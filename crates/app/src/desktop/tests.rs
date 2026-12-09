@@ -276,6 +276,10 @@ impl FakeBackbone {
         &self.profile_id
     }
 
+    pub fn socket_path(&self) -> &std::path::Path {
+        &self.socket_path
+    }
+
     /// Standing reply served on every matching `(method, path)` request when no
     /// one-shot reply is queued for that key.
     pub fn route(&self, method: &str, path: &str, reply: FakeReply) {

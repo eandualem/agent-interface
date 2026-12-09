@@ -58,10 +58,12 @@ fn tmux_pane_size(tmux: &TmuxServer, session: &str) -> (u16, u16) {
 /// Scenario 5:
 /// In a split tab with two live tmux panes, type and single-line paste distinct
 /// markers into pane 1, switch focus to pane 2 (NextPane / Cmd-]) and type/paste
-/// into pane 2 (each tmux pane & screen receives only its own input); in the same
-/// split tab, while bracketed-paste mode is unknown (`None`), multiline paste is
-/// refused visibly with zero bytes sent, and once `ESC[?2004h` is observed,
-/// multiline paste succeeds.
+/// into pane 2 (each tmux pane & screen receives only its own input); once
+/// `ESC[?2004h` is observed in the focused pane, multiline paste sends bracketed-
+/// paste framing (`ESC[200~`...`ESC[201~`) only to the focused pane.
+/// (Unknown bracketed-paste mode cannot occur on tmux 3.5+ which always reports
+/// `#{bracket_paste_flag}` as 0/1; unknown-mode refusal is covered directly in
+/// `crates/term/src/restore.rs`.)
 #[gpui::test]
 fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext) {
     let tmux = TmuxServer::start().expect("start private tmux server");
@@ -94,10 +96,6 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
     attach_pane_to_session(window, &mut vcx, &pane_1, "pane-one", &socket_str);
     wait_for_terminal_text(window, &mut vcx, &pane_1, "PANE_ONE_BOOT");
 
-    // Simulate an older tmux server omitting #{bracket_paste_flag} so
-    // bracketed-paste mode stays genuinely unknown (None) across initial attach
-    // and layout-resize snapshots even on tmux 3.7+.
-    crate::restore::set_omit_bracketed_paste_for_test(true);
     attach_pane_to_session(window, &mut vcx, &pane_2, "pane-two", &socket_str);
     wait_for_terminal_text(window, &mut vcx, &pane_2, "PANE_TWO_BOOT");
 
@@ -158,39 +156,12 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
     assert!(cap_2.contains("TYPE_PANE2_333") && cap_2.contains("PASTE_PANE2_444"));
     assert!(!cap_2.contains("TYPE_PANE1_111") && !cap_2.contains("PASTE_PANE1_222"));
 
-    // Plain `sh` has never emitted ESC[?2004h, so bracketed-paste mode is unknown (None).
-    // Multiline paste must be visibly refused with zero bytes sent to tmux.
-    vcx.write_to_clipboard(ClipboardItem::new_string(
-        "MULTILINE_REFUSED_A\nMULTILINE_REFUSED_B".into(),
-    ));
-    vcx.simulate_keystrokes(paste_chord());
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser
-            .terminals
-            .get(&pane_2)
-            .and_then(|t| t.read(cx).terminal_view())
-            .is_some_and(|view| {
-                let v = view.read(cx);
-                v.input_error()
-                    .or_else(|| v.input_rejection())
-                    .is_some_and(|msg| msg.to_ascii_lowercase().contains("multiline paste"))
-            })
-    });
-    let cap_after_refusal = tmux
-        .run(&["capture-pane", "-p", "-t", "=pane-two:"])
-        .unwrap();
-    assert!(
-        !cap_after_refusal.contains("MULTILINE_REFUSED_A")
-            && !cap_after_refusal.contains("MULTILINE_REFUSED_B"),
-        "refused multiline paste must send zero bytes to tmux; got:\n{cap_after_refusal}"
-    );
-
-    // Emit ESC[?2004h in pane 2 and switch it to `cat` so bracketed-paste payload echoes cleanly.
-    // Split the marker in printf so the wait only matches after printf actually runs (not the echo).
-    crate::restore::set_omit_bracketed_paste_for_test(false);
+    // Enable bracketed-paste mode (ESC[?2004h) in focused pane 2 and switch it to
+    // `cat -v` so ESC[200~ / ESC[201~ framing renders visibly as `^[[200~`...`^[[201~`.
+    // Split the ready marker so the wait only matches after printf actually runs.
     type_terminal_command(
         &mut vcx,
-        "printf '\\033[?2004hBP_%s_666\\n' ARMED; exec cat",
+        "printf '\\033[?2004hBP_%s_666\\n' ARMED; exec cat -v",
     );
     wait_for_terminal_text(window, &mut vcx, &pane_2, "BP_ARMED_666");
 
@@ -199,16 +170,23 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
     ));
     vcx.simulate_keystrokes(paste_chord());
     vcx.simulate_keystrokes("enter");
-    wait_for_terminal_text(window, &mut vcx, &pane_2, "MULTILINE_ACCEPTED_X");
-    wait_for_terminal_text(window, &mut vcx, &pane_2, "MULTILINE_ACCEPTED_Y");
+    wait_for_terminal_text(window, &mut vcx, &pane_2, "^[[200~MULTILINE_ACCEPTED_X");
+    wait_for_terminal_text(window, &mut vcx, &pane_2, "MULTILINE_ACCEPTED_Y^[[201~");
 
-    let cap_after_accept = tmux
+    let cap_1_after = tmux
+        .run(&["capture-pane", "-p", "-t", "=pane-one:"])
+        .unwrap();
+    let cap_2_after = tmux
         .run(&["capture-pane", "-p", "-t", "=pane-two:"])
         .unwrap();
-    assert!(cap_after_accept.contains("MULTILINE_ACCEPTED_X"));
-    assert!(cap_after_accept.contains("MULTILINE_ACCEPTED_Y"));
+    assert!(cap_2_after.contains("^[[200~MULTILINE_ACCEPTED_X"));
+    assert!(cap_2_after.contains("MULTILINE_ACCEPTED_Y^[[201~"));
+    assert!(
+        !cap_1_after.contains("MULTILINE_ACCEPTED_X")
+            && !cap_1_after.contains("MULTILINE_ACCEPTED_Y"),
+        "multiline bracketed paste must route only to focused pane 2; pane 1 got:\n{cap_1_after}"
+    );
 
-    crate::restore::set_omit_bracketed_paste_for_test(false);
     close_browser(window, &mut vcx);
     drop(tmux);
     drop(dir);
@@ -366,15 +344,34 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("enter");
     wait_for_terminal_text(window, &mut vcx, &left_id, &expected_stty);
 
-    let screen = terminal_screen_text(window, &vcx, &left_id);
-    let row_count = screen.lines().count();
-    assert!(
-        row_count <= usize::from(final_left.1),
-        "screen must redraw within {} rows without stale rows; got {row_count}",
-        final_left.1
+    // Compare trimmed screen lines against tmux's own capture-pane output after
+    // resize, confirming the pre-resize banner is neither duplicated nor stranded.
+    let normalize = |raw: &str| -> Vec<String> {
+        let mut lines: Vec<String> = raw.lines().map(|l| l.trim_end().to_owned()).collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    };
+    let screen_lines = normalize(&terminal_screen_text(window, &vcx, &left_id));
+    let tmux_lines = normalize(
+        &tmux
+            .run(&["capture-pane", "-p", "-t", "=left-pane:"])
+            .expect("capture resized left-pane"),
+    );
+    assert_eq!(
+        screen_lines, tmux_lines,
+        "rendered terminal screen must match tmux capture-pane cleanly after resize"
+    );
+    assert_eq!(
+        screen_lines
+            .iter()
+            .filter(|line| line.as_str() == "LEFT_READY")
+            .count(),
+        1,
+        "pre-resize marker must appear exactly once (neither duplicated nor stranded): {screen_lines:?}"
     );
 
-    crate::restore::set_omit_bracketed_paste_for_test(false);
     close_browser(window, &mut vcx);
     drop(tmux);
     drop(dir);

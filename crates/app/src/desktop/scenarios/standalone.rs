@@ -13,11 +13,10 @@ use agent_interface_test_support::TmuxServer;
 use gpui::{AppContext, TestAppContext, VisualTestContext, WindowHandle};
 
 use super::{
-    SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, kill_library_shell_server, open_browser,
+    LibraryShellGuard, SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, open_browser,
     register_app_actions, reload_layout, seed_library, select_all_chord, start_tmux_session,
-    terminal_screen_text, test_shell_environment, type_terminal_command, wait_for_browser_loaded,
-    wait_for_save, wait_for_terminal_ready, wait_for_terminal_text, wait_until,
-    window_options_sized,
+    test_shell_environment, type_terminal_command, wait_for_browser_loaded, wait_for_save,
+    wait_for_terminal_ready, wait_for_terminal_text, wait_until, window_options_sized,
 };
 use crate::desktop::{
     Browser, ClosePane, DetachSession, OpenLibrary,
@@ -39,6 +38,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
 
     let library_dir = tempfile::tempdir().expect("fresh library dir");
     let lib_path = library_dir.path().to_path_buf();
+    let _shell_guard = LibraryShellGuard::new(lib_path.clone());
     let tmux_bin =
         agent_interface_tmux::connection::tmux_binary().expect("tmux binary for test probe");
     let probe = Probe::for_test(
@@ -211,7 +211,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
     wait_for_terminal_text(browser_window, &mut vcx, &leaf_id, "FIRST_RUN_MARKER_991");
 
     close_browser(browser_window, &mut vcx);
-    kill_library_shell_server(&lib_path);
+    drop(_shell_guard);
     drop(library_dir);
 }
 
@@ -224,6 +224,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
 fn workspace_layout_and_live_shell_restore_after_window_reopen(cx: &mut TestAppContext) {
     let library_dir = tempfile::tempdir().expect("library tempdir");
     let lib_path = library_dir.path().to_path_buf();
+    let _shell_guard = LibraryShellGuard::new(lib_path.clone());
     let (window, mut vcx) = open_browser(
         Some(lib_path.clone()),
         Err("no external source".into()),
@@ -390,7 +391,7 @@ fn workspace_layout_and_live_shell_restore_after_window_reopen(cx: &mut TestAppC
     );
 
     close_browser(reopened, &mut reopened_vcx);
-    kill_library_shell_server(&lib_path);
+    drop(_shell_guard);
     drop(library_dir);
 }
 
@@ -558,8 +559,7 @@ fn damaged_library_preserves_file_and_recovers_via_open_library(cx: &mut TestApp
         })
         .expect("verify recovered workspace");
 
-    // Ensure no screen text accidentally read; verify damaged file is STILL untouched.
-    let _ = terminal_screen_text;
+    // Verify damaged file is still untouched on disk.
     assert_eq!(
         std::fs::read(&damaged_file).expect("damaged file still intact"),
         corrupted_bytes

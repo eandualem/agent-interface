@@ -141,13 +141,7 @@ impl Browser {
                 if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
                     left = left.child(div().text_color(c.text_2).child(runs));
                 }
-                let presence = match self.workspace_profiles.route(space) {
-                    Route::Bound(connection) => self
-                        .active_agents()
-                        .and_then(|agents| agents.presence())
-                        .map(|presence| (presence.state, space.id.clone(), connection.clone())),
-                    _ => None,
-                };
+                let presence = self.status_bar_presence();
                 match model.tab() {
                     Some(tab) => {
                         let panes = tab.tree.leaves();
@@ -329,7 +323,53 @@ impl Browser {
         .into_any_element()
     }
 
-    pub(super) fn open_presence_menu(
+    fn status_bar_presence(
+        &self,
+    ) -> Option<(
+        PresenceState,
+        String,
+        agent_interface_roster::profiles::Connection,
+    )> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            Route::Bound(connection) => self
+                .active_agents()
+                .and_then(|agents| agents.presence())
+                .map(|presence| (presence.state, space.id.clone(), connection.clone())),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_bar_presence_state(&self) -> Option<PresenceState> {
+        self.status_bar_presence().map(|(state, _, _)| state)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_status_presence_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, workspace, connection)) = self.status_bar_presence() else {
+            return false;
+        };
+        self.open_presence_menu(
+            workspace,
+            connection,
+            gpui::point(px(100.0), px(780.0)),
+            window,
+            cx,
+        );
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_status_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
+        self.choose_presence(state, cx);
+    }
+
+    fn open_presence_menu(
         &mut self,
         workspace: String,
         connection: agent_interface_roster::profiles::Connection,
@@ -445,7 +485,7 @@ impl Browser {
     /// or an earlier choice for that profile is still on its way. The stream brings the new
     /// state back to the pill; a refusal is said in the bar whenever that
     /// workspace is shown, until a choice there succeeds.
-    pub(super) fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
+    fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
         let Some((workspace, connection)) = self.presence_menu.take() else {
             return;
         };

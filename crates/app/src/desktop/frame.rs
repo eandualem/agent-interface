@@ -135,44 +135,7 @@ impl Browser {
             .focus_mode()
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
-        let states = self.agent_states();
-        let leaf_states = leaves
-            .iter()
-            .filter_map(|leaf| {
-                let attachment = leaf.attachment.as_ref()?;
-                Some((
-                    leaf.id.clone(),
-                    self.attachment_state(attachment, states.as_deref())?,
-                ))
-            })
-            .collect::<HashMap<_, _>>();
-        // The CLI and confinement of each pane's agent, for its header; a
-        // pane kept from another profile names none.
-        let profile =
-            model
-                .workspace()
-                .and_then(|space| match self.workspace_profiles.route(space) {
-                    super::workspace_profiles::Route::Bound(connection) => {
-                        Some(connection.identity().profile_id.clone())
-                    }
-                    _ => None,
-                });
-        let leaf_agents = leaves
-            .iter()
-            .filter(|leaf| leaf_states.contains_key(&leaf.id))
-            .filter_map(|leaf| {
-                let attachment = leaf.attachment.as_ref()?;
-                if attachment
-                    .remote_profile
-                    .as_deref()
-                    .is_some_and(|remote| Some(remote) != profile.as_deref())
-                {
-                    return None;
-                }
-                let status = self.active_agents()?.get(&attachment.session);
-                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
-            })
-            .collect();
+        let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, tab);
         // Cached paint already contains inherited opacity. Repaint once
         // when pane focus changes so dimming follows the new selection.
         let focus_changed = self.painted_pane_focus.as_ref() != Some(&tab.focus);
@@ -324,5 +287,64 @@ impl Browser {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    /// Resolve per-leaf agent states plus `(runtime, mode)` for pane headers
+    /// on `tab`; panes kept from another profile report no agent info.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn tab_leaf_agents(
+        &self,
+        model: &agent_interface_core::Layout,
+        tab: &agent_interface_core::Tab,
+    ) -> (
+        HashMap<String, ui::AgentState>,
+        HashMap<
+            String,
+            (
+                Option<String>,
+                Option<agent_interface_roster::profiles::access::Mode>,
+            ),
+        >,
+    ) {
+        let leaves = tab.tree.leaves();
+        let states = self.agent_states();
+        let leaf_states = leaves
+            .iter()
+            .filter_map(|leaf| {
+                let attachment = leaf.attachment.as_ref()?;
+                Some((
+                    leaf.id.clone(),
+                    self.attachment_state(attachment, states.as_deref())?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        // The CLI and confinement of each pane's agent, for its header; a
+        // pane kept from another profile names none.
+        let profile =
+            model
+                .workspace()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    super::workspace_profiles::Route::Bound(connection) => {
+                        Some(connection.identity().profile_id.clone())
+                    }
+                    _ => None,
+                });
+        let leaf_agents = leaves
+            .iter()
+            .filter(|leaf| leaf_states.contains_key(&leaf.id))
+            .filter_map(|leaf| {
+                let attachment = leaf.attachment.as_ref()?;
+                if attachment
+                    .remote_profile
+                    .as_deref()
+                    .is_some_and(|remote| Some(remote) != profile.as_deref())
+                {
+                    return None;
+                }
+                let status = self.active_agents()?.get(&attachment.session);
+                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
+            })
+            .collect();
+        (leaf_states, leaf_agents)
     }
 }

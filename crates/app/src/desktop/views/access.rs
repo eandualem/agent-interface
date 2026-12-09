@@ -196,7 +196,7 @@ struct AddDraft {
     generation: u64,
 }
 
-pub(in crate::desktop) struct Pane {
+pub(super) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
@@ -290,7 +290,7 @@ impl Drop for BrowserStream {
 
 impl Pane {
     #[cfg(test)]
-    pub(in crate::desktop) fn agent_access(
+    pub(super) fn agent_access(
         &self,
         name: &str,
     ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
@@ -301,60 +301,102 @@ impl Pane {
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn selected_agent_name(&self) -> Option<&str> {
+    pub(super) fn selected_agent_name(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn is_sending(&self) -> bool {
+    pub(super) fn is_sending(&self) -> bool {
         self.sending.is_some()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn is_switching(&self) -> bool {
+    pub(super) fn is_switching(&self) -> bool {
         self.switching.is_some()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn preflight_result(
+    pub(super) fn preflight_result(
         &self,
     ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
         self.switching.as_ref()?.preflight.clone()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn add_form_open(&self) -> bool {
+    pub(super) fn add_form_open(&self) -> bool {
         self.adding.is_some()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn add_draft_value(&self, cx: &gpui::App) -> String {
+    pub(super) fn add_draft_value(&self, cx: &gpui::App) -> String {
         self.add_field.read(cx).value().to_owned()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn add_error_text(&self) -> Option<&str> {
+    pub(super) fn add_error_text(&self) -> Option<&str> {
         self.add_error.as_deref()
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn notice_text(&self) -> Option<(&str, bool)> {
+    pub(super) fn notice_text(&self) -> Option<(&str, bool)> {
         self.notice
             .as_ref()
             .map(|notice| (notice.text.as_str(), notice.refused))
     }
 
-    /// Mirrors `access/agents.rs:910`: Skip prompts is rendered only when `mode == Mode::Unsandboxed`.
     #[cfg(test)]
-    pub(in crate::desktop) fn shows_skip_prompts(&self, name: &str) -> bool {
+    pub(super) fn shows_skip_prompts(&self, name: &str) -> bool {
         self.model
             .as_ref()
             .and_then(|model| model.agent(name))
-            .is_some_and(|agent| agent.access.mode == Mode::Unsandboxed)
+            .is_some_and(|agent| agents::offers_skip_prompts(agent.access.mode))
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn select_agent_for_test(
+    pub(super) fn other_access_grant_ids(&self, name: &str) -> Vec<String> {
+        let Some(model) = &self.model else {
+            return Vec::new();
+        };
+        let Some(agent) = model.agent(name) else {
+            return Vec::new();
+        };
+        agents::other_access_entries(agent, model)
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_grant_changeable(&self, name: &str, grant_id: &str) -> bool {
+        let Some(agent) = self.model.as_ref().and_then(|model| model.agent(name)) else {
+            return false;
+        };
+        model::grants(agent)
+            .iter()
+            .find(|entry| entry.id == grant_id)
+            .is_some_and(|entry| model::changeable(agent, entry))
+    }
+
+    #[cfg(test)]
+    pub(super) fn revoke_grant_for_test(
+        &mut self,
+        name: &str,
+        grant_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_grant_changeable(name, grant_id) {
+            return false;
+        }
+        self.send(
+            format!("access-revoke-{grant_id}"),
+            Change::Revoke(name.to_owned(), grant_id.to_owned()),
+            cx,
+        );
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_agent_for_test(
         &mut self,
         name: &str,
         window: &mut Window,
@@ -364,7 +406,7 @@ impl Pane {
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn start_add_repo_for_test(
+    pub(super) fn start_add_repo_for_test(
         &mut self,
         access: RepositoryAccess,
         value: &str,
@@ -372,17 +414,16 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.start_add(Adding::Repository(access), window, cx);
-        self.add_field
-            .update(cx, |field, cx| field.set_value(value, cx));
+        self.set_add_field(value, cx);
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn submit_add_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn submit_add_for_test(&mut self, cx: &mut Context<Self>) -> bool {
         self.submit_add(cx)
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn start_switch_for_test(
+    pub(super) fn start_switch_for_test(
         &mut self,
         agent: &str,
         mode: Mode,
@@ -392,17 +433,8 @@ impl Pane {
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn confirm_switch_for_test(
-        &mut self,
-        agent: &str,
-        mode: Mode,
-        cx: &mut Context<Self>,
-    ) {
-        self.send(
-            "access-mode".into(),
-            Change::Mode(agent.to_owned(), mode),
-            cx,
-        );
+    pub(super) fn confirm_switch_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.confirm_switch(cx)
     }
 
     pub(super) fn new(
