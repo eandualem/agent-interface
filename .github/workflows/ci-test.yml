@@ -39,9 +39,12 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
 
+      # Zig's package cache, .zig-cache, is kept with Cargo's below: the
+      # action's own cache would restore it and save a new copy every run.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
 
       - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
         with:
@@ -73,6 +76,9 @@ jobs:
           tmux -V
           cc --version
 
+      # A fresh checkout gives every workspace source a new modification
+      # time, so Cargo rebuilds the workspace crates on every run: their
+      # artifacts, about two fifths of the build, are left out of the cache.
       - id: cargo-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
@@ -81,7 +87,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            !target/debug/deps/*agent_interface*
+            !target/debug/agent-interface
+            !target/debug/examples
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
           # A new lockfile starts from the last build of this kind, not from nothing.
           restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
@@ -95,7 +105,7 @@ jobs:
           git update-index -q --refresh
 
       - name: Test
-        run: cargo nextest run --workspace --locked --timings --lib  # EXPERIMENT: unit tests only
+        run: cargo nextest run --workspace --locked --timings
 
       # What each crate took to compile on this runner, to find what slows the job.
       - name: Keep the compile timings
@@ -128,7 +138,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            !target/debug/deps/*agent_interface*
+            !target/debug/agent-interface
+            !target/debug/examples
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
   # Builds the app while the tests run. It starts from the test job's cache,
@@ -148,6 +162,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
 
       # The libraries GPUI's Wayland and X11 backends and the webview build against.
       - name: Install GPUI's libraries (Linux)
@@ -167,7 +182,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            !target/debug/deps/*agent_interface*
+            !target/debug/agent-interface
+            !target/debug/examples
             .native/zig-cache
+            .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
           restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
 
