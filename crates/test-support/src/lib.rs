@@ -50,6 +50,124 @@ pub struct TmuxServer {
 /// Set once this process has swept stale fixture servers in `/tmp`.
 static SWEPT: Once = Once::new();
 
+/// A private per-process test directory kept locked for the process's lifetime.
+pub struct ProcessDir {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl ProcessDir {
+    /// Path of this process's private directory.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Creates a private `0700` directory under `parent` named `<prefix><pid>-XXXXXX`,
+/// holds an exclusive lock on it for the lifetime of the returned [`ProcessDir`],
+/// and sweeps stale unlocked sibling directories with the same `prefix`.
+pub fn process_dir(parent: &Path, prefix: &str) -> io::Result<ProcessDir> {
+    let temp = tempfile::Builder::new()
+        .prefix(&format!("{prefix}{}-", std::process::id()))
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let lock = std::fs::File::open(temp.path())?;
+    lock.lock()?;
+    let path = temp.keep();
+    sweep_process_dirs(parent, prefix, &path);
+    Ok(ProcessDir { path, _lock: lock })
+}
+
+fn sweep_process_dirs(parent: &Path, prefix: &str, own: &Path) {
+    let uid = rustix::process::getuid().as_raw();
+    let Ok(entries) = parent.read_dir() else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for entry in entries.flatten() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let candidate = entry.path();
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(prefix)) else {
+            continue;
+        };
+        if candidate == own {
+            continue;
+        }
+        let Some((digits, rand)) = rest.split_once('-') else {
+            continue;
+        };
+        if digits.is_empty()
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+            || rand.len() != 6
+            || !rand.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            continue;
+        }
+        let Some(pid) = digits
+            .parse::<i32>()
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            continue;
+        };
+        if rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
+            continue;
+        }
+        if !candidate
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+        {
+            continue;
+        }
+        let Ok(lock) = std::fs::File::open(&candidate) else {
+            continue;
+        };
+        if lock.try_lock().is_ok()
+            && clear_registry(
+                &candidate.join(format!("agent-interface-{uid}")),
+                uid,
+                deadline,
+            )
+        {
+            let _ = std::fs::remove_dir_all(&candidate);
+        }
+    }
+}
+
+fn clear_registry(registry: &Path, uid: u32, deadline: Instant) -> bool {
+    let meta = match registry.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return false;
+    }
+    let Ok(entries) = registry.read_dir() else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let path = entry.path();
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        };
+        if meta.file_type().is_socket()
+            && (meta.uid() != uid
+                || meta.nlink() != 1
+                || !stop_stale(registry, &path, deadline).unwrap_or(false))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl TmuxServer {
     /// The detached session every server starts with.
     pub const SESSION: &str = "fixture";
