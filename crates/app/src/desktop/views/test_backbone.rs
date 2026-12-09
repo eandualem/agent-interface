@@ -1,6 +1,7 @@
 //! GPUI test-window helpers over the shared [`crate::desktop::tests::FakeBackbone`].
 
 use std::{
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -11,6 +12,11 @@ pub(super) use crate::desktop::tests::{FakeBackbone, FakeReply, RecordedRequest}
 
 /// Bounded timeout used by deterministic view test waits.
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Empty workspace folder callback for [`super::ViewPane`] tests.
+pub(super) fn test_folders() -> super::Folders {
+    Rc::new(|_| Vec::new())
+}
 
 /// Open a GPUI test window with `allow_parking()` enabled so real OS I/O worker
 /// threads (`BoundContentSource`, `BoundRosterSource`, `BrowserStream`,
