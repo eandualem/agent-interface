@@ -1764,7 +1764,7 @@ build-time advisory exception are described below.
   remote terminal's data in Base64 frames, and the app reads the screencast
   frames of agents' browsers from Base64. The benchmark encodes the inline
   images of its stress-test Documents with it.
-- **`serde` 1.0.229, `serde_json` 1.0.157, `uuid` 1.28.0 and `tempfile` 3.27.0:** existing workspace
+- **`serde` 1.0.230, `serde_json` 1.0.157, `uuid` 1.28.0 and `tempfile` 3.27.0:** existing workspace
   dependencies also used by artifact metadata, publication IDs and atomic
   staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
   app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
