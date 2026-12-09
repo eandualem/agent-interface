@@ -56,6 +56,8 @@ impl Origin {
 
 pub(super) struct Profiles {
     origin: Origin,
+    /// Settings' own focus, given the keyboard back when a page goes back.
+    settings: gpui::FocusHandle,
     client: Option<Client>,
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
@@ -63,9 +65,10 @@ pub(super) struct Profiles {
 }
 
 impl Profiles {
-    pub fn new(origin: Origin, cx: &mut Context<Self>) -> Self {
+    pub fn new(origin: Origin, settings: gpui::FocusHandle, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
             origin,
+            settings,
             client: None,
             list: List::Loading,
             detail: None,
@@ -78,9 +81,15 @@ impl Profiles {
     }
 
     #[cfg(test)]
-    pub(super) fn new_with_client(origin: Origin, client: Client, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new_with_client(
+        origin: Origin,
+        settings: gpui::FocusHandle,
+        client: Client,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut page = Self {
             origin,
+            settings,
             client: Some(client),
             list: List::Loading,
             detail: None,
@@ -147,8 +156,9 @@ impl Profiles {
         };
         let pane = cx.new(|cx| super::profile_join::Pane::new(client, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
-        let back = cx.subscribe(&pane, |page, _, _: &Back, cx| {
+        let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.join = None;
+            window.focus(&page.settings, cx);
             page.refresh(cx);
         });
         self.join = Some((pane, back));
@@ -160,8 +170,9 @@ impl Profiles {
         let directory = self.origin.directory.clone();
         let pane = cx.new(|cx| Management::new(client, directory.clone(), id, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
-        let back = cx.subscribe(&pane, |page, _, _: &Back, cx| {
+        let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.detail = None;
+            window.focus(&page.settings, cx);
             page.refresh(cx);
         });
         let location = directory.clone();

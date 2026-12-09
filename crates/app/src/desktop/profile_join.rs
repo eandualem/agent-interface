@@ -1301,9 +1301,6 @@ exit $(/bin/cat "$exit_file")
         assert!(profiles.read_with(cx, |page, _| page.join_pane().is_none()));
         assert_eq!(dismissed.get(), 0, "Esc went back to the list");
 
-        settings.update_in(cx, |settings, window, cx| {
-            window.focus(&settings.focus_handle(), cx)
-        });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(dismissed.get(), 1, "Esc on the list closes Settings");

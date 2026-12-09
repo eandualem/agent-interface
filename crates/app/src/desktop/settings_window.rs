@@ -101,8 +101,8 @@ fn theme_list() -> Vec<(themes::Entry, Option<design::Colors>)> {
         .collect()
 }
 
-/// Settings asks the window it is over to close it: Escape, the close
-/// button or a click outside.
+/// Settings asks the window it is over to close it, by its close button or
+/// by Escape with nothing under way.
 pub struct Dismiss;
 impl EventEmitter<Dismiss> for SettingsWindow {}
 
@@ -162,6 +162,11 @@ pub fn show_pro(cx: &mut App) {
         show(cx);
         if let Some((_, view)) = open(cx) {
             view.update(cx, |view, cx| {
+                // A page holding work, or unsaved theme edits being asked
+                // about, keep their place.
+                if view.holds_page(cx) {
+                    return;
+                }
                 view.select_page(Page::Pro, cx);
                 // As choosing a page does: a shortcut being recorded stops.
                 view.recording = None;
@@ -224,7 +229,9 @@ impl Browser {
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
-        self.focus_before_settings = window.focused(cx);
+        self.focus_before_settings = window
+            .focused(cx)
+            .map(|focus| (focus, self.selected_pane_id()));
         let focus = view.read(cx).focus_handle();
         window.focus(&focus, cx);
         if let Some(host) = window.window_handle().downcast::<Browser>() {
@@ -235,6 +242,13 @@ impl Browser {
         }
         self.settings = Some((view, dismiss));
         cx.notify();
+    }
+
+    pub(super) fn selected_pane_id(&self) -> Option<String> {
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.model().pane())
+            .map(|leaf| leaf.id.clone())
     }
 
     /// Close Settings as a press outside it or Close asks: not while
@@ -388,9 +402,10 @@ impl SettingsWindow {
         client: crate::profiles::Client,
         cx: &mut Context<Self>,
     ) -> gpui::Entity<super::settings_profiles::Profiles> {
-        let origin = self.origin.clone();
-        let profiles =
-            cx.new(|cx| super::settings_profiles::Profiles::new_with_client(origin, client, cx));
+        let (origin, focus) = (self.origin.clone(), self.focus.clone());
+        let profiles = cx.new(|cx| {
+            super::settings_profiles::Profiles::new_with_client(origin, focus, client, cx)
+        });
         self.profiles = Some(profiles.clone());
         self.select_page(Page::Profiles, cx);
         cx.notify();
@@ -522,10 +537,35 @@ impl SettingsWindow {
                 .is_some_and(|pro| pro.read(cx).signing_in())
     }
 
+    /// Whether the page shown must stay: Profiles with work under way, or
+    /// unsaved theme edits being asked about.
+    fn holds_page(&self, cx: &App) -> bool {
+        self.profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles.read(cx).under_way(cx))
+            || self
+                .editing
+                .as_ref()
+                .is_some_and(|editing| editing.discarding)
+    }
+
+    /// Whether something under way keeps Settings open, showing the page it
+    /// is on: a Pro sign-in brings its page forward.
+    fn keeps_open(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.under_way(cx) {
+            return false;
+        }
+        if self.page != Page::Pro && !self.holds_page(cx) {
+            self.select_page(Page::Pro, cx);
+            cx.notify();
+        }
+        true
+    }
+
     /// Whether Esc, a press outside, Close or a move to another window may
     /// close it: never while something is under way, else as `may_close`.
     fn may_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        !self.under_way(cx) && self.may_close(cx)
+        !self.keeps_open(cx) && self.may_close(cx)
     }
 
     /// Whether the window may close now. Unsaved theme edits are only
@@ -1638,7 +1678,11 @@ impl Render for SettingsWindow {
                     .profiles
                     .get_or_insert_with(|| {
                         cx.new(|cx| {
-                            super::settings_profiles::Profiles::new(self.origin.clone(), cx)
+                            super::settings_profiles::Profiles::new(
+                                self.origin.clone(),
+                                self.focus.clone(),
+                                cx,
+                            )
                         })
                     })
                     .clone();
@@ -1662,7 +1706,7 @@ impl Render for SettingsWindow {
                 // Settings over something under way.
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        if !view.under_way(cx) {
+                        if !view.keeps_open(cx) {
                             cx.emit(Dismiss);
                         }
                         cx.stop_propagation();
@@ -1727,6 +1771,7 @@ mod tests {
             cx,
         );
         let vcx = &mut vcx;
+        crate::desktop::scenarios::wait_for_browser_loaded(window, vcx);
         let before = vcx.update(|window, cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);

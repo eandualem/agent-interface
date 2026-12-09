@@ -114,9 +114,9 @@ fn xwayland_scale_in(
     )
 }
 
-/// Whether `Xft.dpi` is set where GPUI looks for it: the server's
-/// resources, else `~/.Xresources` or `~/.Xdefaults` and `$XENVIRONMENT`,
-/// wildcards such as `*dpi` included.
+/// Whether `Xft.dpi` is set where GPUI looks for it: `x11rb`'s default
+/// resource database (the server's resources, else the user's resource
+/// files), wildcards such as `*dpi` included.
 #[cfg(target_os = "linux")]
 fn xft_dpi_set() -> bool {
     let read = || -> Result<bool, Box<dyn std::error::Error>> {

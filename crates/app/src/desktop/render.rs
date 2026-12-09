@@ -100,12 +100,24 @@ impl Render for Browser {
             self.reset_focus = true;
         }
         if std::mem::take(&mut self.reset_focus) {
-            // Settings closed: what had the keyboard before gets it back.
-            let previous = self
+            // Settings closed: what had the keyboard before gets it back,
+            // unless the selection changed or a terminal that connected under
+            // Settings waits for it.
+            let selected = self.selected_pane_id();
+            let closed = self
                 .settings
                 .is_none()
                 .then(|| self.focus_before_settings.take())
                 .flatten();
+            let waiting = closed
+                .as_ref()
+                .and(self.terminal_to_focus.as_ref())
+                .filter(|id| selected.as_ref() == Some(*id))
+                .and_then(|id| self.terminals.get(id))
+                .cloned();
+            let previous = closed
+                .filter(|(_, pane)| waiting.is_none() && *pane == selected)
+                .map(|(focus, _)| focus);
             if let Some((settings, _)) = &self.settings {
                 let focus = settings.read(cx).focus_handle();
                 if !focus.contains_focused(window, cx) {
@@ -125,6 +137,12 @@ impl Render for Browser {
             {
                 // First run covers the window and keeps the focus it placed,
                 // until it starts to fade.
+            } else if let Some(terminal) = waiting {
+                // The panel holds the keyboard until the terminal can.
+                if let Some(focus) = &self.navigation {
+                    window.focus(focus, cx);
+                }
+                terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
             } else if let Some(focus) = previous {
                 window.focus(&focus, cx);
             } else if let Some(focus) = &self.navigation {
@@ -445,17 +463,17 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        if browser.terminal_to_focus.as_ref() == Some(&id) {
+                        // Under Settings it waits: closing Settings focuses it.
+                        if browser.terminal_to_focus.as_ref() == Some(&id)
+                            && browser.settings.is_none()
+                        {
                             browser.terminal_to_focus = None;
                             let shown = browser
                                 .layout
                                 .as_ref()
                                 .and_then(|layout| layout.model().pane())
                                 .is_some_and(|leaf| leaf.id == id);
-                            if shown
-                                && browser.profile_picker.is_none()
-                                && browser.settings.is_none()
-                            {
+                            if shown && browser.profile_picker.is_none() {
                                 terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
                             }

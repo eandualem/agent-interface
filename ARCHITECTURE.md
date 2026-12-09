@@ -2890,8 +2890,12 @@ one-request-at-a-time guard. The login is held with that task; dropping
 it, by **Cancel** or because Settings closed, stops polling and sends `pro
 login cancel ID` in the background, unless the login already ended. While a
 login waits, Esc, a press outside Settings, Close and moving Settings to
-another window leave Settings open; its close button, closing the window and
-quitting still close it, as with a profile's form or setup under way. A one-time
+another window leave Settings open and bring the Pro page forward, and a
+request for the Pro page leaves a page holding work where it is; Settings'
+close button, closing the window and quitting still close it, as with a
+profile's form or setup under way. When Settings closes, the keyboard goes
+back to what had it if the same pane is still selected; else to a terminal
+that connected under Settings, or to the panel. A one-time
 code pasted from the website goes to `pro login complete ID --code-stdin` on
 stdin, never in arguments, notes or logs. A profile create refused with
 `pro_required` is recorded with that code, and New Profile then offers sign-up.
