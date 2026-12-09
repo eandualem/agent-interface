@@ -669,3 +669,169 @@ fn row_event(name: &str, registration: Option<&str>, card: bool) -> Option<ViewE
     view.registration_id = Some(registration?.to_owned());
     view.is_valid().then_some(ViewEvent::OpenBeside(view))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::ViewKind;
+    use serde_json::json;
+
+    const REG_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+
+    fn agents_payload() -> serde_json::Value {
+        let list = json!([
+            {
+                "name": "coord",
+                "registration_id": REG_ID,
+                "runtime": "claude",
+                "dir": "/repo/coordinator",
+                "tags": ["web", "review"],
+                "swarm": "alpha",
+                "machine": { "id": "m-1", "name": "macbook" },
+                "online": true,
+                "state": "idle"
+            },
+            {
+                "name": "worker",
+                "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+                "runtime": "codex",
+                "dir": "/repo/worker",
+                "tags": ["web"],
+                "swarm": "alpha",
+                "machine": { "id": "m-2", "name": "linux-box" },
+                "online": false,
+                "state": "offline"
+            }
+        ]);
+        json!({ "items": list, "agents": list })
+    }
+
+    fn open_team(
+        label: &str,
+        setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open(
+            label,
+            View::of(ViewKind::Team),
+            move |backbone| {
+                backbone.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
+                backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+                setup(backbone);
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Team(_))));
+        harness.draw();
+        harness
+    }
+
+    #[gpui::test]
+    fn team_start_action_posts_start_route_with_starting_notice(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_team(
+            "team-start",
+            |backbone| {
+                backbone.route(
+                    "POST",
+                    "/api/agents/worker/start",
+                    FakeReply::ok(json!({
+                        "ok": true,
+                        "session": "worker",
+                        "already_existed": false,
+                        "ready": "ready",
+                        "reason": null
+                    })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action(
+                "worker".into(),
+                None,
+                TeamAgentAction::Start { resume: false },
+                cx,
+            );
+        });
+        let req = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
+        assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Starting…".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_stop_action_posts_expected_registration_with_stopped_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stop_path = format!("/api/agents/coord/stop?expected_registration_id={REG_ID}");
+        let route_path = stop_path.clone();
+        let mut harness = open_team(
+            "team-stop",
+            move |backbone| {
+                backbone.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action(
+                "coord".into(),
+                Some(REG_ID.into()),
+                TeamAgentAction::Stop,
+                cx,
+            );
+        });
+        let req = harness.drive_until_request(since, "POST", &stop_path);
+        assert!(req.body.is_empty());
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Stopped coord.".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_restart_action_posts_restart_body_with_restarting_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_team(
+            "team-restart",
+            |backbone| {
+                backbone.route(
+                    "POST",
+                    "/api/agents/coord/restart",
+                    FakeReply::ok(json!({ "ok": true })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
+        });
+        let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+        assert_eq!(req.json(), json!({ "resume": false, "start": true }));
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Restarting coord…".into())
+        );
+        harness.finish();
+    }
+}

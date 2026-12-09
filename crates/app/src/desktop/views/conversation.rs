@@ -876,6 +876,22 @@ impl Conversation {
         self.field.read(cx).value()
     }
 
+    #[cfg(test)]
+    pub(super) fn submit_draft(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text, cx);
+            cx.emit(NameEvent::Save);
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn not_sent_message(&self, index: usize) -> Option<&str> {
+        match &self.messages.get(index)?.delivery {
+            Delivery::NotSent(message) => Some(message.as_str()),
+            _ => None,
+        }
+    }
+
     /// The text of message `index`.
     pub fn text(&self, index: usize) -> &str {
         &self.messages[index].text

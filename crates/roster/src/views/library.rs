@@ -1147,4 +1147,51 @@ mod tests {
         .unwrap();
         assert_eq!(decoded.skills[0].path, "lint");
     }
+
+    #[test]
+    fn amendment_text_rejects_invalid_name_before_io() {
+        let (_directory, connection, listener) = crate::transport::tests::served_connection();
+        let too_long = "a".repeat(AMENDMENT_NAME + 1);
+        for bad in ["../secret", "", &too_long] {
+            assert_eq!(
+                amendment_text(&connection, bad, &|| true),
+                Err(AMENDMENT_UNREAD)
+            );
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn amendment_text_reads_named_amendment_from_api() {
+        let body =
+            r#"{"name":"claude-relayed","runtime":"claude","text":"Follow relay guidance."}"#;
+        let (_directory, connection, server) = served(vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )]);
+        assert_eq!(
+            amendment_text(&connection, "claude-relayed", &|| true),
+            Ok("Follow relay guidance.".into())
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /api/amendments/claude-relayed HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn amendment_text_rejects_mismatched_response_name() {
+        let body = r#"{"name":"other-amendment","runtime":"claude","text":"Wrong body."}"#;
+        let (_directory, connection, server) = served(vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )]);
+        assert_eq!(
+            amendment_text(&connection, "claude-relayed", &|| true),
+            Err(AMENDMENT_UNREAD)
+        );
+        server.join().unwrap();
+    }
 }

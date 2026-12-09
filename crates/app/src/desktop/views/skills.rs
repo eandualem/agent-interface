@@ -441,3 +441,91 @@ pub(super) fn text(open: &Open) -> reader::Text<'_> {
         Some(Ok(text)) => reader::Text::Ready(text),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[gpui::test]
+    fn skills_view_opens_store_skill_snapshot_in_reader(cx: &mut gpui::TestAppContext) {
+        let skill_id = "019a7a3c5d107c2e9b1f3e8d2c4a6b90";
+        let content = "---\nname: rust-audit\n---\n# Rust Audit\n\nCheck unsafe blocks.\n";
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let mut harness = BoundViewHarness::open(
+            "skills-reader",
+            View::of(ViewKind::Skills),
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(json!({
+                        "store": "/shared/skills",
+                        "items": [{
+                            "name": "rust-audit",
+                            "description": "Audit Rust crates for safety.",
+                            "path": "/shared/skills/rust-audit/SKILL.md",
+                            "artifact_id": skill_id,
+                            "tags": ["all"],
+                            "reaches": ["builder"]
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/skills/{skill_id}/versions?limit=1"),
+                    FakeReply::ok(json!({ "items": [{ "revision_id": "3" }] })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/skills/{skill_id}/versions/3"),
+                    FakeReply::ok(json!({
+                        "revision_id": "3",
+                        "label": "rev 3",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "sha256": digest,
+                        "content": content
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        harness.draw();
+
+        let target = harness.read(|pane, _| {
+            let Some(Data::Skills(library)) = &pane.data else {
+                panic!("expected skills library");
+            };
+            targets(pane, library)[0].clone()
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| pane.open(target, cx));
+        harness.drive_until_request(since, "GET", &format!("/api/skills/{skill_id}/versions/3"));
+        harness.wait_until(|pane, _| {
+            pane.open
+                .as_ref()
+                .and_then(|o| o.text.as_ref())
+                .is_some_and(|r| r.is_ok())
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| {
+                pane.open
+                    .as_ref()
+                    .and_then(|o| o.text.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.to_string())
+            }),
+            Some(content.to_owned())
+        );
+        harness.finish();
+    }
+}

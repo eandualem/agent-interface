@@ -378,26 +378,35 @@ impl Pane {
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
-            if pane.bulk.is_some() {
-                pane.toggle_bulk(&name, cx);
-                return;
-            }
-            if pane.selected.as_deref() != Some(name.as_str()) {
-                pane.save_add_draft(cx);
-                pane.selected = Some(name.clone());
-                pane.read_record(name.clone(), cx);
-                pane.newest_due = true;
-                pane.read_newest(cx);
-                pane.menu = None;
-                pane.adding = None;
-                pane.active_add_gen = 0;
-                pane.add_error = None;
-                pane.notice = None;
-                pane.restore_add_draft_for_agent(cx);
-                pane.leave_field(window, cx);
-            }
-            cx.notify();
+            pane.select_agent(name.clone(), window, cx);
         }))
+    }
+
+    pub(super) fn select_agent(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bulk.is_some() {
+            self.toggle_bulk(&name, cx);
+            return;
+        }
+        if self.selected.as_deref() != Some(name.as_str()) {
+            self.save_add_draft(cx);
+            self.selected = Some(name.clone());
+            self.read_record(name, cx);
+            self.newest_due = true;
+            self.read_newest(cx);
+            self.menu = None;
+            self.adding = None;
+            self.active_add_gen = 0;
+            self.add_error = None;
+            self.notice = None;
+            self.restore_add_draft_for_agent(cx);
+            self.leave_field(window, cx);
+        }
+        cx.notify();
     }
 
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
@@ -744,7 +753,7 @@ impl Pane {
 
     /// Weigh the role `role` for the agent `name`: read what it starts with,
     /// which shows before it is confirmed.
-    fn start_place(&mut self, name: String, role: Role, cx: &mut Context<Self>) {
+    pub(super) fn start_place(&mut self, name: String, role: Role, cx: &mut Context<Self>) {
         self.placing = Some(Placing {
             agent: name.clone(),
             role,
@@ -942,7 +951,7 @@ impl Pane {
 
     /// Weigh switching the agent `name` to `mode`: ask Backbone what the
     /// switch would do, which shows before it is confirmed.
-    fn start_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn start_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
         self.switching = Some(Switching {
             agent: name.clone(),
             mode,
@@ -1910,7 +1919,12 @@ impl Pane {
 
     /// Open the form that stores a secret variable for `agent`, on its own
     /// machine until another is chosen.
-    fn open_secret(&mut self, agent: &Agent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_secret(
+        &mut self,
+        agent: &Agent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let value = cx.new(|cx| Masked::new(window, cx));
         let named =
@@ -1979,7 +1993,7 @@ impl Pane {
 
     /// Send the secret the form holds. A failure keeps its name and
     /// machine; the value has left the field either way.
-    fn submit_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
         }

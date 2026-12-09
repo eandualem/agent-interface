@@ -821,3 +821,174 @@ pub(super) fn key(
     cx.notify();
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data, Section,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use gpui::{Keystroke, Modifiers};
+    use serde_json::{Value, json};
+
+    fn document_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/document-summary.json"
+        ))
+        .expect("parse document-summary fixture")
+    }
+
+    fn second_document() -> Value {
+        json!({
+            "id": 39,
+            "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e99",
+            "author_id": "019a7b201f007a528b136c4d2e9f0a22",
+            "author_name": "reviewer",
+            "agent_name": "reviewer",
+            "title": "Release checklist",
+            "summary": "Checks required before tagging a release.",
+            "created_at": "2026-11-08T10:00:00Z",
+            "content_bytes": 29,
+            "content_sha256": "f0abf8f0f59f96e1228a0f81149e5acb91316c61973d0061629f49b766b678d9",
+            "supersedes_id": null,
+            "superseded_by": null
+        })
+    }
+
+    fn catalog_page(items: Vec<Value>) -> Value {
+        json!({
+            "items": items,
+            "has_more": false,
+            "next_before_id": null
+        })
+    }
+
+    fn open_documents_list(
+        label: &str,
+        items: Vec<Value>,
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open_section(
+            label,
+            Section::Documents,
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/documents?limit=100",
+                    FakeReply::ok(catalog_page(items)),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+        harness.draw();
+        harness
+    }
+
+    fn visible_doc_ids(pane: &ViewPane) -> Vec<String> {
+        let Some(Data::Reports(page)) = &pane.data else {
+            return Vec::new();
+        };
+        let extra = unlisted(pane, page);
+        let docs = documents(pane, page, &extra);
+        let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
+        let shown = listing::show(&entries, &pane.reports.list);
+        shown.order().map(|i| entries[i].key.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn toggling_pin_key_updates_document_pin_state(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_documents_list(
+            "docs-pin-toggle",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+        let origin =
+            harness.read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+
+        let press = |harness: &mut BoundViewHarness, name: &str| {
+            harness.update(|pane, window, cx| {
+                let page = match pane.data.clone() {
+                    Some(Data::Reports(page)) => page,
+                    _ => panic!("expected documents page"),
+                };
+                let stroke = Keystroke {
+                    key: name.into(),
+                    modifiers: Modifiers::none(),
+                    ..Default::default()
+                };
+                assert!(key(pane, &page, &stroke, window, cx));
+            });
+            harness.draw();
+        };
+
+        press(&mut harness, "down");
+        press(&mut harness, "p");
+        assert!(pins::lookup(&origin, |pins| pins.document(doc_id)));
+
+        press(&mut harness, "p");
+        assert!(!pins::lookup(&origin, |pins| pins.document(doc_id)));
+
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn archiving_document_offers_undo_that_restores_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_documents_list(
+            "docs-archive-undo",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+        let origin =
+            harness.read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+
+        let send_key = |harness: &mut BoundViewHarness, name: &str, modifiers: Modifiers| {
+            harness.update(|pane, window, cx| {
+                let page = match pane.data.clone() {
+                    Some(Data::Reports(page)) => page,
+                    _ => panic!("expected documents page"),
+                };
+                let stroke = Keystroke {
+                    key: name.into(),
+                    modifiers,
+                    ..Default::default()
+                };
+                assert!(key(pane, &page, &stroke, window, cx));
+            });
+            harness.draw();
+        };
+
+        send_key(&mut harness, "down", Modifiers::none());
+        send_key(&mut harness, "e", Modifiers::none());
+        assert!(archive::lookup(&origin, |a| a.has(Kind::Document, doc_id)));
+        assert_eq!(
+            harness.read(|pane, _| pane.reports.undo.as_ref().map(|(id, _)| id.clone())),
+            Some(doc_id.to_owned())
+        );
+        assert_eq!(
+            harness.read(|pane, _| visible_doc_ids(pane)),
+            vec!["019a7b2c5d107c3e9a412f6b8c0d1e99"]
+        );
+
+        let undo_modifiers = if cfg!(target_os = "macos") {
+            Modifiers {
+                platform: true,
+                ..Default::default()
+            }
+        } else {
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        };
+        send_key(&mut harness, "z", undo_modifiers);
+        assert!(!archive::lookup(&origin, |a| a.has(Kind::Document, doc_id)));
+        assert!(harness.read(|pane, _| pane.reports.undo.is_none()));
+        assert_eq!(harness.read(|pane, _| visible_doc_ids(pane)).len(), 2);
+
+        harness.finish();
+    }
+}

@@ -1128,4 +1128,608 @@ mod tests {
         assert!(!Change::Answer("req_1".into(), true).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
     }
+
+    mod view_tests {
+        use super::*;
+        use crate::desktop::views::test_backbone::{BoundViewHarness, FakeBackbone, FakeReply};
+        use agent_interface_core::{View, ViewKind};
+        use serde_json::{Value, json};
+
+        const GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+        const PEER_ID: &str = "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
+
+        fn peer_overview() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+            ))
+            .expect("peer-overview fixture")
+        }
+
+        fn peer_history() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-history.json"
+            ))
+            .expect("peer-history fixture")
+        }
+
+        fn peer_reviews() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-reviews.json"
+            ))
+            .expect("peer-reviews fixture")
+        }
+
+        fn peer_shares() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-shares.json"
+            ))
+            .expect("peer-shares fixture")
+        }
+
+        fn peer_actions() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-actions.json"
+            ))
+            .expect("peer-actions fixture")
+        }
+
+        fn peer_share_keep_as() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-share-keep-as.json"
+            ))
+            .expect("peer-share-keep-as fixture")
+        }
+
+        fn peer_disconnect_fixture() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-disconnect.json"
+            ))
+            .expect("peer-disconnect fixture")
+        }
+
+        fn peer_disconnect_refused_fixture() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-disconnect-refused.json"
+            ))
+            .expect("peer-disconnect-refused fixture")
+        }
+
+        fn peer_relay_forgot() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-connection-relay-forgot.json"
+            ))
+            .expect("peer-connection-relay-forgot fixture")
+        }
+
+        fn peer_generation() -> api::Generation {
+            api::Generation {
+                peer_id: PEER_ID.into(),
+                generation: GEN_ID.into(),
+            }
+        }
+
+        fn open_connections(
+            label: &str,
+            setup: impl FnOnce(&FakeBackbone),
+            cx: &mut gpui::TestAppContext,
+        ) -> BoundViewHarness {
+            let mut harness = BoundViewHarness::open(
+                label,
+                View::of(ViewKind::Connections),
+                move |backbone| {
+                    backbone.enable_peer_stream();
+                    backbone.route(
+                        "GET",
+                        "/api/peer-connections",
+                        FakeReply::ok(peer_overview()),
+                    );
+                    backbone.route(
+                        "GET",
+                        "/api/peer-connections/reviews",
+                        FakeReply::ok(peer_reviews()),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/history"),
+                        FakeReply::ok(peer_history()),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/shares"),
+                        FakeReply::ok(peer_shares()),
+                    );
+                    setup(backbone);
+                },
+                cx,
+            );
+            harness.wait_until(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).live.snapshot.is_some())
+            });
+            harness.draw();
+            harness
+        }
+
+        fn select_example_peer(harness: &mut BoundViewHarness) {
+            let target = Selection::Peer(peer_generation());
+            harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
+            harness.wait_until(|pane, cx| {
+                pane.connections.as_ref().is_some_and(|c| {
+                    let c = c.read(cx);
+                    !c.live.reading
+                        && c.live.snapshot.as_ref().is_some_and(|s| {
+                            s.selection == Some(Selection::Peer(peer_generation()))
+                                && s.history.is_some()
+                        })
+                })
+            });
+            harness.draw();
+        }
+
+        #[gpui::test]
+        fn connect_popover_submits_valid_peer_invitation(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            let invite_reply = actions["invite"]["response"].clone();
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-ok",
+                move |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::ok(invite_reply),
+                    );
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(req.json(), json!({ "peer_id": target_id }));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_surfaces_inline_refusal_notice(cx: &mut gpui::TestAppContext) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-refused",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::refused(409, "conflict", "Already connected to this peer."),
+                    );
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.notice.is_some()
+            });
+            harness.draw();
+            let notice = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .notice
+                    .clone()
+                    .unwrap()
+            });
+            assert!(
+                notice.contains("Already connected to this peer."),
+                "unexpected notice: {notice}"
+            );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn approving_pending_review_posts_pass_action(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            let pass_reply = actions["pass_outgoing"]["response"].clone();
+            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+            let review_path = format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
+            let expected_path = review_path.clone();
+
+            let mut harness = open_connections(
+                "conn-review-pass",
+                move |backbone| {
+                    backbone.route("POST", &review_path, FakeReply::ok(pass_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let pending_msg = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .clone()
+            });
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.decide(
+                        Change::Review(Box::new(pending_msg), DecisionKind::Pass),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({ "action": "pass" }));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn asking_to_revise_pending_review_posts_trimmed_note_body(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            let revise_reply = actions["revise"]["response"].clone();
+            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+            let review_path = format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
+            let expected_path = review_path.clone();
+
+            let mut harness = open_connections(
+                "conn-review-revise",
+                move |backbone| {
+                    backbone.route("POST", &review_path, FakeReply::ok(revise_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let pending_msg = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .clone()
+            });
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Revise(pending_msg), window, cx);
+                    p.input.update(cx, |f, cx| {
+                        f.set_value("  Please include the version.  ", cx)
+                    });
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(
+                req.json(),
+                json!({
+                    "action": "ask_to_revise",
+                    "note": "Please include the version."
+                })
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn reviewing_incoming_share_closes_confirm_form_posting_verdict(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let shares = peer_shares();
+            let raw_pending = shares["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["state"] == "pending_review")
+                .unwrap()
+                .clone();
+            let pending_share: api::Share = serde_json::from_value(raw_pending.clone()).unwrap();
+            let mut kept_reply = raw_pending;
+            kept_reply["state"] = json!("kept");
+            let share_review_path = format!(
+                "/api/peer-connections/{GEN_ID}/shares/{}/review",
+                pending_share.share_id
+            );
+            let expected_path = share_review_path.clone();
+
+            let mut harness = open_connections(
+                "conn-share-review",
+                move |backbone| {
+                    backbone.route("POST", &share_review_path, FakeReply::ok(kept_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(
+                        Form::Share(pending_share.clone(), ShareAction::Keep),
+                        window,
+                        cx,
+                    );
+                    assert!(matches!(p.live.form, Some(Form::Share(..))));
+                    p.decide(
+                        Change::Share(Box::new(pending_share), ShareAction::Keep),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({ "decision": "pass" }));
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn keeping_share_as_sheet_closes_chooser_posting_chosen_agent(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let keep_as = peer_share_keep_as();
+            let mut keep_reply = keep_as["keep_sheet"]["response"].clone();
+            let shares = peer_shares();
+            let mut kept_share: api::Share = serde_json::from_value(
+                shares["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["direction"] == "incoming" && s["state"] == "kept")
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            kept_share.kind = api::ShareKind::Sheet;
+            keep_reply["record"]["origin"]["share_id"] = json!(kept_share.share_id);
+            let keep_path = format!(
+                "/api/peer-connections/{GEN_ID}/shares/{}/keep-as",
+                kept_share.share_id
+            );
+            let expected_path = keep_path.clone();
+
+            let mut harness = open_connections(
+                "conn-keep-sheet",
+                move |backbone| {
+                    backbone.route("POST", &keep_path, FakeReply::json(201, keep_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::KeepSheet(kept_share.clone()), window, cx);
+                    assert!(matches!(p.live.form, Some(Form::KeepSheet(_))));
+                    p.decide(
+                        Change::KeepAs(Box::new(kept_share), Some("example-agent".into())),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({ "agent": "example-agent" }));
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn disconnecting_peer_closes_confirm_form_posting_disconnect_route(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let disconnect_reply = peer_disconnect_fixture();
+            let path = format!("/api/peer-connections/{GEN_ID}/disconnect");
+            let expected_path = path.clone();
+
+            let mut harness = open_connections(
+                "conn-disconnect",
+                move |backbone| {
+                    backbone.route("POST", &path, FakeReply::ok(disconnect_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Disconnect(GEN_ID.into()), window, cx);
+                    assert!(matches!(p.live.form, Some(Form::Disconnect(_))));
+                    p.change(Change::Disconnect(GEN_ID.into()), cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({}));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[test]
+        fn refused_disconnect_overview_surfaces_revocation_failure_note() {
+            let peer: api::Peer = serde_json::from_value(peer_disconnect_refused_fixture())
+                .expect("parse refused disconnect peer");
+            assert_eq!(
+                link_status(&peer),
+                "Stopped here, relay refused the disconnect"
+            );
+            assert!(
+                revocation_note(&peer)
+                    .as_deref()
+                    .is_some_and(|n| n.contains("generation_expired"))
+            );
+        }
+
+        #[test]
+        fn relay_forgot_connection_uses_fallback_note_when_reason_note_is_empty() {
+            let mut raw = peer_relay_forgot()["connection"].clone();
+            raw["disconnect_reason"]["note"] = json!("   ");
+            let peer: api::Peer = serde_json::from_value(raw).expect("parse relay-forgot peer");
+            assert!(relay_forgot(&peer));
+            assert_eq!(link_status(&peer), "Ended, the relay forgot it");
+            assert_eq!(
+                revocation_note(&peer).as_deref(),
+                Some("The relay no longer knows this connection, so nothing more can pass on it.")
+            );
+        }
+
+        #[gpui::test]
+        fn sample_preview_handles_changes_locally_without_backbone_requests(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = open_connections("conn-preview-toggle", |_| {}, cx);
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.preview(true, cx));
+            });
+            harness.draw();
+            let generation = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                let sample = p.preview.as_ref().expect("sample preview active");
+                let Some(Selection::Peer(key)) = &p.live.selected else {
+                    panic!("expected a selected sample peer, got {:?}", p.live.selected);
+                };
+                let peer = sample
+                    .overview
+                    .connections
+                    .iter()
+                    .find(|c| c.connection == *key)
+                    .expect("selected sample peer present");
+                assert_eq!(peer.state, "connected");
+                key.generation.clone()
+            });
+            assert_eq!(generation.len(), 32);
+            assert!(generation.bytes().all(|b| b.is_ascii_hexdigit()));
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.change(Change::Disconnect(generation.clone()), cx);
+                });
+            });
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, cx| {
+                    let p = pane.connections.as_ref().unwrap().read(cx);
+                    p.preview
+                        .as_ref()
+                        .expect("sample preview active")
+                        .overview
+                        .connections
+                        .iter()
+                        .find(|c| c.connection.generation == generation)
+                        .expect("disconnected sample peer present")
+                        .state
+                        .clone()
+                }),
+                "revocation_pending"
+            );
+            let mutating: Vec<_> = harness
+                .backbone
+                .requests()
+                .into_iter()
+                .skip(since)
+                .filter(|req| {
+                    req.method.eq_ignore_ascii_case("POST") || req.path.contains("disconnect")
+                })
+                .collect();
+            assert!(
+                mutating.is_empty(),
+                "sample preview disconnect must not hit Agent Backbone: {mutating:?}"
+            );
+
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.preview(false, cx));
+            });
+            harness.draw();
+            assert!(harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                p.preview.is_none() && p.live.selected.is_none()
+            }));
+            harness.finish();
+        }
+    }
 }

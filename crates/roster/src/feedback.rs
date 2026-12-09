@@ -195,3 +195,457 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         Outcome::Unknown(format!("Delivery could not be confirmed. {detail}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::Identity;
+    use crate::transport::tests::served_connection;
+    use crate::views::DocumentMetadata;
+    use crate::views::tests::serve_requests;
+    use std::os::unix::net::UnixListener;
+
+    const AUTHOR_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5d";
+    const OTHER_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5e";
+
+    fn response_item(id: u64, author_id: Option<&str>) -> ReportItem {
+        ReportItem {
+            id,
+            author: "worker".into(),
+            author_id: author_id.map(str::to_owned),
+            registered: true,
+            created_at: "2026-10-27T00:00:00Z".into(),
+            conversation_id: Some("conv-1".into()),
+            content: ReportContent::Response {
+                question: "Did the build pass?".into(),
+                answer: "SECRET_PROSE_NEVER_INCLUDED".into(),
+                action: String::new(),
+                superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
+                began: None,
+            },
+        }
+    }
+
+    fn document_item(id: u64) -> ReportItem {
+        ReportItem {
+            id,
+            author: "writer".into(),
+            author_id: Some(AUTHOR_UUID.into()),
+            registered: true,
+            created_at: "2026-10-27T00:00:00Z".into(),
+            conversation_id: None,
+            content: ReportContent::Document(DocumentMetadata {
+                id,
+                document_id: "doc-1".into(),
+                author_id: AUTHOR_UUID.into(),
+                author_name: "writer".into(),
+                agent_name: Some("writer".into()),
+                title: "Architecture notes".into(),
+                created_at: "2026-10-27T00:00:00Z".into(),
+                content_bytes: 128,
+                content_sha256: "0".repeat(64),
+                supersedes_id: None,
+                superseded_by: None,
+                summary: None,
+                origin: None,
+            }),
+        }
+    }
+
+    fn assert_no_io(listener: &UnixListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    fn valid_author_body(id: u64, agent: Option<&str>) -> String {
+        serde_json::json!({
+            "id": id,
+            "author_id": AUTHOR_UUID,
+            "agent_name": agent,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn client_rejects_mismatched_origin_before_io() {
+        let (_dir, connection, listener) = served_connection();
+        let other = Identity {
+            profile_id: "different-profile".into(),
+            ..connection.identity().clone()
+        };
+        let err = Client::new(connection, &other, response_item(1, Some(AUTHOR_UUID)))
+            .err()
+            .unwrap();
+        assert_eq!(err, Error::BindingMismatch);
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn blank_feedback_is_refused_before_io() {
+        let (_dir, connection, listener) = served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, response_item(1, Some(AUTHOR_UUID))).unwrap();
+        assert_eq!(
+            client.send("   \n\t  "),
+            Outcome::Refused("Enter feedback before sending.".into())
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn missing_or_invalid_author_uuid_is_refused_before_io() {
+        let (_dir, connection, listener) = served_connection();
+        let origin = connection.identity().clone();
+        for bad_author in [None, Some("not-a-uuid")] {
+            let client =
+                Client::new(connection.clone(), &origin, response_item(1, bad_author)).unwrap();
+            assert!(matches!(client.send("Please check"), Outcome::Refused(_)));
+        }
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn zero_or_overflow_record_id_is_refused_before_io() {
+        let (_dir, connection, listener) = served_connection();
+        let origin = connection.identity().clone();
+        for bad_id in [0, (i64::MAX as u64) + 1] {
+            let client = Client::new(
+                connection.clone(),
+                &origin,
+                response_item(bad_id, Some(AUTHOR_UUID)),
+            )
+            .unwrap();
+            assert_eq!(
+                client.send("Check this"),
+                Outcome::Refused("This record has an invalid reference.".into())
+            );
+        }
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn author_revalidation_404_refuses_response_feedback() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Please revise");
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].0, "GET /api/responses/42 HTTP/1.1");
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available")));
+    }
+
+    #[test]
+    fn author_revalidation_404_refuses_document_feedback() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, document_item(77)).unwrap();
+        let outcome = client.send("Clarify section 2");
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].0, "GET /api/documents/77 HTTP/1.1");
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available")));
+    }
+
+    #[test]
+    fn author_revalidation_binding_mismatch_refuses_feedback() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(409, r#"{"detail":{"code":"binding_mismatch"}}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Looks good");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("profile binding")));
+    }
+
+    #[test]
+    fn author_revalidation_rejects_mismatched_author_id() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(
+                200,
+                serde_json::json!({
+                    "id": 42,
+                    "author_id": OTHER_UUID,
+                    "agent_name": "worker",
+                })
+                .to_string(),
+            )],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Update table");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("author changed")));
+    }
+
+    #[test]
+    fn author_revalidation_rejects_unregistered_agent() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(listener, vec![(200, valid_author_body(42, None))]);
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Update table");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer registered")));
+    }
+
+    #[test]
+    fn delivered_feedback_posts_revalidated_agent_name_with_reference_header() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker-renamed"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "queued": false,
+                        "outcome": "delivered",
+                        "detail": "Delivered to worker-renamed"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Please add benchmarks");
+        let requests = server.join().unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Accepted("Delivered to worker-renamed".into())
+        );
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[1].2).unwrap();
+        assert_eq!(posted["target_session"], "worker-renamed");
+        assert_eq!(posted["from_entity"], "agent-interface-app");
+        assert_eq!(posted["priority"], false);
+        assert_eq!(
+            posted["message"],
+            "Feedback on response #42 (source=/api/responses/42).\n\nPlease add benchmarks"
+        );
+    }
+
+    #[test]
+    fn delivered_feedback_strips_control_chars_from_accepted_detail() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "queued": false,
+                        "outcome": "delivered",
+                        "detail": "Delivered\x07\nto worker"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Please add benchmarks");
+        server.join().unwrap();
+        assert_eq!(outcome, Outcome::Accepted("Deliveredto worker".into()));
+    }
+
+    #[test]
+    fn queued_feedback_returns_accepted_detail() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": true,
+                        "outcome": "queued",
+                        "detail": "Queued for worker"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert_eq!(outcome, Outcome::Accepted("Queued for worker".into()));
+    }
+
+    #[test]
+    fn message_access_refusal_returns_refused() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (403, "{}".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert!(
+            matches!(outcome, Outcome::Refused(msg) if msg.contains("refused this app's access"))
+        );
+    }
+
+    #[test]
+    fn message_validation_refusal_returns_refused() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (422, "{}".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("refused this feedback")));
+    }
+
+    #[test]
+    fn message_binding_refusal_returns_refused() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (409, r#"{"detail":{"code":"binding_mismatch"}}"#.into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("profile binding")));
+    }
+
+    #[test]
+    fn message_server_error_returns_unknown() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (500, "{}".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Unknown(msg) if msg.contains("could not be confirmed")));
+    }
+
+    #[test]
+    fn malformed_delivery_reply_returns_unknown() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (200, "not-json".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert!(matches!(outcome, Outcome::Unknown(msg) if msg.contains("could not be confirmed")));
+    }
+
+    #[test]
+    fn delivery_failed_outcome_returns_needs_checking_unknown() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": false,
+                        "outcome": "delivery_failed",
+                        "detail": "pane closed"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Unknown("Delivery needs checking. pane closed".into())
+        );
+    }
+
+    #[test]
+    fn ambiguous_delivery_outcome_returns_unconfirmed_unknown() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": false,
+                        "outcome": "pending",
+                        "detail": "still routing"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Check later");
+        server.join().unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Unknown("Delivery could not be confirmed. still routing".into())
+        );
+    }
+}

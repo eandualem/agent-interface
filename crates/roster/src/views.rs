@@ -1415,7 +1415,36 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Serve `replies` in sequence on `listener` with a bounded per-request
+    /// deadline, returning `(request_line, raw_headers, body)` for each request.
+    pub(crate) fn serve_requests(
+        listener: std::os::unix::net::UnixListener,
+        replies: Vec<(u16, String)>,
+    ) -> std::thread::JoinHandle<Vec<(String, String, Vec<u8>)>> {
+        use agent_interface_test_support::unix_http;
+        use std::time::{Duration, Instant};
+
+        std::thread::spawn(move || {
+            let mut recorded = Vec::with_capacity(replies.len());
+            for (status, body) in replies {
+                let mut stream = unix_http::accept_until(
+                    &listener,
+                    Instant::now() + Duration::from_secs(5),
+                    "roster test request",
+                )
+                .unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
+                let request_line = headers.lines().next().unwrap_or_default().to_owned();
+                let req_body =
+                    unix_http::read_body(&mut stream, &headers.to_ascii_lowercase(), 1024 * 1024)
+                        .unwrap();
+                unix_http::write_response(&mut stream, status, &body).unwrap();
+                recorded.push((request_line, headers, req_body));
+            }
+            recorded
+        })
+    }
     #[test]
     fn policy_decoding_bounds_rows_and_expanded_content_for_every_view() {
         let rows = std::iter::repeat_n("{}", 4096)
@@ -1498,5 +1527,90 @@ mod tests {
         assert_eq!(brief.sources[3].text, None);
         assert_eq!((brief.size.bytes, brief.size.tokens), (122, 31));
         assert_eq!(brief.notices.len(), 1);
+    }
+
+    #[test]
+    fn usage_of_recomputes_single_agent_totals_cost_with_weakest_coverage() {
+        let usage = Usage {
+            totals: Tokens {
+                input: 999,
+                cache_read: 0,
+                cache_write: 0,
+                output: 999,
+                total: 1998,
+            },
+            coverage: "measured".into(),
+            estimated_usd: Some("9.99".into()),
+            sessions: vec![
+                Session {
+                    id: "s1".into(),
+                    agent: "alpha".into(),
+                    coverage: "measured".into(),
+                    estimated_usd: Some("1.25".into()),
+                    tokens: Tokens {
+                        input: 100,
+                        cache_read: 20,
+                        cache_write: 5,
+                        output: 50,
+                        total: 175,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s2".into(),
+                    agent: "alpha".into(),
+                    coverage: "partial".into(),
+                    estimated_usd: Some("0.50".into()),
+                    tokens: Tokens {
+                        input: 40,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 10,
+                        total: 50,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s3".into(),
+                    agent: "beta".into(),
+                    coverage: "unavailable".into(),
+                    estimated_usd: Some("4.00".into()),
+                    tokens: Tokens {
+                        input: 500,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 500,
+                        total: 1000,
+                    },
+                    ..Session::default()
+                },
+            ],
+            unmeasured: vec![
+                Unmeasured {
+                    agent: "alpha".into(),
+                    runtime: "codex".into(),
+                    reason: "log pending".into(),
+                },
+                Unmeasured {
+                    agent: "beta".into(),
+                    runtime: "claude".into(),
+                    reason: "offline".into(),
+                },
+            ],
+            more: true,
+        };
+
+        let filtered = usage.of("alpha");
+        assert_eq!(filtered.sessions.len(), 2);
+        assert_eq!(filtered.totals.input, 140);
+        assert_eq!(filtered.totals.cache_read, 20);
+        assert_eq!(filtered.totals.cache_write, 5);
+        assert_eq!(filtered.totals.output, 60);
+        assert_eq!(filtered.totals.total, 225);
+        assert_eq!(filtered.estimated_usd.as_deref(), Some("1.75"));
+        assert_eq!(filtered.coverage, "partial");
+        assert_eq!(filtered.unmeasured.len(), 1);
+        assert_eq!(filtered.unmeasured[0].agent, "alpha");
+        assert!(filtered.more);
     }
 }

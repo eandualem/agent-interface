@@ -308,3 +308,764 @@ fn stored_unsettled_rotates_in_chunks_of_fifty_and_kept_images_prioritize_reques
     expected.extend((3..=SHOWN_IMAGES).map(|i| format!("img-{i}")));
     assert_eq!(kept, expected);
 }
+
+mod view_tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data, Section, ViewEvent,
+        test_backbone::{
+            BoundViewHarness, FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+            drive_until_request, open_window, wait_until,
+        },
+    };
+    use gpui::{VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
+
+    const DOC_ID: &str = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+
+    fn conversation_page(
+        entries: Vec<Value>,
+        read_through: Option<u64>,
+        older: Option<&str>,
+    ) -> Value {
+        let total = entries.len();
+        json!({
+            "kind": "document",
+            "artifact_id": DOC_ID,
+            "responsible": {
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder",
+                "status": "active",
+                "responsible": true
+            },
+            "participants": [{
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder",
+                "status": "active",
+                "responsible": true
+            }],
+            "total": total,
+            "unread": if read_through.is_some() { 0 } else { total },
+            "read_through": read_through,
+            "entries": entries,
+            "older": older,
+            "newer": null
+        })
+    }
+
+    fn entry_json(id: u64, author_owner: bool, text: &str, delivery: Option<&str>) -> Value {
+        let author = if author_owner {
+            json!({ "type": "owner" })
+        } else {
+            json!({
+                "type": "agent",
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder"
+            })
+        };
+        let mut val = json!({
+            "id": id,
+            "kind": "message",
+            "created_at": "2026-11-10T10:00:00Z",
+            "author": author,
+            "text": text
+        });
+        if let Some(delivery) = delivery {
+            val["delivery"] = json!(delivery);
+        }
+        val
+    }
+
+    struct ConvHarness {
+        backbone: FakeBackbone,
+        window: WindowHandle<Conversation>,
+        visual: VisualTestContext,
+    }
+
+    impl ConvHarness {
+        fn open(
+            label: &str,
+            setup: impl FnOnce(&FakeBackbone),
+            cx: &mut gpui::TestAppContext,
+        ) -> Self {
+            let backbone = FakeBackbone::start(label);
+            setup(&backbone);
+            let connection = backbone.connection();
+            let visible = Rc::new(Cell::new(true));
+            let (window, mut visual) = open_window(cx, move |window, cx| {
+                let mut conv = Conversation::about_reference(
+                    ReferenceTarget {
+                        connection,
+                        kind: Kind::Document,
+                        id: DOC_ID.into(),
+                    },
+                    visible,
+                    window,
+                    cx,
+                );
+                conv.set_active(true, cx);
+                conv
+            });
+            wait_until(&mut visual, window, TEST_TIMEOUT, |c, _| {
+                c.stored.as_ref().is_some_and(|s| s.page.is_some())
+            });
+            draw_window(&mut visual);
+            Self {
+                backbone,
+                window,
+                visual,
+            }
+        }
+
+        fn finish(mut self) {
+            let _ = self.window.update(&mut self.visual, |c, _, cx| {
+                c.visible.set(false);
+                c.set_active(false, cx);
+            });
+            close_window(&mut self.visual, self.window);
+            self.visual.run_until_parked();
+            drop(self.backbone);
+        }
+    }
+
+    fn tiny_png_bytes() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&[255u8; 2 * 2 * 4])
+            .expect("png pixels");
+        drop(writer);
+        out
+    }
+
+    #[gpui::test]
+    fn opening_stored_conversation_posts_read_through_marker(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let expected_read_path = read_path.clone();
+        let initial = conversation_page(
+            vec![
+                entry_json(10, false, "First reply", None),
+                entry_json(11, false, "Second reply", None),
+            ],
+            Some(10),
+            None,
+        );
+
+        let mut harness = ConvHarness::open(
+            "conv-read-through",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+                );
+            },
+            cx,
+        );
+        // Drawing the open thread defers mark_read(11) -> POST .../read.
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            0,
+            "POST",
+            &expected_read_path,
+            TEST_TIMEOUT,
+        );
+        let body: Value = serde_json::from_slice(&req.body).expect("read body");
+        assert_eq!(body, json!({ "read_through": 11 }));
+
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|p| p.read_through == Some(11) && p.unread == 0)
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn sending_conversation_message_clears_draft_on_acceptance(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let read_path = format!("{base}/read");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let accepted = entry_json(11, true, "Looks solid", Some("delivered"));
+
+        let mut harness = ConvHarness::open(
+            "conv-send-accept",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 10, "unread": 0, "total": 1 })),
+                );
+                backbone.route(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Looks solid", cx);
+            })
+            .unwrap();
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        assert!(req.header("x-backbone-request-id").is_some());
+        let body: Value = serde_json::from_slice(&req.body).expect("message json");
+        assert_eq!(body["text"], json!("Looks solid"));
+
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| {
+                c.draft(cx).is_empty()
+                    && c.messages
+                        .first()
+                        .is_some_and(|m| m.delivery == Delivery::Stored)
+                    && c.stored
+                        .as_ref()
+                        .and_then(|s| s.page.as_ref())
+                        .is_some_and(|p| p.entries.iter().any(|e| e.id == 11))
+            },
+        );
+        draw_window(&mut harness.visual);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn refused_conversation_send_moves_back_into_composer_on_edit(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+
+        let mut harness = ConvHarness::open(
+            "conv-send-refused",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &msg_path,
+                    FakeReply::json(
+                        422,
+                        json!({
+                            "result": "refused",
+                            "error": "too_long",
+                            "message": "Message too long."
+                        }),
+                    ),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Oversized note", cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| m.delivery == Delivery::NotSent("Message too long.".into()))
+        });
+        draw_window(&mut harness.visual);
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| c.edit(0, window, cx))
+            .unwrap();
+        draw_window(&mut harness.visual);
+        let (draft, delivery) = harness
+            .window
+            .read_with(&harness.visual, |c, cx| {
+                (c.draft(cx).to_owned(), c.messages[0].delivery.clone())
+            })
+            .unwrap();
+        assert_eq!(draft, "Oversized note");
+        assert_eq!(delivery, Delivery::Moved);
+
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn unknown_conversation_send_retries_with_same_request_id(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let accepted = entry_json(12, true, "Retry me", Some("delivered"));
+
+        let mut harness = ConvHarness::open(
+            "conv-send-retry",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::json(500, json!({ "error": "server_error" })),
+                );
+                backbone.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
+                );
+            },
+            cx,
+        );
+
+        let since1 = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Retry me", cx);
+            })
+            .unwrap();
+        let req1 = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since1,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
+        });
+
+        let since2 = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        let req2 = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since2,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        let id1 = req1
+            .header("x-backbone-request-id")
+            .expect("first X-Backbone-Request-ID");
+        let id2 = req2
+            .header("x-backbone-request-id")
+            .expect("retry X-Backbone-Request-ID");
+        assert_eq!(id1, id2);
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| m.delivery == Delivery::Stored)
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn loading_older_conversation_page_prepends_entries_via_cursor(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let before_path = format!("{base}?limit=50&before=cur-10");
+        let expected_before = before_path.clone();
+        let newest = conversation_page(
+            vec![entry_json(20, false, "Newest", None)],
+            Some(20),
+            Some("cur-10"),
+        );
+        let older = conversation_page(
+            vec![
+                entry_json(8, true, "Older one", Some("delivered")),
+                entry_json(9, false, "Older two", None),
+            ],
+            Some(20),
+            None,
+        );
+
+        let mut harness = ConvHarness::open(
+            "conv-older-cursor",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(newest));
+                backbone.route("GET", &before_path, FakeReply::ok(older));
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.load_earlier(cx))
+            .unwrap();
+        drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "GET",
+            &expected_before,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .is_some_and(|s| s.earlier.len() == 2 && s.earlier_cursor.is_none())
+        });
+        draw_window(&mut harness.visual);
+        let ids: Vec<u64> = harness
+            .window
+            .read_with(&harness.visual, |c, _| {
+                c.stored
+                    .as_ref()
+                    .unwrap()
+                    .earlier
+                    .iter()
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(ids, vec![8, 9]);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn redelivering_failed_stored_entry_posts_to_redeliver_route(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let redeliver_path = format!("{base}/messages/42/redeliver");
+        let expected_redeliver = redeliver_path.clone();
+        let initial = conversation_page(
+            vec![entry_json(42, true, "Missed message", Some("failed"))],
+            Some(42),
+            None,
+        );
+        let queued = entry_json(42, true, "Missed message", Some("pending"));
+
+        let mut harness = ConvHarness::open(
+            "conv-redeliver",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &redeliver_path,
+                    FakeReply::ok(json!({ "result": "queued", "entry": queued })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.redeliver(42, cx))
+            .unwrap();
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_redeliver,
+            TEST_TIMEOUT,
+        );
+        assert!(req.header("x-backbone-request-id").is_some());
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(|s| {
+                matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
+                    && s.page.as_ref().is_some_and(|p| {
+                        p.entries.iter().any(|e| {
+                            e.id == 42
+                                && matches!(
+                                    e.body,
+                                    stored::Body::Message {
+                                        delivery: Some(stored::Delivery::Pending),
+                                        ..
+                                    }
+                                )
+                        })
+                    })
+            })
+        });
+        draw_window(&mut harness.visual);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_valid_png_file_adds_draft_image(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-png",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images[0].media_type,
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            ("image/png", None)
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_unsupported_file_surfaces_inline_format_error(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-bad-type",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+        file.write_all(b"not an image").unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.image_note.is_some()
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images.len(),
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            (
+                0,
+                Some("Only PNG, JPEG, GIF and WebP images can be sent.".into())
+            )
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_oversized_image_surfaces_inline_size_error(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-oversize",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut bytes = tiny_png_bytes();
+        bytes.resize(stored::IMAGE_LIMIT + 1, 0);
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.image_note.is_some()
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images.len(),
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            (0, Some("An image can be at most 10 MB.".into()))
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn leaving_pane_with_unsent_conversation_draft_warns_before_leaving(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = BoundViewHarness::open_section(
+            "conv-leave-warn",
+            Section::Responses,
+            |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/responses?limit=50",
+                    FakeReply::ok(json!({
+                        "items": [{
+                            "id": 7,
+                            "author_name": "builder",
+                            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "agent_name": "builder",
+                            "created_at": "2026-11-10T10:00:00Z",
+                            "conversation_id": "7",
+                            "response": {
+                                "question": "Status?",
+                                "answer": "All green.",
+                                "action": "Proceed."
+                            },
+                            "superseded_by": null
+                        }],
+                        "has_more": false,
+                        "next_before_id": null
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/responses/7",
+                    FakeReply::ok(json!({
+                        "id": 7,
+                        "author_name": "builder",
+                        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "agent_name": "builder",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "conversation_id": "7",
+                        "response": {
+                            "question": "Status?",
+                            "answer": "All green.",
+                            "action": "Proceed."
+                        },
+                        "superseded_by": null
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/conversations/response/7?limit=50",
+                    FakeReply::ok(json!({
+                        "kind": "response",
+                        "artifact_id": "7",
+                        "responsible": {
+                            "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "name": "builder",
+                            "status": "active",
+                            "responsible": true
+                        },
+                        "participants": [],
+                        "total": 0,
+                        "unread": 0,
+                        "read_through": null,
+                        "entries": [],
+                        "older": null,
+                        "newer": null
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+        harness.draw();
+
+        // Open the response so its Conversation entity is created, then enter a draft.
+        let response_item = harness.read(|pane, _| match &pane.data {
+            Some(Data::Reports(page)) => page.items[0].clone(),
+            _ => panic!("expected responses"),
+        });
+        harness.update(|pane, _, cx| {
+            crate::desktop::views::reports::open_record(pane, response_item, cx);
+        });
+        harness.draw();
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("response conversation");
+            conv.update(cx, |c, cx| {
+                c.field
+                    .update(cx, |f, cx| f.set_value("Unfinished follow-up", cx));
+            });
+        });
+
+        // First leave sets leave_warned (showing LEAVE_WARNING) without emitting ViewEvent::Leave.
+        harness.update(|pane, _, cx| pane.leave(cx));
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.leave_warned));
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .all(|e| !matches!(e, ViewEvent::Leave))
+        );
+
+        // Second leave confirms and emits ViewEvent::Leave.
+        harness.update(|pane, _, cx| pane.leave(cx));
+        harness.draw();
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, ViewEvent::Leave))
+        );
+
+        harness.finish();
+    }
+}

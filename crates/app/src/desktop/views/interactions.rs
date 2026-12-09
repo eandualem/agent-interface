@@ -1029,3 +1029,268 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Section,
+        test_backbone::{BoundViewHarness, FakeBackbone, FakeReply},
+    };
+    use agent_interface_roster::views::epoch_seconds;
+    use serde_json::Value;
+
+    fn query_span_seconds(path: &str) -> f64 {
+        let query = path.split_once('?').expect("query string").1;
+        let mut since = None;
+        let mut until = None;
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = v
+                    .replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%2B", "+")
+                    .replace("%2b", "+");
+                match k {
+                    "since" => since = Some(epoch_seconds(&decoded).expect("valid since")),
+                    "until" => until = Some(epoch_seconds(&decoded).expect("valid until")),
+                    _ => {}
+                }
+            }
+        }
+        until.expect("until param") - since.expect("since param")
+    }
+
+    fn summary_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/summary.json"
+        ))
+        .expect("interactions summary fixture")
+    }
+
+    fn history_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/history.json"
+        ))
+        .expect("interactions history fixture")
+    }
+
+    fn detail_fixture() -> Value {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/detail.json"
+        ))
+        .expect("interactions detail fixture");
+        detail["body"]["text"] =
+            Value::String("Detail-only full body from /api/interactions/{id}.".into());
+        detail
+    }
+
+    fn state_spans_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/state-spans.json"
+        ))
+        .expect("interactions state-spans fixture")
+    }
+
+    fn open_interactions(
+        label: &str,
+        setup: impl FnOnce(&FakeBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open_section(
+            label,
+            Section::Interactions,
+            move |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/summary?",
+                    FakeReply::ok(summary_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions?",
+                    FakeReply::ok(history_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/state-spans?",
+                    FakeReply::ok(state_spans_fixture()),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/interactions/11111111111111111111111111111111",
+                    FakeReply::ok(detail_fixture()),
+                );
+                setup(backbone);
+            },
+            cx,
+        );
+        let summary_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert!(
+            summary_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(summary_req.path.contains("&until="));
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading && (v.snapshot.is_some() || v.error.is_some())
+            })
+        });
+        harness.draw();
+        harness
+    }
+
+    #[gpui::test]
+    fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
+        let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let req = harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        assert!(req.path.starts_with("/api/interactions?since="));
+        assert!(req.path.contains("&until="));
+        assert!(
+            req.path
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert!(req.path.contains("&direction=both&limit=200"));
+        assert!(
+            req.path.contains(&format!("&snapshot={expected_snapshot}")),
+            "expected summary snapshot in ledger query: {}",
+            req.path
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading
+                    && v.snapshot
+                        .as_ref()
+                        .and_then(|s| s.history.as_ref())
+                        .is_some_and(|h| !h.items.is_empty())
+            })
+        });
+        harness.draw();
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn selecting_interaction_fetches_detail_into_reader(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-select-detail", |_| {}, cx);
+        let agent_since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let ledger_req =
+            harness.drive_until_request_prefix(agent_since, "GET", "/api/interactions?");
+        assert!(ledger_req.path.starts_with("/api/interactions?since="));
+        assert!(
+            ledger_req
+                .path
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                v.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+            })
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.detail_reading && v.selected.is_some()
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.interactions
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .text
+                    .clone()
+            }),
+            Some("Detail-only full body from /api/interactions/{id}.".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
+        let initial_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert_eq!(query_span_seconds(&initial_req.path), 25_200.0);
+        let initial_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.change_window(Preset::Day, cx));
+        });
+        let wider_req =
+            harness.drive_until_request_prefix(since, "GET", "/api/interactions/summary?");
+        assert!(
+            wider_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(wider_req.path.contains("&until="));
+        assert_ne!(wider_req.path, initial_req.path);
+        assert_eq!(query_span_seconds(&wider_req.path), 86_400.0);
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.reading && v.snapshot.is_some()
+        });
+        harness.draw();
+        let wider_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+        assert!(wider_start < initial_start);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn interactions_forbidden_response_surfaces_error_state(cx: &mut gpui::TestAppContext) {
+        let harness = open_interactions(
+            "inter-forbidden",
+            |backbone| {
+                backbone.route_prefix("GET", "/api/interactions/summary?", FakeReply::raw(403, ""));
+            },
+            cx,
+        );
+        assert_eq!(
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).error),
+            Some(Error::Forbidden)
+        );
+        harness.finish();
+    }
+}

@@ -123,3 +123,95 @@ pub(super) fn settle(origin_key: &str, newest: bool, items: &[ReportItem], cx: &
     pins::adopt_responses(origin_key, &chains, cx);
     archive::adopt_responses(origin_key, &chains, cx);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::archive::Kind;
+    use agent_interface_roster::profiles::Identity;
+
+    const CHAIN_BEGAN: &str = "2026-12-05T10:00:00Z";
+    const CHAIN_KEY: &str = "10@2026-12-05T10:00:00Z";
+
+    fn test_identity(label: &str) -> Identity {
+        Identity {
+            profile_id: format!("profile-{label}"),
+            installation_id: format!("install-{label}"),
+            lifecycle_id: format!("life-{label}"),
+        }
+    }
+
+    #[gpui::test]
+    fn response_marks_settle_drops_legacy_numbered_marks_when_numbering_restarts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let identity = test_identity("marks-restart");
+        let origin_key = seen::origin_key(&identity);
+
+        cx.update(|cx| {
+            pins::toggle_response(&identity, "99", cx);
+            archive::set(&identity, Kind::Response, "99", true, cx);
+            assert!(pins::lookup(&origin_key, |p| p.response("99")));
+            assert!(archive::lookup(&origin_key, |a| a.has(Kind::Response, "99")));
+
+            let item = ReportItem {
+                id: 12,
+                author: "worker".into(),
+                author_id: Some("b".repeat(32)),
+                registered: true,
+                created_at: "2026-12-05T12:00:00Z".into(),
+                conversation_id: Some("12".into()),
+                content: ReportContent::Response {
+                    question: "Q".into(),
+                    answer: "A".into(),
+                    action: String::new(),
+                    blocks: Vec::new(),
+                    part_of: None,
+                    superseded_by: None,
+                    began: Some("2026-12-05T12:00:00Z".into()),
+                },
+            };
+            settle(&origin_key, true, &[item], cx);
+
+            assert!(!pins::lookup(&origin_key, |p| p.response("99")));
+            assert!(!archive::lookup(&origin_key, |a| a.has(Kind::Response, "99")));
+        });
+    }
+
+    #[gpui::test]
+    fn response_marks_settle_adopts_legacy_numbered_marks_onto_named_chain(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let identity = test_identity("marks-adopt");
+        let origin_key = seen::origin_key(&identity);
+
+        cx.update(|cx| {
+            pins::toggle_response(&identity, "10", cx);
+            archive::set(&identity, Kind::Response, "10", true, cx);
+
+            let item = ReportItem {
+                id: 11,
+                author: "worker".into(),
+                author_id: Some("b".repeat(32)),
+                registered: true,
+                created_at: "2026-12-05T11:00:00Z".into(),
+                conversation_id: Some("10".into()),
+                content: ReportContent::Response {
+                    question: "Q".into(),
+                    answer: "A".into(),
+                    action: String::new(),
+                    blocks: Vec::new(),
+                    part_of: None,
+                    superseded_by: None,
+                    began: Some(CHAIN_BEGAN.into()),
+                },
+            };
+            settle(&origin_key, true, &[item], cx);
+
+            assert!(!pins::lookup(&origin_key, |p| p.response("10")));
+            assert!(pins::lookup(&origin_key, |p| p.response(CHAIN_KEY)));
+            assert!(!archive::lookup(&origin_key, |a| a.has(Kind::Response, "10")));
+            assert!(archive::lookup(&origin_key, |a| a.has(Kind::Response, CHAIN_KEY)));
+        });
+    }
+}

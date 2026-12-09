@@ -1105,3 +1105,468 @@ pub(super) fn body(
         cx,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::{
+        agent_status::{LiveAgents, start_bound},
+        views::{
+            Section, ViewPane,
+            test_backbone::{
+                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
+            },
+        },
+    };
+    use agent_interface_core::{View, ViewKind};
+    use gpui::{Keystroke, VisualTestContext, WindowHandle};
+    use serde_json::json;
+
+    const AGENT_PLANS_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
+    const AGENT_PLAN_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plan.json");
+    const AGENT_PLAN_NODE_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plan-node.json");
+
+    const BUILDER_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const DIRECTION_RELEASE: &str = "019b0d4e000001017a108b203c40d5e6";
+    const WORK_INSTALLER: &str = "019b0d4e000001027a108b203c40d5e6";
+    const STEP_BUILD: &str = "019b0d4e000001117a108b203c40d5e6";
+    const DIRECTION_CLOSED_FIRST_RUN: &str = "019b0d4e000001317a108b203c40d5e6";
+    const WORK_GUIDED_SETUP: &str = "019b0d4e000001327a108b203c40d5e6";
+
+    struct PlansHarness {
+        backbone: FakeBackbone,
+        agents: LiveAgents,
+        window: WindowHandle<ViewPane>,
+        visual: VisualTestContext,
+    }
+
+    impl PlansHarness {
+        fn open(
+            cx: &mut gpui::TestAppContext,
+            label: &str,
+            configure: impl FnOnce(&FakeBackbone),
+        ) -> Self {
+            let backbone = FakeBackbone::start(label);
+            backbone.route(
+                "GET",
+                "/api/agent-plans",
+                FakeReply::raw(200, AGENT_PLANS_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::raw(200, AGENT_PLAN_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}"),
+                FakeReply::raw(200, AGENT_PLAN_NODE_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({
+                    "items": [
+                        { "name": "builder", "runtime": "codex" },
+                        { "name": "packager", "runtime": "claude" },
+                        { "name": "reviewer", "runtime": "claude" }
+                    ]
+                })),
+            );
+            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+            configure(&backbone);
+
+            cx.executor().allow_parking();
+            let connection = backbone.connection();
+            let agents = cx
+                .update(|cx| start_bound(connection.clone(), cx))
+                .expect("start bound live agents");
+            let pane_agents = agents.clone();
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                ViewPane::new_bound(
+                    View::of(ViewKind::Reports),
+                    connection,
+                    None,
+                    pane_agents,
+                    test_folders(),
+                    window,
+                    cx,
+                )
+            });
+
+            let cursor = backbone.request_cursor();
+            window
+                .update(&mut visual, |pane, window, cx| {
+                    pane.open_section(Section::Plans, window, cx);
+                    pane.set_visible(true, false, cx);
+                })
+                .unwrap();
+
+            drive_until_request(
+                &backbone,
+                &mut visual,
+                cursor,
+                "GET",
+                "/api/agent-plans",
+                TEST_TIMEOUT,
+            );
+            wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+                pane.plans
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).frame.read || p.read(cx).frame.error.is_some())
+            });
+            draw_window(&mut visual);
+
+            Self {
+                backbone,
+                agents,
+                window,
+                visual,
+            }
+        }
+
+        fn focus_builder_plan(&mut self) {
+            let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+            let cursor = self.backbone.request_cursor();
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.focus(
+                            Some(Focus {
+                                author: BUILDER_ID.into(),
+                                ..Focus::default()
+                            }),
+                            cx,
+                        );
+                    });
+                })
+                .unwrap();
+            drive_until_request(
+                &self.backbone,
+                &mut self.visual,
+                cursor,
+                "GET",
+                &path,
+                TEST_TIMEOUT,
+            );
+            wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, cx| {
+                pane.plans
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).frame.plan.is_some())
+            });
+            draw_window(&mut self.visual);
+        }
+
+        fn finish(mut self) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    pane.set_visible(false, true, cx);
+                })
+                .unwrap();
+            close_window(&mut self.visual, self.window);
+            drop(self.agents);
+            self.visual.run_until_parked();
+            drop(self.backbone);
+        }
+    }
+
+    #[gpui::test]
+    fn opening_plans_section_loads_fleet_listing_agents_without_plans(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let h = PlansHarness::open(cx, "plans-fleet", |_| {});
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(plans.frame.without_plan(), vec!["reviewer"]);
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn focusing_a_finished_direction_fetches_node_detail_with_work(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-closed-node", |_| {});
+        h.focus_builder_plan();
+
+        let node_path = format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}");
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_CLOSED_FIRST_RUN.into()),
+                            work: None,
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &node_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans.as_ref().is_some_and(|p| {
+                p.read(cx)
+                    .frame
+                    .plan
+                    .as_deref()
+                    .and_then(|plan| plan.closed.items.first())
+                    .is_some_and(|dir| dir.work.is_some())
+            })
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                let closed = &plans.frame.plan.as_deref().unwrap().closed.items[0];
+                assert_eq!(closed.below().len(), 1);
+                assert_eq!(closed.below()[0].node_id, WORK_GUIDED_SETUP);
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn keyboard_open_on_work_item_toggles_step_unfolding(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-steps", |_| {});
+        h.focus_builder_plan();
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_RELEASE.into()),
+                            work: Some(WORK_INSTALLER.into()),
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let down = Keystroke::parse("down").unwrap();
+        let enter = Keystroke::parse("enter").unwrap();
+
+        // Down selects the first step, Enter unfolds it, second Enter folds it back.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&down, window, cx));
+                assert!(pane.key(&enter, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(plans.frame.unfolded.step.as_deref(), Some(STEP_BUILD));
+            })
+            .unwrap();
+
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&enter, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.unfolded.step.is_none());
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn escape_zooms_out_from_work_item_through_plan_to_fleet(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-zoom-out", |_| {});
+        h.focus_builder_plan();
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_RELEASE.into()),
+                            work: Some(WORK_INSTALLER.into()),
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let escape = Keystroke::parse("escape").unwrap();
+
+        // Level 3 (work) -> Level 2 (direction), landing keyboard on the work item.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(
+                    plans.frame.focus,
+                    Some(Focus {
+                        author: BUILDER_ID.into(),
+                        direction: Some(DIRECTION_RELEASE.into()),
+                        work: None,
+                    })
+                );
+                assert_eq!(plans.frame.key.as_deref(), Some(WORK_INSTALLER));
+            })
+            .unwrap();
+
+        // Level 2 (direction) -> Level 1 (agent plan), landing keyboard on the direction.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(
+                    plans.frame.focus,
+                    Some(Focus {
+                        author: BUILDER_ID.into(),
+                        direction: None,
+                        work: None,
+                    })
+                );
+                assert_eq!(plans.frame.key.as_deref(), Some(DIRECTION_RELEASE));
+            })
+            .unwrap();
+
+        // Level 1 (agent plan) -> Level 0 (fleet), landing keyboard on the author.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.focus.is_none());
+                assert_eq!(plans.frame.key.as_deref(), Some(BUILDER_ID));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn partial_plan_read_failure_keeps_retained_fleet_with_unavailable_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, "plans-partial-err", |backbone| {
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::raw(500, ""),
+            );
+        });
+
+        let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            ..Focus::default()
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans
+                .as_ref()
+                .is_some_and(|p| p.read(cx).frame.error.is_some())
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.read);
+                assert_eq!(plans.frame.fleet.plans.len(), 2);
+                assert_eq!(plans.frame.error, Some(Error::Unavailable));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn binding_refusal_on_agents_refuses_whole_plan_read_even_when_fleet_succeeds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let h = PlansHarness::open(cx, "plans-refused", |backbone| {
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::refused(409, "binding_mismatch", "Binding refused."),
+            );
+        });
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(!plans.frame.read);
+                assert!(plans.frame.fleet.plans.is_empty());
+                assert_eq!(plans.frame.error, Some(Error::Refused));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+}

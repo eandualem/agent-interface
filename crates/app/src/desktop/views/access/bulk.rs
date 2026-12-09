@@ -108,7 +108,7 @@ impl Pane {
 
     /// Send the bulk edit as the form describes it, to each chosen agent
     /// it may go to; the others are listed as not sent, with why.
-    fn apply_bulk(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn apply_bulk(&mut self, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
         }

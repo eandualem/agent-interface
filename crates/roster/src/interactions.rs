@@ -942,4 +942,70 @@ mod tests {
         broken.conversation.recipients[0].id = Some("unrelated-registration".into());
         assert_eq!(validate_record(&broken), Err(Error::Unreadable));
     }
+
+    #[test]
+    fn detail_maps_404_to_missing_record() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
+        let client = Client::new(connection);
+        assert_eq!(client.detail("ix-missing"), Err(Error::Missing));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "GET /api/interactions/ix-missing HTTP/1.1");
+    }
+
+    #[test]
+    fn summary_maps_404_to_unavailable_service() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
+        let client = Client::new(connection);
+        assert_eq!(
+            client
+                .read("2026-10-27T00:00:00Z", "2026-10-27T01:00:00Z", None)
+                .unwrap_err(),
+            Error::Unavailable
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn read_rejects_snapshot_drift_across_history_pages() {
+        let summary_str = include_str!("../tests/fixtures/interactions/summary.json");
+        let summary_val: serde_json::Value = serde_json::from_str(summary_str).unwrap();
+        let snapshot = summary_val["snapshot"].as_str().unwrap().to_owned();
+
+        let mut page1: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/interactions/history.json"))
+                .unwrap();
+        page1["snapshot"] = serde_json::Value::String(snapshot);
+        page1["next_cursor"] = serde_json::Value::String("page-2".into());
+
+        // Use empty items on page2 so only snapshot drift (not duplicate-ID checking) rejects it.
+        let mut page2 = page1.clone();
+        page2["items"] = serde_json::json!([]);
+        page2["snapshot"] = serde_json::Value::String("drifted-snapshot".into());
+        page2["next_cursor"] = serde_json::Value::Null;
+
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![
+                (200, summary_str.to_owned()),
+                (200, page1.to_string()),
+                (200, page2.to_string()),
+            ],
+        );
+        let client = Client::new(connection);
+        let err = client
+            .read(
+                "2026-10-27T00:00:00Z",
+                "2026-10-27T01:00:00Z",
+                Some("agent-1"),
+            )
+            .unwrap_err();
+        assert_eq!(err, Error::Unreadable);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].0.contains("cursor=page-2"));
+    }
 }

@@ -1426,3 +1426,484 @@ fn plain(answer: &str, blocks: &[Block]) -> bool {
 fn line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::{
+        agent_status::{LiveAgents, start_bound},
+        views::{
+            Data, Section, ViewPane,
+            test_backbone::{
+                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
+            },
+        },
+    };
+    use agent_interface_core::{View, ViewKind};
+    use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
+
+    const CHAIN_BEGAN: &str = "2026-12-05T10:00:00Z";
+    const CHAIN_KEY: &str = "10@2026-12-05T10:00:00Z";
+    const OTHER_KEY: &str = "12@2026-12-05T12:00:00Z";
+
+    fn response_record(
+        id: u64,
+        conversation_id: u64,
+        created_at: &str,
+        question: &str,
+        answer: &str,
+        superseded_by: Option<u64>,
+    ) -> Value {
+        json!({
+            "id": id,
+            "author_id": "b".repeat(32),
+            "author_name": "worker",
+            "agent_name": "worker",
+            "created_at": created_at,
+            "conversation_id": conversation_id.to_string(),
+            "superseded_by": superseded_by,
+            "response": {
+                "question": question,
+                "answer": answer,
+                "action": "Done"
+            }
+        })
+    }
+
+    fn initial_responses_page() -> Value {
+        json!({
+            "items": [
+                response_record(
+                    12,
+                    12,
+                    "2026-12-05T12:00:00Z",
+                    "Should we ship the release checklist?",
+                    "Yes, the installer checksums verified cleanly.",
+                    None,
+                ),
+                response_record(
+                    11,
+                    10,
+                    "2026-12-05T11:00:00Z",
+                    "How did the benchmark run go?",
+                    "Updated answer: latency settled at 4ms after warm-up.",
+                    None,
+                ),
+                response_record(
+                    10,
+                    10,
+                    CHAIN_BEGAN,
+                    "How did the benchmark run go?",
+                    "Initial answer before warm-up.",
+                    Some(11),
+                )
+            ],
+            "has_more": false
+        })
+    }
+
+    struct InboxHarness {
+        backbone: FakeBackbone,
+        agents: LiveAgents,
+        window: WindowHandle<ViewPane>,
+        visual: VisualTestContext,
+    }
+
+    impl InboxHarness {
+        fn open(cx: &mut gpui::TestAppContext, label: &str) -> Self {
+            let page = initial_responses_page();
+            let head = json!({ "items": [page["items"][0].clone()], "has_more": true });
+            let backbone = FakeBackbone::start(label);
+            backbone.route("GET", "/api/responses?limit=50", FakeReply::ok(&page));
+            backbone.route("GET", "/api/responses?limit=1", FakeReply::ok(&head));
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({ "items": [{ "name": "worker", "runtime": "codex" }] })),
+            );
+            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+
+            cx.executor().allow_parking();
+            let connection = backbone.connection();
+            let agents = cx
+                .update(|cx| start_bound(connection.clone(), cx))
+                .expect("start bound live agents");
+            let pane_agents = agents.clone();
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                ViewPane::new_bound(
+                    View::of(ViewKind::Reports),
+                    connection,
+                    None,
+                    pane_agents,
+                    test_folders(),
+                    window,
+                    cx,
+                )
+            });
+
+            let cursor = backbone.request_cursor();
+            window
+                .update(&mut visual, |pane, window, cx| {
+                    pane.open_section(Section::Responses, window, cx);
+                    pane.set_visible(true, false, cx);
+                })
+                .unwrap();
+
+            drive_until_request(
+                &backbone,
+                &mut visual,
+                cursor,
+                "GET",
+                "/api/responses?limit=50",
+                TEST_TIMEOUT,
+            );
+            wait_until(
+                &mut visual,
+                window,
+                TEST_TIMEOUT,
+                |pane, _| matches!(&pane.data, Some(Data::Reports(page)) if page.items.len() == 3),
+            );
+            draw_window(&mut visual);
+
+            Self {
+                backbone,
+                agents,
+                window,
+                visual,
+            }
+        }
+
+        fn select_key(&mut self, key: &str) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    select(pane, Some(key.to_owned()), cx);
+                })
+                .unwrap();
+            draw_window(&mut self.visual);
+        }
+
+        fn visible_order(&self) -> Vec<String> {
+            self.window
+                .read_with(&self.visual, |pane, _| {
+                    place(pane).expect("inbox place").order
+                })
+                .unwrap()
+        }
+
+        fn finish(mut self) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    pane.set_visible(false, true, cx);
+                })
+                .unwrap();
+            close_window(&mut self.visual, self.window);
+            drop(self.agents);
+            self.visual.run_until_parked();
+            drop(self.backbone);
+        }
+    }
+
+    #[gpui::test]
+    fn opening_unread_response_keeps_it_on_unread_until_reenter(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-unread");
+
+        // Correction chain collapses #10 and #11 into one newest row under CHAIN_KEY.
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
+
+        h.select_key(CHAIN_KEY);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(CHAIN_KEY));
+                assert!(pane.reports.inbox.visit.contains(CHAIN_KEY));
+                let origin = origin(pane).expect("origin");
+                let opened = pane.reports.inbox.opened.as_ref().expect("opened item");
+                assert!(seen::lookup(&origin, |s| s.item(opened).0));
+            })
+            .unwrap();
+        // Still listed in Unread during the current visit.
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
+
+        // Re-entering Responses drops read items from Unread while keeping them in All.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.enter();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::All;
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn archived_tab_separates_archived_responses_from_all(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-tabs");
+
+        h.select_key(OTHER_KEY);
+        let e_key = Keystroke::parse("e").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&e_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::All;
+                pane.reports.inbox.close();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY]);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::Archived;
+                pane.reports.inbox.close();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn searching_inbox_filters_by_question_or_answer_closing_unmatched_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = InboxHarness::open(cx, "inbox-search");
+        h.select_key(CHAIN_KEY);
+
+        // Search by OTHER_KEY's answer text: closes CHAIN_KEY and leaves only OTHER_KEY.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.find
+                    .as_ref()
+                    .expect("find field")
+                    .update(cx, |field, cx| field.set_value("checksums", cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.reports.inbox.selected.is_none());
+            })
+            .unwrap();
+
+        // Search by CHAIN_KEY's question text: lists only CHAIN_KEY.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.find
+                    .as_ref()
+                    .expect("find field")
+                    .update(cx, |field, cx| field.set_value("benchmark", cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn pinning_a_response_survives_a_newer_correction_on_the_same_chain(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = InboxHarness::open(cx, "inbox-pin-chain");
+        h.select_key(CHAIN_KEY);
+
+        let p_key = Keystroke::parse("p").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&p_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (true, false));
+            })
+            .unwrap();
+
+        // Serve a newer correction #13 on the same chain #10 and refetch.
+        let correction_13 = response_record(
+            13,
+            10,
+            "2026-12-05T13:00:00Z",
+            "How did the benchmark run go?",
+            "Second correction: p99 settled at 3ms.",
+            None,
+        );
+        let updated_page = json!({
+            "items": [
+                correction_13.clone(),
+                response_record(
+                    12,
+                    12,
+                    "2026-12-05T12:00:00Z",
+                    "Should we ship the release checklist?",
+                    "Yes, the installer checksums verified cleanly.",
+                    None,
+                ),
+                response_record(
+                    11,
+                    10,
+                    "2026-12-05T11:00:00Z",
+                    "How did the benchmark run go?",
+                    "Updated answer: latency settled at 4ms after warm-up.",
+                    Some(13),
+                ),
+                response_record(
+                    10,
+                    10,
+                    CHAIN_BEGAN,
+                    "How did the benchmark run go?",
+                    "Initial answer before warm-up.",
+                    Some(11),
+                )
+            ],
+            "has_more": false
+        });
+        h.backbone.route(
+            "GET",
+            "/api/responses?limit=1",
+            FakeReply::ok(json!({ "items": [correction_13], "has_more": true })),
+        );
+        h.backbone.route(
+            "GET",
+            "/api/responses?limit=50",
+            FakeReply::ok(&updated_page),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.refetch(false, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/responses?limit=50",
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.reports
+                .inbox
+                .opened
+                .as_ref()
+                .is_some_and(|item| item.id == 13)
+        });
+        draw_window(&mut h.visual);
+
+        // Pin survived onto #13 and moved the pinned chain above OTHER_KEY.
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY, OTHER_KEY]);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (true, false));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn archiving_a_response_offers_undo_that_restores_it(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-undo");
+        h.select_key(CHAIN_KEY);
+
+        let e_key = Keystroke::parse("e").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&e_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, true));
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(OTHER_KEY));
+                assert!(pane.reports.inbox.undo.is_some());
+            })
+            .unwrap();
+
+        let undo_key = Keystroke {
+            modifiers: Modifiers::secondary_key(),
+            key: "z".into(),
+            ..Default::default()
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&undo_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, false));
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(CHAIN_KEY));
+                assert!(pane.reports.inbox.undo.is_none());
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn leaving_responses_page_clears_pending_archive_undo(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-leave-undo");
+        h.select_key(CHAIN_KEY);
+
+        let e_key = Keystroke::parse("e").unwrap();
+        let undo_key = Keystroke {
+            modifiers: Modifiers::secondary_key(),
+            key: "z".into(),
+            ..Default::default()
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                // Standing on an older page, returning to the newest Responses page
+                // invokes ViewPane::select_records -> inbox.leave_page().
+                pane.reports.query =
+                    agent_interface_roster::views::ReportQuery::Responses(Some(99));
+                assert!(pane.key(&e_key, window, cx));
+                assert!(pane.reports.inbox.undo.is_some());
+                pane.open_section(Section::Responses, window, cx);
+                assert!(pane.reports.inbox.undo.is_none());
+                assert!(!pane.key(&undo_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, true));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+}

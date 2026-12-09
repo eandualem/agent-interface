@@ -733,4 +733,132 @@ mod tests {
             Outcome::AlreadyPending
         );
     }
+
+    fn assert_no_io(listener: &std::os::unix::net::UnixListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn client_rejects_mismatched_origin_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let other = Identity {
+            profile_id: "other-profile".into(),
+            ..connection.identity().clone()
+        };
+        let err = Client::new(connection, &other, Kind::Document, "doc-1".into())
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            Error::Connection(crate::profiles::Error::BindingMismatch)
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn client_rejects_path_traversal_artifact_id_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        for bad in ["..", ".", "../secret", ""] {
+            let err = Client::new(connection.clone(), &origin, Kind::Document, bad.into())
+                .err()
+                .unwrap();
+            assert_eq!(err, Error::Unreadable);
+        }
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_unsupported_media_type_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("application/pdf", b"%PDF".to_vec()),
+            Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_oversized_image_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1]),
+            Upload::Refused(msg) if msg.contains("10 MB")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_returns_kept_id_on_created_response() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![(201, r#"{"attachment_id":"att-42"}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let uploaded = client.upload("image/png", b"\x89PNG".to_vec());
+        let requests = server.join().unwrap();
+        assert_eq!(uploaded, Upload::Kept("att-42".into()));
+        assert_eq!(
+            requests[0].0,
+            "POST /api/conversations/document/doc-1/attachments HTTP/1.1"
+        );
+        assert_eq!(requests[0].2, b"\x89PNG");
+    }
+
+    #[test]
+    fn upload_maps_413_legacy_rejection_to_update_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(413, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert_eq!(
+            result,
+            Upload::Refused(
+                "This Agent Backbone cannot take images. Update it to send them.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn upload_maps_415_to_media_type_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(415, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert_eq!(
+            result,
+            Upload::Refused("Only whole PNG, JPEG, GIF and WebP images can be sent.".into())
+        );
+    }
+
+    #[test]
+    fn show_distinguishes_not_found_detail_from_bare_404() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![
+                (404, r#"{"detail":{"code":"not_found"}}"#.into()),
+                (404, "{}".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert_eq!(client.show(&Page::Newest), Err(Error::UnknownArtifact));
+        assert_eq!(client.show(&Page::Newest), Err(Error::Unavailable));
+        server.join().unwrap();
+    }
 }

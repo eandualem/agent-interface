@@ -1242,4 +1242,414 @@ mod tests {
         assert_eq!(head_error, Some(UNAVAILABLE));
         assert!(head_read_at.is_none());
     }
+
+    mod view_tests {
+        use super::*;
+        use crate::desktop::views::{
+            Data, Opening, Section, pins, seen,
+            test_backbone::{BoundViewHarness, FakeReply},
+        };
+        use agent_interface_roster::views::decisions::{Link, Target};
+        use serde_json::{Value, json};
+        use sha2::{Digest, Sha256};
+
+        fn fixture_doc_41() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../roster/src/views/fixtures/document-summary.json"
+            ))
+            .expect("parse document-summary fixture")
+        }
+
+        fn revision_payload(
+            id: u64,
+            document_id: &str,
+            title: &str,
+            supersedes_id: Option<u64>,
+            superseded_by: Option<u64>,
+            html: &str,
+        ) -> Value {
+            let digest = format!("{:x}", Sha256::digest(html.as_bytes()));
+            json!({
+                "id": id,
+                "document_id": document_id,
+                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "author_name": "builder",
+                "agent_name": "builder",
+                "title": title,
+                "summary": "Revision summary.",
+                "created_at": "2026-11-10T12:00:00Z",
+                "content_bytes": html.len(),
+                "content_sha256": digest,
+                "supersedes_id": supersedes_id,
+                "superseded_by": superseded_by,
+                "html": html
+            })
+        }
+
+        fn list_response(items: Vec<Value>) -> Value {
+            json!({
+                "items": items,
+                "has_more": false,
+                "next_before_id": null
+            })
+        }
+
+        #[gpui::test]
+        fn opening_document_fetches_html_revision_into_reader(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let rev_id = doc["id"].as_u64().unwrap();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-open-html",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": rev_id.to_string(),
+                                "created_at": "2026-11-09T16:12:05Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let since = harness.backbone.requests().len();
+            let meta = harness.read(|pane, _| {
+                let Some(Data::Reports(page)) = &pane.data else {
+                    panic!("expected documents list");
+                };
+                match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document item"),
+                }
+            });
+            harness.update(|pane, _, cx| {
+                // Keep native webview occluded in headless test windows so no OS WebView is spawned.
+                pane.occlude_web(true, cx);
+                open(pane, meta.clone(), cx);
+            });
+            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
+            harness.wait_until(|pane, _| {
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let origin = harness
+                .read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+            let (is_seen, _) = seen::lookup(&origin, |s| s.item(&item(meta)));
+            assert!(is_seen, "opening a document should mark its revision seen");
+            assert!(harness.read(|pane, _| {
+                pane.documents
+                    .page()
+                    .is_some_and(|h| h.contains("How the queue works"))
+            }));
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn stepping_to_older_document_revision_fetches_superseded_id(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+            let rev41 = fixture_doc_41();
+            let rev42 = revision_payload(
+                42,
+                doc_id,
+                "How the queue works",
+                Some(41),
+                None,
+                "<h1>Queue v2</h1>\n",
+            );
+            let list_doc = rev42.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-step-older",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route("GET", "/api/documents/42", FakeReply::ok(rev42));
+                    backbone.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": "42",
+                                "created_at": "2026-11-10T12:00:00Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let meta42 = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true, cx);
+                open(pane, meta42, cx);
+            });
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 42)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let since = harness.backbone.requests().len();
+            let older = harness.read(|pane, _| {
+                let current = pane.documents.loaded.as_ref().expect("rev 42 loaded");
+                let prev_id = current.supersedes_id.expect("rev 42 supersedes 41");
+                revision_of(current, prev_id)
+            });
+            harness.update(|pane, _, cx| open(pane, older, cx));
+            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            assert_eq!(
+                harness.read(|pane, _| {
+                    let loaded = pane.documents.loaded.as_ref().unwrap();
+                    next_revision(loaded, pane.documents.newest)
+                }),
+                Some(42)
+            );
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn closing_document_reader_returns_to_documents_list(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-close-reader",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({ "items": [] })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true, cx);
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| pane.documents.loaded.is_some());
+            harness.draw();
+
+            let since = harness.backbone.requests().len();
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            harness.update(|pane, window, cx| assert!(pane.key(&escape, window, cx)));
+            harness.drive_until_request(since, "GET", "/api/documents?limit=100");
+            harness.wait_until(|pane, _| {
+                pane.reports.open.is_none() && matches!(pane.data, Some(Data::Reports(_)))
+            });
+            harness.draw();
+
+            assert!(harness.read(|pane, _| pane.documents.loaded.is_none()));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn pinned_unlisted_document_fetches_newest_revision_metadata(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let listed = fixture_doc_41();
+            let unlisted_id = "019a7b2c5d107c3e9a412f6b8c0d1e88";
+            let pinned_meta: DocumentMetadata = serde_json::from_value(revision_payload(
+                10,
+                unlisted_id,
+                "Pinned older architecture note",
+                None,
+                None,
+                "<p>v1</p>",
+            ))
+            .unwrap();
+
+            let mut harness = BoundViewHarness::open_section(
+                "doc-unlisted-pin",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![listed])),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": "15",
+                                "created_at": "2026-11-11T09:00:00Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            // Pin a document that is absent from the first page, then trigger pin check.
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, _, cx| {
+                let origin = pane.connection.as_ref().unwrap().identity().clone();
+                pins::toggle_document(&origin, &pinned_meta, cx);
+                check_pins(pane, cx);
+            });
+            harness.drive_until_request(
+                since,
+                "GET",
+                &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
+            );
+            harness.wait_until(|pane, _| {
+                pane.reports
+                    .pinned
+                    .iter()
+                    .any(|m| m.document_id == unlisted_id && m.id == 15)
+            });
+            harness.draw();
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn opening_document_link_resolves_newest_revision_into_reader(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let rev_id = doc["id"].as_u64().unwrap();
+            let mut harness = BoundViewHarness::open(
+                "doc-open-link",
+                agent_interface_core::View::of(agent_interface_core::ViewKind::Reports),
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/decisions",
+                        FakeReply::ok(json!({ "items": [], "older": null })),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": rev_id.to_string(),
+                                "created_at": "2026-11-09T16:12:05Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Decisions(_))));
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.occlude_web(true, cx);
+                pane.open_on(
+                    Opening::Link(Link {
+                        title: "How the queue works".into(),
+                        target: Target::Document {
+                            document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
+                        },
+                        state: Default::default(),
+                    }),
+                    window,
+                    cx,
+                );
+            });
+            harness.drive_until_request(
+                since,
+                "GET",
+                "/api/documents/019a7b2c5d107c3e9a412f6b8c0d1e23/revisions?limit=1",
+            );
+            harness.wait_until(|pane, _| {
+                if let Some(failure) = pane.reports.waiting.link_failure(pane.shown) {
+                    panic!(
+                        "link failed unexpectedly: {failure:?} (error={:?})",
+                        pane.error
+                    );
+                }
+                pane.reports.open.is_some()
+            });
+            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            harness.finish();
+        }
+    }
 }
