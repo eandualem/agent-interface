@@ -79,19 +79,10 @@ fn xwayland_scale() -> Option<f32> {
     #[cfg(target_os = "linux")]
     {
         static SCALE: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| {
-            let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-            if set("WAYLAND_DISPLAY").is_none()
-                || set("GPUI_X11_SCALE_FACTOR").is_some()
-                || super::onboarding::under_wsl()
-                || xft_dpi_set()
-            {
-                return None;
-            }
-            Some(
-                set("GDK_SCALE")
-                    .and_then(|scale| scale.trim().parse::<f32>().ok())
-                    .filter(|scale| scale.is_finite() && *scale >= 1.0)
-                    .unwrap_or(1.0),
+            xwayland_scale_in(
+                |name| std::env::var(name).ok(),
+                super::onboarding::under_wsl(),
+                xft_dpi_set,
             )
         });
         *SCALE
@@ -100,29 +91,42 @@ fn xwayland_scale() -> Option<f32> {
     None
 }
 
-/// Whether the X server's resources set `Xft.dpi`, which GPUI follows.
+/// `xwayland_scale` from the environment `var` gives, whether this is WSL,
+/// and whether `Xft.dpi` is set, asked last as it needs the X server.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn xwayland_scale_in(
+    var: impl Fn(&str) -> Option<String>,
+    wsl: bool,
+    xft_dpi_set: impl FnOnce() -> bool,
+) -> Option<f32> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    if set("WAYLAND_DISPLAY").is_none() || set("GPUI_X11_SCALE_FACTOR").is_some() || wsl {
+        return None;
+    }
+    if xft_dpi_set() {
+        return None;
+    }
+    Some(
+        set("GDK_SCALE")
+            .and_then(|scale| scale.trim().parse::<f32>().ok())
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0),
+    )
+}
+
+/// Whether `Xft.dpi` is set where GPUI looks for it: the server's
+/// resources, else `~/.Xresources` or `~/.Xdefaults` and `$XENVIRONMENT`,
+/// wildcards such as `*dpi` included.
 #[cfg(target_os = "linux")]
 fn xft_dpi_set() -> bool {
-    use x11rb::{
-        connection::Connection,
-        protocol::xproto::{AtomEnum, ConnectionExt},
-    };
     let read = || -> Result<bool, Box<dyn std::error::Error>> {
-        let (connection, screen) = x11rb::connect(None)?;
-        let root = connection.setup().roots[screen].root;
-        let resources = connection
-            .get_property(
-                false,
-                root,
-                AtomEnum::RESOURCE_MANAGER,
-                AtomEnum::STRING,
-                0,
-                u32::MAX / 4,
-            )?
-            .reply()?;
-        Ok(String::from_utf8_lossy(&resources.value)
-            .lines()
-            .any(|line| line.trim_start().starts_with("Xft.dpi:")))
+        let (connection, _) = x11rb::connect(None)?;
+        let resources = x11rb::resource_manager::new_from_default(&connection)?;
+        Ok(resources
+            .get_value::<f32>("Xft.dpi", "Xft.dpi")
+            .ok()
+            .flatten()
+            .is_some())
     };
     // Unreadable resources leave GPUI's own choice.
     read().unwrap_or(true)
@@ -1008,6 +1012,39 @@ mod tests {
     use gpui::{MouseDownEvent, ScrollWheelEvent, TouchEvent, TouchPhase, px};
 
     use super::*;
+
+    #[test]
+    fn xwayland_draws_at_the_compositors_scale_unless_a_scale_is_set() {
+        let scale = |pairs: &[(&str, &str)], wsl: bool, xft: bool| {
+            xwayland_scale_in(
+                |name| {
+                    pairs
+                        .iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                wsl,
+                || xft,
+            )
+        };
+        let wayland = ("WAYLAND_DISPLAY", "wayland-1");
+        assert_eq!(
+            scale(&[wayland, ("GDK_SCALE", "2")], false, false),
+            Some(2.0)
+        );
+        assert_eq!(scale(&[wayland], false, false), Some(1.0));
+        assert_eq!(
+            scale(&[wayland, ("GDK_SCALE", "0.5")], false, false),
+            Some(1.0)
+        );
+        assert_eq!(scale(&[("GDK_SCALE", "2")], false, false), None);
+        assert_eq!(
+            scale(&[wayland, ("GPUI_X11_SCALE_FACTOR", "1.5")], false, false),
+            None
+        );
+        assert_eq!(scale(&[wayland, ("GDK_SCALE", "2")], true, false), None);
+        assert_eq!(scale(&[wayland, ("GDK_SCALE", "2")], false, true), None);
+    }
 
     #[test]
     fn shrink_input_scales_pointer_scroll_pixels_vs_lines_and_touch_coordinates() {

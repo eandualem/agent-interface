@@ -100,6 +100,12 @@ impl Render for Browser {
             self.reset_focus = true;
         }
         if std::mem::take(&mut self.reset_focus) {
+            // Settings closed: what had the keyboard before gets it back.
+            let previous = self
+                .settings
+                .is_none()
+                .then(|| self.focus_before_settings.take())
+                .flatten();
             if let Some((settings, _)) = &self.settings {
                 let focus = settings.read(cx).focus_handle();
                 if !focus.contains_focused(window, cx) {
@@ -119,6 +125,8 @@ impl Render for Browser {
             {
                 // First run covers the window and keeps the focus it placed,
                 // until it starts to fade.
+            } else if let Some(focus) = previous {
+                window.focus(&focus, cx);
             } else if let Some(focus) = &self.navigation {
                 window.focus(focus, cx);
             }
@@ -444,7 +452,10 @@ impl Render for Browser {
                                 .as_ref()
                                 .and_then(|layout| layout.model().pane())
                                 .is_some_and(|leaf| leaf.id == id);
-                            if shown && browser.profile_picker.is_none() {
+                            if shown
+                                && browser.profile_picker.is_none()
+                                && browser.settings.is_none()
+                            {
                                 terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
                             }

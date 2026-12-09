@@ -1662,6 +1662,15 @@ build-time advisory exception are described below.
   before a file drag enters or drops on a window: GPUI treats nothing as
   hovered while the last input was a key press, and does not count a file
   drag as pointer input, so a drop just after typing would reach no pane. A window keeps the minimum size it opened with until reopened.
+  On Linux the app draws through X11 only, so a Wayland desktop shows it under
+  XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
+  GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
+  WSLg, GPUI's guess from the screen's pixel density is replaced by the
+  compositor's: `GDK_SCALE`, else 1. The first window measures GPUI's scale,
+  keeps the correction for every window, and resizes itself to the size it
+  asked for; its minimum size and first placement still use GPUI's scale, as
+  GPUI can't change them once open. The interface size setting shows the
+  person's own size, never the correction.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
 - **GPUI test support:** the app's dev-dependency on `gpui` turns on its
@@ -2001,13 +2010,20 @@ launcher rollback. An ordinary Linux desktop keeps its per-user XDG launcher.
 
 Linux windows request client decorations and draw a matching right-side caption
 with minimize, maximize/restore and close controls, plus invisible resize edges.
+On a tiling window manager (known by `XDG_CURRENT_DESKTOP`, else by its IPC
+socket), which places and frames windows itself, they request server
+decorations and draw no caption or resize edges.
 The app sets Motif decoration hints on its own X11 windows through pinned
 `x11rb` 0.13.2 (MIT OR Apache-2.0), so an opaque caption also works without
 a compositor or GTK shadow extensions, including the WSLg X11 host. Theme
 variant hints follow the selected appearance. A failed X11 connection retains
 GPUI’s decoration fallback; window-manager ownership and functions are unchanged. macOS retains the native traffic lights. Linux uses
 DejaVu Sans Mono (the documented runtime font) for terminal cells, avoiding a
-proportional fallback for the macOS-only Menlo family. Graphical Ubuntu CI checks
+proportional fallback for the macOS-only Menlo family. A terminal family that
+isn't installed, or whose printable ASCII characters don't all advance alike
+(within 0.01 px), is replaced by fontconfig's `monospace`, asked only then,
+and else by the first installed of a short list of monospaced families: GPUI
+would otherwise draw it in a proportional interface font. Graphical Ubuntu CI checks
 ASCII font metrics (`linux_terminal_font_has_uniform_ascii_cells`), launches
 the real window with a terminal fixture on a private X11 desktop
 (`scripts/test-linux-desktop.py`) verifying decoration hints and clean close
@@ -2872,7 +2888,10 @@ without a refusal, such as one that times out or finds the service
 unreachable, keeps it polling. Polls are reads, outside the page's
 one-request-at-a-time guard. The login is held with that task; dropping
 it, by **Cancel** or because Settings closed, stops polling and sends `pro
-login cancel ID` in the background, unless the login already ended. A one-time
+login cancel ID` in the background, unless the login already ended. While a
+login waits, Esc, a press outside Settings, Close and moving Settings to
+another window leave Settings open; its close button, closing the window and
+quitting still close it, as with a profile's form or setup under way. A one-time
 code pasted from the website goes to `pro login complete ID --code-stdin` on
 stdin, never in arguments, notes or logs. A profile create refused with
 `pro_required` is recorded with that code, and New Profile then offers sign-up.
@@ -2928,9 +2947,12 @@ result of one the page has left changes nothing.
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows; Back again leaves at once. A page
-closed with a join in progress, by Back again, another Settings tab or the
-window, sends the cancellation from a thread of its own a few times. Quitting
+shows; Back again leaves at once. Esc goes
+back only once no join is in progress, and never closes Settings over one: nor
+does a press outside Settings, Close, or Settings moving to another window.
+A page closed with a join in progress, by Back again, another Settings tab,
+Settings' close button or the window, sends the cancellation from a thread of
+its own a few times. Quitting
 the app, or closing its last window, first waits up to three seconds for those
 cancellations' first attempt. After a broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record

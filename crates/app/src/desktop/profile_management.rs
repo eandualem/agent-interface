@@ -320,6 +320,15 @@ impl Management {
     pub(super) fn leave(&mut self) {
         self.ticket.cancel();
     }
+    /// Whether closing the page would drop a form being filled in or a
+    /// setup that hasn't finished.
+    pub(super) fn under_way(&self, cx: &gpui::App) -> bool {
+        self.choices.is_some()
+            || self
+                .setup
+                .as_ref()
+                .is_some_and(|(setup, _)| !setup.read(cx).finished())
+    }
     fn back(&mut self, cx: &mut Context<Self>) {
         self.ticket.cancel();
         cx.emit(Back);

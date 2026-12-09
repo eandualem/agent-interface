@@ -395,6 +395,10 @@ impl EventEmitter<Back> for Pane {}
 impl EventEmitter<Open> for Pane {}
 impl EventEmitter<Again> for Pane {}
 impl Pane {
+    pub(super) fn finished(&self) -> bool {
+        self.finished
+    }
+
     pub fn new(
         client: Client,
         directory: PathBuf,

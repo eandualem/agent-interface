@@ -28,8 +28,6 @@ pub(super) fn frame(
             || (cfg!(target_os = "linux")
                 && matches!(window.window_decorations(), Decorations::Client { .. })))
         && !window.is_fullscreen();
-    // What the window manager offers, as a Wayland compositor tells it.
-    let controls = window.window_controls();
     let (t, c) = (tokens(), colors());
     let mut frame = div().relative().size_full().flex().flex_col();
     if client {
@@ -53,22 +51,18 @@ pub(super) fn frame(
                     }
                 })
                 .child(div().flex_1().child(title))
-                .when(controls.minimize, |el| {
-                    el.child(button("window-minimize", "minus", |window, _| {
-                        window.minimize_window()
-                    }))
-                })
-                .when(controls.maximize, |el| {
-                    el.child(button(
-                        "window-maximize",
-                        if window.is_maximized() {
-                            "layers"
-                        } else {
-                            "square"
-                        },
-                        |window, _| window.zoom_window(),
-                    ))
-                })
+                .child(button("window-minimize", "minus", |window, _| {
+                    window.minimize_window()
+                }))
+                .child(button(
+                    "window-maximize",
+                    if window.is_maximized() {
+                        "layers"
+                    } else {
+                        "square"
+                    },
+                    |window, _| window.zoom_window(),
+                ))
                 .child(button("window-close", "x", |window, cx| {
                     // As Close Window does, so a window may keep unsaved work.
                     window.dispatch_action(Box::new(super::CloseWindow), cx)

@@ -169,7 +169,7 @@ impl Pane {
     }
 
     /// Whether a join was started and hasn't ended.
-    fn join_live(&self) -> bool {
+    pub(super) fn join_live(&self) -> bool {
         self.join.is_some() && !matches!(self.stage, Stage::Ended { .. })
     }
 
@@ -554,6 +554,16 @@ impl Render for Pane {
         let (t, c) = (tokens(), colors());
         let mut page = div()
             .track_focus(&self.focus)
+            // Esc goes back, but never gives a join in progress up: Back
+            // and Cancel do that.
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    if !pane.join_live() {
+                        pane.back(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
@@ -1205,5 +1215,97 @@ exit $(/bin/cat "$exit_file")
         assert_eq!(sent[1]["action"], "join_profile");
         assert_eq!(sent[2]["action"], "cancel_join_profile");
         assert_eq!(sent[1]["request_id"], sent[2]["request_id"]);
+    }
+
+    /// Esc in Settings › Profiles › Join never gives a join waiting for
+    /// approval up, nor closes Settings over it; once the join ended, Esc
+    /// goes back to the list, and from the list it closes Settings.
+    #[gpui::test]
+    fn escape_keeps_a_waiting_join_and_goes_back_once_it_ended(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::settings_window::{Dismiss, SettingsWindow};
+        let dir = tempfile::tempdir().unwrap();
+        let cancelled = (
+            0,
+            json!({
+                "schema_version": 3,
+                "request_id": "__REQ_ID__",
+                "seq": 3,
+                "type": "result",
+                "action": "cancel_join_profile",
+                "status": "completed",
+                "code": "join_cancelled",
+                "message": "cancelled",
+                "data": {"cancelled_request_id": "__REQ_ID__", "can_start_new_request": true},
+                "completed_steps": ["cancel"],
+                "retry": "new_request"
+            }),
+        );
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                approval_required_reply(),
+                cancelled,
+            ],
+        );
+        crate::desktop::tests::allow_external_wakes(cx);
+        let (settings, cx) = cx.add_window_view(SettingsWindow::for_test);
+        let dismissed = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let count = dismissed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&settings, move |_, _: &Dismiss, _| {
+                count.set(count.get() + 1)
+            })
+        });
+        let profiles = settings.update(cx, |settings, cx| {
+            settings.open_profiles_with_client(client, cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        profiles.update_in(cx, |page, window, cx| page.start_join_for_test(window, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let pane = profiles.read_with(cx, |page, _| page.join_pane().expect("join pane open"));
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |view, _| view.join_live()));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |view, _| view.join_live()));
+        assert!(profiles.read_with(cx, |page, cx| page.under_way(cx)));
+        assert_eq!(read_captured(&capture).len(), 2, "Esc sent no cancellation");
+        assert_eq!(dismissed.get(), 0, "Esc kept Settings open over the join");
+        settings.update_in(cx, |settings, window, cx| {
+            window.focus(&settings.focus_handle(), cx)
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            dismissed.get(),
+            0,
+            "Esc on Settings kept it open over the join"
+        );
+
+        pane.update(cx, |view, cx| view.cancel(cx));
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |view, _| view.join_live()));
+        pane.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(profiles.read_with(cx, |page, _| page.join_pane().is_none()));
+        assert_eq!(dismissed.get(), 0, "Esc went back to the list");
+
+        settings.update_in(cx, |settings, window, cx| {
+            window.focus(&settings.focus_handle(), cx)
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(dismissed.get(), 1, "Esc on the list closes Settings");
     }
 }

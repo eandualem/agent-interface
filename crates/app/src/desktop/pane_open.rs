@@ -612,7 +612,8 @@ impl Browser {
     }
 
     pub(super) fn pick_library(&mut self, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        // Settings over the window keeps the library it was opened for.
+        if self.saving || self.save_failed || self.settings.is_some() {
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {

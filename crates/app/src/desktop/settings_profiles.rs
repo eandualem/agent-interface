@@ -183,8 +183,9 @@ impl Profiles {
                         .find(|w| w.read(cx).is_ok_and(|b| b.directory == directory))
                     {
                         let _ = w.update(cx, |b, window, cx| {
-                            b.dismiss_settings(cx);
-                            b.open_profile_connections(&profile, &name, window, cx)
+                            if b.leave_settings(cx) {
+                                b.open_profile_connections(&profile, &name, window, cx)
+                            }
                         });
                     }
                 });
@@ -196,6 +197,18 @@ impl Profiles {
         });
         self.detail = Some((pane, vec![back, open, connections]));
         cx.notify();
+    }
+
+    /// Whether closing the page would give up a join or drop a form or
+    /// setup under way.
+    pub fn under_way(&self, cx: &App) -> bool {
+        self.join
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).join_live())
+            || self
+                .detail
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).under_way(cx))
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -235,9 +248,11 @@ fn show_in_browser(
             if let Some(client) = client {
                 browser.use_profile_client(client);
             }
-            // What opens is in the window, under Settings.
-            browser.dismiss_settings(cx);
-            browser.open_from_setup(open, None, window, cx);
+            // What opens is in the window, under Settings: unsaved theme
+            // edits keep Settings open, asking, and nothing opens.
+            if browser.leave_settings(cx) {
+                browser.open_from_setup(open, None, window, cx);
+            }
         });
     }
 }
@@ -249,8 +264,9 @@ fn new_profile(origin: &Origin, client: Option<Client>, cx: &mut App) {
                 browser.use_profile_client(client);
             }
             window.activate_window();
-            browser.dismiss_settings(cx);
-            browser.open_profile_flow(String::new(), window, cx);
+            if browser.leave_settings(cx) {
+                browser.open_profile_flow(String::new(), window, cx);
+            }
         });
     }
 }

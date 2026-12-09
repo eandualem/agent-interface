@@ -116,7 +116,12 @@ pub(crate) fn monospace_family(text_system: &TextSystem, family: &SharedString) 
         return usable.clone();
     }
     let usable = std::iter::once(family.clone())
-        .chain(system_monospace().map(SharedString::from))
+        // Asked only when the family itself won't do.
+        .chain(
+            std::iter::once_with(system_monospace)
+                .flatten()
+                .map(SharedString::from),
+        )
         .chain(MONOSPACE_FAMILIES.map(SharedString::from))
         .find(|candidate| {
             let id = text_system.resolve_font(&gpui::font(candidate.clone()));
@@ -124,7 +129,8 @@ pub(crate) fn monospace_family(text_system: &TextSystem, family: &SharedString) 
             text_system
                 .get_font_for_id(id)
                 .is_some_and(|font| font.family == *candidate)
-                && advances_alike(text_system, id, px(13.0))
+                // Rounding in a font's metrics doesn't replace it.
+                && advances_alike(text_system, id, px(13.0), 0.01)
         })
         .unwrap_or_else(|| family.clone());
     if usable != *family {
@@ -158,13 +164,24 @@ fn is_monospaced(text_system: &TextSystem, appearance: &Appearance) -> bool {
         text_system,
         text_system.resolve_font(&font),
         px(appearance.font_size),
+        // Batched runs need cells exactly alike, or they drift.
+        0.0,
     )
 }
 
-fn advances_alike(text_system: &TextSystem, font_id: gpui::FontId, size: Pixels) -> bool {
+fn advances_alike(
+    text_system: &TextSystem,
+    font_id: gpui::FontId,
+    size: Pixels,
+    tolerance: f32,
+) -> bool {
     let advance = |ch| text_system.advance(font_id, size, ch).map(|a| a.width).ok();
-    let cell = advance('M');
-    cell.is_some() && (b' '..=b'~').all(|byte| advance(char::from(byte)) == cell)
+    let Some(cell) = advance('M') else {
+        return false;
+    };
+    (b' '..=b'~').all(|byte| {
+        advance(char::from(byte)).is_some_and(|width| (width - cell).abs() <= px(tolerance))
+    })
 }
 
 /// A view that draws the panes of one tmux window and sends typed keys to one
@@ -2467,6 +2484,17 @@ mod tests {
                 vcx.read_from_clipboard().and_then(|item| item.text()),
                 Some("hello".into())
             );
+
+            // Omarchy's universal copy arrives as Ctrl+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                vcx.simulate_keystrokes("ctrl-insert");
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("hello".into())
+                );
+            }
         }
 
         #[gpui::test]

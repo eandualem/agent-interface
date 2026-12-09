@@ -198,8 +198,8 @@ pub fn show(cx: &mut App) {
             });
             return;
         }
-        // Unsaved theme edits keep it where it is, asking about them.
-        if !view.update(cx, |view, cx| view.may_close(cx)) {
+        // Something under way, or unsaved theme edits, keep it where it is.
+        if !view.update(cx, |view, cx| view.may_dismiss(cx)) {
             let _ = open_host.update(cx, |_, window, _| window.activate_window());
             return;
         }
@@ -222,8 +222,9 @@ impl Browser {
     ) {
         let view = cx.new(|cx| SettingsWindow::build(origin, vscode, window, cx));
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
-            browser.dismiss_settings(cx)
+            browser.leave_settings(cx);
         });
+        self.focus_before_settings = window.focused(cx);
         let focus = view.read(cx).focus_handle();
         window.focus(&focus, cx);
         if let Some(host) = window.window_handle().downcast::<Browser>() {
@@ -236,14 +237,28 @@ impl Browser {
         cx.notify();
     }
 
-    /// Close Settings, unless it holds unsaved theme edits: then it shows
-    /// them and asks, and the next request closes it.
+    /// Close Settings as a press outside it or Close asks: not while
+    /// something is under way in it, and as `leave_settings` otherwise.
     pub(super) fn dismiss_settings(&mut self, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.settings
-            && view.update(cx, |view, cx| view.may_close(cx))
+            && view.update(cx, |view, cx| view.may_dismiss(cx))
         {
             self.close_settings(cx);
         }
+    }
+
+    /// Close Settings as its close button or one of its pages asks, unless
+    /// it holds unsaved theme edits: then it shows them and asks, and the
+    /// next request closes it. Whether Settings is closed now.
+    pub(super) fn leave_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((view, _)) = &self.settings else {
+            return true;
+        };
+        let may = view.update(cx, |view, cx| view.may_close(cx));
+        if may {
+            self.close_settings(cx);
+        }
+        may
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -268,8 +283,13 @@ pub(super) fn layer(view: Entity<SettingsWindow>, cx: &mut Context<Browser>) -> 
         .flex()
         .items_center()
         .justify_center()
-        // Clear of the title bar, where macOS draws the window buttons.
-        .pt(px(t.size.titlebar))
+        // Clear of the title bar, where macOS draws the window buttons; a
+        // Linux caption sits outside the content.
+        .pt(px(if cfg!(target_os = "macos") {
+            t.size.titlebar
+        } else {
+            t.space.s24
+        }))
         .pb(px(t.space.s24))
         .px(px(t.space.s24))
         .bg(c.shadow)
@@ -488,6 +508,24 @@ impl SettingsWindow {
             pro.update(cx, |pro, cx| pro.refresh(cx));
         }
         self.page = page;
+    }
+
+    /// Whether closing now would give up something under way: a join, a
+    /// profile's form or setup, or a Pro sign-in.
+    fn under_way(&self, cx: &App) -> bool {
+        self.profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles.read(cx).under_way(cx))
+            || self
+                .pro
+                .as_ref()
+                .is_some_and(|pro| pro.read(cx).signing_in())
+    }
+
+    /// Whether Esc, a press outside, Close or a move to another window may
+    /// close it: never while something is under way, else as `may_close`.
+    fn may_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        !self.under_way(cx) && self.may_close(cx)
     }
 
     /// Whether the window may close now. Unsaved theme edits are only
@@ -1620,9 +1658,13 @@ impl Render for SettingsWindow {
                 .size_full()
                 .flex()
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
+                // Pages that go back on Esc take it first; it never closes
+                // Settings over something under way.
+                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        cx.emit(Dismiss);
+                        if !view.under_way(cx) {
+                            cx.emit(Dismiss);
+                        }
                         cx.stop_propagation();
                     }
                 }))
@@ -1671,6 +1713,77 @@ impl Render for SettingsWindow {
 mod tests {
     use super::*;
 
+    /// Settings as a layer over its main window: Esc, a press outside it and
+    /// Close close it and give the keyboard back to what had it; Close while
+    /// a shortcut is recorded is recorded instead.
+    #[gpui::test]
+    fn settings_over_its_window_closes_on_esc_a_press_outside_or_close_and_gives_focus_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, mut vcx) = crate::desktop::scenarios::open_browser(
+            None,
+            Err("no external source".into()),
+            None,
+            cx,
+        );
+        let vcx = &mut vcx;
+        let before = vcx.update(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            focus
+        });
+        let open = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .update(vcx, |browser, window, cx| {
+                    let origin = super::super::settings_profiles::Origin::capture(cx);
+                    browser.open_settings(origin, None, window, cx)
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            window
+                .read_with(vcx, |browser, _| {
+                    browser.settings.as_ref().map(|(view, _)| view.clone())
+                })
+                .unwrap()
+                .expect("Settings open over the window")
+        };
+        let closed = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            window
+                .read_with(vcx, |browser, _| browser.settings.is_none())
+                .unwrap()
+        };
+
+        open(vcx);
+        vcx.simulate_keystrokes("escape");
+        assert!(closed(vcx), "Esc closes Settings");
+        assert!(
+            vcx.update(|window, _| before.is_focused(window)),
+            "the keyboard goes back to what had it"
+        );
+
+        open(vcx);
+        vcx.simulate_click(point(px(4.0), px(400.0)), gpui::Modifiers::none());
+        assert!(closed(vcx), "a press outside closes Settings");
+
+        let view = open(vcx);
+        view.update_in(vcx, |settings, window, cx| {
+            settings.select_page(Page::Shortcuts, cx);
+            settings.recording = Some(shortcuts::Command::NewTab);
+            window.focus(&settings.focus, cx);
+        });
+        vcx.simulate_keystrokes(shortcuts::platform_key("cmd-w"));
+        assert!(!closed(vcx), "Close while recording is recorded");
+
+        view.update(vcx, |settings, _| settings.recording = None);
+        vcx.simulate_keystrokes(shortcuts::platform_key("cmd-w"));
+        assert!(closed(vcx), "Close closes Settings");
+
+        crate::desktop::scenarios::close_browser(window, vcx);
+    }
+
     fn open_settings(
         cx: &mut gpui::TestAppContext,
     ) -> (gpui::Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
@@ -1708,11 +1821,6 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        assert_eq!(
-            cx.update(|_, cx| cx.windows().len()),
-            1,
-            "intercepted Close shortcut must not close SettingsWindow while recording"
-        );
         view.read_with(cx, |settings, _| {
             assert_eq!(settings.recording, Some(shortcuts::Command::NewTab));
             assert!(

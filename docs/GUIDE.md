@@ -596,7 +596,9 @@ is approved there.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
-**Back**, gives a join in progress up. Adding a machine needs Pro on the
+**Back**, gives a join in progress up, as closing Settings with its close
+button or closing the window does. Esc or a click outside Settings leaves a
+join in progress alone. Adding a machine needs Pro on the
 profile's home, and a machine that serves a profile already needs Pro to join
 another.
 
