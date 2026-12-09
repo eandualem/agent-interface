@@ -462,7 +462,7 @@ impl Sheets {
             )
         })
     }
-    fn navigate(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             self.open_record(
                 open.record.clone(),

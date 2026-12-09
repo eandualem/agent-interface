@@ -137,7 +137,7 @@ impl Sheets {
 
     /// Each workbook as the list shows it, with what this person pinned,
     /// archived and opened.
-    fn entries(&self) -> Vec<super::super::listing::Entry> {
+    pub(super) fn entries(&self) -> Vec<super::super::listing::Entry> {
         use super::super::{archive, listing};
         let origin_key = super::super::seen::origin_key(self.source.identity());
         let flags: Vec<(bool, bool)> = super::super::pins::lookup(&origin_key, |pins| {
@@ -839,7 +839,7 @@ impl Sheets {
         )
     }
 
-    fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }

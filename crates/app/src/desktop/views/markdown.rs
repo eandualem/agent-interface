@@ -863,4 +863,38 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn document_strips_yaml_front_matter_while_authored_keeps_leading_rule() {
+        let source = "---\ntitle: Guide\n---\nHello world";
+        let doc = document(source);
+        assert_eq!(
+            doc.as_slice(),
+            [Block::Paragraph(Inline {
+                text: "Hello world".into(),
+                marks: Vec::new(),
+                links: Vec::new(),
+            })]
+        );
+        let auth = authored(source);
+        assert_eq!(auth.first(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn bare_url_shortens_to_host_while_preserving_balanced_parentheses_for_copy() {
+        let blocks =
+            parse_authored("See https://en.wikipedia.org/wiki/Rust_(programming_language).");
+        let Block::Paragraph(inline) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(inline.text, "See en.wikipedia.org ↗.");
+        assert_eq!(
+            inline.links,
+            [Link {
+                range: 4.."See en.wikipedia.org ↗".len(),
+                url: "https://en.wikipedia.org/wiki/Rust_(programming_language)".into(),
+                copy_url: true,
+            }]
+        );
+    }
 }
