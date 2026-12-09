@@ -65,6 +65,11 @@ jobs:
 
       - name: Install tmux (macOS)
         if: runner.os == 'macOS'
+        # The runner's Homebrew is recent: updating it or cleaning up after
+        # the install only adds time.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install tmux
 
       - name: Show tool versions
@@ -76,9 +81,6 @@ jobs:
           tmux -V
           cc --version
 
-      # A fresh checkout gives every workspace source a new modification
-      # time, so Cargo rebuilds the workspace crates on every run: their
-      # artifacts, about two fifths of the build, are left out of the cache.
       - id: cargo-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
@@ -87,9 +89,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            !target/debug/deps/*agent_interface*
-            !target/debug/agent-interface
-            !target/debug/examples
             .native/zig-cache
             .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
@@ -127,6 +126,12 @@ jobs:
           xvfb-run -a cargo nextest run --workspace --locked --run-ignored only
           -E 'test(=desktop::terminal::tests::linux_terminal_font_has_uniform_ascii_cells)'
 
+      # A new entry keeps only the dependencies' artifacts: every run rebuilds
+      # the workspace's own crates, and older dependency builds would pile up.
+      - name: Prune the build for a new cache entry
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: python3 scripts/prune_ci_cache.py
+
       # Under a key of its own, so the next passing run still saves the complete
       # build under the real key; restore-keys finds this one meanwhile.
       - name: Preserve compilation for a corrected check
@@ -138,9 +143,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            !target/debug/deps/*agent_interface*
-            !target/debug/agent-interface
-            !target/debug/examples
             .native/zig-cache
             .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
@@ -182,9 +184,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            !target/debug/deps/*agent_interface*
-            !target/debug/agent-interface
-            !target/debug/examples
             .native/zig-cache
             .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
