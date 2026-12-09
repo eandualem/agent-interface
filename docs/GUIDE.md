@@ -733,7 +733,9 @@ sheet…** asks which of your agents owns the new Sheet (Escape or **Cancel**
 closes the list). The card then says it is one of your Documents or Sheets,
 and **Open document** or **Open sheet** opens it in a Workspace pane beside
 Connections. That Document's or Sheet's bar says **From** and the name the connection
-had when you kept it, or **From a connected profile** when it had none. If
+had when you kept it, or **From a connected profile** when it had none. A
+kept Document runs none of its own scripts, and its Git diffs and code excerpts
+are not looked up in your checkouts. If
 Agent Backbone can't keep it, the pane says why: it has no room for another
 Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that

@@ -107,6 +107,9 @@ struct State {
     reader_waiting: bool,
     /// The update waiting for the user interface.
     update: Option<Update>,
+    /// The update that was waiting when a hidden tile was shown: dropped
+    /// once a fresh one is made, or handed over if the client exits first.
+    revealed: Option<Update>,
     /// Screens the user interface no longer needs, for the worker to reuse.
     spare: Vec<Screen>,
     /// Whether the client has exited: the reader has queued everything it
@@ -781,8 +784,9 @@ impl Panes {
     }
 
     /// Continue draining the control stream while the desktop tile is hidden.
-    /// Showing it discards any stale pre-hide update slot and wakes the worker
-    /// to publish fresh current screens (or resume a deferred snapshot).
+    /// Showing it sets aside any stale pre-hide update until fresh current
+    /// screens replace it, and wakes the worker to publish them (or resume a
+    /// deferred snapshot).
     pub(crate) fn set_visible(&self, visible: bool) {
         let mut state = self.shared.lock();
         let hidden = !visible;
@@ -791,9 +795,7 @@ impl Panes {
             if visible {
                 if !state.closed && !state.finished {
                     if let Some(stale) = state.update.take() {
-                        state
-                            .spare
-                            .extend(stale.screens.into_iter().map(|(_, screen)| screen));
+                        state.revealed = Some(stale);
                     }
                     state.reveal_refresh = true;
                 }
@@ -1601,6 +1603,11 @@ fn work(
                 layout: published_layout(&window),
                 screens: update,
             });
+            if let Some(replaced) = state.revealed.take() {
+                state
+                    .spare
+                    .extend(replaced.screens.into_iter().map(|(_, screen)| screen));
+            }
             window.geometry_changed = false;
             window.drawn_since_layout = false;
             drained_since_publish = 0;
@@ -1667,8 +1674,13 @@ fn work(
                 && recovering.is_none())
         {
             // Once the client has exited, the last changes still wait for the
-            // user interface to take the update before them.
+            // user interface to take the update before them. An update set
+            // aside when the tile was shown, which nothing replaced, is the
+            // newest frame there is.
             state.finished = true;
+            if state.update.is_none() {
+                state.update = state.revealed.take();
+            }
             drop(state);
             wake();
             return;
@@ -2659,6 +2671,111 @@ mod tests {
                 .is_err()
         );
         assert_eq!(panes.failure(), None);
+    }
+
+    /// A hidden pane's waiting frame, made stale by a resize, is still shown
+    /// once the pane is revealed if its client exits before a fresh capture.
+    #[test]
+    fn a_revealed_pane_keeps_its_newest_frame_when_the_client_exits_before_recapture() {
+        let server = TmuxServer::start().unwrap();
+        let signal = server.shell_command(&["wait-for", "-S", "raw"]);
+        // The pane prints what it is sent, unechoed. A full row leaves its
+        // cursor at the margin, a pane only tmux's capture draws.
+        server
+            .run(&[
+                "respawn-pane",
+                "-k",
+                "-t",
+                TmuxServer::SESSION,
+                &format!("stty raw -echo; {signal}; exec cat"),
+            ])
+            .unwrap();
+        server.run(&["wait-for", "raw"]).unwrap();
+        let initial = layout(&server);
+        let pane = initial.panes[0].id;
+        let cols = usize::from(initial.panes[0].cols);
+        let (older, newer) = ("A".repeat(cols), "B".repeat(cols));
+        // Attached with its cursor at the margin, and after each capture.
+        let target = format!("%{}", pane.0);
+        server
+            .run(&["send-keys", "-t", &target, "-l", &older])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server
+            .run(&["display-message", "-p", "-t", &target, "#{cursor_x}"])
+            .unwrap()
+            .trim()
+            != cols.to_string()
+        {
+            assert!(Instant::now() < deadline, "the row never filled");
+        }
+        let (panes, woken) = start_panes(&server, &initial);
+        wait_for_row(&panes, &woken, pane, &older);
+        let row = |screen: &Screen| -> String {
+            (0..screen.cols())
+                .filter_map(|col| screen.cell(0, col).map(|(text, _)| text.to_owned()))
+                .collect()
+        };
+        let wait = |what: &str, done: &dyn Fn(&State) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(&panes.shared.lock()) {
+                assert!(Instant::now() < deadline, "{what}");
+                thread::yield_now();
+            }
+        };
+
+        // Hidden, the pane's newer output waits as an update nobody takes.
+        panes.set_visible(false);
+        panes
+            .send_input(pane, format!("\r{newer}").as_bytes())
+            .unwrap();
+        wait("the newer output waits", &|state| {
+            state.update.as_ref().is_some_and(|update| {
+                update
+                    .screens
+                    .iter()
+                    .any(|(id, screen)| *id == pane && row(screen) == newer)
+            })
+        });
+        // Read in order with its output: the pane is current again.
+        panes.read_rows(pane, 0..1).unwrap();
+
+        // A resize makes it stale. tmux reports the layout change, then the
+        // new geometry, and perhaps the old geometry first: once two events
+        // are taken, the layout change is.
+        let seen = {
+            let state = panes.shared.lock();
+            state.queue_head_seq + state.queue.len() as u64
+        };
+        server
+            .run(&["resize-window", "-t", TmuxServer::SESSION, "-x", "120"])
+            .unwrap();
+        wait("the resize is taken", &|state| {
+            state.queue_head_seq >= seen + 2
+        });
+
+        // Revealed, and the client stops before it can capture the pane anew,
+        // then exits.
+        let client = panes.client.lock().unwrap().id().to_string();
+        let stopped = std::process::Command::new("kill")
+            .args(["-STOP", &client])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        panes.set_visible(true);
+        panes.client.lock().unwrap().kill().unwrap();
+        let mut shown = older;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !panes.is_finished() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(woken.recv_timeout(left).is_ok(), "the panes never finished");
+            for (id, screen) in panes.take_update().into_iter().flat_map(|u| u.screens) {
+                if id == pane {
+                    shown = row(&screen);
+                }
+            }
+        }
+        assert_eq!(shown, newer);
     }
 
     /// Notes each capture on this private fixture server from now on.

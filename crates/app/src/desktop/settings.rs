@@ -522,7 +522,7 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
         path,
         loaded
             .is_ok()
-            .then(|| std::fs::canonicalize(path).ok())
+            .then(|| identity(path, &std::fs::metadata(path).ok()?))
             .flatten(),
     );
     let mut settings = loaded.unwrap_or_default();
@@ -538,14 +538,32 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// For each settings path loaded, the file its settings in memory came
-/// from: its canonical path, every symlink in it resolved, at the last load
-/// or save, or `None` when the last load read no settings (no file was
-/// there, as a settings symlink whose target is missing gives, or it could
-/// not be read), so they are the defaults.
-static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<PathBuf>)>> =
+/// from, at the last load or save, or `None` when the last load read no
+/// settings (no file was there, as a settings symlink whose target is
+/// missing gives, or it could not be read), so they are the defaults.
+static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<Identity>)>> =
     std::sync::Mutex::new(Vec::new());
 
-fn set_source(path: &Path, source: Option<PathBuf>) {
+/// A settings file as `info` describes it: its canonical path, every
+/// symlink in it resolved, its device and inode, its modification time and
+/// its size. Another tool that replaces the file, even at the same path, or
+/// rewrites it in place, changes it.
+type Identity = (PathBuf, u64, u64, i64, i64, u64);
+
+fn identity(path: &Path, info: &std::fs::Metadata) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let path = std::fs::canonicalize(path).ok()?;
+    Some((
+        path,
+        info.dev(),
+        info.ino(),
+        info.mtime(),
+        info.mtime_nsec(),
+        info.size(),
+    ))
+}
+
+fn set_source(path: &Path, source: Option<Identity>) {
     let mut sources = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
     sources.retain(|(known, _)| known != path);
     sources.push((path.to_owned(), source));
@@ -560,7 +578,11 @@ fn not_loaded_from(path: &Path, destination: &Path) -> bool {
         .iter()
         .find(|(known, _)| known == path)
         .is_some_and(|(_, source)| {
-            source.is_none() || *source != std::fs::canonicalize(destination).ok()
+            source.is_none()
+                || *source
+                    != std::fs::metadata(destination)
+                        .ok()
+                        .and_then(|info| identity(destination, &info))
         })
 }
 
@@ -764,11 +786,11 @@ fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -
         _ => None,
     };
     before_publish(path);
-    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing);
-    if saved.is_ok() {
-        set_source(original, std::fs::canonicalize(path).ok());
-    }
-    saved
+    // The saved file is the temporary, as it was written: a file another
+    // tool puts there after the rename is not taken for it.
+    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing)?;
+    set_source(original, identity(path, &saved));
+    Ok(())
 }
 
 /// The path a chain of symlinks at `path` leads to, whether or not anything
@@ -797,14 +819,15 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 
 /// Write `temporary`, link the file at `path` as `kept` when it is to be
 /// kept, then rename `temporary` over `path`: the file at `path` stays in
-/// place until its replacement is ready.
+/// place until its replacement is ready. Answers the written file's
+/// metadata.
 fn save_to_temporary(
     settings: &Settings,
     path: &Path,
     temporary: &Path,
     kept: Option<&Path>,
     replace: bool,
-) -> io::Result<()> {
+) -> io::Result<std::fs::Metadata> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -814,10 +837,14 @@ fn save_to_temporary(
     let written = file
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| match kept {
-            None if replace => std::fs::rename(temporary, path),
-            None => publish_new(temporary, path),
-            Some(kept) => replace_keeping(path, temporary, kept),
+        .and_then(|()| file.metadata())
+        .and_then(|info| {
+            match kept {
+                None if replace => std::fs::rename(temporary, path),
+                None => publish_new(temporary, path),
+                Some(kept) => replace_keeping(path, temporary, kept),
+            }
+            .map(|()| info)
         });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
@@ -832,7 +859,8 @@ fn save_to_temporary(
 
 /// Rename `temporary` to `path`, where no file was: if one has appeared
 /// since, it stays and this fails with `AlreadyExists`. Where the system
-/// cannot rename without replacing, it renames as any save does.
+/// cannot rename without replacing, `temporary` is linked at `path`, which
+/// never replaces either; where it cannot link, the save fails.
 fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
     let cwd = rustix::fs::CWD;
     match rustix::fs::renameat_with(
@@ -854,7 +882,17 @@ fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
             ]
             .contains(&error) =>
         {
-            std::fs::rename(temporary, path)
+            match std::fs::hard_link(temporary, path) {
+                Ok(()) => {
+                    // Published: the temporary name is no longer needed.
+                    let _ = std::fs::remove_file(temporary);
+                    Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(io::Error::new(io::ErrorKind::AlreadyExists, Appeared))
+                }
+                Err(error) => Err(error),
+            }
         }
         Err(error) => Err(error.into()),
     }
@@ -993,6 +1031,31 @@ mod tests {
                 .starts_with("settings.toml.unloaded-")
                 && std::fs::read_to_string(entry.path()).unwrap() == "theme = 'light'\n"
         }));
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_another_tool_replaced_at_the_same_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "theme = 'light'\n").unwrap();
+        let loaded = load_preferences(&path);
+        // A dotfile manager replaces it in one step while the app runs.
+        let replacement = directory.path().join("replacement.toml");
+        std::fs::write(&replacement, "theme = 'dark'\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        save(&loaded, &path).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "theme = 'dark'\n"
+        );
     }
 
     #[test]

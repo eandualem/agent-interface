@@ -521,8 +521,12 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     let key = revision(&document.metadata);
     let html = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
-    let mut folders = (pane.folders)(cx);
-    folders.extend(pane.agents.folders());
+    // A copy kept from a peer's share is shown with no code read here.
+    let mut folders = Vec::new();
+    if document.metadata.origin.is_none() {
+        folders = (pane.folders)(cx);
+        folders.extend(pane.agents.folders());
+    }
     let (done, served) = futures::channel::oneshot::channel();
     let stored = html.clone();
     let until = crate::code_figures::Until::new(Instant::now() + GIT_WAIT);
@@ -553,6 +557,12 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         until,
         _waiting: task,
     });
+}
+
+/// The content policy a revision's page is served with: a copy kept from a
+/// peer's share runs none of its own scripts.
+fn content_policy(metadata: &DocumentMetadata) -> &'static str {
+    super::artifact_web::content_policy(metadata.origin.is_none())
 }
 
 /// Show `document`, too large to open, with its read size and revision
@@ -936,6 +946,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
             html.clone(),
+            content_policy(metadata),
             cx,
             move |notice, entity, cx| {
                 let _ = entity.update(cx, |pane, cx| match notice {
@@ -1297,6 +1308,78 @@ mod tests {
                 "has_more": false,
                 "next_before_id": null
             })
+        }
+
+        /// A copy kept from a peer's share is served with no scripts of its
+        /// own and with its code pointers as they came, where the profile's
+        /// own Document runs its scripts and shows the code they point to.
+        #[gpui::test]
+        fn a_kept_peer_copy_runs_no_scripts_and_reads_no_code_here(cx: &mut gpui::TestAppContext) {
+            use agent_interface_roster::{origin::Origin, profiles::peers::Generation};
+
+            let checkout = tempfile::tempdir().unwrap();
+            let (_, commit) = crate::code_figures::repository(
+                checkout.path(),
+                "https://github.com/Owner/Name.git",
+            );
+            let html = format!(
+                r#"<figure data-backbone-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
+            );
+            let own = document(1, &html);
+            let mut peer = document(2, &html);
+            peer.metadata.origin = Some(Origin::Share {
+                connection: Generation {
+                    peer_id: "peer".into(),
+                    generation: "1".into(),
+                },
+                share_id: "share".into(),
+                peer_name: None,
+            });
+            let mut harness =
+                BoundViewHarness::open_section("doc-peer-copy", Section::Documents, |_| {}, cx);
+            let mut served = Vec::new();
+            for document in [&own, &peer] {
+                let folder = checkout.path().to_owned();
+                harness.update(|pane, _, cx| {
+                    pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
+                    pane.occlude_web(true, cx);
+                    select(
+                        &mut pane.documents,
+                        &mut pane.reports,
+                        item(document.metadata.clone()),
+                    );
+                    serve(pane, document, cx);
+                });
+                harness.wait_until(|pane, _| pane.documents.page().is_some());
+                // The reader paints the page: what its surface serves it with.
+                harness.draw();
+                served.push(harness.read(|pane, _| {
+                    (
+                        pane.documents.page().unwrap().to_string(),
+                        pane.documents.surface.borrow().policy().unwrap(),
+                    )
+                }));
+            }
+
+            let [(own_page, own_policy), (peer_page, peer_policy)] = &served[..] else {
+                unreachable!();
+            };
+            assert!(own_page.contains("<summary>a.txt · lines 2–2</summary>"));
+            assert_eq!(peer_page, &html);
+            let scripted = "script-src 'unsafe-inline' 'unsafe-eval' data: blob:;";
+            assert!(own_policy.contains(scripted) && own_policy.contains("worker-src blob:;"));
+            assert!(
+                peer_policy.contains("script-src 'none';")
+                    && peer_policy.contains("worker-src 'none';")
+            );
+            // Nothing else differs.
+            assert_eq!(
+                peer_policy
+                    .replace("script-src 'none';", scripted)
+                    .replace("worker-src 'none';", "worker-src blob:;"),
+                *own_policy
+            );
+            harness.finish();
         }
 
         #[gpui::test]

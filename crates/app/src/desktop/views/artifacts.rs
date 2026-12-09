@@ -208,6 +208,7 @@ impl ArtifactPane {
                 super::artifact_web::canvas(
                     self.surface.clone(),
                     html.clone(),
+                    super::artifact_web::content_policy(true),
                     cx,
                     |notice, entity, cx| {
                         if notice == super::artifact_web::Notice::Focus {

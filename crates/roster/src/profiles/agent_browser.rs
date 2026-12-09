@@ -17,7 +17,6 @@ use serde::Deserialize;
 use super::{
     Connection, Error,
     access::{Failure, refusal},
-    successful,
 };
 use crate::{RESPONSE_LIMIT, lenient, views::encode};
 
@@ -65,11 +64,12 @@ fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
 }
 
 impl Connection {
-    /// Read `agent`'s clean browser, open or not. Runs on an I/O worker.
-    pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Error> {
+    /// Read `agent`'s clean browser, open or not. A refusal carries
+    /// Backbone's reason. Runs on an I/O worker.
+    pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
         let response = self.response(&path(agent)?, None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        decode(&response.body)
+        refusal(&response)?;
+        Ok(decode(&response.body)?)
     }
 
     /// Close `agent`'s clean browser and answer it as it is now. A browser

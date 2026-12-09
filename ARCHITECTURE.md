@@ -167,10 +167,12 @@ a session, and ended run views or non-transient remote refusals do not arm the
 reconnect task. On reader EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
-`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane discards any stale pre-hide update slot and
+`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane sets aside any stale pre-hide update slot and
 requests a fresh worker copy without blocking the UI thread: ready panes
 refresh immediately on reveal, while a pane awaiting a deferred idle-resize
-capture updates once its capture finishes. A stopped
+capture updates once its capture finishes. The set-aside update is dropped once
+a fresh one is made; if the client exits first, it is handed over as the
+newest frame there is. A stopped
 Backbone agent's pane can ask Backbone to start or resume it (one authenticated
 local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
@@ -569,10 +571,13 @@ the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
 the save. A save that replaces a settings file the settings in memory were
 not read from, as a returning symlink target, a mended file or a link, or
-a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
-file was, it publishes without replacing one that appears meanwhile, then
-keeps that one; on a filesystem that cannot rename without replacing, it
-renames as any save does. A save that replaces a settings file it cannot
+a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`.
+The file is compared by its device, inode, modification time and size as well
+as its path, so a file another tool replaced at the same path, or rewrote in
+place, is kept too. Where no file was, it publishes without replacing one that
+appears meanwhile, then keeps that one; on a filesystem that cannot rename
+without replacing, it links the new file into place, which never replaces
+either, and where it cannot link, the save fails. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
 person's file: it links the file there, or, where linking is refused, swaps
@@ -1365,7 +1370,9 @@ for at most 8 seconds; after that it serves the page as stored, and what Git
 had read by then is kept for the next opening. Leaving the reader, or a newer
 revision, stops that work, a running Git command included. Refresh reads the
 pointers again, so a commit fetched since then appears; a pointer that could
-not be read is never remembered.
+not be read is never remembered. A Document kept from a peer's share is given
+no folders, so its pointers stay as authored and no local checkout is read for
+it; its tagged JSON, which reads nothing here, is still shown.
 
 - **Finding pointers.** A fast `memchr`-accelerated ASCII case-insensitive scan
   first checks for `data-backbone-code`, `data-backbone-diff`, or
@@ -1597,7 +1604,11 @@ the integration and event loop are described below.
 Artifacts use a private in-memory URL, an ephemeral browser session and a
 content policy that permits inline HTML/CSS/JavaScript, SVG, canvas and data
 assets but blocks external resources, network requests, frames and form
-submission. Navigation, downloads, new windows and permission requests are
+submission. A Document kept from a peer's share is served with
+`script-src 'none'` and `worker-src 'none'` in that policy instead, its other
+directives unchanged: its own scripts never run, while the reader's theme and
+focus scripts, injected as user scripts the policy does not govern, still do.
+Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
 private preference SPI; Linux uses its public settings API. Both are checked at runtime; if unavailable or ineffective, HTML
