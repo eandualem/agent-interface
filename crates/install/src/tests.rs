@@ -837,6 +837,27 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
 }
 
 #[test]
+fn a_folder_that_cannot_be_synced_keeps_the_installed_version() {
+    // Writable but not readable: a file can be renamed into it, but the
+    // folder cannot be opened to sync it.
+    let fixture = Fixture::new();
+    fixture.installed("0.2.0");
+    let marker = fs::read(fixture.places.marker()).unwrap();
+    fs::set_permissions(&fixture.places.bin, fs::Permissions::from_mode(0o300)).unwrap();
+    let failure = fixture
+        .run(&fixture.release("0.3.0", &good(&program("0.3.0"))))
+        .unwrap_err();
+    fs::set_permissions(&fixture.places.bin, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(failure.status(), status::FAILED, "{failure}");
+    assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker);
+    assert_eq!(
+        fs::read(fixture.places.program()).unwrap(),
+        program("0.2.0")
+    );
+    assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+}
+
+#[test]
 fn a_program_others_can_change_is_not_run() {
     for target in [|p: &Places| p.program(), |p: &Places| p.marker()] {
         let fixture = Fixture::new();

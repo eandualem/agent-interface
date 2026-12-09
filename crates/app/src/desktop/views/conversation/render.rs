@@ -1030,6 +1030,7 @@ impl Conversation {
             ));
         let viewer = self.viewer(window, cx);
         ui::conversation_panel()
+            .on_drop(cx.listener(Self::drop_images))
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.
