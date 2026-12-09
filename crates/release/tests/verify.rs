@@ -131,6 +131,30 @@ fn an_artifact_whose_digest_differs_is_refused() {
 }
 
 #[test]
+fn nothing_unsigned_is_read() {
+    let signer = Signer::new();
+    let manifest = b"not a manifest".to_vec();
+    let signature = signer.sign(&manifest);
+    let trusted = signer.trusted();
+
+    let unreadable = verify(
+        &release(&manifest, "not a signature", ARTIFACT),
+        &trusted,
+        &installed(),
+    );
+    assert_eq!(unreadable, Err(Refusal::UnreadableSignature));
+    let malformed = verify(
+        &release(&manifest, &signature, ARTIFACT),
+        &trusted,
+        &installed(),
+    );
+    assert!(
+        matches!(malformed, Err(Refusal::Malformed(_))),
+        "{malformed:?}"
+    );
+}
+
+#[test]
 fn an_older_version_is_refused() {
     let signer = Signer::new();
     let manifest = manifest("0.1.9", &Sha256::digest(ARTIFACT));
