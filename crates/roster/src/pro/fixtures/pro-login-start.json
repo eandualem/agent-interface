@@ -1,5 +1,5 @@
 {
-  "login_id": "login-1",
-  "authorize_url": "https://example.com/sign-in?login=login-1",
-  "expires_at": "2026-12-09T12:10:00Z"
+  "login_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+  "authorize_url": "https://agentinterface.dev/pro/start?code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=5SCb3vkr8n2ATMnnGvMAkaLzkdAxNAdTq5bTUH6BcQs&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback",
+  "expires_at": "2026-11-30T10:10:00Z"
 }

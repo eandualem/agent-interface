@@ -239,9 +239,15 @@ pub struct LoginStart {
 }
 
 impl LoginStart {
-    /// Parses a start body, or `None` when it is not one.
+    /// Parses a start body, or `None` when it is not one or its page is not
+    /// a web page: the app opens only http and https links.
     pub fn parse(bytes: &[u8]) -> Option<LoginStart> {
-        serde_json::from_slice(bytes).ok()
+        serde_json::from_slice::<LoginStart>(bytes)
+            .ok()
+            .filter(|start| {
+                start.authorize_url.starts_with("https://")
+                    || start.authorize_url.starts_with("http://")
+            })
     }
 }
 

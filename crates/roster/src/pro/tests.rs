@@ -23,21 +23,25 @@ fn every_plan_and_standing_is_read_and_unknown_ones_are_kept_apart() {
 }
 
 #[test]
-fn an_open_status_reads_as_free_with_signup_open() {
+fn a_status_after_sign_in_reads_as_a_trial_with_signup_open() {
     let status = Status::parse(include_bytes!("fixtures/pro-status-open.json")).unwrap();
-    assert_eq!(status.plan, Plan::Free);
+    assert_eq!(status.plan, Plan::ProTrial);
     assert_eq!(status.signup, Some(Signup::Open));
-    assert!(!status.is_pro());
+    assert_eq!(status.email.as_deref(), Some("someone@example.com"));
+    assert!(status.is_pro());
 }
 
 #[test]
 fn a_login_start_gives_its_id_and_the_page_to_open() {
     let start = LoginStart::parse(include_bytes!("fixtures/pro-login-start.json")).unwrap();
-    assert_eq!(start.login_id, "login-1");
-    assert_eq!(
-        start.authorize_url,
-        "https://example.com/sign-in?login=login-1"
+    assert_eq!(start.login_id, "0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    assert!(
+        start
+            .authorize_url
+            .starts_with("https://agentinterface.dev/pro/start?")
     );
+    let other = br#"{"login_id": "x", "authorize_url": "file:///etc/passwd"}"#;
+    assert_eq!(LoginStart::parse(other), None);
 }
 
 #[test]
@@ -55,7 +59,7 @@ fn a_completed_login_carries_the_new_plan() {
     assert_eq!(login.state, LoginState::Completed);
     let status = login.status.unwrap();
     assert_eq!(status.plan, Plan::ProTrial);
-    assert_eq!(status.email.as_deref(), Some("alice@example.com"));
+    assert_eq!(status.email.as_deref(), Some("someone@example.com"));
     assert!(status.is_pro());
 }
 
@@ -65,10 +69,10 @@ fn a_failed_login_carries_its_error_as_a_refusal() {
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-failed.json")).unwrap();
     assert_eq!(login.state, LoginState::Failed);
     let error = login.error.unwrap();
-    assert_eq!(error.code, Code::Other("access_denied".into()));
+    assert_eq!(error.code, Code::InvalidCode);
     assert_eq!(
         error.message.as_deref(),
-        Some("Sign-in was declined in the browser.")
+        Some("the sign-up service refused the code: it is wrong, used or expired")
     );
 }
 

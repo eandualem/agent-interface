@@ -94,7 +94,8 @@ impl Pro {
     }
 
     fn build(client: Option<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let code = cx.new(|cx| NameField::bare("", window, cx));
+        let code = cx
+            .new(|cx| NameField::bare("", window, cx).with_limit(super::profile_join::CODE_LIMIT));
         let events = vec![cx.subscribe_in(&code, window, |page, _, event, _, cx| {
             if let NameEvent::Save = event {
                 page.complete(cx);
@@ -231,16 +232,16 @@ impl Pro {
             }) => {
                 login.armed = false;
                 self.step = Step::Idle;
-                self.code.update(cx, |field, cx| field.clear(cx));
+                self.note = None;
                 match status {
                     Some(status) => {
                         super::pro_banner::show(&status, cx);
+                        self.stale = None;
                         self.load = Load::Ready(status);
                     }
                     None => self.refresh(cx),
                 }
-                cx.notify();
-                return true;
+                None
             }
             Ok(LoginStatus {
                 state: LoginState::Cancelled,
@@ -248,35 +249,38 @@ impl Pro {
             }) => {
                 login.armed = false;
                 self.step = Step::Idle;
-                cx.notify();
-                return true;
+                self.note = None;
+                None
             }
             Ok(LoginStatus {
                 error: Some(error), ..
             }) => {
                 login.armed = false;
-                refused(&error).into()
+                Some(refused(&error).into())
             }
             Ok(LoginStatus {
                 state: LoginState::Expired,
                 ..
             }) => {
                 login.armed = false;
-                "The sign-in timed out.".into()
+                Some("The sign-in timed out.".into())
             }
             Ok(_) => {
                 login.armed = false;
-                unavailable(&ProFailure::Failed(Error::CommandFailed))
+                Some(unavailable(&ProFailure::Failed(Error::CommandFailed)))
             }
             // Agent Backbone no longer knows this sign-in.
             Err(ProFailure::Refused(refusal)) => {
                 login.armed = false;
-                refused(&refusal).into()
+                Some(refused(&refusal).into())
             }
-            Err(failure) => unavailable(&failure),
+            Err(failure) => Some(unavailable(&failure)),
         };
-        self.step = Step::Ended;
-        self.note = Some(note);
+        if let Some(note) = note {
+            self.step = Step::Ended;
+            self.note = Some(note);
+        }
+        self.code.update(cx, |field, cx| field.clear(cx));
         cx.notify();
         true
     }
@@ -296,8 +300,14 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        // Dropping a sign-in under way cancels it.
-        self.step = Step::Idle;
+        // Dropping a sign-in under way cancels it. It may have completed in
+        // the browser a moment ago, so read the plan again.
+        if matches!(
+            std::mem::replace(&mut self.step, Step::Idle),
+            Step::Waiting(_)
+        ) {
+            self.refresh(cx);
+        }
         self.note = None;
         self.code.update(cx, |field, cx| field.clear(cx));
         cx.notify();
@@ -498,8 +508,8 @@ fn standing(status: &Status) -> String {
         (Plan::Owner, ..) => "The owner's licence. It doesn't end.".into(),
         (_, Standing::Expired, Some(end)) => format!(
             "Ended on {end}. Your main profile stays fully usable. Other profiles are locked and \
-             signed out, and machines and Connections have stopped. Nothing was deleted: sign \
-             up again to get them back."
+             signed out, and machines and Connections have stopped. Nothing was deleted: choose \
+             Upgrade / Sign in to get them back."
         ),
         (_, Standing::Expired, None) => "Ended. Your main profile stays fully usable.".into(),
         (_, _, Some(end)) => format!("Ends on {end}.{days}"),
@@ -594,7 +604,7 @@ impl Render for Pro {
                 body = body.child(ui::group_note("Pro sign-up isn't open yet."));
             }
             Step::Idle | Step::Ended if !status.is_pro() => {
-                let label = if matches!(self.step, Step::Ended) {
+                let label = if matches!(self.step, Step::Ended) && !self.busy {
                     "Try again"
                 } else {
                     "Upgrade / Sign in"
