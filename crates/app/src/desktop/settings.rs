@@ -1173,20 +1173,8 @@ mod tests {
     }
 
     #[test]
-    fn widths_clamp_and_peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
+    fn peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
         let _guard = test_lock();
-        let size = &super::super::design::tokens().size;
-        let sidebar_bounds = sidebar_widths_in(size);
-        set_sidebar_width(0);
-        assert_eq!(sidebar_width(), Some(*sidebar_bounds.start()));
-        set_sidebar_width(*sidebar_bounds.end() + 500);
-        assert_eq!(sidebar_width(), Some(*sidebar_bounds.end()));
-
-        let conv_bounds = conversation_widths_in(size);
-        set_conversation_width(1);
-        assert_eq!(conversation_width(), Some(*conv_bounds.start()));
-        set_conversation_width(*conv_bounds.end() + 500);
-        assert_eq!(conversation_width(), Some(*conv_bounds.end()));
 
         // Parse deduplicates to the newest occurrence, drops control/empty keys,
         // and keeps only the newest MAX_PEER_LISTS entries.

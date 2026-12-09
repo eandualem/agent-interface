@@ -191,6 +191,36 @@ fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -
     }
 }
 
+/// Which needs screen first run offers and whether terminal-only fallback is available.
+#[derive(Clone)]
+enum NeedsScreen {
+    OpenFailed {
+        open: Open,
+        reason: &'static str,
+    },
+    Missing {
+        names: Vec<&'static str>,
+        allows_terminals: bool,
+    },
+    BackboneMissing,
+    ServiceFailed {
+        reason: String,
+        outdated: Option<String>,
+    },
+}
+
+/// An interactive choice offered on a needs screen.
+#[derive(Clone)]
+enum NeedsChoice {
+    RetryOpen(Open),
+    OpenFailedTerminals,
+    InstallMissing,
+    ContinueWithTerminals,
+    CheckBackboneAgain,
+    RetryService,
+    ToggleDetails,
+}
+
 /// The agent service, as first run sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
@@ -397,29 +427,74 @@ impl Onboarding {
         cx.notify();
     }
 
-    fn continue_with_terminals(&mut self, cx: &mut Context<Self>) {
-        cx.emit(Event::Terminal);
-        self.leave(cx);
-    }
-
-    fn retry_service(&mut self, clear_details: bool, cx: &mut Context<Self>) {
-        self.service = Service::Checking;
-        self.repaired = false;
-        if clear_details {
-            self.details = false;
+    fn needs_screen(&self) -> Option<NeedsScreen> {
+        if let Some((open, Some(reason))) = &self.opening {
+            return Some(NeedsScreen::OpenFailed {
+                open: open.clone(),
+                reason,
+            });
         }
-        self.check(cx);
+        let probe = self.probe.as_ref()?;
+        let names = missing(probe);
+        if !names.is_empty() {
+            // Terminals need only tmux: without Git, they can still go on.
+            let allows_terminals = !names.contains(&"tmux");
+            return Some(NeedsScreen::Missing {
+                names,
+                allows_terminals,
+            });
+        }
+        let Service::Failed(reason) = &self.service else {
+            return None;
+        };
+        // Nothing failed without Agent Backbone: terminals are the way on,
+        // and checking again finds it once it is installed.
+        if probe.path("backbone").is_none() {
+            return Some(NeedsScreen::BackboneMissing);
+        }
+        let outdated = match &probe.backbone {
+            Backbone::Outdated(note) => Some(note.clone()),
+            _ => None,
+        };
+        Some(NeedsScreen::ServiceFailed {
+            reason: reason.clone(),
+            outdated,
+        })
     }
 
-    fn toggle_details(&mut self, cx: &mut Context<Self>) {
-        self.details = !self.details;
-        cx.notify();
-    }
-
-    fn retry_open(&mut self, open: Open, cx: &mut Context<Self>) {
-        self.opening = Some((open.clone(), None));
-        cx.emit(Event::Open(open));
-        cx.notify();
+    fn apply_choice(&mut self, choice: NeedsChoice, cx: &mut Context<Self>) {
+        match choice {
+            NeedsChoice::RetryOpen(open) => {
+                self.opening = Some((open.clone(), None));
+                cx.emit(Event::Open(open));
+                cx.notify();
+            }
+            NeedsChoice::OpenFailedTerminals => {
+                self.opening = None;
+                cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::InstallMissing => self.install(cx),
+            NeedsChoice::ContinueWithTerminals => {
+                cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::CheckBackboneAgain => {
+                self.service = Service::Checking;
+                self.repaired = false;
+                self.check(cx);
+            }
+            NeedsChoice::RetryService => {
+                self.service = Service::Checking;
+                self.repaired = false;
+                self.details = false;
+                self.check(cx);
+            }
+            NeedsChoice::ToggleDetails => {
+                self.details = !self.details;
+                cx.notify();
+            }
+        }
     }
 
     /// Go on to the first profile once Agent Backbone is here and nothing is
@@ -672,34 +747,6 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
-        if let Some((open, Some(reason))) = &self.opening {
-            let open = open.clone();
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::setup_button("open-again", "Try again", true, false).on_click(
-                        cx.listener(move |view, _, _, cx| view.retry_open(open.clone(), cx)),
-                    ),
-                )
-                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.opening = None;
-                            view.continue_with_terminals(cx);
-                        }),
-                    ),
-                ))
-                .into_any_element();
-            return Some((
-                "Your orchestrator couldn\u{2019}t open".into(),
-                (*reason).into(),
-                body,
-            ));
-        }
-        let probe = self.probe.as_ref()?;
-        let names = missing(probe);
         let note = |text: SharedString, attention: bool| {
             div()
                 .pt(px(t.space.s10))
@@ -714,146 +761,184 @@ impl Onboarding {
                     .child(text),
                 )
         };
-        if !names.is_empty() {
-            let what = names
-                .iter()
-                .map(|name| if *name == "git" { "Git" } else { name })
-                .collect::<Vec<_>>()
-                .join(" and ");
-            let line = match names.as_slice() {
-                ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
-                ["git"] => "Your agents use Git for their work.",
-                _ => {
-                    "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
-                }
-            };
-            // Terminals need only tmux: without Git, they can still go on.
-            let terminals = !names.contains(&"tmux");
-            let busy = self.installing == Some(Installing::Running);
-            let label = if busy {
-                format!("Installing {what}\u{2026}")
-            } else if matches!(self.installing, Some(Installing::Failed(_))) {
-                "Try again".to_owned()
-            } else {
-                format!("Install {what}")
-            };
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::setup_button("install-missing", label, true, busy)
-                        .on_click(cx.listener(|view, _, _, cx| view.install(cx))),
-                )
-                .children(match &self.installing {
-                    Some(Installing::Opened) => Some(note(
-                        "Finish the installer that opened. This screen moves on by itself.".into(),
-                        false,
-                    )),
-                    Some(Installing::Failed(reason)) => Some(note(reason.clone().into(), true)),
-                    _ => None,
-                })
-                .when(terminals, |body| {
-                    body.child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
+        match self.needs_screen()? {
+            NeedsScreen::OpenFailed { open, reason } => {
+                let body = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ui::setup_button("open-again", "Try again", true, false).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
+                            }),
+                        ),
+                    )
+                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                        ui::text_action("terminals-only", "Use a terminal instead").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
+                            }),
                         ),
                     ))
-                })
-                .into_any_element();
-            return Some((
-                format!("Install {what} to continue").into(),
-                line.into(),
-                body,
-            ));
-        }
-        let Service::Failed(reason) = &self.service else {
-            return None;
-        };
-        let reason = reason.clone();
-        // Nothing failed without Agent Backbone: terminals are the way on,
-        // and checking again finds it once it is installed.
-        if probe.path("backbone").is_none() {
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::setup_button("terminals-only", "Continue with terminals", true, false)
-                        .on_click(cx.listener(|view, _, _, cx| view.continue_with_terminals(cx))),
-                )
-                .child(
-                    div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("service-again", "Check again")
-                            .on_click(cx.listener(|view, _, _, cx| view.retry_service(false, cx))),
-                    ),
-                )
-                .into_any_element();
-            return Some((
-                "Agent Backbone isn\u{2019}t installed".into(),
-                "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
-                body,
-            ));
-        }
-        let body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
-                ui::setup_button("service-again", "Try again", true, false)
-                    .on_click(cx.listener(|view, _, _, cx| view.retry_service(true, cx))),
-            )
-            .child(
-                div()
-                    .pt(px(t.space.s12))
+                    .into_any_element();
+                Some((
+                    "Your orchestrator couldn\u{2019}t open".into(),
+                    reason.into(),
+                    body,
+                ))
+            }
+            NeedsScreen::Missing {
+                names,
+                allows_terminals,
+            } => {
+                let what = names
+                    .iter()
+                    .map(|name| if *name == "git" { "Git" } else { name })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                let line = match names.as_slice() {
+                    ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
+                    ["git"] => "Your agents use Git for their work.",
+                    _ => {
+                        "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
+                    }
+                };
+                let busy = self.installing == Some(Installing::Running);
+                let label = if busy {
+                    format!("Installing {what}\u{2026}")
+                } else if matches!(self.installing, Some(Installing::Failed(_))) {
+                    "Try again".to_owned()
+                } else {
+                    format!("Install {what}")
+                };
+                let body = div()
+                    .w_full()
                     .flex()
-                    .justify_center()
-                    .gap(px(t.space.s20))
+                    .flex_col()
                     .child(
-                        ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
+                        ui::setup_button("install-missing", label, true, busy).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::InstallMissing, cx)
+                            }),
+                        ),
+                    )
+                    .children(match &self.installing {
+                        Some(Installing::Opened) => Some(note(
+                            "Finish the installer that opened. This screen moves on by itself."
+                                .into(),
+                            false,
+                        )),
+                        Some(Installing::Failed(reason)) => Some(note(reason.clone().into(), true)),
+                        _ => None,
+                    })
+                    .when(allows_terminals, |body| {
+                        body.child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                            ui::text_action("terminals-only", "Continue with terminals").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                }),
+                            ),
+                        ))
+                    })
+                    .into_any_element();
+                Some((
+                    format!("Install {what} to continue").into(),
+                    line.into(),
+                    body,
+                ))
+            }
+            NeedsScreen::BackboneMissing => {
+                let body = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ui::setup_button("terminals-only", "Continue with terminals", true, false)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                            })),
+                    )
+                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                        ui::text_action("service-again", "Check again").on_click(cx.listener(
+                            |view, _, _, cx| view.apply_choice(NeedsChoice::CheckBackboneAgain, cx),
+                        )),
+                    ))
+                    .into_any_element();
+                Some((
+                    "Agent Backbone isn\u{2019}t installed".into(),
+                    "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
+                    body,
+                ))
+            }
+            NeedsScreen::ServiceFailed { reason, outdated } => {
+                let body = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ui::setup_button("service-again", "Try again", true, false).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::RetryService, cx)
+                            }),
                         ),
                     )
                     .child(
-                        ui::text_action("service-details", "Details")
-                            .child(ui::icon(
-                                if self.details {
-                                    "chevron-down"
-                                } else {
-                                    "chevron-right"
-                                },
-                                t.size.icon - t.space.s2,
-                                c.muted,
-                            ))
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_details(cx))),
-                    ),
-            )
-            .when(self.details, |body| {
-                body.child(
-                    div().pt(px(t.space.s10)).child(
-                        ui::text(
-                            div()
-                                .px(px(t.space.s10))
-                                .py(px(t.space.s8))
-                                .rounded(px(t.radius.row))
-                                .bg(c.field)
-                                .border(px(t.size.hairline))
-                                .border_color(c.line)
-                                .text_color(c.muted)
-                                .font_family(t.font.mono.clone()),
-                            &t.text.meta,
+                        div()
+                            .pt(px(t.space.s12))
+                            .flex()
+                            .justify_center()
+                            .gap(px(t.space.s20))
+                            .child(
+                                ui::text_action("terminals-only", "Continue with terminals")
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                    })),
+                            )
+                            .child(
+                                ui::text_action("service-details", "Details")
+                                    .child(ui::icon(
+                                        if self.details {
+                                            "chevron-down"
+                                        } else {
+                                            "chevron-right"
+                                        },
+                                        t.size.icon - t.space.s2,
+                                        c.muted,
+                                    ))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::ToggleDetails, cx)
+                                    })),
+                            ),
+                    )
+                    .when(self.details, |body| {
+                        body.child(
+                            div().pt(px(t.space.s10)).child(
+                                ui::text(
+                                    div()
+                                        .px(px(t.space.s10))
+                                        .py(px(t.space.s8))
+                                        .rounded(px(t.radius.row))
+                                        .bg(c.field)
+                                        .border(px(t.size.hairline))
+                                        .border_color(c.line)
+                                        .text_color(c.muted)
+                                        .font_family(t.font.mono.clone()),
+                                    &t.text.meta,
+                                )
+                                .child(reason),
+                            ),
                         )
-                        .child(reason),
-                    ),
-                )
-            })
-            .into_any_element();
-        // An older Backbone is not a failure to start: say what to do.
-        let line = match &probe.backbone {
-            Backbone::Outdated(reason) => reason.clone().into(),
-            _ => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
-        };
-        Some(("Agents can\u{2019}t start yet".into(), line, body))
+                    })
+                    .into_any_element();
+                // An older Backbone is not a failure to start: say what to do.
+                let line = match outdated {
+                    Some(reason) => reason.into(),
+                    None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
+                };
+                Some(("Agents can\u{2019}t start yet".into(), line, body))
+            }
+        }
     }
 
     /// Skip, during the scene, and the interface size, throughout.
@@ -1279,8 +1364,9 @@ mod tests {
 
             view.stage = Stage::Needs;
             view.clock.set(10.0);
+            let before = view.clock.origin();
             view.skip(cx);
-            assert!(view.clock.ms() < handoff);
+            assert_eq!(view.clock.origin(), before);
         });
     }
 
@@ -1322,9 +1408,13 @@ mod tests {
             .update(cx, |view, _, cx| {
                 view.apply_probe(both_missing, cx);
                 assert_eq!(view.next(), Some(Stage::Needs));
-                assert!(missing(view.probe.as_ref().unwrap()).contains(&"tmux"));
-                let (title, _, _) = view.needs(cx).unwrap();
-                assert_eq!(title, "Install tmux and Git to continue");
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: false,
+                    }) if names == vec!["tmux", "git"]
+                ));
             })
             .unwrap();
 
@@ -1340,9 +1430,13 @@ mod tests {
                 view.service = Service::Checking;
                 view.apply_probe(missing_tmux, cx);
                 assert_eq!(view.next(), Some(Stage::Needs));
-                assert_eq!(missing(view.probe.as_ref().unwrap()), vec!["tmux"]);
-                let (title, _, _) = view.needs(cx).unwrap();
-                assert_eq!(title, "Install tmux to continue");
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: false,
+                    }) if names == vec!["tmux"]
+                ));
             })
             .unwrap();
 
@@ -1358,9 +1452,13 @@ mod tests {
                 view.service = Service::Checking;
                 view.apply_probe(missing_git, cx);
                 assert_eq!(view.next(), Some(Stage::Needs));
-                assert_eq!(missing(view.probe.as_ref().unwrap()), vec!["git"]);
-                let (title, _, _) = view.needs(cx).unwrap();
-                assert_eq!(title, "Install Git to continue");
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: true,
+                    }) if names == vec!["git"]
+                ));
             })
             .unwrap();
 
@@ -1379,14 +1477,16 @@ mod tests {
                 view.apply_probe(missing_backbone, cx);
                 assert_eq!(view.installing, None);
                 assert_eq!(view.next(), Some(Stage::Needs));
-                let (title, _, _) = view.needs(cx).unwrap();
-                assert_eq!(title, "Agent Backbone isn\u{2019}t installed");
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::BackboneMissing)
+                ));
 
                 view.details = true;
                 view.repaired = true;
-                // Mark checking=true so retry_service records recheck without spawning Probe::run().
+                // Mark checking=true so CheckBackboneAgain records recheck without spawning Probe::run().
                 view.checking = true;
-                view.retry_service(false, cx);
+                view.apply_choice(NeedsChoice::CheckBackboneAgain, cx);
                 assert_eq!(view.service, Service::Checking);
                 assert!(!view.repaired);
                 assert!(view.details);
@@ -1412,15 +1512,19 @@ mod tests {
                 view.service = Service::Checking;
                 view.apply_probe(outdated, cx);
                 assert_eq!(view.next(), Some(Stage::Needs));
-                let (title, line, _) = view.needs(cx).unwrap();
-                assert_eq!(title, "Agents can\u{2019}t start yet");
-                assert_eq!(line, "Upgrade Agent Backbone to continue.");
-                view.toggle_details(cx);
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::ServiceFailed {
+                        outdated: Some(note),
+                        ..
+                    }) if note == "Upgrade Agent Backbone to continue."
+                ));
+                view.apply_choice(NeedsChoice::ToggleDetails, cx);
                 assert!(view.details);
 
                 view.repaired = true;
                 view.checking = true;
-                view.retry_service(true, cx);
+                view.apply_choice(NeedsChoice::RetryService, cx);
                 assert_eq!(view.service, Service::Checking);
                 assert!(!view.repaired);
                 assert!(!view.details);
@@ -1473,7 +1577,7 @@ mod tests {
                 let client = view.pending_flow.take().expect("queued flow client");
                 view.make_flow(client, window, cx);
                 assert_eq!(view.next(), Some(Stage::Profile));
-                assert!(view.needs(cx).is_none());
+                assert!(view.needs_screen().is_none());
             })
             .unwrap();
 
@@ -1499,8 +1603,14 @@ mod tests {
         fallback_window
             .update(cx, |view, _, cx| {
                 view.apply_probe(missing_git_only, cx);
-                assert_eq!(view.next(), Some(Stage::Needs));
-                view.continue_with_terminals(cx);
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: true,
+                    }) if names == vec!["git"]
+                ));
+                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
                 assert!(view.reveal().is_some());
                 let leaving = view.leaving;
                 view.leave(cx);
@@ -1557,13 +1667,17 @@ mod tests {
             view.opening = Some((open.clone(), None));
             view.opened(Err("The profile could not be reached."), cx);
             assert_eq!(view.next(), Some(Stage::Needs));
-            let (title, line, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Your orchestrator couldn\u{2019}t open");
-            assert_eq!(line, "The profile could not be reached.");
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::OpenFailed {
+                    reason: "The profile could not be reached.",
+                    ..
+                })
+            ));
             assert!(view.reveal().is_none());
             assert!(!Settings::current().setup_done);
 
-            view.retry_open(open.clone(), cx);
+            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx);
             assert!(matches!(view.opening, Some((_, None))));
 
             view.opened(Ok(()), cx);
@@ -1575,6 +1689,25 @@ mod tests {
         assert!(completed.setup_done);
         assert!(completed.setup_profile.is_none());
         assert!(completed.setup_identity.is_none());
+
+        // Choosing terminal fallback from OpenFailed clears `opening` and emits Event::Terminal.
+        let fallback_events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let rec2 = fallback_events.clone();
+        let open_failed = cx.new(|cx| Onboarding::for_test(&prefs, true, cx));
+        let _sub2 = cx.update(|cx| {
+            cx.subscribe(&open_failed, move |_, event, _| {
+                if matches!(event, Event::Terminal) {
+                    rec2.borrow_mut().push("terminal");
+                }
+            })
+        });
+        open_failed.update(cx, |view, cx| {
+            view.opening = Some((open, Some("The profile could not be reached.")));
+            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx);
+            assert!(view.opening.is_none());
+            assert!(view.reveal().is_some());
+        });
+        assert_eq!(fallback_events.borrow().as_slice(), ["terminal"]);
 
         // wait_failure prefers the target profile's failure over saved's, then saved's over the timeout.
         let root = tempfile::tempdir().unwrap();

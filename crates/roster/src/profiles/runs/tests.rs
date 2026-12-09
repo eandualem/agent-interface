@@ -254,8 +254,10 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert!(!gone1.missed());
     assert_eq!(ids(book.runs().active()), vec![REVIEW]);
 
-    let now = Instant::now();
-    let gone2 = book.list_for_at(&connection, Some(now), false, now);
+    // Anchor list_for_at's deadline well ahead of wall-clock Instant::now() so settle()
+    // never races the LOOKING budget under CI load.
+    let settle_now = Instant::now() + Duration::from_secs(60);
+    let gone2 = book.list_for_at(&connection, Some(t0), false, settle_now);
     assert!(!gone2.missed());
     assert!(book.runs().active().is_empty());
     book.settle(&connection, gone2, &|| true);
@@ -273,7 +275,7 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert!(book.runs().finished()[1].view().is_some());
     book.review_views(
         &connection,
-        Instant::now() + VIEWS + Duration::from_secs(1),
+        Instant::now() + VIEWS + Duration::from_secs(60),
         &|| true,
     );
     assert_eq!(book.runs().finished()[1].view(), None);

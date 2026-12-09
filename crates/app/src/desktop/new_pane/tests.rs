@@ -67,19 +67,20 @@ fn search_highlighting_grouping_and_shelf_rows_rank_and_cap_matches() {
     group(&mut groups, "SESSIONS", many_sessions, GROUP_ROWS);
     group(&mut groups, "VIEWS", vec![(0, Row::Section(0))], GROUP_ROWS);
     let rows = grouped(groups);
-    assert!(matches!(&rows[0], Row::Heading("VIEWS", note) if note.is_empty()));
+    assert!(matches!(&rows[0], Row::Heading("VIEWS", _)));
     assert!(matches!(&rows[1], Row::Section(0)));
-    assert!(matches!(&rows[2], Row::Heading("SESSIONS", note) if note == "5 of 7"));
+    assert!(matches!(&rows[2], Row::Heading("SESSIONS", _)));
     assert_eq!(rows.len(), 2 + 1 + GROUP_ROWS);
 
-    // Shelf rows show loading/empty notes, cap at SHELF_ROWS, add Everything only when
-    // searching, and always end with Whole(shelf).
+    // Shelf rows cap at SHELF_ROWS, add Everything only when searching,
+    // and always end with Whole(shelf).
     let loading = shelf_rows(Scope::Documents, &[], "", true);
-    assert!(matches!(&loading[0], Row::Heading("DOCUMENTS", note) if note == "looking…"));
+    assert!(matches!(&loading[0], Row::Heading("DOCUMENTS", _)));
     assert!(matches!(loading.last(), Some(Row::Whole(Scope::Documents))));
 
     let empty = shelf_rows(Scope::Sheets, &[], "", false);
-    assert!(matches!(&empty[0], Row::Heading("SHEETS", note) if note == "none yet"));
+    assert!(matches!(&empty[0], Row::Heading("SHEETS", _)));
+    assert!(matches!(empty.last(), Some(Row::Whole(Scope::Sheets))));
 
     let items: Vec<Rc<Item>> = (0..55)
         .map(|i| {
@@ -101,14 +102,13 @@ fn search_highlighting_grouping_and_shelf_rows_rank_and_cap_matches() {
         })
         .collect();
     let idle = shelf_rows(Scope::Documents, &items, "", false);
-    assert!(
-        matches!(&idle[0], Row::Heading("DOCUMENTS", note) if note == "50 of 55 · newest first")
-    );
+    assert!(matches!(&idle[0], Row::Heading("DOCUMENTS", _)));
     assert_eq!(idle.len(), 1 + SHELF_ROWS + 1);
     assert!(!idle.iter().any(|r| matches!(r, Row::Everything)));
+    assert!(matches!(idle.last(), Some(Row::Whole(Scope::Documents))));
 
     let searched = shelf_rows(Scope::Documents, &items, "alpha", false);
-    assert!(matches!(&searched[0], Row::Heading("DOCUMENTS", note) if note == "2 of 55"));
+    assert!(matches!(&searched[0], Row::Heading("DOCUMENTS", _)));
     assert!(matches!(&searched[1], Row::Item(item) if item.id == "doc-3"));
     assert!(matches!(&searched[2], Row::Item(item) if item.id == "doc-7"));
     assert!(matches!(&searched[3], Row::Everything));

@@ -683,22 +683,42 @@ mod tests {
             reply(500, serde_json::json!({"detail": {"message": "boom"}})),
         ];
         let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            listener.set_nonblocking(false).unwrap();
             replies
                 .into_iter()
                 .map(|r| {
-                    crate::transport::tests::serve_on(
-                        listener.try_clone().unwrap(),
-                        None,
-                        r,
-                        std::time::Duration::ZERO,
-                    )
-                    .join()
-                    .unwrap()
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut raw = Vec::new();
+                    while !raw.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        raw.push(byte[0]);
+                    }
+                    let mut request = String::from_utf8(raw).unwrap();
+                    if let Some(len) = request.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    }) {
+                        let mut body = vec![0; len];
+                        stream.read_exact(&mut body).unwrap();
+                        request.push_str(&String::from_utf8(body).unwrap());
+                    }
+                    stream.write_all(r.as_bytes()).unwrap();
+                    request
                 })
                 .collect::<Vec<String>>()
         });
 
-        let pair = [draft(&queue.items[0].decision_id, None), draft("d-2", None)];
+        let pair = [
+            draft(&queue.items[0].decision_id, Some("Ship it".into())),
+            draft("d-2", None),
+        ];
         let judged = submit(&conn, &pair, "req-1").unwrap();
         assert_eq!(judged.len(), 2);
         assert!(
@@ -735,5 +755,25 @@ mod tests {
                     .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
             );
         }
+        let submitted: serde_json::Value =
+            serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            submitted,
+            serde_json::json!({
+                "answers": [
+                    {
+                        "decision_id": queue.items[0].decision_id,
+                        "revision": 1,
+                        "option_id": "opt-1",
+                        "note": "Ship it",
+                    },
+                    {
+                        "decision_id": "d-2",
+                        "revision": 1,
+                        "option_id": "opt-1",
+                    }
+                ]
+            })
+        );
     }
 }

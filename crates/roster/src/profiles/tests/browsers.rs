@@ -96,29 +96,23 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     use crate::profiles::{
         access::Failure,
         browsers::{Create, Policies, Save},
+        secrets::tests::served,
     };
 
-    let (dir, listener, socket) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(dir.path(), &socket);
-    let server = serve(
-        listener,
-        vec![
-            (200, identity),
-            (200, fixture("browser")),
-            (200, fixture("browser")),
-            (200, fixture("browser")),
-            (200, fixture("browser")),
-            (200, fixture("browser")),
-            (200, json!({})),
-            (200, json!({})),
-            (
-                409,
-                json!({"detail": {"code": "browser_in_use", "message": "Close the browser before deleting."}}),
-            ),
-            (500, json!({})),
-        ],
-    );
-    let c = profile.connect().unwrap();
+    let (c, server) = served(vec![
+        (200, fixture("browser")),
+        (200, fixture("browser")),
+        (200, fixture("browser")),
+        (200, fixture("browser")),
+        (200, fixture("browser")),
+        (200, json!({})),
+        (200, json!({})),
+        (
+            409,
+            json!({"detail": {"code": "browser_in_use", "message": "Close the browser before deleting."}}),
+        ),
+        (500, json!({})),
+    ]);
 
     // Empty browser ID is rejected client-side before sending a request.
     assert_eq!(c.browser(""), Err(Failure::Connection(Error::Invalid)));
@@ -179,15 +173,15 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
 
     let requests = server.join().unwrap();
     let expected = [
-        "post /api/browsers ",
-        "post /api/browsers/youtube/window ",
-        "post /api/browsers/youtube/save ",
-        "post /api/browsers/youtube/check ",
-        "put /api/browsers/youtube/policies ",
-        "delete /api/browsers/youtube/hold ",
-        "delete /api/browsers/youtube ",
-        "delete /api/browsers/youtube ",
-        "post /api/browsers/youtube/check ",
+        "POST /api/browsers HTTP/1.1\r\n",
+        "POST /api/browsers/youtube/window HTTP/1.1\r\n",
+        "POST /api/browsers/youtube/save HTTP/1.1\r\n",
+        "POST /api/browsers/youtube/check HTTP/1.1\r\n",
+        "PUT /api/browsers/youtube/policies HTTP/1.1\r\n",
+        "DELETE /api/browsers/youtube/hold HTTP/1.1\r\n",
+        "DELETE /api/browsers/youtube HTTP/1.1\r\n",
+        "DELETE /api/browsers/youtube HTTP/1.1\r\n",
+        "POST /api/browsers/youtube/check HTTP/1.1\r\n",
     ];
     assert_eq!(requests.len(), 1 + expected.len());
     for (req, route) in requests[1..].iter().zip(expected) {
@@ -196,12 +190,11 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     let body = |at: usize| -> Value {
         serde_json::from_str(requests[at].split_once("\r\n\r\n").unwrap().1).unwrap()
     };
-    // Note: `serve` lowercases captured requests, so JSON string values arrive lowercased.
     assert_eq!(
         body(1),
-        json!({"name": "youtube", "opens_at": "https://youtube.com", "machine": "laptop"})
+        json!({"name": "YouTube", "opens_at": "https://youtube.com", "machine": "laptop"})
     );
-    assert_eq!(body(3), json!({"name": "youtube", "grants": ["poster"]}));
+    assert_eq!(body(3), json!({"name": "YouTube", "grants": ["poster"]}));
     assert_eq!(
         body(5),
         json!({"keep_on_sites": true, "sites": ["youtube.com"], "stop_before_last_button": true})
