@@ -9,6 +9,14 @@ use agent_interface_tmux::control::PaneId;
 
 use super::Shared;
 
+/// How long an input write waits behind the control client's pipe. Tests
+/// that let it run out wait less, because the time itself is not the claim.
+const INPUT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    crate::seed::TIMEOUT
+};
+
 #[derive(Clone, Copy)]
 pub(super) enum ReplyOwner {
     Input(PaneId),
@@ -47,7 +55,7 @@ impl Control {
             .map_err(|_| io::Error::other("the client is detached"))?;
         if wait {
             received
-                .recv_timeout(crate::seed::TIMEOUT)
+                .recv_timeout(INPUT_TIMEOUT)
                 .map_err(|error| match error {
                     mpsc::RecvTimeoutError::Timeout => io::Error::new(
                         io::ErrorKind::TimedOut,

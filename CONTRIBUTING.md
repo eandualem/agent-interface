@@ -103,7 +103,9 @@ and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. Each job stays under five minutes: lints, tests and the Linux
 graphical checks run on runners of their own, in parallel, and the graphical
 checks run the debug app that the Linux build job built (tests and build
-run side by side from `.github/workflows/ci-test.yml`). Linux jobs install
+run side by side from `.github/workflows/ci-test.yml`; the test job compiles
+the workspace without debug information, which builds its test binaries
+faster). Linux jobs install
 their Ubuntu packages through `.github/actions/linux-packages`: it keeps apt's
 package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow

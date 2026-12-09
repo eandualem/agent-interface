@@ -105,3 +105,15 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Unoptimized, these crates spent most of the store tests' time scanning and
+# parsing large layout records (merging two 9 MiB names: 11 s, with these
+# optimized 2.8 s). They are small, so optimizing them costs a build little.
+[profile.dev.package.unicode-properties]
+opt-level = 1
+
+[profile.dev.package.serde_json]
+opt-level = 1
+
+[profile.dev.package.memchr]
+opt-level = 1
