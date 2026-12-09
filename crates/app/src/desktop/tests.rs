@@ -126,6 +126,7 @@ struct ServerState {
 pub(in crate::desktop) struct FakeBackbone {
     socket_path: PathBuf,
     profile_id: String,
+    #[allow(dead_code)]
     profile: agent_interface_roster::profiles::Profile,
     connection: agent_interface_roster::profiles::Connection,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
@@ -135,6 +136,7 @@ pub(in crate::desktop) struct FakeBackbone {
 }
 
 impl FakeBackbone {
+    #[allow(dead_code)]
     const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -216,6 +218,7 @@ impl FakeBackbone {
         self.connection.clone()
     }
 
+    #[allow(dead_code)]
     pub fn profile(&self) -> agent_interface_roster::profiles::Profile {
         self.profile.clone()
     }
@@ -265,6 +268,7 @@ impl FakeBackbone {
 
     /// Wait via condvar up to a fixed generous timeout for a matching request at
     /// or after `since`.
+    #[allow(dead_code)]
     pub fn wait_for_request(&self, since: usize, method: &str, path: &str) -> RecordedRequest {
         let expected_method = method.to_ascii_uppercase();
         let deadline = std::time::Instant::now() + Self::WAIT_TIMEOUT;
