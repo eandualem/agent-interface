@@ -59,7 +59,7 @@ impl Environment {
     }
 
     /// As [`Self::capture`], from these variables and working directory.
-    fn from_variables(
+    pub fn from_variables(
         all: impl IntoIterator<Item = (OsString, OsString)>,
         current: PathBuf,
     ) -> io::Result<Self> {
