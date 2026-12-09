@@ -684,11 +684,23 @@ mod tests {
         ];
         let server = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            listener.set_nonblocking(false).unwrap();
+            listener.set_nonblocking(true).unwrap();
             replies
                 .into_iter()
                 .map(|r| {
-                    let (mut stream, _) = listener.accept().unwrap();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && std::time::Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            Err(error) => panic!("fixture accept: {error}"),
+                        }
+                    };
                     stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -715,10 +727,12 @@ mod tests {
                 .collect::<Vec<String>>()
         });
 
+        // Deliberately non-ascending IDs ("019b..." before "000-second") prove submission order is preserved.
         let pair = [
             draft(&queue.items[0].decision_id, Some("Ship it".into())),
-            draft("d-2", None),
+            draft("000-second", None),
         ];
+        assert!(pair[0].decision_id > pair[1].decision_id);
         let judged = submit(&conn, &pair, "req-1").unwrap();
         assert_eq!(judged.len(), 2);
         assert!(
@@ -768,7 +782,7 @@ mod tests {
                         "note": "Ship it",
                     },
                     {
-                        "decision_id": "d-2",
+                        "decision_id": "000-second",
                         "revision": 1,
                         "option_id": "opt-1",
                     }
