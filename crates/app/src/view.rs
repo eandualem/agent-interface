@@ -523,6 +523,18 @@ impl TerminalView {
     }
 
     #[cfg(test)]
+    pub(crate) fn screen_cursor(&self) -> Option<(u16, u16)> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        let cursor = screen.cursor();
+        Some((cursor.col, cursor.row))
+    }
+
+    #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
         self.input_error.clone()
     }

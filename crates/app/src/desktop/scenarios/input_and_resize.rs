@@ -14,7 +14,7 @@ use super::{
     SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, next_pane_chord, open_browser,
     paste_chord, seed_library, split_current_pane, start_tmux_session, terminal_screen_text,
     type_terminal_command, type_terminal_text, wait_for_browser_loaded, wait_for_save,
-    wait_for_terminal_ready, wait_for_terminal_text, wait_until,
+    wait_for_sh_prompt_ready, wait_for_terminal_ready, wait_for_terminal_text, wait_until,
 };
 
 fn attach_pane_to_session(
@@ -95,9 +95,11 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
 
     attach_pane_to_session(window, &mut vcx, &pane_1, "pane-one", &socket_str);
     wait_for_terminal_text(window, &mut vcx, &pane_1, "PANE_ONE_BOOT");
+    wait_for_sh_prompt_ready(window, &mut vcx, &pane_1);
 
     attach_pane_to_session(window, &mut vcx, &pane_2, "pane-two", &socket_str);
     wait_for_terminal_text(window, &mut vcx, &pane_2, "PANE_TWO_BOOT");
+    wait_for_sh_prompt_ready(window, &mut vcx, &pane_2);
 
     // Focus pane 1: type + single-line paste distinct markers.
     focus_terminal_pane(window, &mut vcx, &pane_1);
@@ -251,7 +253,9 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
     wait_for_terminal_ready(window, &mut vcx, &left_id);
     wait_for_terminal_ready(window, &mut vcx, &right_id);
     wait_for_terminal_text(window, &mut vcx, &left_id, "LEFT_READY");
+    wait_for_sh_prompt_ready(window, &mut vcx, &left_id);
     wait_for_terminal_text(window, &mut vcx, &right_id, "RIGHT_READY");
+    wait_for_sh_prompt_ready(window, &mut vcx, &right_id);
 
     // Wait until both panes' tmux sizes match their initial rendered cell grids.
     let wait_tmux_matches_view = |vcx: &mut gpui::VisualTestContext, pane_id: &str, sess: &str| {

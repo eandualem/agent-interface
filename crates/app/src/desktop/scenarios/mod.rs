@@ -409,6 +409,99 @@ pub(super) fn terminal_screen_text(
         .expect("read terminal screen text")
 }
 
+pub(super) fn terminal_screen_cursor(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+    leaf_id: &str,
+) -> Option<(u16, u16)> {
+    window
+        .read_with(vcx, |browser, cx| {
+            browser
+                .terminals
+                .get(leaf_id)
+                .and_then(|term| term.read(cx).terminal_view())
+                .and_then(|view| view.read(cx).screen_cursor())
+        })
+        .expect("read terminal screen cursor")
+}
+
+fn prompt_visible(text: &str, cursor: Option<(u16, u16)>) -> bool {
+    let Some((col, row)) = cursor else {
+        return false;
+    };
+    if col == 0 {
+        return false;
+    }
+    let Some(last_non_empty_row) = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(idx, _)| idx)
+        .last()
+    else {
+        return false;
+    };
+    usize::from(row) == last_non_empty_row
+}
+
+fn wait_for_prompt_ready(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+    settle: Duration,
+) {
+    wait_for_terminal_ready(window, vcx, leaf_id);
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    let mut last_state: Option<(String, Option<(u16, u16)>)> = None;
+    let mut stable_since: Option<Instant> = None;
+    loop {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let text = terminal_screen_text(window, vcx, leaf_id);
+        let cursor = terminal_screen_cursor(window, vcx, leaf_id);
+        if prompt_visible(&text, cursor) {
+            let current = (text, cursor);
+            if last_state.as_ref() == Some(&current) {
+                if stable_since.is_some_and(|since| since.elapsed() >= settle) {
+                    return;
+                }
+            } else {
+                last_state = Some(current);
+                stable_since = Some(Instant::now());
+            }
+        } else {
+            last_state = None;
+            stable_since = None;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for shell prompt on pane {leaf_id}; cursor={cursor:?} screen:\n{}",
+            terminal_screen_text(window, vcx, leaf_id)
+        );
+        thread::yield_now();
+    }
+}
+
+/// Wait until a freshly started login shell has drawn its prompt and settled so
+/// readline/zle `TCSAFLUSH` cannot discard subsequently typed keystrokes.
+pub(super) fn wait_for_shell_prompt_ready(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+) {
+    wait_for_prompt_ready(window, vcx, leaf_id, Duration::from_millis(300));
+}
+
+/// Wait until a minimal `sh` session started via [`start_tmux_session`] has
+/// printed its interactive prompt after its banner and settled.
+pub(super) fn wait_for_sh_prompt_ready(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+) {
+    wait_for_prompt_ready(window, vcx, leaf_id, Duration::from_millis(50));
+}
+
 pub(super) fn wait_for_terminal_text(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,

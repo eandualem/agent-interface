@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use super::{
     TwoProfileBrowser, close_browser, focus_terminal_pane, open_bound_browser,
     route_default_backbone, terminal_screen_text, type_terminal_command, wait_for_request,
-    wait_for_save, wait_for_terminal_text, wait_until,
+    wait_for_save, wait_for_sh_prompt_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     agent_status::AgentState,
@@ -778,6 +778,7 @@ exit 9
     wait_for_save(two.window, &mut two.vcx);
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_a, "WORKER_A_READY");
     focus_terminal_pane(two.window, &mut two.vcx, &pane_a);
+    wait_for_sh_prompt_ready(two.window, &mut two.vcx, &pane_a);
     type_terminal_command(&mut two.vcx, "printf 'ONLY_IN_%s_111\\n' PROFILE_A");
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_a, "ONLY_IN_PROFILE_A_111");
 
@@ -827,6 +828,7 @@ exit 9
     wait_for_save(two.window, &mut two.vcx);
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_b, "WORKER_B_READY");
     focus_terminal_pane(two.window, &mut two.vcx, &pane_b);
+    wait_for_sh_prompt_ready(two.window, &mut two.vcx, &pane_b);
     type_terminal_command(&mut two.vcx, "printf 'ONLY_IN_%s_222\\n' PROFILE_B");
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_b, "ONLY_IN_PROFILE_B_222");
 

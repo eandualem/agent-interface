@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, focus_terminal_pane, open_bound_browser,
     paste_chord, reload_layout, route_default_backbone, start_tmux_session, terminal_screen_text,
-    type_terminal_command, type_terminal_text, wait_for_save, wait_for_terminal_ready,
-    wait_for_terminal_text, wait_until,
+    type_terminal_command, type_terminal_text, wait_for_save, wait_for_sh_prompt_ready,
+    wait_for_terminal_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     agent_status::AgentState,
@@ -334,9 +334,9 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
         .collect();
 
     let tmux = TmuxServer::start().expect("start tmux server for swarm");
-    start_tmux_session(&tmux, &initiator, "SWARM_INITIATOR_LIVE");
-    for member in &members {
-        start_tmux_session(&tmux, member, &format!("SWARM_MEMBER_{member}_LIVE"));
+    start_tmux_session(&tmux, &initiator, "INIT_LIVE");
+    for (idx, member) in members.iter().enumerate() {
+        start_tmux_session(&tmux, member, &format!("MEM_{idx}_LIVE"));
     }
     let tmux_socket = tmux.socket().expect("tmux socket");
 
@@ -427,9 +427,13 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
             .expect("swarm pane attachment")
             .session;
         let expected_banner = if session == &initiator {
-            "SWARM_INITIATOR_LIVE".to_owned()
+            "INIT_LIVE".to_owned()
         } else {
-            format!("SWARM_MEMBER_{session}_LIVE")
+            let idx = members
+                .iter()
+                .position(|m| m == session)
+                .expect("member session in swarm");
+            format!("MEM_{idx}_LIVE")
         };
         wait_for_terminal_text(window, &mut vcx, &leaf.id, &expected_banner);
     }
@@ -541,6 +545,7 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
 
     wait_for_terminal_ready(window, &mut vcx, &pane_id);
     wait_for_terminal_text(window, &mut vcx, &pane_id, "BEFORE_OUTAGE_101");
+    wait_for_sh_prompt_ready(window, &mut vcx, &pane_id);
 
     // Flip FakeBackbone to HTTP 500 mid-session.
     backbone.route("GET", "/api/agents", FakeReply::raw(500, "internal error"));

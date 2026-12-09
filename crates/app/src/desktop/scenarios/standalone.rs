@@ -16,7 +16,8 @@ use super::{
     LibraryShellGuard, SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, open_browser,
     register_app_actions, reload_layout, seed_library, select_all_chord, start_tmux_session,
     test_shell_environment, type_terminal_command, wait_for_browser_loaded, wait_for_save,
-    wait_for_terminal_ready, wait_for_terminal_text, wait_until, window_options_sized,
+    wait_for_sh_prompt_ready, wait_for_shell_prompt_ready, wait_for_terminal_ready,
+    wait_for_terminal_text, wait_until, window_options_sized,
 };
 use crate::desktop::{
     Browser, ClosePane, DetachSession, OpenLibrary,
@@ -206,6 +207,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
         .expect("open shell pane");
     wait_for_save(browser_window, &mut vcx);
     focus_terminal_pane(browser_window, &mut vcx, &leaf_id);
+    wait_for_shell_prompt_ready(browser_window, &mut vcx, &leaf_id);
 
     type_terminal_command(&mut vcx, "printf 'FIRST_RUN_%s\\n' MARKER_991");
     wait_for_terminal_text(browser_window, &mut vcx, &leaf_id, "FIRST_RUN_MARKER_991");
@@ -341,6 +343,7 @@ fn workspace_layout_and_live_shell_restore_after_window_reopen(cx: &mut TestAppC
 
     // Print a unique marker in shell 1 and observe it on screen.
     focus_terminal_pane(window, &mut vcx, &pane_1);
+    wait_for_shell_prompt_ready(window, &mut vcx, &pane_1);
     type_terminal_command(&mut vcx, "printf 'SURVIVING_SHELL_%s\\n' MARKER_773");
     wait_for_terminal_text(window, &mut vcx, &pane_1, "SURVIVING_SHELL_MARKER_773");
 
@@ -443,6 +446,7 @@ fn attach_external_tmux_session_then_detach_keeps_it_running(cx: &mut TestAppCon
 
     // Typed input reaches the external tmux session and renders on screen.
     focus_terminal_pane(window, &mut vcx, &pane_id);
+    wait_for_sh_prompt_ready(window, &mut vcx, &pane_id);
     type_terminal_command(&mut vcx, "printf 'EXTERNAL_%s\\n' TYPED_882");
     wait_for_terminal_text(window, &mut vcx, &pane_id, "EXTERNAL_TYPED_882");
     let captured = ext_tmux
