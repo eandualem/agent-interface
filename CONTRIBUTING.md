@@ -59,9 +59,9 @@ which nextest does not run.
 Scenario tests in `crates/app/src/desktop/scenarios/` follow a person through
 the real main window across several parts at once: the library on disk, tmux
 on private test servers, the terminal screen, and Agent Backbone's protocol
-through the shared fake Backbone in `desktop/tests.rs`. Run only them with
+through the shared fake Agent Backbone in `desktop/tests.rs`. Run only them with
 `cargo nextest run -E 'test(/scenarios::/)'`. A new scenario crosses at least
-two of those parts and checks what a person sees or what tmux and Backbone
+two of those parts and checks what a person sees or what tmux and Agent Backbone
 receive.
 
 The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
