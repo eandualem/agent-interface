@@ -802,7 +802,7 @@ fn command(tmpdir: &Path, socket_name: &str) -> Command {
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .env("TMUX_TMPDIR", tmpdir)
-        .args(["-L", socket_name, "-f", "/dev/null"]);
+        .args(["-u", "-L", socket_name, "-f", "/dev/null"]);
     command
 }
 
