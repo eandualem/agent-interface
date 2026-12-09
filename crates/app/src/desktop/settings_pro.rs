@@ -216,13 +216,19 @@ impl Pro {
         let Step::Waiting(login) = &mut self.step else {
             return true;
         };
+        // A poll that can't be read, or fails without a refusal, is tried
+        // again: the person may still be signing in on the website.
         let login_status = match result {
-            Ok(body) => LoginStatus::parse(&body).ok_or(ProFailure::Failed(Error::CommandFailed)),
-            Err(failure) => Err(failure),
+            Ok(body) => match LoginStatus::parse(&body) {
+                Some(login_status) => Ok(login_status),
+                None => return false,
+            },
+            Err(ProFailure::Refused(refusal)) => Err(refusal),
+            Err(_) => return false,
         };
         let note = match login_status {
             Ok(LoginStatus {
-                state: LoginState::Pending,
+                state: LoginState::Pending | LoginState::Unknown,
                 ..
             }) => return false,
             Ok(LoginStatus {
@@ -272,11 +278,10 @@ impl Pro {
                 Some(unavailable(&ProFailure::Failed(Error::CommandFailed)))
             }
             // Agent Backbone no longer knows this sign-in.
-            Err(ProFailure::Refused(refusal)) => {
+            Err(refusal) => {
                 login.armed = false;
                 Some(refused(&refusal).into())
             }
-            Err(failure) => Some(unavailable(&failure)),
         };
         if let Some(note) = note {
             self.step = Step::Ended;
@@ -917,6 +922,24 @@ esac"#;
                 assert_eq!(pro.note.as_deref(), Some(expected));
             });
         }
+        assert!(
+            !calls(state.path())
+                .iter()
+                .any(|call| call.starts_with("pro login cancel"))
+        );
+    }
+
+    #[gpui::test]
+    fn a_poll_that_fails_for_a_moment_keeps_the_sign_in_going(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), "exit 3"), cx);
+
+        view.update_in(vcx, |pro, _, cx| pro.start(cx));
+        vcx.run_until_parked();
+        tick(vcx);
+        tick(vcx);
+        view.read_with(vcx, |pro, _| assert!(matches!(pro.step, Step::Waiting(_))));
+        assert_eq!(polls(state.path()), 2);
         assert!(
             !calls(state.path())
                 .iter()

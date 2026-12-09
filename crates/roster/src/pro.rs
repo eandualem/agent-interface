@@ -265,6 +265,9 @@ pub enum LoginState {
     Cancelled,
     /// Ran out of time.
     Expired,
+    /// A state this app does not know: still waiting, as far as it can tell.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The body of `backbone pro login status --json ID`.
