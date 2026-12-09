@@ -518,14 +518,14 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{FakeReply, StreamViewHarness},
+        test_backbone::{BoundViewHarness, FakeReply},
     };
     use agent_interface_core::{View, ViewKind};
     use serde_json::json;
 
     #[gpui::test]
     fn activity_record_filter_narrows_entries_by_kind(cx: &mut gpui::TestAppContext) {
-        let mut harness = StreamViewHarness::open(
+        let mut harness = BoundViewHarness::open(
             "activity-filters",
             View::of(ViewKind::Activity),
             |backbone| {
@@ -590,10 +590,13 @@ mod tests {
             },
             cx,
         );
+        let states_req = harness.drive_until_request_prefix(0, "GET", "/api/agents/states?");
+        assert!(states_req.path.starts_with("/api/agents/states?since="));
+        assert!(states_req.path.contains("&limit=500"));
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Activity(_))));
         harness.draw();
 
-        let count_for = |harness: &mut StreamViewHarness, mode: Records| {
+        let count_for = |harness: &mut BoundViewHarness, mode: Records| {
             harness.update(|pane, _, cx| {
                 pane.records = mode;
                 cx.notify();

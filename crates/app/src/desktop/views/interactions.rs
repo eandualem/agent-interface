@@ -1035,7 +1035,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Section,
-        test_backbone::{FakeReply, StreamViewHarness},
+        test_backbone::{BoundViewHarness, FakeBackbone, FakeReply},
     };
     use serde_json::Value;
 
@@ -1069,10 +1069,10 @@ mod tests {
 
     fn open_interactions(
         label: &str,
-        setup: impl FnOnce(&crate::desktop::views::test_backbone::StreamBackbone),
+        setup: impl FnOnce(&FakeBackbone),
         cx: &mut gpui::TestAppContext,
-    ) -> StreamViewHarness {
-        let mut harness = StreamViewHarness::open_section(
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open_section(
             label,
             Section::Interactions,
             move |backbone| {
@@ -1100,6 +1100,14 @@ mod tests {
             },
             cx,
         );
+        let summary_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert!(
+            summary_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(summary_req.path.contains("&until="));
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
@@ -1112,7 +1120,15 @@ mod tests {
 
     #[gpui::test]
     fn interactions_view_loads_summary_for_current_window(cx: &mut gpui::TestAppContext) {
-        let harness = open_interactions("inter-summary", |_| {}, cx);
+        let mut harness = open_interactions("inter-summary", |_| {}, cx);
+        let spans_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/state-spans?");
+        assert!(
+            spans_req
+                .path
+                .starts_with("/api/interactions/state-spans?since=")
+        );
+        assert!(spans_req.path.contains("&until=") && spans_req.path.contains("&limit=500"));
         let agent_names: Vec<String> = harness.read(|pane, cx| {
             pane.interactions
                 .as_ref()
@@ -1140,11 +1156,14 @@ mod tests {
                 v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
             });
         });
-        let req = harness.drive_until_prefix(since, "GET", "/api/interactions?");
+        let req = harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        assert!(req.path.starts_with("/api/interactions?since="));
+        assert!(req.path.contains("&until="));
         assert!(
             req.path
-                .contains("agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
+        assert!(req.path.contains("&direction=both&limit=200"));
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
@@ -1180,11 +1199,20 @@ mod tests {
     #[gpui::test]
     fn selecting_interaction_fetches_detail_into_reader(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-select-detail", |_| {}, cx);
+        let agent_since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
             });
         });
+        let ledger_req =
+            harness.drive_until_request_prefix(agent_since, "GET", "/api/interactions?");
+        assert!(ledger_req.path.starts_with("/api/interactions?since="));
+        assert!(
+            ledger_req
+                .path
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 v.read(cx)
@@ -1201,7 +1229,7 @@ mod tests {
                 v.choose("11111111111111111111111111111111".into(), cx)
             });
         });
-        harness.drive_until_prefix(
+        harness.drive_until_request(
             since,
             "GET",
             "/api/interactions/11111111111111111111111111111111",
@@ -1231,6 +1259,8 @@ mod tests {
     #[gpui::test]
     fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
+        let initial_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
         let initial_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
 
@@ -1241,7 +1271,15 @@ mod tests {
                 .unwrap()
                 .update(cx, |v, cx| v.change_window(Preset::Day, cx));
         });
-        harness.drive_until_prefix(since, "GET", "/api/interactions/summary?");
+        let wider_req =
+            harness.drive_until_request_prefix(since, "GET", "/api/interactions/summary?");
+        assert!(
+            wider_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(wider_req.path.contains("&until="));
+        assert_ne!(wider_req.path, initial_req.path);
         harness.wait_until(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
             !v.reading && v.snapshot.is_some()

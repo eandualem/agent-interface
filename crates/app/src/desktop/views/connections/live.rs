@@ -1131,7 +1131,7 @@ mod tests {
 
     mod view_tests {
         use super::*;
-        use crate::desktop::views::test_backbone::{FakeReply, StreamBackbone, StreamViewHarness};
+        use crate::desktop::views::test_backbone::{BoundViewHarness, FakeBackbone, FakeReply};
         use agent_interface_core::{View, ViewKind};
         use serde_json::{Value, json};
 
@@ -1210,10 +1210,10 @@ mod tests {
 
         fn open_connections(
             label: &str,
-            setup: impl FnOnce(&StreamBackbone),
+            setup: impl FnOnce(&FakeBackbone),
             cx: &mut gpui::TestAppContext,
-        ) -> StreamViewHarness {
-            let mut harness = StreamViewHarness::open(
+        ) -> BoundViewHarness {
+            let mut harness = BoundViewHarness::open(
                 label,
                 View::of(ViewKind::Connections),
                 move |backbone| {
@@ -1251,7 +1251,7 @@ mod tests {
             harness
         }
 
-        fn select_example_peer(harness: &mut StreamViewHarness) {
+        fn select_example_peer(harness: &mut BoundViewHarness) {
             let target = Selection::Peer(peer_generation());
             harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
             harness.wait_until(|pane, cx| {
@@ -1272,12 +1272,12 @@ mod tests {
             let mut harness = open_connections("conn-select-peer", |_| {}, cx);
             let since = harness.backbone.requests().len();
             select_example_peer(&mut harness);
-            harness.drive_until_prefix(
+            harness.drive_until_request(
                 since,
                 "GET",
                 &format!("/api/peer-connections/{GEN_ID}/history"),
             );
-            harness.drive_until_prefix(
+            harness.drive_until_request(
                 since,
                 "GET",
                 &format!("/api/peer-connections/{GEN_ID}/shares"),
@@ -1352,7 +1352,7 @@ mod tests {
                     p.submit_live_form(window, cx);
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", "/api/peer-connections/requests");
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
             assert_eq!(req.json(), json!({ "peer_id": target_id }));
             assert!(req.header("x-backbone-request-id").is_some());
             harness.wait_until(|pane, cx| {
@@ -1387,7 +1387,7 @@ mod tests {
                     p.submit_live_form(window, cx);
                 });
             });
-            harness.drive_until_prefix(since, "POST", "/api/peer-connections/requests");
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending && c.live.notice.is_some()
@@ -1454,7 +1454,7 @@ mod tests {
                     );
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", &expected_path);
+            let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(req.json(), json!({ "action": "pass" }));
             assert!(req.header("x-backbone-request-id").is_some());
             harness
@@ -1506,7 +1506,7 @@ mod tests {
                     p.submit_live_form(window, cx);
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", &expected_path);
+            let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(
                 req.json(),
                 json!({
@@ -1559,7 +1559,7 @@ mod tests {
                     );
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", &expected_path);
+            let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(req.json(), json!({ "decision": "pass" }));
             harness
                 .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
@@ -1609,7 +1609,7 @@ mod tests {
                     );
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", &expected_path);
+            let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(req.json(), json!({ "agent": "example-agent" }));
             harness
                 .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
@@ -1639,7 +1639,7 @@ mod tests {
                     p.change(Change::Disconnect(GEN_ID.into()), cx);
                 });
             });
-            let req = harness.drive_until_prefix(since, "POST", &expected_path);
+            let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(req.json(), json!({}));
             assert!(req.header("x-backbone-request-id").is_some());
             harness

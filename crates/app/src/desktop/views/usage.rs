@@ -469,7 +469,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{FakeReply, StreamViewHarness},
+        test_backbone::{BoundViewHarness, FakeReply},
     };
     use agent_interface_core::{View, ViewKind};
     use serde_json::json;
@@ -518,7 +518,7 @@ mod tests {
 
     #[gpui::test]
     fn usage_grouping_summarizes_by_agent_model_cli(cx: &mut gpui::TestAppContext) {
-        let mut harness = StreamViewHarness::open(
+        let mut harness = BoundViewHarness::open(
             "usage-grouping",
             View::of(ViewKind::Usage),
             |backbone| {
@@ -530,6 +530,16 @@ mod tests {
             },
             cx,
         );
+        let usage_req = harness.drive_until_request_prefix(
+            0,
+            "GET",
+            "/api/usage?refresh=false&limit=1000&since=",
+        );
+        let since_value = usage_req
+            .path
+            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
+            .expect("usage query includes since=");
+        assert!(since_value.ends_with('Z'), "unexpected since={since_value}");
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
         harness.draw();
 
@@ -572,7 +582,7 @@ mod tests {
 
     #[gpui::test]
     fn changing_usage_range_refetches_with_earlier_since_timestamp(cx: &mut gpui::TestAppContext) {
-        let mut harness = StreamViewHarness::open(
+        let mut harness = BoundViewHarness::open(
             "usage-range-switch",
             View::of(ViewKind::Usage),
             |backbone| {
@@ -584,19 +594,34 @@ mod tests {
             },
             cx,
         );
-        let day_req =
-            harness.drive_until_prefix(0, "GET", "/api/usage?refresh=false&limit=1000&since=");
+        let day_req = harness.drive_until_request_prefix(
+            0,
+            "GET",
+            "/api/usage?refresh=false&limit=1000&since=",
+        );
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
         harness.draw();
 
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| pane.set_range(Range::Week, cx));
-        let week_req =
-            harness.drive_until_prefix(since, "GET", "/api/usage?refresh=false&limit=1000&since=");
+        let week_req = harness.drive_until_request_prefix(
+            since,
+            "GET",
+            "/api/usage?refresh=false&limit=1000&since=",
+        );
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
         harness.draw();
 
-        assert_ne!(day_req.path, week_req.path);
+        let day_since = day_req
+            .path
+            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
+            .expect("day request includes since=");
+        let week_since = week_req
+            .path
+            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
+            .expect("week request includes since=");
+        assert!(day_since.ends_with('Z') && week_since.ends_with('Z'));
+        assert!(week_since < day_since, "{week_since} < {day_since}");
         assert_eq!(harness.read(|pane, _| pane.range), Range::Week);
         harness.finish();
     }
