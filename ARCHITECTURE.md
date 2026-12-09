@@ -634,9 +634,9 @@ lowest Agent Backbone the app works with, by semantic-version precedence. An
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `backbone upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.3.0, the first Agent Backbone release
-that serves agent plans, the decision queue, shares kept as the owner's own and
-the GitHub identity read.
+treated as compatible. The minimum is 0.5.0: Agent Backbone and Agent
+Interface release with matching versions, and each app works with the Agent
+Backbone of its own release or newer.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
