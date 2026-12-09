@@ -398,7 +398,7 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
         assert_eq!(
             screen_lines
                 .iter()
-                .filter(|line| line.as_str() == banner)
+                .filter(|line| line.contains(banner))
                 .count(),
             1,
             "pre-resize marker {banner} in {sess} must appear exactly once: {screen_lines:?}"

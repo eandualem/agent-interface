@@ -613,8 +613,9 @@ pub(super) fn open_bound_browser(
     (dir, window, vcx)
 }
 
-/// Create a disposable tmux session named `session` on `server` running `sh`
-/// (with `cwd` in a tempdir) and print `banner` once ready.
+/// Create a disposable tmux session named `session` on `server` that prints
+/// `banner` cleanly (with no echoed command or typeahead race) and then execs
+/// an interactive `sh` ready to accept commands.
 pub(super) fn start_tmux_session(server: &TmuxServer, session: &str, banner: &str) {
     server
         .run(&[
@@ -627,17 +628,12 @@ pub(super) fn start_tmux_session(server: &TmuxServer, session: &str, banner: &st
             "-s",
             session,
             "sh",
+            "-c",
+            "printf '%s\\n' \"$1\"; exec sh",
+            "_",
+            banner,
         ])
         .expect("create tmux session");
-    server
-        .run(&[
-            "send-keys",
-            "-t",
-            &format!("={session}:"),
-            &format!("printf '{banner}\\n'"),
-            "Enter",
-        ])
-        .expect("print session banner");
 }
 
 /// Shared two-profile browser fixture for scenarios #16 and #17:
