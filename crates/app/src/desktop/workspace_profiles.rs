@@ -1115,6 +1115,36 @@ impl Browser {
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
         let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
+        self.attach_onboarding(onboarding, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_onboarding_with_probe(
+        &mut self,
+        probe: super::onboarding::probe::Probe,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self.directory.clone();
+        let onboarding = cx.new(|cx| {
+            super::onboarding::Onboarding::new_with_probe(
+                directory,
+                probe,
+                reduce_motion,
+                window,
+                cx,
+            )
+        });
+        self.attach_onboarding(onboarding, window, cx);
+    }
+
+    fn attach_onboarding(
+        &mut self,
+        onboarding: Entity<super::onboarding::Onboarding>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&onboarding, window, |browser, _, event, window, cx| {
             use super::onboarding::Event;
             match event {

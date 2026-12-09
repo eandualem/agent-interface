@@ -104,7 +104,7 @@ impl Probe {
     }
 
     #[cfg(test)]
-    pub(super) fn for_test(
+    pub(in crate::desktop) fn for_test(
         path_env: impl Into<String>,
         found: Vec<(&'static str, PathBuf)>,
         tmux: Option<PathBuf>,

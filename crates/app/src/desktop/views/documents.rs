@@ -133,6 +133,11 @@ impl State {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
+
+    #[cfg(test)]
+    pub(super) fn served_html(&self) -> Option<&str> {
+        self.page().map(|html| html.as_str())
+    }
 }
 
 /// How long a loaded page is left to draw itself before its picture is

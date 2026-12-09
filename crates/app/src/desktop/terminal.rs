@@ -643,6 +643,21 @@ impl LiveTerminal {
         self.selected_window.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn terminal_view(&self) -> Option<Entity<TerminalView>> {
+        self.view.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn access(&self) -> Option<agent_interface_roster::profiles::terminal::Access> {
+        self.access
+    }
+
+    #[cfg(test)]
+    pub(super) fn tmux_socket(&self) -> Option<&std::path::Path> {
+        self.socket.as_deref()
+    }
+
     pub fn new(
         target: Target,
         selected: Option<SessionWindow>,

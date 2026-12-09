@@ -69,6 +69,8 @@ mod menu_actions;
 mod pane_open;
 mod render;
 #[cfg(test)]
+mod scenarios;
+#[cfg(test)]
 pub(crate) mod tests;
 
 pub use launch::run;

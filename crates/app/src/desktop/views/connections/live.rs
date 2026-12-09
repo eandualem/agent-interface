@@ -786,6 +786,82 @@ impl Pane {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn share_ready_for_test(&self, share_id: &str) -> bool {
+        self.live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .is_some_and(|page| page.items.iter().any(|item| item.share_id == share_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn keep_share_as_document_for_test(
+        &mut self,
+        share_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(share) = self
+            .live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .and_then(|page| page.items.iter().find(|item| item.share_id == share_id))
+            .cloned()
+        else {
+            return false;
+        };
+        if !keepable(&share) {
+            return false;
+        }
+        self.decide(Change::KeepAs(Box::new(share), None), window, cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn share_kept_document_id_for_test(
+        &self,
+        share_id: &str,
+    ) -> Option<String> {
+        if self.live.sending {
+            return None;
+        }
+        let share = self
+            .live
+            .snapshot
+            .as_ref()?
+            .shares
+            .as_ref()?
+            .items
+            .iter()
+            .find(|item| item.share_id == share_id)?;
+        match share.kept_as.as_ref()? {
+            api::KeptAs::Document { document_id } => Some(document_id.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn open_kept_document_for_test(
+        &mut self,
+        share_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(link) = self
+            .live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .and_then(|page| page.items.iter().find(|item| item.share_id == share_id))
+            .and_then(kept_link)
+        else {
+            return false;
+        };
+        cx.emit(OpenKept(link));
+        true
+    }
+
     pub(super) fn pick(&mut self, target: Option<Selection>, cx: &mut Context<Self>) {
         self.live.oldest = None;
         self.live.selected = target;

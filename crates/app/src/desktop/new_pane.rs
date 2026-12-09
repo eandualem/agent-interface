@@ -958,6 +958,23 @@ impl NewPane {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn focus_search_for_test(&self, window: &mut Window, cx: &mut gpui::App) {
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn offers_swarm(&self, name: &str) -> bool {
+        self.choices().into_iter().any(|row| {
+            matches!(
+                row,
+                Row::Tree(entry, true, _)
+                    if matches!(entry.as_ref(), agent_groups::Row::Swarm { name: n, .. } if n == name)
+            )
+        })
+    }
+
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}

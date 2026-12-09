@@ -475,6 +475,76 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn screen_text(&self) -> String {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let Some(screen) = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())
+        else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for row in 0..screen.rows() {
+            if row > 0 {
+                out.push('\n');
+            }
+            for col in 0..screen.cols() {
+                if let Some((text, _)) = screen.cell(row, col) {
+                    out.push_str(text);
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_size(&self) -> Option<(u16, u16)> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        Some((screen.cols(), screen.rows()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_top(&self) -> Option<usize> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        Some(screen.top())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_cursor(&self) -> Option<(u16, u16)> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        let cursor = screen.cursor();
+        Some((cursor.col, cursor.row))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_error(&self) -> Option<String> {
+        self.input_error.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grid_bounds_and_cell(&self) -> Option<(Bounds<Pixels>, Size<Pixels>)> {
+        let grid = self.grid.borrow();
+        Some((grid.bounds?, grid.cell))
+    }
+
     /// A retained hidden view must not constrain a displayed client's size.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.hidden.set(true);

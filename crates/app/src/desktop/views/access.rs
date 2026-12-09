@@ -289,6 +289,152 @@ impl Drop for BrowserStream {
 }
 
 impl Pane {
+    #[cfg(test)]
+    pub(super) fn agent_access(
+        &self,
+        name: &str,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.model
+            .as_ref()?
+            .agent(name)
+            .map(|agent| agent.access.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_agent_name(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preflight_result(
+        &self,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.switching.as_ref()?.preflight.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_form_open(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_draft_value(&self, cx: &gpui::App) -> String {
+        self.add_field.read(cx).value().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_error_text(&self) -> Option<&str> {
+        self.add_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn notice_text(&self) -> Option<(&str, bool)> {
+        self.notice
+            .as_ref()
+            .map(|notice| (notice.text.as_str(), notice.refused))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shows_skip_prompts(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(|agent| agents::offers_skip_prompts(agent.access.mode))
+    }
+
+    #[cfg(test)]
+    pub(super) fn other_access_grant_ids(&self, name: &str) -> Vec<String> {
+        let Some(model) = &self.model else {
+            return Vec::new();
+        };
+        let Some(agent) = model.agent(name) else {
+            return Vec::new();
+        };
+        agents::other_access_entries(agent, model)
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_grant_changeable(&self, name: &str, grant_id: &str) -> bool {
+        let Some(agent) = self.model.as_ref().and_then(|model| model.agent(name)) else {
+            return false;
+        };
+        model::grants(agent)
+            .iter()
+            .find(|entry| entry.id == grant_id)
+            .is_some_and(|entry| model::changeable(agent, entry))
+    }
+
+    #[cfg(test)]
+    pub(super) fn offers_add_repo(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(agents::offers_add_repo)
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_agent(name.to_owned(), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_add_repo_for_test(
+        &mut self,
+        access: RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_add(Adding::Repository(access), window, cx);
+        self.set_add_field(value, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn submit_add_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.submit_add(cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_switch(agent.to_owned(), mode, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn confirm_switch_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(switching) = &self.switching else {
+            return false;
+        };
+        if !matches!(&switching.preflight, Some(Ok(preflight)) if preflight.compatible) {
+            return false;
+        }
+        let (name, mode) = (switching.agent.clone(), switching.mode);
+        self.confirm_switch(name, mode, cx);
+        true
+    }
+
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,

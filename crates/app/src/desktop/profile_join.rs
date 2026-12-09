@@ -228,6 +228,33 @@ impl Pane {
         self.follow();
     }
 
+    #[cfg(test)]
+    pub(super) fn is_looking(&self) -> bool {
+        matches!(self.stage, Stage::Looking)
+    }
+
+    #[cfg(test)]
+    pub(super) fn ask_for_code_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_code(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn joined_title(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Ended {
+                title,
+                joined: true,
+                ..
+            } => Some(title.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn back_for_test(&mut self, cx: &mut Context<Self>) {
+        self.back(cx);
+    }
+
     /// Show the field a join code is typed in.
     fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() || self.join_live() {

@@ -250,13 +250,28 @@ impl SettingsWindow {
     }
 
     #[cfg(test)]
-    fn for_test(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn for_test(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::build(
             super::settings_profiles::Origin::capture(cx),
             None,
             window,
             cx,
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_profiles_with_client(
+        &mut self,
+        client: crate::profiles::Client,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<super::settings_profiles::Profiles> {
+        let origin = self.origin.clone();
+        let profiles =
+            cx.new(|cx| super::settings_profiles::Profiles::new_with_client(origin, client, cx));
+        self.profiles = Some(profiles.clone());
+        self.select_page(Page::Profiles, cx);
+        cx.notify();
+        profiles
     }
     /// Apply new settings everywhere, then save them.
     fn change(&mut self, update: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {

@@ -621,13 +621,7 @@ impl Browser {
             ),
             _ => (None, None),
         };
-        let shield = match mode {
-            // Agent Backbone's setting applies from the agent's next start;
-            // a session already running keeps how it started.
-            Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
-            Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
-            Some(Mode::Unknown) | None => None,
-        };
+        let shield = mode_shield(mode);
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
         let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
@@ -677,6 +671,26 @@ impl Browser {
             &t.text.meta,
         )
         .child(label)
+    }
+    #[cfg(test)]
+    pub(super) fn pane_header_shield(&self, leaf_id: &str) -> Option<(&'static str, &'static str)> {
+        let model = self.layout.as_ref()?.model();
+        let tab = model.tab()?;
+        let leaves = tab.tree.leaves();
+        let (_, leaf_agents) = self.tab_leaf_agents(model, &leaves);
+        let (_, mode) = leaf_agents.get(leaf_id)?;
+        mode_shield(*mode)
+    }
+}
+
+/// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
+fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
+    match mode {
+        // Agent Backbone's setting applies from the agent's next start;
+        // a session already running keeps how it started.
+        Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
+        Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
+        Some(Mode::Unknown) | None => None,
     }
 }
 

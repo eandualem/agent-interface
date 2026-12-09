@@ -378,6 +378,475 @@ pub(super) struct ViewPane {
 impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
+    #[cfg(test)]
+    pub(in crate::desktop) fn has_access_pane(&self) -> bool {
+        self.access.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_agent(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.access.as_ref()?.read(cx).agent_access(name)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_selected_agent(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .selected_agent_name()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_sending(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_sending())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_switching(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_switching())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_preflight_result(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.access.as_ref()?.read(cx).preflight_result()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_form_open(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).add_form_open())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_draft_value(&self, cx: &gpui::App) -> String {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).add_draft_value(cx))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_error_text(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .add_error_text()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_notice_text(&self, cx: &gpui::App) -> Option<(String, bool)> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .notice_text()
+            .map(|(text, refused)| (text.to_owned(), refused))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_shows_skip_prompts(&self, name: &str, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).shows_skip_prompts(name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_other_grant_ids(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Vec<String> {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).other_access_grant_ids(name))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_grant_changeable(
+        &self,
+        name: &str,
+        grant_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_grant_changeable(name, grant_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_offers_add_repo(&self, name: &str, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).offers_add_repo(name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.select_agent_for_test(name, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_add_repo_for_test(
+        &mut self,
+        access_level: agent_interface_roster::profiles::access::RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| {
+                p.start_add_repo_for_test(access_level, value, window, cx)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_submit_add_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.submit_add_for_test(cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: agent_interface_roster::profiles::access::Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.start_switch_for_test(agent, mode, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_confirm_switch_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.confirm_switch_for_test(cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_decision_ids(&self) -> Option<Vec<String>> {
+        match &self.data {
+            Some(Data::Decisions(page)) => Some(
+                page.items
+                    .iter()
+                    .map(|item| item.decision_id.clone())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_decision_sources(
+        &self,
+        decision_id: &str,
+    ) -> Option<Vec<agent_interface_roster::views::decisions::Link>> {
+        match &self.data {
+            Some(Data::Decisions(page)) => page
+                .items
+                .iter()
+                .find(|item| item.decision_id == decision_id)
+                .map(|item| item.context.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn pick_decision_option_for_test(
+        &mut self,
+        decision_id: &str,
+        revision: u32,
+        option_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.reports
+            .waiting
+            .pick_option_for_test(decision_id, revision, option_id);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_pick_option(&self, decision_id: &str) -> Option<String> {
+        self.reports.waiting.picked_option(decision_id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_is_sending(&self) -> bool {
+        self.reports.waiting.is_sending()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_sent_summary(&self) -> Option<&str> {
+        self.reports.waiting.sent_summary()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_decision_link_for_test(
+        &mut self,
+        link: &agent_interface_roster::views::decisions::Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        decisions::open_link(self, link, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_id(&self) -> Option<u64> {
+        documents::selected(self).map(|doc| doc.id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_title(&self) -> Option<String> {
+        documents::selected(self).map(|doc| doc.title.clone())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_served_html(&self) -> Option<String> {
+        self.documents.served_html().map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
+        match &self.data {
+            Some(Data::Reports(page)) => page.items.len(),
+            _ => 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_first_report_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(Data::Reports(page)) = &self.data else {
+            return false;
+        };
+        let Some(first) = page.items.first().cloned() else {
+            return false;
+        };
+        reports::open_record(self, first, cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_report_id(&self) -> Option<u64> {
+        self.reports.open.as_ref().map(|item| item.id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_response_answer(&self) -> Option<String> {
+        match &self.reports.open.as_ref()?.content {
+            agent_interface_roster::views::ReportContent::Response { answer, .. } => {
+                Some(answer.clone())
+            }
+            agent_interface_roster::views::ReportContent::Document(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn plans_ready(&self, cx: &gpui::App) -> bool {
+        self.plans.as_ref().is_some_and(|p| p.read(cx).is_read())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn zoom_plan_work_for_test(
+        &mut self,
+        author: &str,
+        direction: &str,
+        work: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plans) = self.plans.clone() {
+            plans.update(cx, |p, cx| {
+                p.zoom_work_for_test(author, direction, work, cx)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn focused_plan_place(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(String, Option<String>, Option<String>)> {
+        let plans = self.plans.as_ref()?.read(cx);
+        if !plans.has_plan_loaded() {
+            return None;
+        }
+        plans.focused_place()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn sheets_catalog_ready(&self, cx: &gpui::App) -> bool {
+        self.sheets
+            .as_ref()
+            .is_some_and(|s| s.read(cx).catalog_ready())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_sheet_tab_for_test(
+        &mut self,
+        sheet_id: &str,
+        tab_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sheets
+            .clone()
+            .is_some_and(|s| s.update(cx, |s, cx| s.open_sheet_tab_for_test(sheet_id, tab_id, cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn select_open_sheet_tab_for_test(
+        &mut self,
+        tab_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sheets
+            .clone()
+            .is_some_and(|s| s.update(cx, |s, cx| s.select_open_tab_for_test(tab_id, cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_sheet_place(&self, cx: &gpui::App) -> Option<(String, String)> {
+        self.sheets.as_ref()?.read(cx).open_place()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn interactions_ready(&self, cx: &gpui::App) -> bool {
+        self.interactions
+            .as_ref()
+            .is_some_and(|i| i.read(cx).summary_ready())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_agent_for_test(
+        &mut self,
+        agent_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(interactions) = self.interactions.clone() {
+            interactions.update(cx, |i, cx| i.open_agent(agent_id.to_owned(), cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn interactions_has_history(&self, cx: &gpui::App) -> bool {
+        self.interactions
+            .as_ref()
+            .is_some_and(|i| i.read(cx).has_history())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_detail_for_test(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(interactions) = self.interactions.clone() {
+            interactions.update(cx, |i, cx| i.choose_for_test(id.to_owned(), cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_place(
+        &self,
+        cx: &gpui::App,
+    ) -> (Option<String>, Option<String>) {
+        self.interactions
+            .as_ref()
+            .map_or((None, None), |i| i.read(cx).open_place())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_detail_body(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.interactions.as_ref()?.read(cx).open_detail_body()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn leave_for_test(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_share_ready(
+        &self,
+        share_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.connections
+            .as_ref()
+            .is_some_and(|c| c.read(cx).share_ready_for_test(share_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_keep_share_as_document_for_test(
+        &mut self,
+        share_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.connections.clone().is_some_and(|c| {
+            c.update(cx, |p, cx| {
+                p.keep_share_as_document_for_test(share_id, window, cx)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_share_kept_document_id(
+        &self,
+        share_id: &str,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.connections
+            .as_ref()?
+            .read(cx)
+            .share_kept_document_id_for_test(share_id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_open_kept_document_for_test(
+        &mut self,
+        share_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.connections
+            .clone()
+            .is_some_and(|c| c.update(cx, |p, cx| p.open_kept_document_for_test(share_id, cx)))
+    }
+
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
         self.artifacts.is_some() || documents::selected(self).is_some()

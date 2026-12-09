@@ -907,7 +907,7 @@ impl Pane {
         }) {
             card = card.child(self.switch_panel(switching, cx));
         }
-        if mode == Mode::Unsandboxed {
+        if offers_skip_prompts(mode) {
             let on = access.unsandboxed_skip_prompts;
             let control: AnyElement = if access.writable() {
                 let name = agent.name.clone();
@@ -1020,7 +1020,7 @@ impl Pane {
                         )
                         .h(px(t.size.icon_button))
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send("access-mode".into(), Change::Mode(name.clone(), mode), cx);
+                            pane.confirm_switch(name.clone(), mode, cx);
                         })),
                     ),
                 );
@@ -1034,6 +1034,12 @@ impl Pane {
                 },
             )),
         ))
+    }
+
+    /// Send the confirmed mode switch for `(name, mode)` captured when the Confirm
+    /// button was drawn.
+    pub(super) fn confirm_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
+        self.send("access-mode".into(), Change::Mode(name, mode), cx);
     }
 
     /// A folder's Read and Write as a segmented control. With `grant`,
@@ -1317,7 +1323,7 @@ impl Pane {
         };
         let rows = model::github_rows(agent);
         let mut card = ui::group_card();
-        let reach_unknown = *reach == Reach::Unknown || !agent.access.writable();
+        let reach_unknown = !offers_add_repo(agent);
         let acts_as = agent
             .github
             .map(|github| self.acts_as(&agent.name, github, reach_unknown, cx));
@@ -2150,15 +2156,7 @@ impl Pane {
     /// on the agent's record is hidden.
     fn other_access(&self, agent: &Agent, model: &model::Model) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        let listed = |id: &str| model.browsers.items.iter().any(|b| b.id == id);
-        let items: Vec<&GrantEntry> = model::grants(agent)
-            .iter()
-            .filter(|entry| match &entry.grant {
-                Grant::Unknown => true,
-                Grant::Browser { browser, .. } => !listed(browser),
-                _ => false,
-            })
-            .collect();
+        let items = other_access_entries(agent, model);
         if items.is_empty() {
             return None;
         }
@@ -2208,6 +2206,27 @@ impl Pane {
         }
         Some(section("OTHER ACCESS", None, card))
     }
+}
+
+/// Whether the Confinement card offers the Skip prompts control for `mode`.
+pub(super) fn offers_skip_prompts(mode: Mode) -> bool {
+    mode == Mode::Unsandboxed
+}
+
+/// Partition `agent`'s grants that belong in the read-only `OTHER ACCESS` section.
+pub(super) fn other_access_entries<'a>(
+    agent: &'a Agent,
+    model: &'a model::Model,
+) -> Vec<&'a GrantEntry> {
+    let listed = |id: &str| model.browsers.items.iter().any(|b| b.id == id);
+    model::grants(agent)
+        .iter()
+        .filter(|entry| match &entry.grant {
+            Grant::Unknown => true,
+            Grant::Browser { browser, .. } => !listed(browser),
+            _ => false,
+        })
+        .collect()
 }
 
 /// A row's name in mono over its note.
@@ -2437,6 +2456,11 @@ fn mode_label(mode: Mode) -> &'static str {
         Mode::Unsandboxed => "Unsandboxed",
         Mode::Unknown => "Unknown",
     }
+}
+
+/// Whether the GitHub card offers "Add a repository" for `agent`.
+pub(super) fn offers_add_repo(agent: &Agent) -> bool {
+    agent.access.execution_access.reach != Reach::Unknown && agent.access.writable()
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.

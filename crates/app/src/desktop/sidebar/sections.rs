@@ -218,16 +218,7 @@ impl Browser {
                 let origin = self.navigation_origin(&space.id);
                 let id = space.id.clone();
                 let current = model.selected == id;
-                let needs_you = self.workspace_needs_you(space)
-                    || self
-                        .join_requests
-                        .get(&id)
-                        .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
-                    || self
-                        .peer_inboxes
-                        .get(&id)
-                        .and_then(|(_, inbox, _)| inbox.read(cx).summary.as_deref())
-                        .is_some_and(|s| s.attention());
+                let needs_you = self.workspace_slot_needs_you(space, cx);
                 let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
                 let color = if current { c.accent } else { c.muted };
                 let dragged = WorkspaceDrag {
@@ -353,5 +344,42 @@ impl Browser {
                     })),
             )
             .into_any_element()
+    }
+
+    /// Whether `space`'s workspace slot shows the attention dot: an agent needs
+    /// attention, a machine join request is waiting, or a peer connection needs review.
+    fn workspace_slot_needs_you(
+        &self,
+        space: &agent_interface_core::Workspace,
+        cx: &gpui::App,
+    ) -> bool {
+        self.workspace_needs_you(space)
+            || self
+                .join_requests
+                .get(&space.id)
+                .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
+            || self
+                .peer_inboxes
+                .get(&space.id)
+                .and_then(|(_, inbox, _)| inbox.read(cx).summary.as_deref())
+                .is_some_and(|s| s.attention())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn workspace_slot_needs_you_for_test(
+        &self,
+        workspace_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        let Some(space) = self.layout.as_ref().and_then(|layout| {
+            layout
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.id == workspace_id)
+        }) else {
+            return false;
+        };
+        self.workspace_slot_needs_you(space, cx)
     }
 }
