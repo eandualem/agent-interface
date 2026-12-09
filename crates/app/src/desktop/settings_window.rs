@@ -30,8 +30,8 @@ const FIXED: &[(&str, &str, &str)] = &[
 const FIXED: &[(&str, &str, &str)] = &[
     ("Select tab 1–9", "Alt+1–9", "Tabs"),
     ("Select workspace 1–9", "Ctrl+Alt+1–9", "Workspaces"),
-    ("Copy selection", "Ctrl+Shift+C", "Terminal"),
-    ("Paste", "Ctrl+Shift+V", "Terminal"),
+    ("Copy selection", "Ctrl+Shift+C  Ctrl+Insert", "Terminal"),
+    ("Paste", "Ctrl+Shift+V  Shift+Insert", "Terminal"),
     ("Scroll history", "Shift+PgUp  Shift+PgDn", "Terminal"),
     ("Select locally in mouse programs", "Shift+drag", "Terminal"),
     ("Settings", "Ctrl+,", "Application"),

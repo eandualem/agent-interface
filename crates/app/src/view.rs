@@ -716,6 +716,8 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        // Linux also takes the CUA keys, which Omarchy's universal Super+C
+        // and Super+V send to every window.
         let copy = (key.modifiers.platform
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -724,7 +726,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "c");
+                && key.key == "c")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.control
+                && !key.modifiers.shift
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         if copy {
             self.copy(cx);
             cx.stop_propagation();
@@ -762,7 +770,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "v");
+                && key.key == "v")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.shift
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         let scroll = if key.modifiers.shift
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -2410,6 +2424,13 @@ mod tests {
             ));
             assert_eq!(sent[1].0, PaneId(1));
             assert!(matches!(&sent[1].1, Input::Paste(text) if text == "pasted text"));
+
+            // Omarchy's universal paste arrives as Shift+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.simulate_keystrokes("shift-insert");
+                let sent = backend.wait_sent(3);
+                assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
+            }
         }
 
         #[gpui::test]

@@ -1283,7 +1283,7 @@ Control keys such as Ctrl-C, Ctrl-D and Ctrl-R still reach the terminal.
 | Previous / next workspace | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down |
 | Focus panel / Jump | Ctrl+Shift+B / Ctrl+Shift+K |
 | Select tab / workspace 1–9 | Alt+1–9 / Ctrl+Alt+1–9 |
-| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Close pane / close tab | Ctrl+Shift+W / Ctrl+Alt+Shift+W |
 | Detach pane contents | Ctrl+Shift+X |
 | New window | Ctrl+Shift+N |
