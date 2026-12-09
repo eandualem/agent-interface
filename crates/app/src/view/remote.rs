@@ -15,7 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const REPAINT_TIMEOUT: Duration = Duration::from_secs(15);
+// Tests that let the repaint run out wait less: the time is not the claim.
+const REPAINT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) const PANE: PaneId = PaneId(0);
