@@ -52,6 +52,15 @@ pub(super) struct Pro {
 
 impl Pro {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(None, window, cx)
+    }
+
+    #[cfg(test)]
+    fn for_test(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(Some(client), window, cx)
+    }
+
+    fn build(client: Option<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let email = cx.new(|cx| NameField::bare("", window, cx));
         let code = cx.new(|cx| NameField::bare("", window, cx));
         let events = vec![
@@ -67,7 +76,7 @@ impl Pro {
             }),
         ];
         let mut page = Self {
-            client: None,
+            client,
             load: Load::Loading,
             step: Step::Idle,
             email,
@@ -567,5 +576,252 @@ impl Render for Pro {
             body = body.child(ui::group_note(note.clone()));
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::desktop::tests::write_test_script;
+
+    const FREE_STATUS: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+    const TRIAL_STATUS: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"email":"alice@example.com","account_id":"acct-1","limits":{"profiles":null,"machines":null,"connections":true},"signup":"open"}"#;
+
+    fn mount_pro<'a>(
+        script_body: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Pro>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.executor().forbid_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_test_script(dir.path(), "backbone", script_body);
+        let client = Client::for_test(
+            script,
+            dir.path().to_path_buf(),
+            vec![("PATH".into(), "/usr/bin:/bin".into())],
+        );
+        let (view, vcx) = cx.add_window_view(move |window, cx| Pro::for_test(client, window, cx));
+        vcx.refresh().unwrap();
+        (dir, view, vcx)
+    }
+
+    fn wait_until(
+        view: &gpui::Entity<Pro>,
+        vcx: &mut VisualTestContext,
+        check: impl Fn(&Pro) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let _ = vcx.refresh();
+            if view.read_with(vcx, |pro, _| check(pro)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for Pro state");
+            std::thread::yield_now();
+        }
+    }
+
+    #[gpui::test]
+    fn failed_refresh_preserves_loaded_plan_with_stale_notice(cx: &mut TestAppContext) {
+        let marker_dir = tempfile::tempdir().unwrap();
+        let flag = marker_dir.path().join("seen");
+        let script = format!(
+            "#!/bin/sh\nif [ -f '{flag}' ]; then\n  exit 3\nfi\ntouch '{flag}'\nprintf '%s\\n' '{TRIAL_STATUS}'\n",
+            flag = flag.display(),
+        );
+        let (_dir, view, vcx) = mount_pro(&script, cx);
+        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
+
+        view.read_with(vcx, |pro, _| {
+            assert!(matches!(
+                &pro.load,
+                Load::Ready(status) if status.plan == Plan::ProTrial
+            ));
+            assert_eq!(pro.stale, None);
+        });
+
+        view.update_in(vcx, |pro, _, cx| pro.refresh(cx));
+        wait_until(&view, vcx, |pro| pro.stale.is_some());
+
+        view.read_with(vcx, |pro, _| {
+            assert!(matches!(
+                &pro.load,
+                Load::Ready(status) if status.plan == Plan::ProTrial
+            ));
+            assert!(
+                pro.stale
+                    .as_deref()
+                    .is_some_and(|s| s.contains("service isn't running"))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn invalid_email_is_refused_locally_without_invoking_backbone(cx: &mut TestAppContext) {
+        let log_dir = tempfile::tempdir().unwrap();
+        let log = log_dir.path().join("calls.log");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\nprintf '%s\\n' '{FREE_STATUS}'\n",
+            log = log.display(),
+        );
+        let (_dir, view, vcx) = mount_pro(&script, cx);
+        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
+
+        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
+        vcx.refresh().unwrap();
+        vcx.simulate_input("not-an-email");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        view.read_with(vcx, |pro, _| {
+            assert!(pro.step == Step::Email);
+            assert!(!pro.busy);
+            assert!(
+                pro.note
+                    .as_deref()
+                    .is_some_and(|n| n.contains("Type the email address"))
+            );
+        });
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["pro status --json"]);
+    }
+
+    #[gpui::test]
+    fn sending_signup_code_and_verifying_updates_plan_status(cx: &mut TestAppContext) {
+        Settings {
+            terms: Some(("2026-01".into(), "2026-01-01T00:00:00Z".into())),
+            ..Settings::default()
+        }
+        .apply();
+        let state_dir = tempfile::tempdir().unwrap();
+        let log = state_dir.path().join("calls.log");
+        let verified = state_dir.path().join("verified");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  status)\n    if [ -f '{verified}' ]; then\n      printf '%s\\n' '{TRIAL_STATUS}'\n    else\n      printf '%s\\n' '{FREE_STATUS}'\n    fi\n    ;;\n  signup)\n    printf '{{}}\\n'\n    ;;\n  verify)\n    touch '{verified}'\n    printf '%s\\n' '{TRIAL_STATUS}'\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
+            log = log.display(),
+            verified = verified.display(),
+        );
+        let (_dir, view, vcx) = mount_pro(&script, cx);
+        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
+
+        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
+        vcx.refresh().unwrap();
+        vcx.simulate_input("alice@example.com");
+        vcx.simulate_keystrokes("enter");
+        wait_until(&view, vcx, |pro| {
+            !pro.busy && pro.step == Step::Code("alice@example.com".into())
+        });
+
+        // render() focuses the code input when focus_code is set.
+        vcx.simulate_input("123 456");
+        vcx.simulate_keystrokes("enter");
+        wait_until(&view, vcx, |pro| {
+            !pro.busy
+                && pro.step == Step::Idle
+                && matches!(&pro.load, Load::Ready(s) if s.plan == Plan::ProTrial)
+        });
+
+        view.read_with(vcx, |pro, _| {
+            assert!(matches!(
+                &pro.load,
+                Load::Ready(s) if s.plan == Plan::ProTrial && s.email.as_deref() == Some("alice@example.com")
+            ));
+        });
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(lines.contains(&"pro signup --json alice@example.com --terms-version 2026-01 --terms-accepted-at 2026-01-01T00:00:00Z"));
+        assert!(lines.contains(&"pro verify --json alice@example.com 123456"));
+    }
+
+    #[gpui::test]
+    fn backbone_refusal_during_verify_surfaces_formatted_refusal_note(cx: &mut TestAppContext) {
+        Settings {
+            terms: Some(("2026-01".into(), "2026-01-01T00:00:00Z".into())),
+            ..Settings::default()
+        }
+        .apply();
+        let script = format!(
+            "#!/bin/sh\ncase \"$2\" in\n  status) printf '%s\\n' '{FREE_STATUS}' ;;\n  signup) printf '{{}}\\n' ;;\n  verify) printf '{{\"detail\":{{\"code\":\"invalid_code\",\"tries_left\":2}}}}\\n'; exit 1 ;;\n  *) exit 1 ;;\nesac\n",
+        );
+        let (_dir, view, vcx) = mount_pro(&script, cx);
+        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
+
+        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
+        vcx.refresh().unwrap();
+        vcx.simulate_input("alice@example.com");
+        vcx.simulate_keystrokes("enter");
+        wait_until(&view, vcx, |pro| {
+            !pro.busy && pro.step == Step::Code("alice@example.com".into())
+        });
+
+        vcx.simulate_input("999999");
+        vcx.simulate_keystrokes("enter");
+        wait_until(&view, vcx, |pro| {
+            !pro.busy
+                && pro
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| n.contains("2 tries left"))
+        });
+
+        view.read_with(vcx, |pro, _| {
+            assert!(pro.step == Step::Code("alice@example.com".into()));
+            assert_eq!(
+                pro.note.as_deref(),
+                Some("That code isn't right. 2 tries left.")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn forget_requires_second_confirming_click_before_invoking_backbone(cx: &mut TestAppContext) {
+        let state_dir = tempfile::tempdir().unwrap();
+        let log = state_dir.path().join("calls.log");
+        let forgotten = state_dir.path().join("forgotten");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  status)\n    if [ -f '{forgotten}' ]; then\n      printf '%s\\n' '{FREE_STATUS}'\n    else\n      printf '%s\\n' '{TRIAL_STATUS}'\n    fi\n    ;;\n  forget)\n    touch '{forgotten}'\n    printf '{{}}\\n'\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
+            log = log.display(),
+            forgotten = forgotten.display(),
+        );
+        let (_dir, view, vcx) = mount_pro(&script, cx);
+        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
+
+        // First click arms forgetting without invoking the CLI.
+        view.update_in(vcx, |pro, _, cx| pro.forget(cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        view.read_with(vcx, |pro, _| {
+            assert!(pro.forgetting);
+            assert!(!pro.busy);
+        });
+        let before = std::fs::read_to_string(&log).unwrap();
+        assert!(!before.contains("pro forget"));
+
+        // Second click sends `pro forget --json` and refreshes to Free.
+        view.update_in(vcx, |pro, _, cx| pro.forget(cx));
+        wait_until(&view, vcx, |pro| {
+            !pro.busy && matches!(&pro.load, Load::Ready(s) if s.plan == Plan::Free)
+        });
+
+        view.read_with(vcx, |pro, _| {
+            assert!(!pro.forgetting);
+            assert!(
+                pro.note
+                    .as_deref()
+                    .is_some_and(|n| n.contains("account was deleted"))
+            );
+        });
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(after.lines().any(|line| line == "pro forget --json"));
     }
 }

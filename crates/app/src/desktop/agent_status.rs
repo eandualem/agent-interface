@@ -1258,6 +1258,16 @@ impl Default for Source {
 }
 
 impl LiveAgents {
+    #[cfg(test)]
+    pub(super) fn for_identity(origin: Identity, snapshot: Snapshot) -> Self {
+        let agents = Self(Rc::new(Source {
+            origin: Some(origin),
+            ..Source::default()
+        }));
+        agents.replace(snapshot);
+        agents
+    }
+
     pub fn belongs_to(&self, identity: &Identity) -> bool {
         self.0.origin.as_ref() == Some(identity)
     }

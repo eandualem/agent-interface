@@ -933,3 +933,518 @@ pub(super) fn setup_agent_layout(
         }));
     added.then_some((base, proposed))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use agent_interface_core::{Direction, View, ViewKind};
+    use agent_interface_roster::Snapshot;
+    use agent_interface_store::Store;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::desktop::tests::{FakeBackbone, FakeReply};
+
+    struct BrowserHarness {
+        dir: tempfile::TempDir,
+        server: Option<FakeBackbone>,
+        window: gpui::WindowHandle<Browser>,
+    }
+
+    impl BrowserHarness {
+        fn start(
+            bound_label: Option<&str>,
+            empty_pane: bool,
+            cx: &mut TestAppContext,
+        ) -> (Self, VisualTestContext) {
+            // Browser saves on a background executor and starts a Library
+            // watcher OS thread on completion; allow parking so cross-thread
+            // wakes work cleanly and timers are not spun during teardown.
+            cx.executor().allow_parking();
+            let dir = tempfile::tempdir().unwrap();
+            drop(Store::open_or_create(dir.path()).unwrap());
+
+            let server = bound_label.map(|label| {
+                let server = FakeBackbone::start(label);
+                server.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(serde_json::json!({ "items": [] })),
+                );
+                server.route(
+                    "GET",
+                    "/api/policies",
+                    FakeReply::ok(serde_json::json!({ "items": [] })),
+                );
+                server.route(
+                    "GET",
+                    "/api/documents?limit=100",
+                    FakeReply::ok(serde_json::json!({
+                        "items": [],
+                        "has_more": false,
+                        "next_before_id": null,
+                    })),
+                );
+                server.route(
+                    "GET",
+                    "/api/sheets?limit=50",
+                    FakeReply::ok(serde_json::json!({
+                        "items": [],
+                        "next_cursor": null,
+                    })),
+                );
+                server
+            });
+
+            let mut store = Store::open_existing_writable(dir.path()).unwrap();
+            let mut base = store.load().unwrap();
+            let mut model = base.model().clone();
+            model.add_tab(Some("First".into()), "/work".into(), empty_pane);
+            if let Some(server) = &server {
+                model.workspaces[0].profile_id = Some(server.profile_id().to_owned());
+            }
+            assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+            let mut browser = Browser {
+                layout: Some(WindowLayout::new(store.load().unwrap())),
+                directory: Some(dir.path().to_owned()),
+                ..Default::default()
+            };
+            if let Some(server) = &server {
+                let conn = server.connection();
+                let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+                assert!(browser.workspace_profiles.bind(&space, conn.clone()));
+                let agents = agent_status::LiveAgents::for_identity(
+                    conn.identity().clone(),
+                    Snapshot::default(),
+                );
+                browser
+                    .workspace_rosters
+                    .insert(space.id.clone(), (conn.connection_key(), agents));
+            }
+
+            let window = cx.add_window(move |_, _| browser);
+            let mut vcx = VisualTestContext::from_window(window.into(), cx);
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            (
+                Self {
+                    dir,
+                    server,
+                    window,
+                },
+                vcx,
+            )
+        }
+
+        fn wait_for_save(&self, vcx: &mut VisualTestContext) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                vcx.run_until_parked();
+                let saving = self
+                    .window
+                    .read_with(vcx, |browser, _| browser.saving)
+                    .unwrap();
+                if !saving {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for save");
+                std::thread::yield_now();
+            }
+            let _ = vcx.refresh();
+        }
+
+        fn reload_model(&self) -> Layout {
+            let store = Store::open_existing_writable(self.dir.path()).unwrap();
+            store.load().unwrap().model().clone()
+        }
+
+        fn close(self, vcx: &mut VisualTestContext) {
+            let _ = self.window.update(vcx, |browser, window, cx| {
+                browser.stop_reader(cx);
+                for (chooser, _) in browser.new_panes.values() {
+                    chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+                }
+                browser.new_panes.clear();
+                browser.views.clear();
+                window.remove_window();
+            });
+            vcx.run_until_parked();
+            drop(self.server);
+            drop(self.dir);
+        }
+    }
+
+    fn select_all_chord() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        }
+    }
+
+    #[gpui::test]
+    fn open_terminal_in_empty_saves_shell_into_empty_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                assert!(leaf.empty);
+                leaf.id.clone()
+            })
+            .unwrap();
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_terminal_in_empty(&pane_id, window, cx);
+                assert!(browser.saving);
+            })
+            .unwrap();
+        harness.wait_for_save(&mut vcx);
+
+        let notice = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.save_notice.clone())
+            .unwrap();
+        assert_eq!(notice, None);
+
+        let saved = harness.reload_model();
+        let leaf = saved.pane().unwrap();
+        assert_eq!(leaf.id, pane_id);
+        assert!(!leaf.empty);
+        assert!(leaf.runs_terminal());
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_terminal_in_empty_refuses_non_empty_pane_with_notice(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                assert!(!leaf.empty);
+                leaf.id.clone()
+            })
+            .unwrap();
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_terminal_in_empty(&pane_id, window, cx);
+                assert!(!browser.saving);
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("The pane changed"))
+                );
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_saves_view_into_empty_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(Some("po-view"), true, cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .unwrap();
+
+        let started = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(started);
+        harness.wait_for_save(&mut vcx);
+
+        let saved = harness.reload_model();
+        let leaf = saved.pane().unwrap();
+        assert_eq!(leaf.id, pane_id);
+        assert!(!leaf.empty);
+        assert_eq!(leaf.view, Some(View::of(ViewKind::Policies)));
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_refuses_non_empty_pane_with_notice(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(Some("po-nonempty"), false, cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .unwrap();
+
+        let started = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(!started);
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(!browser.saving);
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("The pane changed"))
+                );
+            })
+            .unwrap();
+        assert_eq!(harness.reload_model().pane().unwrap().view, None);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_refuses_unfocused_pane_while_in_focus_mode(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(Some("po-focus"), true, cx);
+        let unfocused_pane = harness
+            .window
+            .update(&mut vcx, |browser, _, _| {
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let first = model.pane().unwrap().id.clone();
+                assert!(model.split(Direction::Right, "/".into(), true));
+                let second = model.pane().unwrap().id.clone();
+                assert!(model.choose_pane(&first));
+                model.set_focus_mode(true);
+                second
+            })
+            .unwrap();
+
+        let started = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&unfocused_pane, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(!started);
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(!browser.saving);
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn inline_workspace_rename_commits_new_name_to_store(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .edit_workspace_name()
+                    .unwrap();
+                browser.edit_name(Some(target), false, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes(select_all_chord());
+        vcx.simulate_input("Backend");
+        vcx.simulate_keystrokes("enter");
+        harness.wait_for_save(&mut vcx);
+
+        assert!(
+            harness
+                .window
+                .read_with(&vcx, |browser, _| browser.editing.is_none())
+                .unwrap()
+        );
+        let saved = harness.reload_model();
+        assert_eq!(saved.workspace().unwrap().name, "Backend");
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn inline_tab_rename_commits_new_name_to_store(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .edit_tab_name()
+                    .unwrap();
+                browser.edit_name(Some(target), true, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes(select_all_chord());
+        vcx.simulate_input("Logs");
+        vcx.simulate_keystrokes("enter");
+        harness.wait_for_save(&mut vcx);
+
+        let saved = harness.reload_model();
+        assert_eq!(saved.tab().unwrap().name, "Logs");
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn inline_rename_keeps_editor_open_on_empty_input(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        let original = harness.reload_model().workspace().unwrap().name.clone();
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .edit_workspace_name()
+                    .unwrap();
+                browser.edit_name(Some(target), false, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes(select_all_chord());
+        vcx.simulate_keystrokes("backspace");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.editing.is_some());
+                assert!(!browser.saving);
+            })
+            .unwrap();
+        assert_eq!(harness.reload_model().workspace().unwrap().name, original);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn inline_rename_escape_cancels_without_saving(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        let original = harness.reload_model().workspace().unwrap().name.clone();
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .edit_workspace_name()
+                    .unwrap();
+                browser.edit_name(Some(target), false, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes(select_all_chord());
+        vcx.simulate_input("Unsaved");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.editing.is_none());
+                assert!(!browser.saving);
+            })
+            .unwrap();
+        assert_eq!(harness.reload_model().workspace().unwrap().name, original);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn inline_rename_cancels_with_notice_on_peer_conflict(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .edit_workspace_name()
+                    .unwrap();
+                browser.edit_name(Some(target), false, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        // A peer saves a competing rename directly in the shared Store while
+        // the inline editor is open.
+        let mut peer_store = Store::open_existing_writable(harness.dir.path()).unwrap();
+        let mut peer_base = peer_store.load().unwrap();
+        let mut peer_model = peer_base.model().clone();
+        peer_model.rename_workspace("Peer Name");
+        assert!(
+            !peer_store
+                .save(&mut peer_base, &peer_model)
+                .unwrap()
+                .conflict
+        );
+
+        vcx.simulate_keystrokes(select_all_chord());
+        vcx.simulate_input("Local Name");
+        vcx.simulate_keystrokes("enter");
+        harness.wait_for_save(&mut vcx);
+
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.editing.is_none());
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("The library changed"))
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            harness.reload_model().workspace().unwrap().name,
+            "Peer Name"
+        );
+        harness.close(&mut vcx);
+    }
+}
