@@ -1144,38 +1144,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn interactions_view_loads_summary_for_current_window(cx: &mut gpui::TestAppContext) {
-        let mut harness = open_interactions("inter-summary", |_| {}, cx);
-        let summary_req =
-            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
-        assert_eq!(query_span_seconds(&summary_req.path), 25_200.0);
-        let spans_req =
-            harness.drive_until_request_prefix(0, "GET", "/api/interactions/state-spans?");
-        assert!(
-            spans_req
-                .path
-                .starts_with("/api/interactions/state-spans?since=")
-        );
-        assert!(spans_req.path.contains("&until=") && spans_req.path.contains("&limit=500"));
-        let agent_names: Vec<String> = harness.read(|pane, cx| {
-            pane.interactions
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .summary
-                .items
-                .iter()
-                .map(|item| item.agent.name.clone())
-                .collect()
-        });
-        assert_eq!(agent_names, vec!["coordinator", "writer"]);
-        harness.finish();
-    }
-
-    #[gpui::test]
     fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
         let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
@@ -1278,6 +1246,7 @@ mod tests {
         let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
         let initial_req =
             harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert_eq!(query_span_seconds(&initial_req.path), 25_200.0);
         let initial_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
 

@@ -869,24 +869,13 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
     updated_worker["execution_access"]["grants"]
         .as_array_mut()
         .unwrap()
-        .push(new_grant.clone());
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["execution_access"]["grants"]
-        .as_array_mut()
-        .unwrap()
         .push(new_grant);
 
+    // Keep standing GET /api/agents and GET /api/agents/worker/access stale at
+    // revision 1 so only the POST mutation reply installs the new grant & rev 2.
     h.backbone.enqueue(
         "POST",
         "/api/agents/worker/grant",
-        FakeReply::ok(&updated_worker),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.backbone.route(
-        "GET",
-        "/api/agents/worker/access",
         FakeReply::ok(&updated_worker),
     );
 
@@ -930,6 +919,19 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
             assert!(!pane.add_drafts.contains_key(&("worker".into(), true)));
             assert!(pane.add_error.is_none());
             assert!(pane.notice.is_none());
+            let worker = pane
+                .model
+                .as_ref()
+                .and_then(|model| model.agent("worker"))
+                .expect("worker present");
+            assert_eq!(worker.access.revision, 2);
+            assert!(worker.access.execution_access.grants.iter().any(|entry| {
+                matches!(
+                    &entry.grant,
+                    Grant::Repository { repo, access }
+                        if repo == "example/extra" && *access == RepositoryAccess::Write
+                )
+            }));
         })
         .unwrap();
 

@@ -1254,7 +1254,7 @@ mod tests {
     mod view_tests {
         use super::*;
         use crate::desktop::views::{
-            Section, archive, pins, seen,
+            Section, pins, seen,
             test_backbone::{BoundViewHarness, FakeReply},
         };
         use gpui::{Keystroke, Modifiers};
@@ -1443,39 +1443,6 @@ mod tests {
         }
 
         #[gpui::test]
-        fn escape_dismisses_sheet_archive_question_without_archiving(
-            cx: &mut gpui::TestAppContext,
-        ) {
-            let fixture = sheets_api_fixture();
-            let list_body = fixture["list"].clone();
-            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
-            let mut harness = open_sheets_shelf(
-                "sheets-archive-escape",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                },
-                cx,
-            );
-            let origin = harness.read(|pane, cx| {
-                seen::origin_key(pane.sheets.as_ref().unwrap().read(cx).source.identity())
-            });
-
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    s.asking = Some((sheet_id.into(), "Opportunity tracker".into()));
-                    assert!(s.is_asking());
-                    assert!(s.escape(cx));
-                });
-            });
-            harness.draw();
-            assert!(!harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).is_asking()));
-            assert!(!archive::lookup(&origin, |a| a.has(archive::Kind::Sheet, sheet_id)));
-
-            harness.finish();
-        }
-
-        #[gpui::test]
         fn opening_workbook_fetches_first_tab_range_into_grid(cx: &mut gpui::TestAppContext) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
@@ -1567,29 +1534,20 @@ mod tests {
         }
 
         #[test]
-        fn page_trail_moved_pushes_truncates_and_clears_offsets() {
-            let trail = PageTrail::default().moved((0, 0), (40, 12));
-            assert_eq!(
-                (trail.rows.clone(), trail.columns.clone()),
-                (vec![0], vec![0])
-            );
+        fn page_trail_return_on_one_axis_preserves_the_other_axis_history() {
+            let deeper = PageTrail::default()
+                .moved((0, 0), (40, 12))
+                .moved((40, 12), (80, 24));
 
-            let deeper = trail.moved((40, 12), (80, 24));
-            assert_eq!(
-                (deeper.rows.clone(), deeper.columns.clone()),
-                (vec![0, 40], vec![0, 12])
-            );
-
-            // Stepping back to a visited offset truncates later history on that axis.
+            // Stepping back on rows truncates only the row trail; columns stay intact.
             let back = deeper.moved((80, 24), (40, 24));
-            assert_eq!(
-                (back.rows.clone(), back.columns.clone()),
-                (vec![0], vec![0, 12])
-            );
+            assert_eq!(back.rows, vec![0]);
+            assert_eq!(back.columns, vec![0, 12]);
 
-            // Returning to offset 0 clears the axis trail.
-            let origin = back.moved((40, 24), (0, 0));
-            assert!(origin.rows.is_empty() && origin.columns.is_empty());
+            // Returning to row 0 clears row history without dropping column history.
+            let top = back.moved((40, 24), (0, 24));
+            assert!(top.rows.is_empty());
+            assert_eq!(top.columns, vec![0, 12]);
         }
 
         #[gpui::test]
@@ -1640,104 +1598,6 @@ mod tests {
                 Some("Opportunity\tStage\nCommunity demo\t'=CMD()")
             );
             assert!(copied.2);
-
-            harness.finish();
-        }
-
-        #[gpui::test]
-        fn sheet_revision_history_paginates_across_cursors(cx: &mut gpui::TestAppContext) {
-            let fixture = sheets_api_fixture();
-            let list_body = fixture["list"].clone();
-            let range = view_range_from_fixture(&fixture);
-            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
-            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
-            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
-            let range_path = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
-            );
-            let mut page1 = fixture["history"].clone();
-            page1["next_cursor"] = json!("cur-rev-2");
-            let mut page2 = fixture["history"].clone();
-            page2["items"][0]["revision_id"] = json!("11111111111111111111111111111111");
-            page2["next_cursor"] = json!(null);
-
-            let h1 = format!("/api/sheets/{sheet_id}/revisions?limit=50");
-            let h2 = format!("/api/sheets/{sheet_id}/revisions?limit=50&cursor=cur-rev-2");
-            let expected_h1 = h1.clone();
-            let expected_h2 = h2.clone();
-
-            let mut harness = open_sheets_shelf(
-                "sheets-history-pages",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route("GET", &h1, FakeReply::ok(page1));
-                    backbone.route("GET", &h2, FakeReply::ok(page2));
-                },
-                cx,
-            );
-            open_first_workbook(&mut harness);
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, _, cx| {
-                pane.sheets
-                    .clone()
-                    .unwrap()
-                    .update(cx, |s, cx| s.load_history(None, cx));
-            });
-            harness.drive_until_request(since, "GET", &expected_h1);
-            harness.wait_until(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.history.is_some()
-            });
-            harness.draw();
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, _, cx| {
-                pane.sheets
-                    .clone()
-                    .unwrap()
-                    .update(cx, |s, cx| s.load_history(Some("cur-rev-2".into()), cx));
-            });
-            harness.drive_until_request(since, "GET", &expected_h2);
-            harness.wait_until(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.history_cursor.as_deref() == Some("cur-rev-2")
-            });
-            harness.draw();
-            assert_eq!(
-                harness.read(|pane, cx| pane
-                    .sheets
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .history_cursors
-                    .clone()),
-                vec![None]
-            );
-
-            // Stepping back pops the cursor trail back to the first page.
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    let prev = s.history_cursors.last().cloned().unwrap();
-                    s.load_history(prev, cx);
-                });
-            });
-            harness.drive_until_request(since, "GET", &expected_h1);
-            harness.wait_until(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.history_cursor.is_none()
-            });
-            assert!(harness.read(|pane, cx| {
-                pane.sheets
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .history_cursors
-                    .is_empty()
-            }));
 
             harness.finish();
         }

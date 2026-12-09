@@ -163,7 +163,7 @@ impl BoundViewHarness {
         );
         backbone.route(
             "GET",
-            "/api/join-requests",
+            "/api/profile/join-requests",
             FakeReply::ok(serde_json::json!({ "items": [] })),
         );
         setup(&backbone);

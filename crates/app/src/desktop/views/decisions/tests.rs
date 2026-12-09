@@ -565,18 +565,16 @@ mod view_tests {
         let mut h = WaitingHarness::open(cx, "dec-older");
         let history_json: Value =
             serde_json::from_str(DECISIONS_HISTORY_FIXTURE).expect("parse history fixture");
-        let older_item = history_json["items"][4].clone();
-        let older_cursor = "MjAyNi0xMi0wNVQxNToxMDowMFo";
+        let older_id = "019b0d4e000009997a108b203c40d5e6";
+        let older_question = "Ship the older archive?";
+        let mut older_item = history_json["items"][4].clone();
+        older_item["decision_id"] = json!(older_id);
+        older_item["question"] = json!(older_question);
 
         h.backbone.route(
             "GET",
             "/api/decisions?state=closed&limit=20",
             FakeReply::raw(200, DECISIONS_HISTORY_FIXTURE),
-        );
-        h.backbone.route(
-            "GET",
-            &format!("/api/decisions?state=closed&limit=20&before={older_cursor}"),
-            FakeReply::ok(json!({ "items": [older_item], "older": null })),
         );
 
         let cursor = h.backbone.request_cursor();
@@ -602,11 +600,35 @@ mod view_tests {
         );
         draw_window(&mut h.visual);
 
+        // Read the served `older` cursor directly from the loaded first page.
+        let served_older = h
+            .window
+            .read_with(&h.visual, |pane, _| match &pane.data {
+                Some(Data::Decisions(page)) => page
+                    .older
+                    .clone()
+                    .expect("first history page should expose an older cursor"),
+                other => panic!("expected decisions history page, got {other:?}"),
+            })
+            .unwrap();
+        let expected_path = format!("/api/decisions?state=closed&limit=20&before={served_older}");
+        h.backbone.route(
+            "GET",
+            &expected_path,
+            FakeReply::ok(json!({ "items": [older_item], "older": null })),
+        );
+
         let cursor = h.backbone.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.reports.waiting.pages.push(Some(older_cursor.into()));
-                pane.refetch(true, cx);
+                let older = match &pane.data {
+                    Some(Data::Decisions(page)) => page.older.clone(),
+                    _ => None,
+                };
+                if let Some(older) = older {
+                    pane.reports.waiting.pages.push(Some(older));
+                    pane.refetch(true, cx);
+                }
             })
             .unwrap();
 
@@ -615,15 +637,16 @@ mod view_tests {
             &mut h.visual,
             cursor,
             "GET",
-            &format!("/api/decisions?state=closed&limit=20&before={older_cursor}"),
+            &expected_path,
             TEST_TIMEOUT,
         );
-        wait_until(
-            &mut h.visual,
-            h.window,
-            TEST_TIMEOUT,
-            |pane, _| matches!(&pane.data, Some(Data::Decisions(page)) if page.items.len() == 1),
-        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            matches!(
+                &pane.data,
+                Some(Data::Decisions(page))
+                    if page.items.iter().any(|d| d.decision_id == older_id)
+            )
+        });
         draw_window(&mut h.visual);
 
         h.window
@@ -632,6 +655,8 @@ mod view_tests {
                     panic!("expected older page");
                 };
                 assert_eq!(page.items.len(), 1);
+                assert_eq!(page.items[0].decision_id, older_id);
+                assert_eq!(page.items[0].question, older_question);
             })
             .unwrap();
 

@@ -1664,23 +1664,60 @@ mod tests {
                 conn.update(cx, |p, cx| p.preview(true, cx));
             });
             harness.draw();
-            assert!(harness.read(|pane, cx| {
+            let generation = harness.read(|pane, cx| {
                 let p = pane.connections.as_ref().unwrap().read(cx);
-                p.preview.is_some() && p.live.selected.is_some()
-            }));
+                let sample = p.preview.as_ref().expect("sample preview active");
+                let Some(Selection::Peer(key)) = &p.live.selected else {
+                    panic!("expected a selected sample peer, got {:?}", p.live.selected);
+                };
+                let peer = sample
+                    .overview
+                    .connections
+                    .iter()
+                    .find(|c| c.connection == *key)
+                    .expect("selected sample peer present");
+                assert_eq!(peer.state, "connected");
+                key.generation.clone()
+            });
+            assert_eq!(generation.len(), 32);
+            assert!(generation.bytes().all(|b| b.is_ascii_hexdigit()));
 
             let since = harness.backbone.requests().len();
             harness.update(|pane, _, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
-                    p.change(Change::Disconnect("sample-gen".into()), cx);
+                    p.change(Change::Disconnect(generation.clone()), cx);
                 });
             });
             harness.draw();
             assert_eq!(
-                harness.backbone.requests().len(),
-                since,
-                "changes in sample preview must not hit Agent Backbone"
+                harness.read(|pane, cx| {
+                    let p = pane.connections.as_ref().unwrap().read(cx);
+                    p.preview
+                        .as_ref()
+                        .expect("sample preview active")
+                        .overview
+                        .connections
+                        .iter()
+                        .find(|c| c.connection.generation == generation)
+                        .expect("disconnected sample peer present")
+                        .state
+                        .clone()
+                }),
+                "revocation_pending"
+            );
+            let mutating: Vec<_> = harness
+                .backbone
+                .requests()
+                .into_iter()
+                .skip(since)
+                .filter(|req| {
+                    req.method.eq_ignore_ascii_case("POST") || req.path.contains("disconnect")
+                })
+                .collect();
+            assert!(
+                mutating.is_empty(),
+                "sample preview disconnect must not hit Agent Backbone: {mutating:?}"
             );
 
             harness.update(|pane, _, cx| {
