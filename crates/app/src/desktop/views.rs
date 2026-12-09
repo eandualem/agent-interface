@@ -1485,7 +1485,8 @@ impl ViewPane {
         self.pace();
     }
 
-    /// [`Self::show_records`], leaving the view source as it is.
+    /// [`Self::show_records`], leaving the view source paused so callers can
+    /// finish setting up an opened record before [`Self::pace`].
     fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         // A link chosen in Waiting on You and not yet open stays closed.
         self.reports.waiting.drop_links();
@@ -1513,6 +1514,9 @@ impl ViewPane {
         }
         self.reports.query = query;
         self.reports.previous.clear();
+        if let Some(source) = &self.source {
+            source.set_active(false);
+        }
         self.leave_reader(cx);
     }
 
@@ -1655,11 +1659,8 @@ impl ViewPane {
         let Some(item) = page.items.first().cloned() else {
             return false;
         };
-        // One read, for the record, once it is installed.
-        if let Some(source) = &self.source {
-            source.set_active(false);
-        }
-        // An answer's own list is not shown; it opens over its feed.
+        // An answer's own list is not shown; it opens over its feed, read once
+        // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
         self.reports.open = Some(item);
         self.data = Some(Data::Reports(page));

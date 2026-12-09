@@ -65,6 +65,8 @@ fn batch(ids: &[&str]) -> Batch {
 mod view_tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use super::{Link, Target, open_link};
+
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
         views::{
@@ -85,6 +87,8 @@ mod view_tests {
         include_str!("../../../../../roster/src/views/fixtures/decisions-history.json");
     const DECISION_ACTIONS_FIXTURE: &str =
         include_str!("../../../../../roster/src/views/fixtures/decision-actions.json");
+    const DOCUMENT_SUMMARY_FIXTURE: &str =
+        include_str!("../../../../../roster/src/views/fixtures/document-summary.json");
 
     const DECISION_BUILDS: &str = "019b0d4e000004017a108b203c40d5e6";
     const OPTION_RESUME: &str = "019b0d4e000004117a108b203c40d5e6";
@@ -705,6 +709,109 @@ mod view_tests {
             .unwrap();
         h.visual.run_until_parked();
         assert_eq!(*left.borrow(), 1);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn opening_document_link_from_waiting_does_not_read_documents_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-doc-link");
+        let doc: Value =
+            serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
+        let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+        let rev_id = doc["id"].as_u64().unwrap();
+        let head_path = format!("/api/documents/{doc_id}/revisions?limit=1");
+        let rev_path = format!("/api/documents/{rev_id}");
+
+        h.backbone.route(
+            "GET",
+            &head_path,
+            FakeReply::ok(json!({
+                "items": [{
+                    "revision_id": rev_id.to_string(),
+                    "created_at": doc["created_at"],
+                    "author_id": doc["author_id"],
+                    "author_name": doc["author_name"],
+                    "agent_name": doc["agent_name"]
+                }]
+            })),
+        );
+        h.backbone.route("GET", &rev_path, FakeReply::ok(&doc));
+        h.backbone.route(
+            "GET",
+            "/api/documents?limit=100",
+            FakeReply::ok(json!({
+                "items": [&doc],
+                "has_more": false,
+                "next_before_id": null
+            })),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        let link = Link {
+            title: doc["title"].as_str().unwrap().into(),
+            target: Target::Document {
+                document_id: doc_id,
+            },
+            state: Default::default(),
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.occlude_web(true, cx);
+                open_link(pane, &link, window, cx);
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &head_path,
+            TEST_TIMEOUT,
+        );
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &rev_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.documents
+                .loaded
+                .as_ref()
+                .is_some_and(|m| m.id == rev_id)
+                && pane.documents.served_html().is_some()
+        });
+        draw_window(&mut h.visual);
+
+        let requests = h.backbone.requests();
+        let since = &requests[cursor..];
+        assert!(
+            since
+                .iter()
+                .any(|req| req.method == "GET" && req.path == head_path),
+            "expected linked document head read in {since:?}"
+        );
+        assert!(
+            since
+                .iter()
+                .any(|req| req.method == "GET" && req.path == rev_path),
+            "expected linked document revision read in {since:?}"
+        );
+        let list_reads: Vec<_> = since
+            .iter()
+            .filter(|req| req.path.starts_with("/api/documents?"))
+            .map(|req| format!("{} {}", req.method, req.path))
+            .collect();
+        assert!(
+            list_reads.is_empty(),
+            "opening a document link from Waiting on You must not read the documents list, got: {list_reads:?}"
+        );
 
         h.finish();
     }

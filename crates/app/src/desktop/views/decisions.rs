@@ -684,6 +684,7 @@ pub(super) fn open_link(
                         Ok(Some(metadata)) => {
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);
                             super::documents::open(pane, metadata, cx);
+                            pane.pace();
                         }
                         Ok(None) => {
                             pane.reports.waiting.link_failure = Some((
