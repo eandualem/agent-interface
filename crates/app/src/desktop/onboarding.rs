@@ -103,7 +103,7 @@ fn wsl_named(name: &str) -> bool {
 
 /// Windows' Linux, whose windows reach the screen through a remote
 /// display, so each frame costs far more than on a computer's own screen.
-fn under_wsl() -> bool {
+pub(in crate::desktop) fn under_wsl() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
             || std::fs::read_to_string("/proc/sys/kernel/osrelease")

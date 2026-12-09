@@ -391,7 +391,14 @@ pub(super) fn window_options(
 ) -> WindowOptions {
     WindowOptions {
         app_id: Some(APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
+        // A tiling window manager frames its windows itself where it can.
+        window_decorations: cfg!(target_os = "linux").then_some(
+            if super::window_controls::tiling_window_manager() {
+                gpui::WindowDecorations::Server
+            } else {
+                gpui::WindowDecorations::Client
+            },
+        ),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
         window_min_size: Some(min),
         titlebar: Some(TitlebarOptions {

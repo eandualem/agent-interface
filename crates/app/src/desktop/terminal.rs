@@ -1386,27 +1386,31 @@ mod tests {
     fn linux_terminal_font_has_uniform_ascii_cells() {
         let app = gpui_platform::application();
         let text = app.text_system();
-        let appearance = appearance();
-        assert!(
-            text.all_font_names()
-                .contains(&appearance.font_family.to_string())
-        );
-        let font = gpui::font(appearance.font_family.clone());
-        let id = text.resolve_font(&font);
-        let cell = crate::view::cell_size(&text, &appearance);
-        for ch in ' '..='~' {
-            let advance = text
-                .advance(id, gpui::px(appearance.font_size), ch)
-                .unwrap();
-            assert!(
-                (f32::from(advance.width - cell.width)).abs() < 0.01,
-                "{ch:?}: {advance:?}, cell {cell:?}"
+        // The built-in font, and one that isn't installed, as on a desktop
+        // without DejaVu: it gives way to an installed monospaced font.
+        let missing = Appearance {
+            font_family: "No Such Font Family".into(),
+            ..appearance()
+        };
+        for appearance in [appearance(), missing] {
+            let family = crate::view::monospace_family(&text, &appearance.font_family);
+            assert!(text.all_font_names().contains(&family.to_string()));
+            let id = text.resolve_font(&gpui::font(family.clone()));
+            let cell = crate::view::cell_size(&text, &appearance);
+            for ch in ' '..='~' {
+                let advance = text
+                    .advance(id, gpui::px(appearance.font_size), ch)
+                    .unwrap();
+                assert!(
+                    (f32::from(advance.width - cell.width)).abs() < 0.01,
+                    "{ch:?}: {advance:?}, cell {cell:?}"
+                );
+            }
+            println!(
+                "Linux terminal font {} as {family}: ASCII cell {cell:?}",
+                appearance.font_family
             );
         }
-        println!(
-            "Linux terminal font {}: ASCII cell {:?}",
-            appearance.font_family, cell
-        );
     }
     use agent_interface_core::Attachment;
     use agent_interface_term::Screen;
