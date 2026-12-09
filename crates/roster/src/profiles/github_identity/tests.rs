@@ -12,7 +12,6 @@ fn fixture(name: &str) -> &'static str {
         "github-identity-set-default" => include_str!("fixtures/github-identity-set-default.json"),
         "agent-github" => include_str!("fixtures/agent-github.json"),
         "agent-github-set" => include_str!("fixtures/agent-github-set.json"),
-        "agents" => include_str!("fixtures/agents.json"),
         "stream-github-identity-changed" => {
             include_str!("fixtures/stream-github-identity-changed.json")
         }

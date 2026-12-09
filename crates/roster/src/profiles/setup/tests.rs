@@ -8,6 +8,7 @@ fn service(name: &str) -> Value {
         "cancel" => include_str!("fixtures/setup-cancel-first-agent.json"),
         "step" => include_str!("fixtures/setup-event-step.json"),
         "result" => include_str!("fixtures/setup-event-result.json"),
+        "sandbox_unavailable" => include_str!("fixtures/setup-event-sandbox-unavailable.json"),
         _ => unreachable!("{name}"),
     })
     .unwrap()
@@ -88,4 +89,30 @@ fn a_key_said_twice_at_any_depth_is_refused_read_or_not() {
             .replacen("\"more\":{", "\"more\":{\"x\":2,", 1);
     let mut stream = prepared(guide()).stream(Action::FirstAgent);
     assert!(stream.push(format!("{twice}\n").as_bytes()).is_err());
+}
+
+#[test]
+fn a_machine_that_cannot_sandbox_the_tool_is_read_as_setups_refusal() {
+    let mut refused = service("sandbox_unavailable");
+    refused["request_id"] = ID.into();
+    let mut stream = prepared(guide()).stream(Action::FirstAgent);
+    let events = stream.push(format!("{refused}\n").as_bytes()).unwrap();
+    assert_eq!(events.len(), 1);
+    let event = stream.finish().unwrap();
+    assert_eq!(
+        (
+            event.status.as_str(),
+            event.code.as_deref(),
+            event.retry.as_deref(),
+            event.message.as_deref(),
+            event.ready_agent,
+        ),
+        (
+            "action_required",
+            Some("sandbox_unavailable"),
+            Some("new_request"),
+            Some("the agent's machine cannot sandbox codex: no seatbelt"),
+            None,
+        )
+    );
 }
