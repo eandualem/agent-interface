@@ -733,4 +733,228 @@ mod tests {
             Outcome::AlreadyPending
         );
     }
+
+    fn serve_requests(
+        listener: std::os::unix::net::UnixListener,
+        replies: Vec<(u16, String)>,
+    ) -> std::thread::JoinHandle<Vec<(String, String, Vec<u8>)>> {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+        listener.set_nonblocking(false).unwrap();
+        std::thread::spawn(move || {
+            let mut recorded = Vec::with_capacity(replies.len());
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut raw = Vec::new();
+                while !raw.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8; 1];
+                    stream.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                    assert!(raw.len() < 16384);
+                }
+                let headers = String::from_utf8(raw).unwrap();
+                let request_line = headers.lines().next().unwrap_or_default().to_owned();
+                let len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut req_body = vec![0u8; len];
+                if len > 0 {
+                    stream.read_exact(&mut req_body).unwrap();
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                recorded.push((request_line, headers, req_body));
+            }
+            recorded
+        })
+    }
+
+    fn assert_no_io(listener: &std::os::unix::net::UnixListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn client_rejects_mismatched_origin_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let other = Identity {
+            profile_id: "other-profile".into(),
+            ..connection.identity().clone()
+        };
+        let err = Client::new(connection, &other, Kind::Document, "doc-1".into())
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            Error::Connection(crate::profiles::Error::BindingMismatch)
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn client_rejects_path_traversal_artifact_id_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        for bad in ["..", ".", "../secret", ""] {
+            let err = Client::new(connection.clone(), &origin, Kind::Document, bad.into())
+                .err()
+                .unwrap();
+            assert_eq!(err, Error::Unreadable);
+        }
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_unsupported_media_type_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("application/pdf", b"%PDF".to_vec()),
+            Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_oversized_image_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1]),
+            Upload::Refused(msg) if msg.contains("10 MB")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_returns_kept_id_on_created_response() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(201, r#"{"attachment_id":"att-42"}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let uploaded = client.upload("image/png", b"\x89PNG".to_vec());
+        let requests = server.join().unwrap();
+        assert_eq!(uploaded, Upload::Kept("att-42".into()));
+        assert_eq!(
+            requests[0].0,
+            "POST /api/conversations/document/doc-1/attachments HTTP/1.1"
+        );
+        assert_eq!(requests[0].2, b"\x89PNG");
+    }
+
+    #[test]
+    fn upload_maps_413_legacy_rejection_to_update_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(listener, vec![(413, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert!(matches!(result, Upload::Refused(msg) if msg.contains("Update it")));
+    }
+
+    #[test]
+    fn upload_maps_415_to_media_type_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(listener, vec![(415, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert!(matches!(result, Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")));
+    }
+
+    #[test]
+    fn read_marker_advances_read_through_counts() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(200, r#"{"read_through":12,"unread":0,"total":12}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let counts = client.read(12).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            counts,
+            Counts {
+                read_through: 12,
+                unread: 0,
+                total: 12
+            }
+        );
+        assert_eq!(
+            requests[0].0,
+            "POST /api/conversations/document/doc-1/read HTTP/1.1"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].2).unwrap();
+        assert_eq!(body["read_through"], 12);
+    }
+
+    #[test]
+    fn show_distinguishes_not_found_detail_from_bare_404() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (404, r#"{"detail":{"code":"not_found"}}"#.into()),
+                (404, "{}".into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert_eq!(client.show(&Page::Newest), Err(Error::UnknownArtifact));
+        assert_eq!(client.show(&Page::Newest), Err(Error::Unavailable));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn send_maps_request_conflict_409_to_conflict_outcome() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(409, r#"{"detail":{"code":"request_conflict"}}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let outcome = client.send(&Message {
+            request_id: "req-99".into(),
+            text: "Hello".into(),
+            recipient: None,
+            anchor: None,
+            attachments: Vec::new(),
+        });
+        let requests = server.join().unwrap();
+        assert_eq!(outcome, Outcome::Conflict);
+        assert!(
+            requests[0]
+                .1
+                .to_ascii_lowercase()
+                .contains("x-backbone-request-id: req-99\r\n")
+        );
+    }
 }

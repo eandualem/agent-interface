@@ -1499,4 +1499,89 @@ mod tests {
         assert_eq!((brief.size.bytes, brief.size.tokens), (122, 31));
         assert_eq!(brief.notices.len(), 1);
     }
+
+    #[test]
+    fn usage_of_filters_agent_with_weakest_session_coverage() {
+        let usage = Usage {
+            totals: Tokens {
+                input: 999,
+                cache_read: 0,
+                cache_write: 0,
+                output: 999,
+                total: 1998,
+            },
+            coverage: "measured".into(),
+            estimated_usd: Some("9.99".into()),
+            sessions: vec![
+                Session {
+                    id: "s1".into(),
+                    agent: "alpha".into(),
+                    coverage: "measured".into(),
+                    estimated_usd: Some("1.25".into()),
+                    tokens: Tokens {
+                        input: 100,
+                        cache_read: 20,
+                        cache_write: 5,
+                        output: 50,
+                        total: 175,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s2".into(),
+                    agent: "alpha".into(),
+                    coverage: "partial".into(),
+                    estimated_usd: Some("0.50".into()),
+                    tokens: Tokens {
+                        input: 40,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 10,
+                        total: 50,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s3".into(),
+                    agent: "beta".into(),
+                    coverage: "unavailable".into(),
+                    estimated_usd: Some("4.00".into()),
+                    tokens: Tokens {
+                        input: 500,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 500,
+                        total: 1000,
+                    },
+                    ..Session::default()
+                },
+            ],
+            unmeasured: vec![
+                Unmeasured {
+                    agent: "alpha".into(),
+                    runtime: "codex".into(),
+                    reason: "log pending".into(),
+                },
+                Unmeasured {
+                    agent: "beta".into(),
+                    runtime: "claude".into(),
+                    reason: "offline".into(),
+                },
+            ],
+            more: true,
+        };
+
+        let filtered = usage.of("alpha");
+        assert_eq!(filtered.sessions.len(), 2);
+        assert_eq!(filtered.totals.input, 140);
+        assert_eq!(filtered.totals.cache_read, 20);
+        assert_eq!(filtered.totals.cache_write, 5);
+        assert_eq!(filtered.totals.output, 60);
+        assert_eq!(filtered.totals.total, 225);
+        assert_eq!(filtered.estimated_usd.as_deref(), Some("1.75"));
+        assert_eq!(filtered.coverage, "partial");
+        assert_eq!(filtered.unmeasured.len(), 1);
+        assert_eq!(filtered.unmeasured[0].agent, "alpha");
+        assert!(filtered.more);
+    }
 }

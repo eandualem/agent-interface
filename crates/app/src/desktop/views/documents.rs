@@ -1634,6 +1634,15 @@ mod tests {
                 "GET",
                 "/api/documents/019a7b2c5d107c3e9a412f6b8c0d1e23/revisions?limit=1",
             );
+            harness.wait_until(|pane, _| {
+                if let Some(failure) = pane.reports.waiting.link_failure(pane.shown) {
+                    panic!(
+                        "link failed unexpectedly: {failure:?} (error={:?})",
+                        pane.error
+                    );
+                }
+                pane.reports.open.is_some()
+            });
             harness.drive_until_request(since, "GET", "/api/documents/41");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
