@@ -21,7 +21,8 @@ impl Browser {
         let bindings = shortcuts::current();
         let key = |command| bindings.chord(command).map(shortcuts::Chord::label);
         // Naming and pinning; returning to a shell, which nothing else
-        // offers; then moving elsewhere and closing, last.
+        // offers; another session for the pane; then moving elsewhere and
+        // closing, last.
         let mut items: Vec<(String, TabAction, Option<String>)> = vec![(
             "Rename tab".into(),
             TabAction::Rename,
@@ -46,6 +47,15 @@ impl Browser {
                 } else {
                     ("Open terminal".into(), TabAction::OpenTerminal, None)
                 });
+            }
+            // The session picker for an occupied pane; an empty one offers
+            // it in its own chooser.
+            if model.pane().is_some_and(|pane| !pane.empty) {
+                items.push((
+                    "Attach session".into(),
+                    TabAction::Attach,
+                    key(Command::Attach),
+                ));
             }
             // Detach has a shortcut and an application menu item; with no
             // shortcut, where no application menu is drawn, it is offered here.
