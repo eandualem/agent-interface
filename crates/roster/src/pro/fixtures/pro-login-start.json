@@ -1,0 +1,5 @@
+{
+  "login_id": "login-1",
+  "authorize_url": "https://example.com/sign-in?login=login-1",
+  "expires_at": "2026-12-09T12:10:00Z"
+}

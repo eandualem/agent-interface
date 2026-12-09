@@ -1,0 +1,16 @@
+{
+  "login_id": "login-1",
+  "state": "completed",
+  "status": {
+    "plan": "pro_trial",
+    "state": "active",
+    "expires_at": "2026-12-16T12:00:00Z",
+    "days_left": 7,
+    "email": "alice@example.com",
+    "account_id": "acct-1",
+    "limits": {"profiles": null, "machines": null, "connections": true},
+    "main_profile": "main",
+    "signup": "open"
+  },
+  "error": null
+}

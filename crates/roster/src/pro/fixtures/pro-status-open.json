@@ -1,0 +1,11 @@
+{
+  "plan": "free",
+  "state": "active",
+  "expires_at": null,
+  "days_left": null,
+  "email": null,
+  "account_id": null,
+  "limits": {"profiles": 1, "machines": 1, "connections": false},
+  "main_profile": "main",
+  "signup": "open"
+}
