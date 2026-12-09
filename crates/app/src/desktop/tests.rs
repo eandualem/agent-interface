@@ -386,7 +386,18 @@ fn serve_loop(
             "fake backbone request",
         ) {
             Ok(stream) => stream,
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::InvalidInput
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                continue;
+            }
             Err(_) => break,
         };
         if stop.load(Ordering::Acquire) {
