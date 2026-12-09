@@ -796,8 +796,9 @@ capabilities it starts with; **Make it ROLE** confirms it.
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
 - **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
-  **Read**, **Write**, or **External, read-only** for one outside the profile's
-  Dedicated Workspace Root. **Add a secret** takes a name, a value and the
+  **Read**, **Write**, or **External, read-only** (root-owner-only) for one
+  outside the profile's Dedicated Workspace Root; no agent has authority
+  outside a Dedicated Workspace Root. **Add a secret** takes a name, a value and the
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again. **Grant an
