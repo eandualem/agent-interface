@@ -378,9 +378,6 @@ fn handle_connection(
         }
     };
 
-    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
-    drop(stream);
-
     if !is_boilerplate {
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake backbone state");
@@ -392,6 +389,9 @@ fn handle_connection(
         });
         condvar.notify_all();
     }
+
+    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+    drop(stream);
 }
 
 fn parse_request(
