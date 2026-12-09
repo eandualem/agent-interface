@@ -2162,11 +2162,22 @@ impl super::Browser {
         };
         self.clean_views_closing(key, None, cx);
         let key = key.to_owned();
+        let shown = watched.endpoint.clone();
         cx.spawn(async move |this, cx| {
             let agent = clean.agent.clone();
+            // The service closes whichever browser the agent has now, so
+            // only the one this pane shows is closed, as its endpoint names
+            // it: `true` once that one is closed, `false` when another is
+            // open.
             let closed = cx
                 .background_executor()
-                .spawn(async move { connection.close_agent_browser(&agent) })
+                .spawn(async move {
+                    match connection.agent_browser(&agent)? {
+                        read if !read.open => Ok(true),
+                        read if read.devtools.as_ref() != Some(&shown) => Ok(false),
+                        _ => connection.close_agent_browser(&agent).map(|_| true),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |browser, cx| {
                 use agent_interface_roster::profiles::access::Failure;
@@ -2174,8 +2185,13 @@ impl super::Browser {
                     return;
                 }
                 match closed {
+                    Ok(false) => {
+                        let why =
+                            "Its agent opened another browser since. Open that one to close it.";
+                        browser.clean_views_closing(&key, Some(why.to_owned()), cx);
+                    }
                     // Closed now, or already closed.
-                    Ok(_) => browser.end_clean_browser(&key, cx),
+                    Ok(true) => browser.end_clean_browser(&key, cx),
                     Err(Failure::Refused(refused)) if refused.code == "conflict" => {
                         browser.end_clean_browser(&key, cx);
                     }
@@ -2693,5 +2709,107 @@ mod tests {
         let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
         vcx.run_until_parked();
         let _ = server.join();
+    }
+
+    /// Close on a clean browser's pane, once its agent has replaced that
+    /// browser with another, stops neither: the pane says why.
+    #[gpui::test]
+    fn close_refuses_once_the_agent_has_replaced_the_browser_the_pane_shows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::{BrowserHarness, FakeReply};
+
+        // The roster records only that the agent has a browser open.
+        let mut roster = agent_interface_roster::Snapshot::default();
+        roster.details.insert(
+            "web.reader".into(),
+            agent_interface_roster::AgentDetails {
+                browser: Some(agent_interface_roster::AgentBrowserLink {
+                    session: "web_reader".into(),
+                    open: true,
+                    window: false,
+                }),
+                ..Default::default()
+            },
+        );
+        let (harness, mut vcx) = BrowserHarness::start(Some("clean-close"), true, roster, cx);
+        let server = harness.server.as_ref().unwrap();
+        let path = "/api/agents/web.reader/browser";
+        // The browser the agent opened since the pane showed the first.
+        let replacement = serde_json::json!({
+            "agent": "web.reader",
+            "session": "web_reader",
+            "open": true,
+            "started_at": "2026-12-06T10:14:00Z",
+            "devtools": "ws://127.0.0.1:9/devtools/browser/replacement",
+        });
+        server.route("GET", path, FakeReply::ok(&replacement));
+        server.route("DELETE", path, FakeReply::ok(&replacement));
+        let profile = server.profile_id().to_owned();
+        let key = clean_key(&profile, "web.reader");
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let pane = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                let pane = pane.id.clone();
+                let shown = Watched {
+                    name: "web.reader".into(),
+                    endpoint: "ws://127.0.0.1:9/devtools/browser/first".into(),
+                    session: Some("web_reader".into()),
+                    target: None,
+                    clean: Some(Clean {
+                        profile,
+                        agent: "web.reader".into(),
+                        window: false,
+                        started_at: Some("2026-12-06T10:12:00Z".into()),
+                    }),
+                    ended: false,
+                };
+                browser.watch(key.clone(), shown, Some(&pane), window, cx);
+            })
+            .unwrap();
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, cx| {
+                    let view = browser
+                        .browser_views
+                        .values()
+                        .find(|view| view.read(cx).agent == key)?;
+                    let clean = view.read(cx).clean.as_ref()?;
+                    Some((clean.closing, clean.failed.clone(), clean.ended))
+                })
+                .unwrap()
+        };
+        harness.wait_until(&mut vcx, |browser| !browser.browser_views.is_empty());
+        assert_eq!(shown(&mut vcx), Some((false, None, false)));
+
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.close_clean_browser(&key, cx)
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while shown(&mut vcx).is_some_and(|(closing, ..)| closing) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the close never ended"
+            );
+            vcx.run_until_parked();
+            std::thread::yield_now();
+        }
+
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|request| request.method == "DELETE"),
+            "no browser is closed"
+        );
+        let why = "Its agent opened another browser since. Open that one to close it.";
+        assert_eq!(shown(&mut vcx), Some((false, Some(why.to_owned()), false)));
+        harness.close(&mut vcx);
     }
 }
