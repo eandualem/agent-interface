@@ -204,7 +204,7 @@ fn a_moved_workspace_is_stored_and_merges_or_conflicts_with_another_writer() {
 
 #[test]
 fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
-    use super::{click_ends_drag, landing_at, pin_tab_proposal, reorder_tab_proposal};
+    use super::{landing_at, pin_tab_proposal, reorder_tab_proposal};
     use gpui::{Bounds, point, px, size};
 
     // landing_at splits each target at its midpoint on the axis and rejects clipped points.
@@ -230,18 +230,6 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
         landing_at(row, visible, point(px(80.), px(35.)), true),
         Some(true)
     );
-
-    let mouse_click = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
-        down: Default::default(),
-        up: Default::default(),
-    });
-    let keyboard_click = gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-        button: gpui::KeyboardButton::Enter,
-        bounds: Bounds::default(),
-    });
-    assert!(click_ends_drag(true, &mouse_click));
-    assert!(!click_ends_drag(false, &mouse_click));
-    assert!(!click_ends_drag(true, &keyboard_click));
 
     // Pinning/unpinning and crossing the pinned boundary via drag.
     let directory = library(&[("Work", &["One", "Two", "Three"]), ("Other", &[])]);

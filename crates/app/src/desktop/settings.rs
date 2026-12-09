@@ -909,30 +909,6 @@ fn replace_keeping_with(
 }
 
 #[cfg(test)]
-pub(crate) struct SettingsGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    previous: Settings,
-}
-
-#[cfg(test)]
-impl Drop for SettingsGuard {
-    fn drop(&mut self) {
-        self.previous.apply();
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn test_lock() -> SettingsGuard {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let lock = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let previous = Settings::current();
-    SettingsGuard {
-        _lock: lock,
-        previous,
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1174,8 +1150,6 @@ mod tests {
 
     #[test]
     fn peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
-        let _guard = test_lock();
-
         // Parse deduplicates to the newest occurrence, drops control/empty keys,
         // and keeps only the newest MAX_PEER_LISTS entries.
         let mut raw = String::from("[connections]\nminimised = [\"\", \"bad\\u0007\", \"dup\", ");

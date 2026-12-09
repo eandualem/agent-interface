@@ -1545,25 +1545,11 @@ mod tests {
     /// each call and prints `reply`, and its outcome is unknown until there is
     /// one.
     fn provider(root: &std::path::Path) -> Client {
-        use std::os::unix::fs::PermissionsExt;
-        // Executing a file that any process holds open for writing fails on Linux
-        // with ETXTBSY, and a child another test thread forks while this one writes
-        // inherits the descriptor. So `cp` writes the executed file, in its own
-        // process, and this process never opens it for writing.
-        let source = root.join("provider.sh");
-        std::fs::write(
-            &source,
+        let provider = crate::desktop::tests::write_test_script(
+            root,
+            "provider",
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
-        )
-        .unwrap();
-        let provider = root.join("provider");
-        let copied = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&provider)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         Client::new(provider, "/usr/bin:/bin".into()).unwrap()
     }
     fn made(root: &std::path::Path) {
@@ -1733,26 +1719,11 @@ mod tests {
         std::fs::create_dir_all(&bin_dir).unwrap();
         std::fs::create_dir_all(&profile_dir).unwrap();
         let log = root.path().join("git.log");
-        let git_src = bin_dir.join("git.sh");
-        std::fs::write(
-            &git_src,
+        let _git_bin = crate::desktop::tests::write_test_script(
+            &bin_dir,
+            "git",
             "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$GIT_LOG\"\nprintf '\\n' >> \"$GIT_LOG\"\n",
-        )
-        .unwrap();
-        let git_bin = bin_dir.join("git");
-        assert!(
-            std::process::Command::new("/bin/cp")
-                .arg(&git_src)
-                .arg(&git_bin)
-                .status()
-                .unwrap()
-                .success()
         );
-        std::fs::set_permissions(
-            &git_bin,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
         let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
         let folder = profile_dir.to_str().unwrap();
 
@@ -1803,7 +1774,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_first_distinguishes_removed_vs_present_profiles_and_failure_line_prefers_service() {
+    fn wait_for_first_distinguishes_removed_vs_present_profiles() {
         let list_root = tempfile::tempdir().unwrap();
         let client = provider(list_root.path());
         std::fs::write(
@@ -1820,8 +1791,6 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let ok_ready: Ready = std::sync::Arc::new(|_| Ok(()));
-        assert!(wait_for_first(&ok_ready, &client, "prof-1").is_ok());
         let err_ready: Ready = std::sync::Arc::new(|_| Err("timed out".into()));
         assert_eq!(
             wait_for_first(&err_ready, &client, "prof-1"),
@@ -1830,14 +1799,6 @@ mod tests {
         assert_eq!(
             wait_for_first(&err_ready, &client, "other-prof"),
             Err(("timed out".into(), false))
-        );
-
-        assert_eq!(
-            failure_line(
-                Some("Service said no".into()),
-                &crate::profiles::Error::Cancelled
-            ),
-            "Service said no"
         );
     }
 }

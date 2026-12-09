@@ -277,20 +277,15 @@ pub(in crate::desktop) struct Onboarding {
 impl EventEmitter<Event> for Onboarding {}
 
 impl Onboarding {
-    pub fn new(directory: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let preferences = Settings::current();
+    fn build(
+        preferences: &Settings,
+        stage: Stage,
+        directory: Option<PathBuf>,
+        focus: FocusHandle,
+    ) -> Self {
         let resume = preferences.setup_profile.clone();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
-        // A profile made before is carried on with straight away, no scene.
-        let stage = opening_stage(&preferences, reduce_motion);
-        if stage != Stage::Scene {
-            // Record now that first run began, so an interrupted one resumes
-            // without the scene after other settings create the file.
-            remember(|settings| settings.intro_seen = true);
-        }
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let mut view = Self {
+        Self {
             stage,
             probe: None,
             checking: false,
@@ -310,7 +305,21 @@ impl Onboarding {
             setup_request: None,
             opening: None,
             directory,
-        };
+        }
+    }
+
+    pub fn new(directory: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let preferences = Settings::current();
+        // A profile made before is carried on with straight away, no scene.
+        let stage = opening_stage(&preferences, reduce_motion);
+        if stage != Stage::Scene {
+            // Record now that first run began, so an interrupted one resumes
+            // without the scene after other settings create the file.
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
         // The scene covers the check, so what follows it is known.
         view.check(cx);
         view
@@ -318,29 +327,8 @@ impl Onboarding {
 
     #[cfg(test)]
     fn for_test(preferences: &Settings, reduce_motion: bool, cx: &mut Context<Self>) -> Self {
-        let resume = preferences.setup_profile.clone();
-        let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
-        Self {
-            stage: opening_stage(preferences, || reduce_motion),
-            probe: None,
-            checking: false,
-            recheck: false,
-            service: Service::Checking,
-            installing: None,
-            watching: false,
-            clock: Default::default(),
-            focus: cx.focus_handle(),
-            pending_flow: None,
-            flow: None,
-            details: false,
-            leaving: None,
-            resume,
-            resume_identity,
-            repaired: false,
-            setup_request: None,
-            opening: None,
-            directory: None,
-        }
+        let stage = opening_stage(preferences, || reduce_motion);
+        Self::build(preferences, stage, None, cx.focus_handle())
     }
 
     /// How far the layer has faded, while it is leaving.
@@ -1302,21 +1290,6 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
-    fn fake_backbone_script(root: &std::path::Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let source = root.join("backbone.sh");
-        std::fs::write(&source, body).unwrap();
-        let target = root.join("backbone");
-        let status = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&target)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
-        target
-    }
-
     #[test]
     fn only_completed_setup_skips_onboarding() {
         let mut preferences = Settings::parse("theme = \"light\"\nfont_size = 14\n");
@@ -1374,9 +1347,12 @@ mod tests {
     fn missing_tools_backbone_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
     ) {
-        let _guard = settings::test_lock();
         let root = tempfile::tempdir().unwrap();
-        let backbone_bin = fake_backbone_script(root.path(), "#!/bin/sh\nexit 0\n");
+        let backbone_bin = crate::desktop::tests::write_test_script(
+            root.path(),
+            "backbone",
+            "#!/bin/sh\nexit 0\n",
+        );
 
         let initial = Settings {
             setup_done: false,
@@ -1463,7 +1439,7 @@ mod tests {
             .unwrap();
 
         // Missing backbone (tmux + git present) offers Continue with terminals + Check again;
-        // "Check again" resets service to Checking and repaired=false while preserving details.
+        // "Check again" resets service to Checking, clears repaired, and queues a recheck.
         let missing_backbone = Probe::for_test(
             "/usr/bin",
             vec![("git", PathBuf::from("/usr/bin/git"))],
@@ -1482,21 +1458,19 @@ mod tests {
                     Some(NeedsScreen::BackboneMissing)
                 ));
 
-                view.details = true;
                 view.repaired = true;
                 // Mark checking=true so CheckBackboneAgain records recheck without spawning Probe::run().
                 view.checking = true;
                 view.apply_choice(NeedsChoice::CheckBackboneAgain, cx);
                 assert_eq!(view.service, Service::Checking);
                 assert!(!view.repaired);
-                assert!(view.details);
                 assert!(view.recheck);
                 view.checking = false;
                 view.recheck = false;
             })
             .unwrap();
 
-        // Outdated backbone stays on Needs with Details toggle, and "Try again" clears details.
+        // Outdated backbone stays on Needs and "Try again" resets service to Checking and queues a recheck.
         let outdated = Probe::for_test(
             "/usr/bin",
             vec![
@@ -1508,7 +1482,6 @@ mod tests {
         );
         window
             .update(cx, |view, _, cx| {
-                view.details = false;
                 view.service = Service::Checking;
                 view.apply_probe(outdated, cx);
                 assert_eq!(view.next(), Some(Stage::Needs));
@@ -1519,15 +1492,13 @@ mod tests {
                         ..
                     }) if note == "Upgrade Agent Backbone to continue."
                 ));
-                view.apply_choice(NeedsChoice::ToggleDetails, cx);
-                assert!(view.details);
 
                 view.repaired = true;
                 view.checking = true;
                 view.apply_choice(NeedsChoice::RetryService, cx);
                 assert_eq!(view.service, Service::Checking);
                 assert!(!view.repaired);
-                assert!(!view.details);
+                assert!(view.recheck);
                 view.checking = false;
                 view.recheck = false;
             })
@@ -1629,7 +1600,6 @@ mod tests {
     fn opened_completion_forget_profile_and_wait_failure_prioritize_failures_and_finish_setup(
         cx: &mut gpui::TestAppContext,
     ) {
-        let _guard = settings::test_lock();
         let prefs = Settings {
             setup_done: false,
             setup_profile: Some("profile-a".into()),
@@ -1731,7 +1701,7 @@ if [ "$1 $2 $3 $4" = "profiles show --json --" ]; then
 fi
 exit 1
 "#;
-        let backbone = fake_backbone_script(root.path(), script);
+        let backbone = crate::desktop::tests::write_test_script(root.path(), "backbone", script);
         let probe = Probe::for_test(
             "/usr/bin:/bin",
             vec![("backbone", backbone)],

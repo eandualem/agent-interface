@@ -1464,19 +1464,11 @@ mod tests {
     #[test]
     fn reconcile_caps_concurrency_shares_in_flight_profile_and_inherit_drops_failures() {
         let root = tempfile::tempdir().unwrap();
-        let script = root.path().join("provider.sh");
-        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
-        let bin = root.path().join("provider");
-        assert!(
-            std::process::Command::new("/bin/cp")
-                .arg(&script)
-                .arg(&bin)
-                .status()
-                .unwrap()
-                .success()
+        let bin = crate::desktop::tests::write_test_script(
+            root.path(),
+            "provider",
+            "#!/bin/sh\nexit 1\n",
         );
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
         let client = Client::new(bin, "/usr/bin:/bin".into()).unwrap();
 
         let mut layout = Layout::initial("/work".into());

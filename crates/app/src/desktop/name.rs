@@ -1059,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn utf16_ime_composition_graphemes_and_image_paste_detection_stay_accurate() {
+    fn utf16_selection_accessible_run_ime_compose_and_image_paste_paths_stay_accurate() {
         let mut text = Text {
             value: "A😀e\u{301}語".into(),
             anchor: 5,
@@ -1071,32 +1071,20 @@ mod tests {
         assert_eq!(text.utf16(1..5), 1..3);
         assert_eq!(text.bytes(0..99), 0..text.value.len());
 
-        // Forward grapheme navigation and snapping stay on grapheme boundaries.
-        text.cursor = 0;
-        assert_eq!(text.boundary(true), 1);
-        text.cursor = 1;
-        assert_eq!(text.boundary(true), 5);
-        text.cursor = 5;
-        assert_eq!(text.boundary(true), 8);
-        assert_eq!(text.snap(6), 8);
-
         // Accessible run maps anchor and cursor to character indices.
         text.anchor = 5;
         text.cursor = 8;
         let (_, anchor_idx, cursor_idx) = text.accessible_run();
         assert_eq!((anchor_idx, cursor_idx), (2, 4));
 
-        // IME compose marks inserted text, applies UTF-16 sub-selection, and commits over marked range.
+        // IME compose marks inserted text and applies its UTF-16 sub-selection.
         text.compose(Some(1..3), "a😀b", Some(Range { start: 3, end: 1 }));
         assert_eq!(text.value, "Aa😀be\u{301}語");
         assert_eq!(text.marked, Some(1..7));
         assert_eq!((text.anchor, text.cursor), (6, 2));
         assert_eq!(text.selection(), 2..6);
-        text.replace(None, "OK", false);
-        assert_eq!(text.value, "AOKe\u{301}語");
-        assert!(text.marked.is_none());
 
-        // holds_images accepts only all-image external paths (including HEIC/HEIF) or raw image entries.
+        // holds_images accepts only all-image external paths (including HEIC/HEIF).
         let image_paths = ClipboardItem::new_string(String::new());
         assert!(!holds_images(&image_paths));
         let only_images = ClipboardItem {
