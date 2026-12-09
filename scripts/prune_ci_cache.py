@@ -21,13 +21,17 @@ from sweep_target import LOCKS, SWEPT, remove, size, unit_hashes, unused
 
 
 def main():
+    # Each run writes its own compile timings report.
+    timings = Path("target/cargo-timings")
+    if timings.is_dir():
+        remove(timings)
     build = subprocess.run(
         ["cargo", "test", "--workspace", "--locked", "--no-run", "--message-format=json"],
         stdout=subprocess.PIPE,
         text=True,
     )
     if build.returncode:
-        print("Nothing removed: the test build failed.", file=sys.stderr)
+        print("Build artifacts kept: the test build failed.", file=sys.stderr)
         return 0
     kept = set()
     for line in build.stdout.splitlines():
@@ -46,10 +50,6 @@ def main():
     for path in debug.iterdir():
         if path.is_file() and path.name not in LOCKS:
             remove(path)
-    # Each run writes its own compile timings report.
-    timings = Path("target/cargo-timings")
-    if timings.is_dir():
-        remove(timings)
     print(f"target/debug: {before / 1024**3:.2f} GiB, now {size(debug) / 1024**3:.2f} GiB.")
     return 0
 
