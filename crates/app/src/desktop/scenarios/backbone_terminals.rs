@@ -4,6 +4,7 @@
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/access/fixtures/agents.json`
 //! - `crates/roster/src/profiles/access/fixtures/swarms.json`
+//! - `crates/roster/src/profiles/terminal/wire.json`
 //! - `crates/roster/src/profiles/terminal.rs` (`backbone-terminal-v1` upgrade)
 
 use std::time::Instant;
@@ -71,8 +72,10 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
     agents["items"] = json!([remote_worker]);
     backbone.route("GET", "/api/agents", FakeReply::ok(agents));
 
-    // Produce > 40 lines so the remote terminal has real scrollback history.
-    let mut initial_output = String::new();
+    // Enable remote mouse reporting (DECSET 1000 + 1006) AND produce > 40 lines
+    // so drag-selection/copy and scroll prove watch-only local override even when
+    // the remote program requests mouse reporting, with real scrollback history.
+    let mut initial_output = String::from("\x1b[?1000h\x1b[?1006h");
     for line in 1..=45 {
         initial_output.push_str(&format!("WATCH_LINE_{line:02}_CONTENT\r\n"));
     }
@@ -217,30 +220,59 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
             .is_some_and(|top| top < top_before)
     });
 
-    // Attempt keyboard typing and paste while watch-only -> surfaces watch-only
-    // refusal and sends zero input frames to FakeBackbone.
+    // Attempt keyboard typing first -> fence through TerminalView's input worker
+    // until watch-only rejection surfaces.
     focus_terminal_pane(window, &mut vcx, &pane_id);
     type_terminal_text(&mut vcx, "WATCH_BLOCKED_KEYS");
     vcx.simulate_keystrokes("enter");
-    vcx.write_to_clipboard(ClipboardItem::new_string("WATCH_BLOCKED_PASTE".into()));
-    vcx.simulate_keystrokes(paste_chord());
-
     wait_until(&mut vcx, window, |browser, cx| {
         browser
             .terminals
             .get(&pane_id)
             .and_then(|t| t.read(cx).terminal_view())
             .is_some_and(|view| {
-                let v = view.read(cx);
-                v.input_error()
-                    .or_else(|| v.input_rejection())
+                view.read(cx)
+                    .input_error()
                     .is_some_and(|msg| msg.to_ascii_lowercase().contains("watch-only"))
             })
     });
 
-    // Fence the zero-input-frame check by switching to the first tab (hiding the
-    // remote pane, which sends a `pause` control frame on the same ordered socket)
-    // and waiting until FakeBackbone's reader thread records that `pause` frame.
+    // Clear `input_error` via a valid watch-only wheel scroll through the exact
+    // same ordered input worker so the subsequent paste rejection is causally
+    // distinct from the keystroke rejection.
+    vcx.simulate_event(ScrollWheelEvent {
+        position: inside_grid,
+        delta: ScrollDelta::Lines(point(0.0, -2.0)),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .terminals
+            .get(&pane_id)
+            .and_then(|t| t.read(cx).terminal_view())
+            .is_some_and(|view| view.read(cx).input_error().is_none())
+    });
+
+    // Now attempt paste while watch-only -> fence through the input worker until
+    // watch-only rejection surfaces again.
+    vcx.write_to_clipboard(ClipboardItem::new_string("WATCH_BLOCKED_PASTE".into()));
+    vcx.simulate_keystrokes(paste_chord());
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .terminals
+            .get(&pane_id)
+            .and_then(|t| t.read(cx).terminal_view())
+            .is_some_and(|view| {
+                view.read(cx)
+                    .input_error()
+                    .is_some_and(|msg| msg.to_ascii_lowercase().contains("watch-only"))
+            })
+    });
+
+    // Switch to the first tab (hiding the remote pane, which sends `pause` on
+    // the remote stream) and wait until FakeBackbone's reader records `pause`,
+    // fencing any bytes on the ordered Unix socket before checking zero inputs.
     window
         .update(&mut vcx, |browser, _, cx| {
             let first_tab = browser

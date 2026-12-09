@@ -135,7 +135,7 @@ impl Browser {
             .focus_mode()
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
-        let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, tab);
+        let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         // Cached paint already contains inherited opacity. Repaint once
         // when pane focus changes so dimming follows the new selection.
         let focus_changed = self.painted_pane_focus.as_ref() != Some(&tab.focus);
@@ -290,12 +290,12 @@ impl Browser {
     }
 
     /// Resolve per-leaf agent states plus `(runtime, mode)` for pane headers
-    /// on `tab`; panes kept from another profile report no agent info.
+    /// on `leaves`; panes kept from another profile report no agent info.
     #[allow(clippy::type_complexity)]
     pub(super) fn tab_leaf_agents(
         &self,
         model: &agent_interface_core::Layout,
-        tab: &agent_interface_core::Tab,
+        leaves: &[&agent_interface_core::Leaf],
     ) -> (
         HashMap<String, ui::AgentState>,
         HashMap<
@@ -306,7 +306,6 @@ impl Browser {
             ),
         >,
     ) {
-        let leaves = tab.tree.leaves();
         let states = self.agent_states();
         let leaf_states = leaves
             .iter()

@@ -1009,6 +1009,7 @@ impl Pane {
                             .child(warning.clone()),
                     );
                 }
+                let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
                     self.busy(
                         "access-mode",
@@ -1018,8 +1019,8 @@ impl Pane {
                             Button::Primary,
                         )
                         .h(px(t.size.icon_button))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.confirm_switch(cx);
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.confirm_switch(name.clone(), mode, cx);
                         })),
                     ),
                 );
@@ -1035,17 +1036,10 @@ impl Pane {
         ))
     }
 
-    /// Confirm the mode switch currently weighed, if its preflight passed as compatible.
-    pub(super) fn confirm_switch(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(switching) = &self.switching else {
-            return false;
-        };
-        if !matches!(&switching.preflight, Some(Ok(preflight)) if preflight.compatible) {
-            return false;
-        }
-        let (name, mode) = (switching.agent.clone(), switching.mode);
+    /// Send the confirmed mode switch for `(name, mode)` captured when the Confirm
+    /// button was drawn.
+    pub(super) fn confirm_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
         self.send("access-mode".into(), Change::Mode(name, mode), cx);
-        true
     }
 
     /// A folder's Read and Write as a segmented control. With `grant`,
@@ -1329,7 +1323,7 @@ impl Pane {
         };
         let rows = model::github_rows(agent);
         let mut card = ui::group_card();
-        let reach_unknown = *reach == Reach::Unknown || !agent.access.writable();
+        let reach_unknown = !offers_add_repo(agent);
         let acts_as = agent
             .github
             .map(|github| self.acts_as(&agent.name, github, reach_unknown, cx));
@@ -2462,6 +2456,11 @@ fn mode_label(mode: Mode) -> &'static str {
         Mode::Unsandboxed => "Unsandboxed",
         Mode::Unknown => "Unknown",
     }
+}
+
+/// Whether the GitHub card offers "Add a repository" for `agent`.
+pub(super) fn offers_add_repo(agent: &Agent) -> bool {
+    agent.access.execution_access.reach != Reach::Unknown && agent.access.writable()
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.

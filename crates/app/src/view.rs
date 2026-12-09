@@ -523,11 +523,6 @@ impl TerminalView {
     }
 
     #[cfg(test)]
-    pub(crate) fn input_rejection(&self) -> Option<String> {
-        self.input_rejection.clone()
-    }
-
-    #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
         self.input_error.clone()
     }

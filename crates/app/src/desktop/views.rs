@@ -488,15 +488,10 @@ impl ViewPane {
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn access_revoke_grant_for_test(
-        &mut self,
-        name: &str,
-        grant_id: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(in crate::desktop) fn access_offers_add_repo(&self, name: &str, cx: &gpui::App) -> bool {
         self.access
-            .clone()
-            .is_some_and(|a| a.update(cx, |p, cx| p.revoke_grant_for_test(name, grant_id, cx)))
+            .as_ref()
+            .is_some_and(|a| a.read(cx).offers_add_repo(name))
     }
 
     #[cfg(test)]
@@ -636,6 +631,11 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn open_document_served_html(&self) -> Option<String> {
+        self.documents.served_html().map(str::to_owned)
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
         match &self.data {
             Some(Data::Reports(page)) => page.items.len(),
@@ -661,6 +661,16 @@ impl ViewPane {
     #[cfg(test)]
     pub(in crate::desktop) fn open_report_id(&self) -> Option<u64> {
         self.reports.open.as_ref().map(|item| item.id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_response_answer(&self) -> Option<String> {
+        match &self.reports.open.as_ref()?.content {
+            agent_interface_roster::views::ReportContent::Response { answer, .. } => {
+                Some(answer.clone())
+            }
+            agent_interface_roster::views::ReportContent::Document(_) => None,
+        }
     }
 
     #[cfg(test)]
@@ -715,6 +725,17 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn select_open_sheet_tab_for_test(
+        &mut self,
+        tab_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sheets
+            .clone()
+            .is_some_and(|s| s.update(cx, |s, cx| s.select_open_tab_for_test(tab_id, cx)))
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn open_sheet_place(&self, cx: &gpui::App) -> Option<(String, String)> {
         self.sheets.as_ref()?.read(cx).open_place()
     }
@@ -763,6 +784,14 @@ impl ViewPane {
         self.interactions
             .as_ref()
             .map_or((None, None), |i| i.read(cx).open_place())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_detail_body(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.interactions.as_ref()?.read(cx).open_detail_body()
     }
 
     #[cfg(test)]

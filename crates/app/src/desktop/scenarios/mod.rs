@@ -362,10 +362,14 @@ pub(super) fn kill_library_shell_server(dir: &Path) {
         socket_str.starts_with("/tmp/ai-tests-"),
         "refusing to stop non-test tmux socket {socket_str}"
     );
+    let Some(parent) = socket.parent() else {
+        return;
+    };
     let Ok(tmux_bin) = agent_interface_tmux::connection::tmux_binary() else {
         return;
     };
     let _ = std::process::Command::new(tmux_bin)
+        .env("TMUX_TMPDIR", parent)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .args(["-S"])
@@ -495,37 +499,12 @@ pub(super) fn route_default_backbone(server: &FakeBackbone) {
     server.route(
         "GET",
         "/api/profile/join-requests",
-        FakeReply::ok(json!({ "items": [] })),
+        FakeReply::ok(json!({ "requests": [] })),
     );
     server.route(
         "GET",
         "/api/presence",
         FakeReply::ok(json!({ "state": "active", "set_at": "2026-11-28T22:15:00Z" })),
-    );
-    server.route(
-        "GET",
-        "/api/peers/overview",
-        FakeReply::ok(json!({
-            "local_profile": {
-                "profile_id": server.profile_id(),
-                "display_name": server.profile_id(),
-            },
-            "relay": { "configured": false, "status": "unconfigured" },
-            "connections": [],
-            "pending_invitations": [],
-            "pending_shares": 0,
-            "pending_reviews": 0,
-        })),
-    );
-    server.route(
-        "GET",
-        "/api/peers/shares",
-        FakeReply::ok(json!({ "items": [] })),
-    );
-    server.route(
-        "GET",
-        "/api/peers/reviews",
-        FakeReply::ok(json!({ "items": [] })),
     );
     server.route(
         "GET",
@@ -662,12 +641,12 @@ pub(super) fn start_tmux_session(server: &TmuxServer, session: &str, banner: &st
 }
 
 /// Shared two-profile browser fixture for scenarios #16 and #17:
-/// Workspace A (`Profile A` + `TmuxServer A`) and Workspace B (`Profile B` +
-/// `TmuxServer B`), both exposing an agent named `"worker"`.
+/// Workspace A (`Profile A`) and Workspace B (`Profile B`), optionally backed
+/// by isolated `TmuxServer`s each running an agent session named `"worker"`.
 pub(super) struct TwoProfileBrowser {
     pub dir: tempfile::TempDir,
-    pub tmux_a: TmuxServer,
-    pub tmux_b: TmuxServer,
+    pub tmux_a: Option<TmuxServer>,
+    pub tmux_b: Option<TmuxServer>,
     pub backbone_a: FakeBackbone,
     pub backbone_b: FakeBackbone,
     pub workspace_a: String,
@@ -684,13 +663,43 @@ impl TwoProfileBrowser {
         setup_b: impl FnOnce(&FakeBackbone),
         cx: &mut TestAppContext,
     ) -> Self {
-        let tmux_a = TmuxServer::start().expect("start tmux A");
-        let tmux_b = TmuxServer::start().expect("start tmux B");
-        start_tmux_session(&tmux_a, "worker", "WORKER_A_READY");
-        start_tmux_session(&tmux_b, "worker", "WORKER_B_READY");
+        Self::start_with_mode(label_a, label_b, true, setup_a, setup_b, cx)
+    }
 
-        let backbone_a = FakeBackbone::start_with_tmux(label_a, Some(tmux_a.socket().unwrap()));
-        let backbone_b = FakeBackbone::start_with_tmux(label_b, Some(tmux_b.socket().unwrap()));
+    pub fn start_without_tmux(
+        label_a: &str,
+        label_b: &str,
+        setup_a: impl FnOnce(&FakeBackbone),
+        setup_b: impl FnOnce(&FakeBackbone),
+        cx: &mut TestAppContext,
+    ) -> Self {
+        Self::start_with_mode(label_a, label_b, false, setup_a, setup_b, cx)
+    }
+
+    fn start_with_mode(
+        label_a: &str,
+        label_b: &str,
+        with_tmux: bool,
+        setup_a: impl FnOnce(&FakeBackbone),
+        setup_b: impl FnOnce(&FakeBackbone),
+        cx: &mut TestAppContext,
+    ) -> Self {
+        let (tmux_a, tmux_b, backbone_a, backbone_b) = if with_tmux {
+            let tmux_a = TmuxServer::start().expect("start tmux A");
+            let tmux_b = TmuxServer::start().expect("start tmux B");
+            start_tmux_session(&tmux_a, "worker", "WORKER_A_READY");
+            start_tmux_session(&tmux_b, "worker", "WORKER_B_READY");
+            let backbone_a = FakeBackbone::start_with_tmux(label_a, Some(tmux_a.socket().unwrap()));
+            let backbone_b = FakeBackbone::start_with_tmux(label_b, Some(tmux_b.socket().unwrap()));
+            (Some(tmux_a), Some(tmux_b), backbone_a, backbone_b)
+        } else {
+            (
+                None,
+                None,
+                FakeBackbone::start(label_a),
+                FakeBackbone::start(label_b),
+            )
+        };
         route_default_backbone(&backbone_a);
         route_default_backbone(&backbone_b);
         setup_a(&backbone_a);

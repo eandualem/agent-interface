@@ -136,14 +136,14 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
     vcx.simulate_keystrokes("enter");
     wait_for_terminal_text(window, &mut vcx, &pane_2, "PASTE_PANE2_444");
 
-    // Verify strict pane isolation on both screens AND both tmux panes.
+    // Verify strict pane isolation on both screens AND full tmux scrollback/history.
     let screen_1 = terminal_screen_text(window, &vcx, &pane_1);
     let screen_2 = terminal_screen_text(window, &vcx, &pane_2);
     let cap_1 = tmux
-        .run(&["capture-pane", "-p", "-t", "=pane-one:"])
+        .run(&["capture-pane", "-p", "-S", "-", "-t", "=pane-one:"])
         .unwrap();
     let cap_2 = tmux
-        .run(&["capture-pane", "-p", "-t", "=pane-two:"])
+        .run(&["capture-pane", "-p", "-S", "-", "-t", "=pane-two:"])
         .unwrap();
 
     assert!(screen_1.contains("TYPE_PANE1_111") && screen_1.contains("PASTE_PANE1_222"));
@@ -158,12 +158,28 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
 
     // Enable bracketed-paste mode (ESC[?2004h) in focused pane 2 and switch it to
     // `cat -v` so ESC[200~ / ESC[201~ framing renders visibly as `^[[200~`...`^[[201~`.
-    // Split the ready marker so the wait only matches after printf actually runs.
+    // Split the ready marker so the wait only matches after printf actually runs,
+    // then send a probe line and confirm `cat -v` echoes it back before pasting.
     type_terminal_command(
         &mut vcx,
         "printf '\\033[?2004hBP_%s_666\\n' ARMED; exec cat -v",
     );
     wait_for_terminal_text(window, &mut vcx, &pane_2, "BP_ARMED_666");
+    type_terminal_command(&mut vcx, "PROBE_CAT_LIVE");
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let text = terminal_screen_text(window, &vcx, &pane_2);
+        if text.matches("PROBE_CAT_LIVE").count() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cat -v never echoed probe line on pane 2; screen:\n{text}"
+        );
+        std::thread::yield_now();
+    }
 
     vcx.write_to_clipboard(ClipboardItem::new_string(
         "MULTILINE_ACCEPTED_X\nMULTILINE_ACCEPTED_Y".into(),
@@ -174,17 +190,22 @@ fn split_tab_routes_keys_and_paste_only_to_focused_pane(cx: &mut TestAppContext)
     wait_for_terminal_text(window, &mut vcx, &pane_2, "MULTILINE_ACCEPTED_Y^[[201~");
 
     let cap_1_after = tmux
-        .run(&["capture-pane", "-p", "-t", "=pane-one:"])
+        .run(&["capture-pane", "-p", "-S", "-", "-t", "=pane-one:"])
         .unwrap();
     let cap_2_after = tmux
-        .run(&["capture-pane", "-p", "-t", "=pane-two:"])
+        .run(&["capture-pane", "-p", "-S", "-", "-t", "=pane-two:"])
         .unwrap();
     assert!(cap_2_after.contains("^[[200~MULTILINE_ACCEPTED_X"));
     assert!(cap_2_after.contains("MULTILINE_ACCEPTED_Y^[[201~"));
     assert!(
         !cap_1_after.contains("MULTILINE_ACCEPTED_X")
-            && !cap_1_after.contains("MULTILINE_ACCEPTED_Y"),
-        "multiline bracketed paste must route only to focused pane 2; pane 1 got:\n{cap_1_after}"
+            && !cap_1_after.contains("MULTILINE_ACCEPTED_Y")
+            && !cap_1_after.contains("PROBE_CAT_LIVE"),
+        "multiline bracketed paste must route only to focused pane 2; pane 1 full history got:\n{cap_1_after}"
+    );
+    assert!(
+        !cap_2_after.contains("TYPE_PANE1_111") && !cap_2_after.contains("PASTE_PANE1_222"),
+        "pane 1 input must never leak into pane 2 full history; pane 2 got:\n{cap_2_after}"
     );
 
     close_browser(window, &mut vcx);
@@ -310,7 +331,7 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
     assert!(after_drag_left.0 > initial_left.0);
     assert!(after_drag_right.0 < initial_right.0);
 
-    // Resize the window smaller and verify both cols and rows shrink in tmux.
+    // Resize the window smaller and verify BOTH left and right panes shrink in tmux.
     vcx.simulate_resize(size(px(860.0), px(480.0)));
     vcx.refresh().expect("refresh after window resize");
     let deadline = Instant::now() + SCENARIO_TIMEOUT;
@@ -318,34 +339,25 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
         vcx.run_until_parked();
         let _ = vcx.refresh();
         let l = tmux_pane_size(&tmux, "left-pane");
-        if l.0 < after_drag_left.0 && l.1 < after_drag_left.1 {
+        let r = tmux_pane_size(&tmux, "right-pane");
+        if l.0 < after_drag_left.0
+            && l.1 < after_drag_left.1
+            && r.0 < after_drag_right.0
+            && r.1 < after_drag_right.1
+        {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "window resize did not reach tmux: before={after_drag_left:?}, now={l:?}"
+            "window resize did not reach both tmux panes: before=({after_drag_left:?}, {after_drag_right:?}), now=({l:?}, {r:?})"
         );
         std::thread::yield_now();
     }
     let final_left = wait_tmux_matches_view(&mut vcx, &left_id, "left-pane");
+    let final_right = wait_tmux_matches_view(&mut vcx, &right_id, "right-pane");
+    assert!(final_left.0 < after_drag_left.0 && final_left.1 < after_drag_left.1);
+    assert!(final_right.0 < after_drag_right.0 && final_right.1 < after_drag_right.1);
 
-    // Verify `stty size` inside the shell agrees with tmux's reported rows x cols
-    // (allowing tmux's short TIOCSWINSZ resize debounce to deliver the new PTY size)
-    // and screen redraws cleanly without stale rows.
-    focus_terminal_pane(window, &mut vcx, &left_id);
-    let target_stty = format!("{} {}", final_left.1, final_left.0);
-    let expected_stty = format!("STTY={target_stty}");
-    // Send as an atomic single-line paste so macOS sh's line editor cannot be
-    // interrupted mid-keystroke by tmux's debounced SIGWINCH.
-    vcx.write_to_clipboard(ClipboardItem::new_string(format!(
-        "while [ \"$(stty size)\" != \"{target_stty}\" ]; do /bin/sleep 0.02; done; printf 'S%s=%s\\n' TTY \"$(stty size)\""
-    )));
-    vcx.simulate_keystrokes(paste_chord());
-    vcx.simulate_keystrokes("enter");
-    wait_for_terminal_text(window, &mut vcx, &left_id, &expected_stty);
-
-    // Compare trimmed screen lines against tmux's own capture-pane output after
-    // resize, confirming the pre-resize banner is neither duplicated nor stranded.
     let normalize = |raw: &str| -> Vec<String> {
         let mut lines: Vec<String> = raw.lines().map(|l| l.trim_end().to_owned()).collect();
         while lines.last().is_some_and(String::is_empty) {
@@ -353,24 +365,45 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
         }
         lines
     };
-    let screen_lines = normalize(&terminal_screen_text(window, &vcx, &left_id));
-    let tmux_lines = normalize(
-        &tmux
-            .run(&["capture-pane", "-p", "-t", "=left-pane:"])
-            .expect("capture resized left-pane"),
-    );
-    assert_eq!(
-        screen_lines, tmux_lines,
-        "rendered terminal screen must match tmux capture-pane cleanly after resize"
-    );
-    assert_eq!(
-        screen_lines
-            .iter()
-            .filter(|line| line.as_str() == "LEFT_READY")
-            .count(),
-        1,
-        "pre-resize marker must appear exactly once (neither duplicated nor stranded): {screen_lines:?}"
-    );
+
+    // Verify `stty size` inside BOTH shells agrees with tmux's reported rows x cols
+    // (using a finite bounded loop so the shell can never spin) and each screen
+    // redraws cleanly against `tmux capture-pane -p` after an explicit final marker.
+    for (pane_id, sess, dims, banner, side) in [
+        (&left_id, "left-pane", final_left, "LEFT_READY", "LEFT"),
+        (&right_id, "right-pane", final_right, "RIGHT_READY", "RIGHT"),
+    ] {
+        focus_terminal_pane(window, &mut vcx, pane_id);
+        let target_stty = format!("{} {}", dims.1, dims.0);
+        let expected_marker = format!("STTY={target_stty} FINAL_{side}");
+        // Send as an atomic single-line paste so macOS sh's line editor cannot be
+        // interrupted mid-keystroke by tmux's debounced SIGWINCH.
+        vcx.write_to_clipboard(ClipboardItem::new_string(format!(
+            "i=0; while [ \"$i\" -lt 100 ] && [ \"$(stty size)\" != \"{target_stty}\" ]; do i=$((i+1)); /bin/sleep 0.02; done; printf 'S%s=%s F%s_%s\\n' TTY \"$(stty size)\" INAL {side}"
+        )));
+        vcx.simulate_keystrokes(paste_chord());
+        vcx.simulate_keystrokes("enter");
+        wait_for_terminal_text(window, &mut vcx, pane_id, &expected_marker);
+
+        let screen_lines = normalize(&terminal_screen_text(window, &vcx, pane_id));
+        let tmux_lines = normalize(
+            &tmux
+                .run(&["capture-pane", "-p", "-t", &format!("={sess}:")])
+                .expect("capture resized pane"),
+        );
+        assert_eq!(
+            screen_lines, tmux_lines,
+            "rendered {sess} screen must match tmux capture-pane cleanly after resize"
+        );
+        assert_eq!(
+            screen_lines
+                .iter()
+                .filter(|line| line.as_str() == banner)
+                .count(),
+            1,
+            "pre-resize marker {banner} in {sess} must appear exactly once: {screen_lines:?}"
+        );
+    }
 
     close_browser(window, &mut vcx);
     drop(tmux);

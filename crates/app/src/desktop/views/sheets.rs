@@ -534,6 +534,22 @@ impl Sheets {
     }
 
     #[cfg(test)]
+    pub(super) fn select_open_tab_for_test(
+        &mut self,
+        tab_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        let Some(id) = Id::parse(tab_id) else {
+            return false;
+        };
+        self.open_record(open.record.clone(), Some(id), 0, 0, cx);
+        true
+    }
+
+    #[cfg(test)]
     pub(super) fn open_place(&self) -> Option<(String, String)> {
         if self.busy {
             return None;

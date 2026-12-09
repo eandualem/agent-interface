@@ -798,6 +798,14 @@ impl Interactions {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn open_detail_body(&self) -> Option<String> {
+        if self.detail_reading || self.detail_error.is_some() {
+            return None;
+        }
+        self.selected.as_ref()?.body.text.clone()
+    }
+
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();

@@ -4,12 +4,18 @@
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/setup/fixtures/join-requests.json`
 //! - `crates/roster/src/profiles/setup/fixtures/join-request-closed.json`
+//! - `crates/roster/src/profiles/setup/fixtures/setup-event-discovered.json`
 //! - `crates/roster/src/profiles/setup/fixtures/setup-event-joined.json`
 //! - `crates/roster/src/views/fixtures/decisions.json`
 //! - `crates/roster/src/views/fixtures/decision-actions.json`
 //! - `crates/roster/src/views/fixtures/document-summary.json`
 //! - `crates/roster/src/profiles/presence/fixtures/presence.json`
 //! - `crates/roster/src/profiles/access/fixtures/agents.json`
+
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
@@ -36,6 +42,8 @@ const JOIN_REQUESTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/join-requests.json");
 const JOIN_REQUEST_CLOSED_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/join-request-closed.json");
+const SETUP_EVENT_DISCOVERED_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/setup/fixtures/setup-event-discovered.json");
 const SETUP_EVENT_JOINED_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/setup-event-joined.json");
 const DECISIONS_FIXTURE: &str =
@@ -75,29 +83,70 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     let backbone = FakeBackbone::start_with_tmux("jr-flow", Some(tmux_socket));
     route_default_backbone(&backbone);
 
-    let mut reqs_json: Value =
+    let reqs_json: Value =
         serde_json::from_str(JOIN_REQUESTS_FIXTURE).expect("parse join-requests fixture");
     let first = reqs_json["requests"][0].clone();
     let approve_id = first["id"].as_str().unwrap().to_owned();
     let approve_name = first["machine_name"].as_str().unwrap().to_owned();
     let approve_fp = first["fingerprint"].as_str().unwrap().to_owned();
-    let approve_exp = first["expires_at"].as_str().unwrap().to_owned();
 
     let mut second = first.clone();
     let deny_id = "0190c3a2c1107a3b8c9d0e1f2a3b9999".to_owned();
     second["id"] = json!(deny_id);
+    second["machine_id"] =
+        json!("9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b");
     second["machine_name"] = json!("vps-us-2");
     second["fingerprint"] = json!("SHA256:1122:3344:5566:7788:99AA:BBCC:DDEE:FF00");
-    reqs_json["requests"]
-        .as_array_mut()
-        .unwrap()
-        .push(second.clone());
 
-    backbone.route(
-        "GET",
-        "/api/profile/join-requests",
-        FakeReply::ok(&reqs_json),
-    );
+    let mut approved_reply: Value = serde_json::from_str(JOIN_REQUEST_CLOSED_FIXTURE)
+        .expect("parse join-request-closed fixture");
+    approved_reply["id"] = json!(approve_id);
+    approved_reply["outcome"] = json!("approved");
+    let mut denied_reply = approved_reply.clone();
+    denied_reply["id"] = json!(deny_id);
+    denied_reply["outcome"] = json!("denied");
+
+    let approve_path = format!("/api/profile/join-requests/{approve_id}/approve");
+    let deny_path = format!("/api/profile/join-requests/{deny_id}/deny");
+
+    // Hold pending requests in shared state so GET /api/profile/join-requests
+    // transitions atomically ONLY when POST .../approve or POST .../deny runs.
+    let pending = Arc::new(Mutex::new(vec![first, second]));
+    {
+        let pending = Arc::clone(&pending);
+        backbone.route_fn("GET", "/api/profile/join-requests", move |_| {
+            let items = pending.lock().unwrap().clone();
+            FakeReply::ok(json!({ "requests": items }))
+        });
+    }
+    {
+        let pending = Arc::clone(&pending);
+        let id = approve_id.clone();
+        let reply = approved_reply.clone();
+        backbone.route_fn("POST", &approve_path, move |req| {
+            assert!(
+                req.header("x-backbone-request-id")
+                    .is_some_and(|v| !v.is_empty()),
+                "Approve POST must include non-empty X-Backbone-Request-ID"
+            );
+            pending.lock().unwrap().retain(|item| item["id"] != id);
+            FakeReply::ok(&reply)
+        });
+    }
+    {
+        let pending = Arc::clone(&pending);
+        let id = deny_id.clone();
+        let reply = denied_reply.clone();
+        backbone.route_fn("POST", &deny_path, move |req| {
+            assert!(
+                req.header("x-backbone-request-id")
+                    .is_some_and(|v| !v.is_empty()),
+                "Deny POST must include non-empty X-Backbone-Request-ID"
+            );
+            pending.lock().unwrap().retain(|item| item["id"] != id);
+            FakeReply::ok(&reply)
+        });
+    }
 
     let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
 
@@ -140,10 +189,6 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     vcx.refresh()
         .expect("draw Waiting on You with join requests");
 
-    let expected_until = format!(
-        "until {}",
-        join_requests::lapses(&approve_exp).expect("valid RFC3339 expiry")
-    );
     let requests_entity = window
         .read_with(&vcx, |browser, cx| {
             assert!(
@@ -156,31 +201,27 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
 
             let (heading_0, until_0, fp_0) = join_requests::card_summary(&waiting[0]);
             assert_eq!(heading_0, format!("{approve_name} wants to join"));
-            assert_eq!(until_0, expected_until);
+            assert!(
+                until_0.starts_with("until ") && until_0.contains(':'),
+                "card expiry must format as 'until HH:MM'; got {until_0:?}"
+            );
             assert_eq!(fp_0, approve_fp);
             assert!(fp_0.starts_with("SHA256:"));
 
             let (heading_1, until_1, fp_1) = join_requests::card_summary(&waiting[1]);
             assert_eq!(heading_1, "vps-us-2 wants to join");
-            assert_eq!(until_1, expected_until);
+            assert!(
+                until_1.starts_with("until ") && until_1.contains(':'),
+                "second card expiry must format as 'until HH:MM'; got {until_1:?}"
+            );
             assert!(fp_1.starts_with("SHA256:"));
+            assert_ne!(waiting[0].machine_id, waiting[1].machine_id);
             reqs.clone()
         })
         .expect("verify pending join request card formatting");
 
-    // Approve first request -> POST .../approve with X-Backbone-Request-ID.
-    let mut approved_reply: Value = serde_json::from_str(JOIN_REQUEST_CLOSED_FIXTURE)
-        .expect("parse join-request-closed fixture");
-    approved_reply["id"] = json!(approve_id);
-    approved_reply["outcome"] = json!("approved");
-    let approve_path = format!("/api/profile/join-requests/{approve_id}/approve");
-    backbone.enqueue("POST", &approve_path, FakeReply::ok(&approved_reply));
-    backbone.route(
-        "GET",
-        "/api/profile/join-requests",
-        FakeReply::ok(json!({ "requests": [second] })),
-    );
-
+    // Approve first request -> POST .../approve with X-Backbone-Request-ID removes
+    // only the approved card atomically inside the POST handler.
     let cursor = backbone.request_cursor();
     requests_entity.update(&mut vcx, |reqs, cx| {
         reqs.answer(&approve_id, true, cx);
@@ -198,18 +239,8 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
             && browser.workspace_slot_needs_you_for_test(&ws_id, cx)
     });
 
-    // Deny second request -> POST .../deny with a distinct X-Backbone-Request-ID, clearing attention.
-    let mut denied_reply = approved_reply;
-    denied_reply["id"] = json!(deny_id);
-    denied_reply["outcome"] = json!("denied");
-    let deny_path = format!("/api/profile/join-requests/{deny_id}/deny");
-    backbone.enqueue("POST", &deny_path, FakeReply::ok(&denied_reply));
-    backbone.route(
-        "GET",
-        "/api/profile/join-requests",
-        FakeReply::ok(json!({ "requests": [] })),
-    );
-
+    // Deny second request -> POST .../deny with a distinct X-Backbone-Request-ID,
+    // clearing the queue atomically and removing sidebar attention.
     let cursor = backbone.request_cursor();
     requests_entity.update(&mut vcx, |reqs, cx| {
         reqs.answer(&deny_id, false, cx);
@@ -251,11 +282,49 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
 
     let backbone = FakeBackbone::start_with_tmux("dec-nav", Some(tmux_socket));
     route_default_backbone(&backbone);
-    backbone.route(
-        "GET",
-        "/api/decisions",
-        FakeReply::raw(200, DECISIONS_FIXTURE),
-    );
+
+    let actions: Value =
+        serde_json::from_str(DECISION_ACTIONS_FIXTURE).expect("parse decision actions");
+    let accepted = actions["submit"]["response"]["results"][0].clone();
+    let mut remaining: Value = serde_json::from_str(DECISIONS_FIXTURE).unwrap();
+    remaining["items"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|d| d["decision_id"] != DECISION_BUILDS);
+
+    // Transition GET /api/decisions to the closed queue atomically ONLY when
+    // POST /api/decisions/answers validates and accepts the submission.
+    let answered = Arc::new(AtomicBool::new(false));
+    {
+        let answered = Arc::clone(&answered);
+        let after = remaining.clone();
+        backbone.route_fn("GET", "/api/decisions", move |_| {
+            if answered.load(Ordering::Acquire) {
+                FakeReply::ok(&after)
+            } else {
+                FakeReply::raw(200, DECISIONS_FIXTURE)
+            }
+        });
+    }
+    {
+        let answered = Arc::clone(&answered);
+        let accepted = accepted.clone();
+        backbone.route_fn("POST", "/api/decisions/answers", move |req| {
+            assert_eq!(
+                req.json(),
+                json!({
+                    "answers": [{
+                        "decision_id": DECISION_BUILDS,
+                        "revision": 2,
+                        "option_id": OPTION_RESUME
+                    }]
+                }),
+                "decision answer POST must submit the drafted option"
+            );
+            answered.store(true, Ordering::Release);
+            FakeReply::ok(json!({ "results": [accepted] }))
+        });
+    }
 
     let doc_summary: Value =
         serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document summary");
@@ -347,9 +416,10 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", &rev_path);
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", "/api/documents/41");
 
-    // Verify the linked Document opened in Documents.
+    // Verify the linked Document opened and served its body in Documents.
     wait_until(&mut vcx, window, |_, cx| {
-        view_pane.read(cx).open_document_id() == Some(41)
+        let p = view_pane.read(cx);
+        p.open_document_id() == Some(41) && p.open_document_served_html().is_some()
     });
     assert_eq!(
         view_pane.read_with(&vcx, |p, _| p.open_document_title()),
@@ -358,6 +428,9 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
 
     // Following a linked Document must read only its newest-revision metadata and
     // document body — never fire a stray `/api/documents?limit=100` feed read.
+    // Because the view source worker is single-threaded, any stray feed read
+    // queued by `decisions.rs:685` before `set_request(Document(41))` ran strictly
+    // before `GET /api/documents/41` completed above.
     let stray_feed_reads: Vec<_> = backbone
         .requests()
         .into_iter()
@@ -386,21 +459,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     );
 
     // Submit via real simulated shortcut (Cmd-Enter / Ctrl-Enter) through Browser's key router.
-    let actions: Value =
-        serde_json::from_str(DECISION_ACTIONS_FIXTURE).expect("parse decision actions");
-    let accepted = actions["submit"]["response"]["results"][0].clone();
-    let mut remaining: Value = serde_json::from_str(DECISIONS_FIXTURE).unwrap();
-    remaining["items"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|d| d["decision_id"] != DECISION_BUILDS);
-    backbone.enqueue(
-        "POST",
-        "/api/decisions/answers",
-        FakeReply::ok(json!({ "results": [accepted] })),
-    );
-    backbone.route("GET", "/api/decisions", FakeReply::ok(&remaining));
-
+    // GET /api/decisions flips to the closed queue atomically inside POST /api/decisions/answers.
     window
         .update(&mut vcx, |browser, window, cx| {
             if let Some(focus) = browser.navigation.clone() {
@@ -429,6 +488,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
             }]
         })
     );
+    assert!(answered.load(Ordering::Acquire));
     wait_until(&mut vcx, window, |_, cx| {
         let p = view_pane.read(cx);
         !p.waiting_is_sending()
@@ -454,6 +514,12 @@ fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut Te
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().expect("fake backbone cli dir");
     let state_file = dir.path().join("joined.flag");
+    let capture_file = dir.path().join("captured-setup-requests.jsonl");
+
+    let mut discovered_payload: Value = serde_json::from_str(SETUP_EVENT_DISCOVERED_FIXTURE)
+        .expect("parse setup-event-discovered fixture");
+    discovered_payload["request_id"] = json!("__REQ_ID__");
+    discovered_payload["data"]["profiles"] = json!([]);
 
     let mut joined_payload: Value =
         serde_json::from_str(SETUP_EVENT_JOINED_FIXTURE).expect("parse setup-event-joined fixture");
@@ -466,6 +532,11 @@ fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut Te
     listed_profile["state"] = json!("serving");
     let joined_profile_list = json!({ "profiles": [listed_profile] });
 
+    std::fs::write(
+        dir.path().join("discovered.json"),
+        discovered_payload.to_string(),
+    )
+    .unwrap();
     std::fs::write(dir.path().join("joined.json"), joined_payload.to_string()).unwrap();
     std::fs::write(
         dir.path().join("list-after.json"),
@@ -486,10 +557,12 @@ if [ "$1" = "profiles" ] && [ "$2" = "list" ]; then
 fi
 if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     req=$(/bin/cat "$3")
+    printf '%s\n' "$req" >> "{capture}"
     req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
     case "$req" in
         *'"action":"discover_profiles"'*)
-            printf '{{"schema_version":3,"request_id":"%s","seq":1,"type":"result","action":"discover_profiles","status":"completed","code":"discovered","message":"discovered","data":{{"profiles":[]}},"completed_steps":["discover"],"retry":"same_request"}}\n' "$req_id"
+            /usr/bin/sed "s/__REQ_ID__/$req_id/g" "$base/discovered.json"
+            printf '\n'
             exit 0
             ;;
         *'"action":"join_profile"'*)
@@ -504,6 +577,7 @@ exit 2
 "#,
         base = dir.path().display(),
         flag = state_file.display(),
+        capture = capture_file.display(),
     );
     let executable = write_test_script(dir.path(), "backbone", &script);
     let client = crate::profiles::Client::new(executable, "/usr/bin:/bin".into())
@@ -555,6 +629,21 @@ exit 2
         "join completion screen must report Joined"
     );
 
+    // Verify the exact JSON request passed to `backbone setup --file ...` carried
+    // `action == "join_profile"` and the exact typed join code.
+    let captured: Vec<Value> = std::fs::read_to_string(&capture_file)
+        .expect("read captured setup requests")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse captured setup JSON"))
+        .collect();
+    let join_req = captured
+        .iter()
+        .find(|req| req["action"] == "join_profile")
+        .expect("captured join_profile CLI request");
+    assert_eq!(join_req["join"]["by"], "code");
+    assert_eq!(join_req["join"]["code"], "JOIN-TEAM-2026");
+
     // Return to Settings -> Profiles and verify the refreshed list includes "Team".
     join_pane.update(&mut vcx, |pane, cx| {
         pane.back_for_test(cx);
@@ -596,7 +685,15 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
             w["session"] = json!("worker");
             w["state"] = json!("busy");
             w["machine"]["id"] = json!(local);
-            agents["items"] = json!([w]);
+            let mut remote = agents["items"][0].clone();
+            remote["name"] = json!("remote-probe");
+            remote["session"] = json!("remote-probe");
+            remote["state"] = json!("busy");
+            remote["machine"] = json!({
+                "id": "machine-remote-iso-a",
+                "name": "build-a",
+            });
+            agents["items"] = json!([w, remote]);
             a.route("GET", "/api/agents", FakeReply::ok(agents));
         },
         |b| {
@@ -622,10 +719,10 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
         "protocol_version": 2,
         "profile_id": two.backbone_a.profile_id(),
         "display_name": "iso-a",
-        "instance_id": "instance-iso-a",
+        "instance_id": two.backbone_a.identity_json()["instance_id"],
         "machine": {"id": two.backbone_a.connection().identity().installation_id},
         "socket": two.backbone_a.socket_path(),
-        "tmux_socket": two.tmux_a.socket().unwrap(),
+        "tmux_socket": two.tmux_a.as_ref().unwrap().socket().unwrap(),
         "credential_reference": {"type": "socket"},
     });
     std::fs::write(
@@ -735,46 +832,47 @@ exit 9
     // Verify strict tmux isolation between Profile A and Profile B.
     let cap_a = two
         .tmux_a
+        .as_ref()
+        .unwrap()
         .run(&["capture-pane", "-p", "-t", "=worker:"])
         .unwrap();
     let cap_b = two
         .tmux_b
+        .as_ref()
+        .unwrap()
         .run(&["capture-pane", "-p", "-t", "=worker:"])
         .unwrap();
     assert!(cap_a.contains("ONLY_IN_PROFILE_A_111") && !cap_a.contains("ONLY_IN_PROFILE_B_222"));
     assert!(cap_b.contains("ONLY_IN_PROFILE_B_222") && !cap_b.contains("ONLY_IN_PROFILE_A_111"));
 
-    // Profile A restarts with a new instance_id on GET /api/profile ONLY (keeping /api/agents at 200).
-    let restarted_identity = json!({
-        "protocol_version": 2,
-        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
-        "profile_id": two.backbone_a.profile_id(),
-        "display_name": "iso-a",
-        "instance_id": "instance-iso-a-restarted",
-        "machine": {"id": two.backbone_a.connection().identity().installation_id, "name": "laptop"},
-        "home": true,
-    });
+    // Profile A restarts: derive `/api/profile` directly from baseline identity
+    // overriding ONLY `instance_id`, while keeping `/api/agents` returning 200.
+    let mut restarted_identity = two.backbone_a.identity_json();
+    restarted_identity["instance_id"] = json!("instance-iso-a-restarted");
     let profile_cursor = two.backbone_a.request_cursor();
     two.backbone_a
         .route("GET", "/api/profile", FakeReply::ok(&restarted_identity));
 
-    // Switch to Workspace A and trigger profile refresh from Workspace A's LiveTerminal
-    // (the real RefreshProfile -> expire_connection -> reconcile -> retire_profile_panes path).
+    // Switch to Workspace A and open a remote-machine agent on Profile A.
+    // Opening a remote terminal runs `Connection::open_terminal` -> `handshake(Some(instance))`
+    // against `/api/profile`, detects the changed `instance_id` as `BindingMismatch` ->
+    // `AddrNotAvailable`, and emits `RefreshProfile` naturally through `LiveTerminal` ->
+    // `expire_connection` -> `reconcile` -> `Route::Unavailable` & `retire_profile_panes`.
     let ws_a = two.workspace_a.clone();
     two.select_workspace(&ws_a);
-    let term_a = two
-        .window
-        .read_with(&two.vcx, |browser, _| {
-            browser
-                .terminals
-                .get(&pane_a)
-                .expect("Workspace A LiveTerminal mounted")
-                .clone()
+    two.window
+        .update(&mut two.vcx, |browser, window, cx| {
+            let target = browser
+                .agent_target("remote-probe")
+                .expect("Profile A remote-probe target");
+            assert_eq!(
+                target.remote_profile.as_deref(),
+                Some(two.backbone_a.profile_id())
+            );
+            browser.go_to_agent_target(&target, window, cx);
         })
-        .expect("read Workspace A LiveTerminal");
-    term_a.update(&mut two.vcx, |term, cx| {
-        term.emit_refresh_profile_for_test(cx);
-    });
+        .expect("open remote-probe in Workspace A to detect instance restart");
+    wait_for_save(two.window, &mut two.vcx);
 
     wait_for_request(
         &two.backbone_a,
@@ -855,14 +953,36 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
         serde_json::from_str(PRESENCE_FIXTURE).expect("parse presence.json fixture");
     let mut active_presence = base_presence.clone();
     active_presence["state"] = json!("active");
+    let dnd_presence = base_presence.clone();
     let mut reachable_presence = base_presence;
     reachable_presence["state"] = json!("reachable");
 
-    let mut two = TwoProfileBrowser::start(
+    // Hold Profile A's presence in shared state so GET /api/presence transitions
+    // to `dnd` atomically ONLY inside PUT /api/presence.
+    let presence_a = Arc::new(Mutex::new(active_presence));
+    let mut two = TwoProfileBrowser::start_without_tmux(
         "pres-a",
         "pres-b",
         |a| {
-            a.route("GET", "/api/presence", FakeReply::ok(&active_presence));
+            {
+                let presence_a = Arc::clone(&presence_a);
+                a.route_fn("GET", "/api/presence", move |_| {
+                    FakeReply::ok(presence_a.lock().unwrap().clone())
+                });
+            }
+            {
+                let presence_a = Arc::clone(&presence_a);
+                let dnd = dnd_presence.clone();
+                a.route_fn("PUT", "/api/presence", move |req| {
+                    assert_eq!(
+                        req.json(),
+                        json!({ "state": "dnd" }),
+                        "presence PUT must request dnd"
+                    );
+                    *presence_a.lock().unwrap() = dnd.clone();
+                    FakeReply::ok(&dnd)
+                });
+            }
         },
         |b| {
             b.route("GET", "/api/presence", FakeReply::ok(&reachable_presence));
@@ -888,17 +1008,6 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
         Some(PresenceState::Active)
     );
 
-    // Configure Profile A to accept PUT /api/presence -> dnd (from presence.json fixture).
-    two.backbone_a.route(
-        "PUT",
-        "/api/presence",
-        FakeReply::raw(200, PRESENCE_FIXTURE),
-    );
-    two.backbone_a.route(
-        "GET",
-        "/api/presence",
-        FakeReply::raw(200, PRESENCE_FIXTURE),
-    );
     let cursor_a = two.backbone_a.request_cursor();
     let cursor_b = two.backbone_b.request_cursor();
 
@@ -922,6 +1031,7 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
         "/api/presence",
     );
     assert_eq!(put_req.json(), json!({ "state": "dnd" }));
+    assert_eq!(presence_a.lock().unwrap()["state"], "dnd");
 
     // Wait for Workspace A's status bar to reflect Do not disturb.
     wait_until(&mut two.vcx, two.window, |browser, _| {

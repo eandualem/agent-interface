@@ -676,7 +676,8 @@ impl Browser {
     pub(super) fn pane_header_shield(&self, leaf_id: &str) -> Option<(&'static str, &'static str)> {
         let model = self.layout.as_ref()?.model();
         let tab = model.tab()?;
-        let (_, leaf_agents) = self.tab_leaf_agents(model, tab);
+        let leaves = tab.tree.leaves();
+        let (_, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         let (_, mode) = leaf_agents.get(leaf_id)?;
         mode_shield(*mode)
     }

@@ -120,9 +120,12 @@ struct RemoteTerminalConfig {
     received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
 }
 
+type RouteHandler = std::sync::Arc<dyn Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static>;
+
 #[derive(Default)]
 struct ServerState {
     routes: std::collections::HashMap<RouteKey, FakeReply>,
+    route_fns: std::collections::HashMap<RouteKey, RouteHandler>,
     prefixes: Vec<(String, String, FakeReply)>,
     queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
     recorded: Vec<RecordedRequest>,
@@ -140,6 +143,7 @@ struct ServerState {
 pub(in crate::desktop) struct FakeBackbone {
     socket_path: PathBuf,
     profile_id: String,
+    identity: serde_json::Value,
     profile: agent_interface_roster::profiles::Profile,
     connection: agent_interface_roster::profiles::Connection,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
@@ -219,12 +223,34 @@ impl FakeBackbone {
             .spawn(move || serve_loop(listener, ctx))
             .expect("spawn fake backbone server");
 
+        struct ConnectGuard<'a> {
+            socket_path: &'a std::path::Path,
+            stop: &'a AtomicBool,
+            server: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for ConnectGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(handle) = self.server.take() {
+                    self.stop.store(true, Ordering::Release);
+                    let _ = std::os::unix::net::UnixStream::connect(self.socket_path);
+                    let _ = handle.join();
+                }
+            }
+        }
+        let mut guard = ConnectGuard {
+            socket_path: &socket_path,
+            stop: &stop,
+            server: Some(server),
+        };
         let connection = profile.connect().expect("connect to fake backbone");
+        let server = guard.server.take();
+        drop(guard);
         debug_assert!(!stop.load(Ordering::Acquire));
 
         Self {
             socket_path,
             profile_id,
+            identity,
             profile,
             connection,
             shared,
@@ -232,7 +258,7 @@ impl FakeBackbone {
             sse_stop,
             sse_threads,
             upgraded_sockets,
-            server: Some(server),
+            server,
             _dir: dir,
         }
     }
@@ -280,11 +306,32 @@ impl FakeBackbone {
         &self.socket_path
     }
 
+    pub fn identity_json(&self) -> serde_json::Value {
+        self.identity.clone()
+    }
+
     /// Standing reply served on every matching `(method, path)` request when no
     /// one-shot reply is queued for that key.
     pub fn route(&self, method: &str, path: &str, reply: FakeReply) {
+        let key = RouteKey::new(method, path);
         let mut state = self.shared.0.lock().expect("lock fake backbone state");
-        state.routes.insert(RouteKey::new(method, path), reply);
+        state.route_fns.remove(&key);
+        state.routes.insert(key, reply);
+    }
+
+    /// Dynamic handler invoked for every matching `(method, path)` request when
+    /// no one-shot reply is queued for that key. Runs without holding the server
+    /// state mutex and completes before the request is recorded / condvar-notified.
+    pub fn route_fn(
+        &self,
+        method: &str,
+        path: &str,
+        handler: impl Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static,
+    ) {
+        let key = RouteKey::new(method, path);
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.routes.remove(&key);
+        state.route_fns.insert(key, std::sync::Arc::new(handler));
     }
 
     /// Standing reply served for `(method, path)` when no queued or exact route
@@ -387,6 +434,10 @@ impl Drop for FakeBackbone {
             *stopped = true;
             self.sse_stop.1.notify_all();
         }
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
+        if let Some(handle) = self.server.take() {
+            let _ = handle.join();
+        }
         for sock in std::mem::take(
             &mut *self
                 .upgraded_sockets
@@ -394,10 +445,6 @@ impl Drop for FakeBackbone {
                 .expect("lock fake backbone upgraded sockets"),
         ) {
             let _ = sock.shutdown(std::net::Shutdown::Both);
-        }
-        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
-        if let Some(handle) = self.server.take() {
-            let _ = handle.join();
         }
         let threads: Vec<_> = std::mem::take(
             &mut *self
@@ -480,6 +527,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
 
     enum Action {
         Reply(FakeReply),
+        Dynamic(RouteHandler),
         HoldPeerStream,
         UpgradeRemoteTerminal {
             agent: String,
@@ -491,12 +539,19 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         },
     }
 
-    let action = {
+    let recorded = RecordedRequest {
+        method,
+        path,
+        headers,
+        body,
+    };
+
+    let (action, defer_record) = {
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake backbone state");
-        let key = RouteKey::new(&method, &path);
+        let key = RouteKey::new(&recorded.method, &recorded.path);
         let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
-            serde_json::from_slice::<serde_json::Value>(&body)
+            serde_json::from_slice::<serde_json::Value>(&recorded.body)
                 .ok()
                 .and_then(|v| v["agent"].as_str().map(str::to_owned))
                 .and_then(|agent| state.remote_terminals.get(&agent))
@@ -515,6 +570,8 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
             (Action::Reply(queued), false)
+        } else if let Some(handler) = state.route_fns.get(&key).cloned() {
+            (Action::Dynamic(handler), false)
         } else if let Some(exact) = state.routes.get(&key).cloned() {
             (Action::Reply(exact), false)
         } else if let Some(prefix_reply) = state
@@ -541,19 +598,30 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             (Action::Reply(FakeReply::raw(404, "")), false)
         };
 
-        if !is_boilerplate {
-            state.recorded.push(RecordedRequest {
-                method,
-                path,
-                headers,
-                body,
-            });
+        let defer_record = matches!(action, Action::Dynamic(_));
+        if !is_boilerplate && !defer_record {
+            state.recorded.push(recorded.clone());
             condvar.notify_all();
         }
-        action
+        (action, defer_record)
+    };
+
+    let action = match action {
+        Action::Dynamic(handler) => {
+            let reply = handler(&recorded);
+            if defer_record {
+                let (lock, condvar) = &**shared;
+                let mut state = lock.lock().expect("lock fake backbone state");
+                state.recorded.push(recorded);
+                condvar.notify_all();
+            }
+            Action::Reply(reply)
+        }
+        other => other,
     };
 
     match action {
+        Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
             let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
             drop(stream);

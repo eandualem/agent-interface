@@ -378,21 +378,11 @@ impl Pane {
     }
 
     #[cfg(test)]
-    pub(super) fn revoke_grant_for_test(
-        &mut self,
-        name: &str,
-        grant_id: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.is_grant_changeable(name, grant_id) {
-            return false;
-        }
-        self.send(
-            format!("access-revoke-{grant_id}"),
-            Change::Revoke(name.to_owned(), grant_id.to_owned()),
-            cx,
-        );
-        true
+    pub(super) fn offers_add_repo(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(agents::offers_add_repo)
     }
 
     #[cfg(test)]
@@ -434,7 +424,15 @@ impl Pane {
 
     #[cfg(test)]
     pub(super) fn confirm_switch_for_test(&mut self, cx: &mut Context<Self>) -> bool {
-        self.confirm_switch(cx)
+        let Some(switching) = &self.switching else {
+            return false;
+        };
+        if !matches!(&switching.preflight, Some(Ok(preflight)) if preflight.compatible) {
+            return false;
+        }
+        let (name, mode) = (switching.agent.clone(), switching.mode);
+        self.confirm_switch(name, mode, cx);
+        true
     }
 
     pub(super) fn new(
