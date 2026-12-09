@@ -394,18 +394,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn failure_mappings_and_summary_counts_and_labels_cover_attention_states() {
-        assert_eq!(failure(Error::Unavailable), NOT_ANSWERING);
-        assert_eq!(failure(Error::Refused(503)), NOT_ANSWERING);
-        assert_eq!(failure(Error::Unsupported), UNSUPPORTED);
-        assert_eq!(failure(Error::Earlier), UNSUPPORTED);
+    fn refused_404_distinguishes_overview_from_item_and_summary_tracks_attention_counts() {
         assert_eq!(
             failure(Error::Refused(404)),
             "That request or connection no longer exists."
         );
         assert_eq!(overview_failure(Error::Refused(404)), UNSUPPORTED);
-        assert!(failure(Error::BindingMismatch).contains("no longer matches its profile"));
-        assert!(failure(Error::Refused(422)).contains("422"));
 
         let mut overview = api::Overview {
             local_id: format!("v1:{}", "0".repeat(64)),

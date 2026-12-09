@@ -200,7 +200,7 @@ mod tests {
 
         let plain = Prepared::create("req-1", "Work").unwrap();
         let plain_json: serde_json::Value = serde_json::from_slice(plain.bytes()).unwrap();
-        assert_eq!(plain.display_name().as_deref(), Some("Work"));
+        assert_eq!(plain_json["display_name"], "Work");
         assert!(plain_json.get("git_identity").is_none());
 
         let mut with_git = Prepared::create_copying_git_identity("req-2", "Team").unwrap();
@@ -211,9 +211,11 @@ mod tests {
         // while a different profile identity or a later refusal is rejected.
         let p1 = serving_profile("0a1b2c3d4e5f");
         let p2 = serving_profile("1a2b3c4d5e6f");
+        let expected_p1 = p1.expected_identity().unwrap();
         let first = with_git.observe_created(&p1).unwrap();
         assert_eq!(first.status, Status::Succeeded);
-        assert_eq!(with_git.identity(), first.identity.as_ref());
+        assert_eq!(first.identity.as_ref(), Some(&expected_p1));
+        assert_eq!(with_git.identity(), Some(&expected_p1));
         assert_eq!(with_git.observe_created(&p1).unwrap(), first);
         assert_eq!(
             with_git.observe_created(&p2).unwrap_err(),

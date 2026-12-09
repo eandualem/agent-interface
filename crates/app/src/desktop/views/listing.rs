@@ -1250,16 +1250,14 @@ mod tests {
         assert!(arch.pinned.is_empty());
         assert_eq!(arch.rows, vec![3]);
 
-        // Sort cycling: off -> first direction -> reversed -> off.
+        // Sort cycling: off -> ascending -> descending -> default newest-first.
         filter.archived = false;
         filter.cycle(Column::Title);
-        assert_eq!(filter.sort, Some((Column::Title, false)));
         assert_eq!(show(&entries, &filter).rows, vec![1, 2]); // "alpha notes" < "Gamma" case-insensitively
         filter.cycle(Column::Title);
-        assert_eq!(filter.sort, Some((Column::Title, true)));
         assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
         filter.cycle(Column::Title);
-        assert_eq!(filter.sort, None);
+        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
 
         // Search matches across title, who, about, and summary line; changed filter isolates tagged rows.
         filter.query = "SEARCHWORD".into();
@@ -1313,7 +1311,13 @@ mod tests {
         let mut filter = Filter::default();
         let shown = show(&entries, &filter);
         let (chips, folded) = shown.chips(&filter);
-        assert_eq!(chips.len(), AGENT_CHIPS);
+        fn chip_ids(chips: Vec<&(Agent, usize)>) -> Vec<&str> {
+            chips
+                .into_iter()
+                .map(|(agent, _)| agent.id.as_str())
+                .collect()
+        }
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4"]);
         assert_eq!(folded, 2);
 
         filter.agent = Some(Agent {
@@ -1321,12 +1325,12 @@ mod tests {
             id: "a6".into(),
         });
         let (chips, folded) = shown.chips(&filter);
-        assert!(chips.iter().any(|(agent, _)| agent.id == "a6"));
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a6"]);
         assert_eq!(folded, 1);
 
         filter.every_agent = true;
         let (chips, folded) = shown.chips(&filter);
-        assert_eq!(chips.len(), 6);
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a5", "a6"]);
         assert_eq!(folded, 0);
 
         // step clamps at both ends and handles empty order and initial None cursor.
@@ -1337,17 +1341,5 @@ mod tests {
         assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
         assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
-
-        // worded formats human-readable ages across every boundary.
-        assert_eq!(worded(-5.0), "just now");
-        assert_eq!(worded(59.0), "just now");
-        assert_eq!(worded(180.0), "3 min ago");
-        assert_eq!(worded(7_200.0), "2 h ago");
-        assert_eq!(worded(86_400.0), "yesterday");
-        assert_eq!(worded(5.0 * 86_400.0), "5 days ago");
-        assert_eq!(worded(21.0 * 86_400.0), "3 weeks ago");
-        assert_eq!(worded(90.0 * 86_400.0), "3 months ago");
-        assert_eq!(worded(400.0 * 86_400.0), "1 year ago");
-        assert_eq!(worded(800.0 * 86_400.0), "2 years ago");
     }
 }

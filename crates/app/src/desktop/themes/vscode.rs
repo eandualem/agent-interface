@@ -471,10 +471,11 @@ mod tests {
         fs::write(
             &parent,
             r##"{
-                // Parent sets dark type and base editor background
+                // Parent sets dark type, base editor background, and a sidebar colour child overrides
                 "type": "dark",
                 "colors": {
                     "editor.background": "#101218",
+                    "sideBar.background": "#111111",
                     "foreground": "#e8ecf4",
                     "terminal.ansiRed": "#ff5566",
                 }
@@ -503,8 +504,10 @@ mod tests {
         assert_eq!(parsed["color"]["surface"], "#101218");
         assert_eq!(parsed["color"]["panel"], "#161922");
         assert_eq!(parsed["color"]["accent"], "#3b82f6");
-        // Low-contrast descriptionForeground was discarded rather than set equal to surface.
-        assert_ne!(parsed["color"]["muted"], "#101218");
+        // Low-contrast descriptionForeground was discarded in favour of a valid hex muted colour.
+        let muted = parsed["color"]["muted"].as_str().expect("muted hex colour");
+        assert!(muted.starts_with('#') && muted.len() == 7, "{muted}");
+        assert_ne!(muted, "#101218");
         // Parent's terminal ANSI red carried through into palette[1].
         assert_eq!(parsed["terminal"]["palette"][1], "#ff5566");
 

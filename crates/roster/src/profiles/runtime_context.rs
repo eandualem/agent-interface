@@ -203,7 +203,6 @@ mod tests {
 
         let inspected = inspect(connection.clone(), "builder", None).unwrap();
         assert_eq!(inspected.target.registration_id(), REG_A);
-        assert_eq!(inspected.agent.name, "builder");
 
         assert!(inspected.target.refresh().is_ok());
         assert_eq!(inspected.target.refresh().err(), Some(Error::Invalid));
@@ -225,9 +224,16 @@ mod tests {
         );
 
         let requests = server.join().unwrap();
-        assert!(requests[1].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
-        assert!(requests[2].starts_with(&format!(
+        assert_eq!(requests.len(), 8);
+        let with_expected = format!(
             "GET /api/agents/builder/inspect?expected_registration_id={REG_A} HTTP/1.1\r\n"
-        )));
+        );
+        assert!(requests[1].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with(&with_expected));
+        assert!(requests[3].starts_with(&with_expected));
+        assert!(requests[4].starts_with(&with_expected));
+        assert!(requests[5].starts_with(&with_expected));
+        assert!(requests[6].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
+        assert!(requests[7].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
     }
 }

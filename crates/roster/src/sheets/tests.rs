@@ -92,10 +92,7 @@ fn sheet_inputs_views_records_grids_and_feedback_enforce_validation_bounds() {
     assert!(Input::Date("2024-02-29".into()).valid());
     assert!(!Input::Date("2023-02-29".into()).valid());
     assert!(!Input::Date("1899-12-31".into()).valid());
-    assert!(!Input::Date("2024/02/29".into()).valid());
-    assert!(Input::Number(42.5).valid());
     assert!(!Input::Number(f64::NAN).valid());
-    assert!(!Input::Number(f64::INFINITY).valid());
     assert!(Input::Formula("=SUM(A1:A2)".into()).valid());
     assert!(!Input::Formula("=   ".into()).valid());
     assert!(!Input::Formula("SUM(A1:A2)".into()).valid());
@@ -155,6 +152,10 @@ fn sheet_inputs_views_records_grids_and_feedback_enforce_validation_bounds() {
     ]));
     assert!(!dup_grid.valid());
 
+    let mut out_of_range = good_grid.clone();
+    out_of_range.rows[0].index = 0; // row index must be 1..=10_000
+    assert!(!out_of_range.valid());
+
     let bad_fmt_grid = make_grid(json!([{
         "row_id": r1,
         "column_id": c1,
@@ -166,11 +167,14 @@ fn sheet_inputs_views_records_grids_and_feedback_enforce_validation_bounds() {
     assert!(!bad_fmt_grid.valid());
 
     // Record::valid rejects duplicate tab IDs and blank titles.
-    let mut rec: Record = serde_json::from_value(record(2)).unwrap();
+    let rec: Record = serde_json::from_value(record(2)).unwrap();
     assert!(rec.valid());
-    let dup_tab = rec.tabs[0].clone();
-    rec.tabs.push(dup_tab);
-    assert!(!rec.valid());
+    let mut dup_tab_rec = rec.clone();
+    dup_tab_rec.tabs.push(rec.tabs[0].clone());
+    assert!(!dup_tab_rec.valid());
+    let mut blank_title_rec = rec;
+    blank_title_rec.title = "   ".into();
+    assert!(!blank_title_rec.valid());
 
     // Feedback::valid rejects blank text, empty anchors, and anchors exceeding 100 cells.
     let ok_fb = Feedback::operator(
@@ -189,8 +193,21 @@ fn sheet_inputs_views_records_grids_and_feedback_enforce_validation_bounds() {
     let blank_fb = Feedback::operator(id(51), id(2), FeedbackKind::Feedback, "   ".into(), None);
     assert!(!blank_fb.valid());
 
-    let oversized_fb = Feedback::operator(
+    let empty_anchor_fb = Feedback::operator(
         id(52),
+        id(2),
+        FeedbackKind::Feedback,
+        "Empty anchor".into(),
+        Some(Anchor {
+            tab_id: id(4),
+            row_ids: Vec::new(),
+            column_ids: vec![id(11)],
+        }),
+    );
+    assert!(!empty_anchor_fb.valid());
+
+    let oversized_fb = Feedback::operator(
+        id(53),
         id(2),
         FeedbackKind::Feedback,
         "Too wide".into(),

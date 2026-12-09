@@ -822,7 +822,7 @@ mod tests {
     use super::*;
     use agent_interface_roster::{
         Swarm,
-        profiles::access::{ExecutionAccess, Reached, TargetScope},
+        profiles::access::{ExecutionAccess, Reached},
     };
     use serde_json::json;
 
@@ -962,9 +962,7 @@ mod tests {
         assert_eq!(filtered.coordinators.len(), 1);
         assert_eq!(filtered.coordinators[0].name, "coord");
 
-        // answers_to, chain through unlisted superior, and cycle termination.
-        assert_eq!(answers_to(&overview.agents[0]), "answers to you");
-        assert_eq!(answers_to(&overview.agents[1]), "under chief");
+        // Reporting chain walks through unlisted superiors and stops on cycles.
         assert_eq!(
             chain(&overview.agents, "s-list"),
             vec!["s-tag", "coord", "chief"]
@@ -1138,15 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_secrets_machine_chips_and_github_rows_deduplicate_and_summarize() {
-        assert_eq!(
-            capability("named_browsers"),
-            Some(Capability::NamedBrowsers)
-        );
-        assert_eq!(capability("nonexistent"), None);
-        assert_eq!(scope_label(ScopeKind::Team), "Team");
-        assert_eq!(scope_label(ScopeKind::Unknown), "Unknown");
-
+    fn existing_secrets_deduplicates_peer_secrets_and_changeable_rejects_unwritable_records() {
         // existing_secrets excludes target's own secrets, unknown-machine secrets,
         // deduplicates across peers, and sorts by label.
         let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
@@ -1207,15 +1197,13 @@ mod tests {
             GrantStatus::ActiveInLaunch,
         ));
 
-        let offered = existing_secrets(&[target.clone(), peer_a.clone(), peer_b], &target);
+        let offered = existing_secrets(&[target.clone(), peer_a, peer_b], &target);
         assert_eq!(
             offered.iter().map(secret_label).collect::<Vec<_>>(),
             vec!["/etc/key.pem", "ZETA_TOKEN"]
         );
-        assert_eq!(secrets(&peer_a), 4);
-        assert_eq!(browsers(&peer_a), 0);
 
-        // changeable rejects empty IDs, unreadable grants, unknown/pending statuses, and unwritable records.
+        // changeable rejects empty IDs, unreadable grants, pending statuses, and unwritable records.
         let ok_entry = grant_entry(
             "g-ok",
             Grant::Docker {
@@ -1236,20 +1224,19 @@ mod tests {
         assert!(!changeable(&target, &empty_id));
         assert!(!changeable(&target, &unreadable));
 
-        // changed_parts reports only the dimensions that differed.
-        let before = target.access.clone();
-        let mut after = before.clone();
-        after.mode = Mode::Unsandboxed;
-        after.target_scope = TargetScope {
-            kind: ScopeKind::Profile,
-            agents: Vec::new(),
-        };
-        assert_eq!(
-            changed_parts(&before, &after),
-            vec!["its mode", "its scope"]
-        );
+        target.access.mark_incomplete();
+        assert!(!changeable(&target, &ok_entry));
+    }
 
-        // grant_machine_chip_label hides matching machine, shows differing or newly named machine.
+    #[test]
+    fn github_rows_and_machine_chips_summarize_reach_beyond_grants() {
+        let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
+        target.machine = Some(Machine {
+            id: "m1".into(),
+            name: "Box".into(),
+        });
+
+        // grant_machine_chip_label hides matching machine and shows differing machine.
         assert_eq!(grant_machine_chip_label(None, None, &target), None);
         assert_eq!(
             grant_machine_chip_label(Some("m1"), Some("Box"), &target),

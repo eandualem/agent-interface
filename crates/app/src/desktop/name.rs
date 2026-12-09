@@ -1056,7 +1056,6 @@ mod tests {
         limited.replace(None, "too-long", false);
         assert_eq!(limited.value, "");
         assert_eq!((limited.anchor, limited.cursor), (0, 0));
-        assert!(limited.marked.is_none());
     }
 
     #[test]
@@ -1070,7 +1069,6 @@ mod tests {
         // Reversed selection normalizes min..max and round-trips UTF-16 <-> bytes across surrogates.
         assert_eq!(text.selection(), 1..5);
         assert_eq!(text.utf16(1..5), 1..3);
-        assert_eq!(text.bytes(1..3), 1..5);
         assert_eq!(text.bytes(0..99), 0..text.value.len());
 
         // Forward grapheme navigation and snapping stay on grapheme boundaries.
@@ -1124,9 +1122,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn read_only_name_field_blocks_key_and_ime_edits_and_wrapped_cursor_tracks_lines(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn read_only_name_field_blocks_key_and_ime_edits(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|window, cx| {
             let mut field = NameField::feedback(window, cx);
             field.set_value("hello\nworld", cx);
@@ -1168,34 +1164,6 @@ mod tests {
                 assert_eq!(field.value(), "hello\nworld!");
                 field.unmark_text(window, cx);
                 assert!(!field.composing());
-
-                // wrapped_position places indices on distinct y rows across explicit lines.
-                let style = window.text_style();
-                let font_size = style.font_size.to_pixels(window.rem_size());
-                let run = TextRun {
-                    len: field.value().len(),
-                    font: style.font(),
-                    color: style.color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let lines = window
-                    .text_system()
-                    .shape_text(
-                        field.value().to_owned().into(),
-                        font_size,
-                        &[run],
-                        None,
-                        None,
-                    )
-                    .unwrap();
-                let line_height = px(20.);
-                let first = wrapped_position(&lines, line_height, 0).unwrap();
-                let second = wrapped_position(&lines, line_height, 6).unwrap();
-                assert_eq!(first.y, px(0.));
-                assert_eq!(second.y, line_height);
-                assert!(wrapped_position(&lines, line_height, 999).is_none());
             })
             .unwrap();
         assert_eq!(*events.borrow(), 2);

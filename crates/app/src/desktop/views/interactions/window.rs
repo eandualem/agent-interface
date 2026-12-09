@@ -139,7 +139,7 @@ mod tests {
         let clamped = TimeWindow::custom(&s1, &s2, Some(t_mid)).expect("clamped custom window");
         assert_eq!(clamped.preset, Preset::Custom);
         assert_eq!(clamped.start, t_mid);
-        assert!(clamped.end > clamped.start);
+        assert_eq!(clamped.end, Local::parse_input(&s2).unwrap());
 
         // Custom windows never move when `at` is called on a refresh.
         assert_eq!(clamped.at(t2 + 9_999.0), clamped);

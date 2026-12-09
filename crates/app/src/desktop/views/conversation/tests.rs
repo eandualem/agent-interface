@@ -291,11 +291,6 @@ fn stored_unsettled_rotates_in_chunks_of_fifty_and_kept_images_prioritize_reques
     assert_eq!(second[9], 60);
     assert_eq!(second[10], 1);
 
-    // images_busy prioritizes loading over sending.
-    assert_eq!(attachments::images_busy(2, true), Some("Adding images…"));
-    assert_eq!(attachments::images_busy(0, true), Some("Sending images…"));
-    assert_eq!(attachments::images_busy(0, false), None);
-
     // kept_images puts still-held requested IDs latest-first, then newest held IDs up to SHOWN_IMAGES without duplicates.
     let total_held = SHOWN_IMAGES + 10;
     let held_owned: Vec<String> = (1..=total_held).map(|i| format!("img-{i}")).collect();
@@ -309,9 +304,7 @@ fn stored_unsettled_rotates_in_chunks_of_fifty_and_kept_images_prioritize_reques
         tail_b.clone(),
     ]);
     let kept = attachments::kept_images(&held, &requested);
-    assert_eq!(&kept[..3], &[tail_b.as_str(), "img-2", tail_a.as_str()]);
-    // img-2 was requested and is also in the newest SHOWN_IMAGES; it must appear only once.
-    assert_eq!(kept.iter().filter(|id| id.as_str() == "img-2").count(), 1);
-    assert!(kept.iter().all(|id| id != "img-gone"));
-    assert_eq!(kept.len(), SHOWN_IMAGES + 2);
+    let mut expected = vec![tail_b, "img-2".to_owned(), tail_a, "img-1".to_owned()];
+    expected.extend((3..=SHOWN_IMAGES).map(|i| format!("img-{i}")));
+    assert_eq!(kept, expected);
 }

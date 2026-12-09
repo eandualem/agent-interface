@@ -526,20 +526,21 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join(".git/config"), b"ignored").unwrap();
-        std::fs::write(root.join("b.txt"), b"second").unwrap();
-        std::fs::write(root.join("sub/a.txt"), b"first").unwrap();
-        std::os::unix::fs::symlink(root.join("b.txt"), root.join("link.txt")).unwrap();
+        std::fs::write(root.join("z.txt"), b"last").unwrap();
+        std::fs::write(root.join("sub/m.txt"), b"middle").unwrap();
+        std::fs::write(root.join("a.txt"), b"first").unwrap();
+        std::os::unix::fs::symlink(root.join("a.txt"), root.join("link.txt")).unwrap();
 
         let payload = skill(&root).unwrap();
         assert_eq!(payload["name"], "my-skill");
         let files = payload["files"].as_array().unwrap();
         let paths: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
-        assert_eq!(paths, vec!["b.txt", "sub/a.txt"]);
+        assert_eq!(paths, vec!["a.txt", "sub/m.txt", "z.txt"]);
         assert_eq!(
             base64::engine::general_purpose::STANDARD
                 .decode(files[0]["content_base64"].as_str().unwrap())
                 .unwrap(),
-            b"second"
+            b"first"
         );
 
         // Nesting beyond SKILL_DEPTH (16) is refused.

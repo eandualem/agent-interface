@@ -249,9 +249,22 @@ fn peer_share_routes_enforce_generation_origin_and_refusal_guards() {
     c.delete_peer_share("gen1", "sh1", "k10").unwrap();
 
     let requests = server.join().unwrap();
+    let body = |at: usize| -> Value {
+        serde_json::from_str(requests[at].split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
     assert!(requests[1].starts_with("get /api/peer-connections/gen1/shares?before=cur-0 "));
+    assert!(requests[3].starts_with("post /api/peer-connections/gen1/shares "));
+    assert_eq!(body(3), json!({"document": {"revision_id": 7}}));
+    assert!(requests[4].starts_with("post /api/peer-connections/gen1/shares "));
+    assert_eq!(
+        body(4),
+        json!({"sheet": {"sheet_id": "s1", "revision_id": "r2"}})
+    );
     assert!(requests[5].starts_with("post /api/peer-connections/gen1/shares/sh1/review "));
-    assert!(requests[5].contains(r#""decision":"pass""#));
+    assert_eq!(body(5), json!({"decision": "pass"}));
     assert!(requests[6].starts_with("post /api/peer-connections/gen1/shares/sh1/keep-as "));
+    assert_eq!(body(6), json!({}));
+    assert!(requests[8].starts_with("post /api/peer-connections/gen1/shares/sh1/keep-as "));
+    assert_eq!(body(8), json!({"agent": "worker"}));
     assert!(requests[12].starts_with("delete /api/peer-connections/gen1/shares/sh1 "));
 }

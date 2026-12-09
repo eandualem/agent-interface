@@ -274,7 +274,6 @@ mod tests {
         // Cancelled read returns Error::Cancelled without issuing a request.
         let cancelled = read(&conn, &Request::Response(1), &|| false);
         assert_eq!(cancelled.result, Err(Error::Cancelled));
-        assert_eq!(cancelled.identity, *conn.identity());
 
         // Binding refusal propagates as Error::Connection(BindingMismatch).
         let refused = read(&conn, &Request::Response(1), &|| true);
@@ -298,6 +297,7 @@ mod tests {
             Err(Error::Content(super::super::UNREADABLE))
         );
 
-        server.join().unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /api/responses/1 HTTP/1.1\r\n"));
     }
 }

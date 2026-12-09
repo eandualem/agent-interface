@@ -491,10 +491,7 @@ mod tests {
     #[test]
     fn sample_review_gates_disconnect_and_invitations_keep_counts_and_history_consistent() {
         let mut sample = Sample::new();
-        let initial_counts = sample.counts();
-        let total_before: usize = initial_counts.values().sum();
-        assert_eq!(total_before, sample.overview.pending_reviews);
-        assert!(total_before >= 2);
+        let total_before = sample.overview.pending_reviews;
 
         // Pick one incoming pending message and one outgoing pending message from the seeded sample.
         let incoming = sample

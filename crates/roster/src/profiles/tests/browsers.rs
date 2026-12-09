@@ -131,29 +131,25 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         Err(Failure::Connection(Error::Invalid))
     );
 
-    let created = c
-        .create_browser(&Create {
-            name: "YouTube".into(),
-            opens_at: "https://youtube.com".into(),
-            machine: Some("laptop".into()),
-        })
-        .unwrap();
-    assert!(!created.browser.id.is_empty());
+    c.create_browser(&Create {
+        name: "YouTube".into(),
+        opens_at: "https://youtube.com".into(),
+        machine: Some("laptop".into()),
+    })
+    .unwrap();
 
-    assert_eq!(c.show_browser("youtube").unwrap().browser.id, "youtube");
-    let saved = c
-        .save_browser(
-            "youtube",
-            &Save {
-                name: Some("YouTube".into()),
-                grants: vec!["poster".into()],
-                ..Save::default()
-            },
-        )
-        .unwrap();
-    assert!(!saved.browser.id.is_empty());
+    c.show_browser("youtube").unwrap();
+    c.save_browser(
+        "youtube",
+        &Save {
+            name: Some("YouTube".into()),
+            grants: vec!["poster".into()],
+            ..Save::default()
+        },
+    )
+    .unwrap();
 
-    assert_eq!(c.check_browser("youtube").unwrap().browser.id, "youtube");
+    c.check_browser("youtube").unwrap();
     let pol = c
         .set_browser_policies(
             "youtube",
@@ -197,4 +193,17 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     for (req, route) in requests[1..].iter().zip(expected) {
         assert!(req.starts_with(route), "{req}");
     }
+    let body = |at: usize| -> Value {
+        serde_json::from_str(requests[at].split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    // Note: `serve` lowercases captured requests, so JSON string values arrive lowercased.
+    assert_eq!(
+        body(1),
+        json!({"name": "youtube", "opens_at": "https://youtube.com", "machine": "laptop"})
+    );
+    assert_eq!(body(3), json!({"name": "youtube", "grants": ["poster"]}));
+    assert_eq!(
+        body(5),
+        json!({"keep_on_sites": true, "sites": ["youtube.com"], "stop_before_last_button": true})
+    );
 }

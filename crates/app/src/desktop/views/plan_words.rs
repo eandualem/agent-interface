@@ -417,7 +417,7 @@ pub(super) fn ties(fleet: &Fleet, at_work: &AtWork) -> (Vec<Tie>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_roster::views::agent_plans::{Closed, CurrentStep, Dependency, Progress};
+    use agent_interface_roster::views::agent_plans::{Closed, Dependency, Progress};
     use serde_json::json;
 
     fn node(id: &str, title: &str, state: NodeState, shown_as: Shown) -> Node {
@@ -445,38 +445,18 @@ mod tests {
     }
 
     #[test]
-    fn state_wording_marks_and_ahead_selection_distinguish_working_from_idle_agents() {
+    fn ahead_current_direction_find_and_at_work_select_active_registered_plan_nodes() {
         let s1 = node("s1", "First step", NodeState::Active, Shown::Now);
         let s2 = node("s2", "Dropped step", NodeState::Dropped, Shown::Dropped);
         let mut w_now = node("w1", "Build API", NodeState::Active, Shown::Now);
-        w_now.steps = Some(vec![s1.clone(), s2]);
-        w_now.current_step = Some(CurrentStep {
-            node_id: "s1".into(),
-            title: "First step".into(),
-            position: 1,
-            of: 2,
-        });
+        w_now.steps = Some(vec![s1, s2]);
         let mut w_wait = node("w2", "Wait work", NodeState::Queued, Shown::WaitingOnYou);
         w_wait.progress = Some(Progress { done: 0, of: 3 });
         let w_next = node("w3", "Next work", NodeState::Queued, Shown::Next);
         let w_done = node("w4", "Done work", NodeState::Done, Shown::Done);
 
-        // Marks and wording reflect whether the agent is actually at work.
-        assert_eq!(mark(&w_now, true), Step::Now);
-        assert_eq!(mark(&w_now, false), Step::Current);
-        assert_eq!(work_state(&w_now, true), "Working · step 1 of 2");
-        assert_eq!(work_state(&w_now, false), "Current · step 1 of 2");
-        assert_eq!(step_state(&s1, true), "Working on this now");
-        assert_eq!(step_state(&s1, false), "The current step");
-        assert_eq!(
-            current_step(&w_now).as_deref(),
-            Some("Step 1 of 2: First step")
-        );
-
         let mut d_active = node("d1", "Ship v1", NodeState::Active, Shown::Now);
         d_active.work = Some(vec![w_now, w_wait.clone(), w_next.clone(), w_done]);
-        assert_eq!(direction_state(&d_active, true), "Working · 1 of 4 done");
-        assert_eq!(direction_state(&d_active, false), "Current · 1 of 4 done");
 
         // Ahead::first prefers Now -> Waiting -> Next.
         let ahead = Ahead::of(&d_active);

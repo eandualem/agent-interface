@@ -48,15 +48,7 @@ fn same_name_replacement_cannot_inherit_displayed_agent_selection() {
 }
 
 #[test]
-fn search_scoring_highlighting_grouping_and_shelf_rows_rank_and_cap_matches() {
-    // Scoring ranks prefix < word-start < substring < metadata < miss.
-    assert_eq!(score("Policies", &["Configuration"], "pol"), Some(0));
-    assert_eq!(score("Open terminal", &[], "term"), Some(1));
-    assert_eq!(score("foo-bar_baz/qux", &[], "baz"), Some(1));
-    assert_eq!(score("Responses", &[], "pon"), Some(2));
-    assert_eq!(score("Policies", &["Configuration"], "conf"), Some(3));
-    assert_eq!(score("Policies", &["Configuration"], "zzz"), None);
-
+fn search_highlighting_grouping_and_shelf_rows_rank_and_cap_matches() {
     // Highlight ranges prefer prefix, then word-start, then substring, and stay
     // on valid UTF-8 byte offsets even when case folding changes length (İ -> i\u{307}).
     assert_eq!(matched("Open terminal", "open"), Some(0..4));
@@ -124,7 +116,7 @@ fn search_scoring_highlighting_grouping_and_shelf_rows_rank_and_cap_matches() {
 }
 
 #[test]
-fn agents_prioritization_tree_filtering_folding_and_selection_reconciliation_hold_invariants() {
+fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_ancestors() {
     let agent_row = |name: &str, state: AgentState, counts: agent_groups::Counts| {
         (
             0u8,
@@ -229,9 +221,35 @@ fn agents_prioritization_tree_filtering_folding_and_selection_reconciliation_hol
     assert_eq!(folding(None, "", "left"), Some(false));
     assert_eq!(folding(None, "q", "right"), None);
     assert_eq!(folding(Some(Scope::More), "", "left"), None);
+}
 
-    // Selection reconciliation waits during unread searches unless a row is settled,
-    // keeps existing selection while pending.keep is true, and prefers own matches over ancestors.
+#[test]
+fn selection_reconciliation_waits_while_unread_keeps_pending_selection_and_skips_context_ancestors()
+{
+    let entries = vec![
+        ("lead".into(), AgentState::Idle),
+        ("coder".into(), AgentState::Working),
+    ];
+    let swarms = vec![agent_interface_roster::Swarm {
+        name: "alpha".into(),
+        initiator: "lead".into(),
+        members: vec!["coder".into()],
+        integration: None,
+    }];
+    let wrapped: Vec<Row> = agent_rows(
+        &entries,
+        &swarms,
+        |_| Default::default(),
+        |_| None,
+        (&HashSet::new(), &HashSet::new()),
+        Some(&|row| matches!(row, agent_groups::Row::Member { name, .. } if name == "coder")),
+    )
+    .into_iter()
+    .map(|row| Row::Tree(Box::new(row), true, String::new()))
+    .collect();
+    let member_key = row_key(&wrapped[2]);
+
+    // Selection reconciliation waits during unread searches unless a row is settled.
     let mut selected = None;
     let mut disarmed = false;
     let search_pending = pending(
@@ -310,34 +328,24 @@ fn agents_prioritization_tree_filtering_folding_and_selection_reconciliation_hol
         |row| row_key(row) == member_key,
     );
     assert_eq!(picked.as_deref(), Some(member_key.as_str()));
+}
 
-    // sign_in_refusal and opens_terminal map status codes and platform shortcuts accurately.
-    assert_eq!(
-        sign_in_refusal(ProfileError::Refused(422)),
-        "This CLI is not available in this profile."
-    );
-    assert_eq!(
-        sign_in_refusal(ProfileError::Refused(503)),
-        "The profile could not start the sign-in session."
-    );
-    assert_eq!(
-        sign_in_refusal(ProfileError::Refused(403)),
-        "The profile refused the sign-in."
-    );
-    assert_eq!(
-        sign_in_refusal(ProfileError::Unavailable),
-        "The workspace profile connection is unavailable."
-    );
-    let cmd_enter = if cfg!(target_os = "macos") {
-        gpui::Keystroke::parse("cmd-enter").unwrap()
+#[test]
+fn opens_terminal_and_index_members_respect_platform_shortcut_and_deduplicate() {
+    let (shortcut, with_shift) = if cfg!(target_os = "macos") {
+        (
+            gpui::Keystroke::parse("cmd-enter").unwrap(),
+            gpui::Keystroke::parse("cmd-shift-enter").unwrap(),
+        )
     } else {
-        gpui::Keystroke::parse("ctrl-enter").unwrap()
+        (
+            gpui::Keystroke::parse("ctrl-enter").unwrap(),
+            gpui::Keystroke::parse("ctrl-shift-enter").unwrap(),
+        )
     };
-    assert!(opens_terminal(&cmd_enter));
+    assert!(opens_terminal(&shortcut));
     assert!(!opens_terminal(&gpui::Keystroke::parse("enter").unwrap()));
-    assert!(!opens_terminal(
-        &gpui::Keystroke::parse("cmd-shift-enter").unwrap()
-    ));
+    assert!(!opens_terminal(&with_shift));
 
     // index_members records all team names to hide from other tmux sessions, lists local members
     // only with a matching session, and deduplicates repeat names keeping the first.

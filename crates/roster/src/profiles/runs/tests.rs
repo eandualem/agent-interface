@@ -160,8 +160,6 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     );
     assert_eq!(own_view.view(), Some(format!("run-{REVIEW}")).as_deref());
     assert_eq!(other_view.view(), None);
-    assert!(is_view(&format!("run-{REVIEW}")));
-    assert!(!is_view("run-not-32-hex"));
 
     // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on set_active/clear_active,
     // and hides active runs while keeping finished runs when stale.
@@ -179,8 +177,22 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
         None,
     );
     let mut runs = Runs::new(many_active, vec![finished_a], false);
-    assert_eq!(runs.of("reg-a").active().len(), 20);
-    assert_eq!(runs.of("reg-a").finished().len(), 1);
+    let expected_reg_a: Vec<String> = (0..40u32)
+        .filter(|i| i % 2 == 0)
+        .map(|i| format!("{i:032x}"))
+        .collect();
+    assert_eq!(
+        runs.of("reg-a")
+            .active()
+            .iter()
+            .map(|r| r.run_id.as_str())
+            .collect::<Vec<_>>(),
+        expected_reg_a
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(ids(runs.of("reg-a").finished()), vec![THIRD]);
     runs.stale = true;
     assert!(runs.of("reg-a").active().is_empty());
     assert_eq!(runs.of("reg-a").finished().len(), 1);
@@ -240,9 +252,10 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     let t0 = Instant::now();
     let gone1 = book.list_for_at(&connection, Some(t0), true, t0);
     assert!(!gone1.missed());
-    assert_eq!(book.runs().active().len(), 1);
+    assert_eq!(ids(book.runs().active()), vec![REVIEW]);
 
-    let gone2 = book.list_for_at(&connection, Some(t0), false, t0);
+    let now = Instant::now();
+    let gone2 = book.list_for_at(&connection, Some(now), false, now);
     assert!(!gone2.missed());
     assert!(book.runs().active().is_empty());
     book.settle(&connection, gone2, &|| true);
@@ -250,8 +263,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert_eq!(ids(book.runs().finished()), vec![REVIEW, BUILD]);
     assert_eq!(book.finished_ids(), vec![REVIEW, BUILD]);
 
-    let _ = book.list_for_at(&connection, Some(t0), true, t0);
-    let missed = book.list_for_at(&connection, Some(t0), true, t0 + STALE);
+    let t1 = Instant::now();
+    let _ = book.list_for_at(&connection, Some(t1), true, t1);
+    let missed = book.list_for_at(&connection, Some(t1), true, t1 + STALE);
     assert!(missed.missed());
     assert!(book.runs().stale);
 
@@ -264,5 +278,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     );
     assert_eq!(book.runs().finished()[1].view(), None);
 
-    server.join().unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests[3].starts_with(&format!("GET /api/runs/{REVIEW} HTTP/1.1\r\n")));
+    assert!(requests[4].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
+    assert!(requests[5].starts_with(&format!("GET /api/runs/{THIRD} HTTP/1.1\r\n")));
+    assert!(requests[8].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
 }

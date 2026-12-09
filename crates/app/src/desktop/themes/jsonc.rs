@@ -314,12 +314,12 @@ mod tests {
         assert_eq!(tokens[4].kind, Kind::String);
         assert_eq!(tokens.last().unwrap().kind, Kind::Invalid);
 
-        // Parse error carries original 1-based line and column (not shifted by stripped comments).
-        let bad = "{\n  // comment\n  \"ok\": 1,\n  \"bad\": @\n}";
+        // Parse error carries original 1-based line and column even with a removed comment on the same line.
+        let bad = "{\n  // comment\n  \"ok\": 1,\n  /* pad */ \"bad\": @\n}";
         let err = parse(bad).unwrap_err();
         assert_eq!(err.line, Some(4));
-        assert_eq!(err.column, Some(10));
-        assert!(err.to_string().starts_with("Line 4, column 10:"));
+        assert_eq!(err.column, Some(20));
+        assert!(err.to_string().starts_with("Line 4, column 20:"));
 
         // locate finds nested object keys, array elements, and falls back to nearest parent.
         let doc = "{\n  \"colors\": {\n    \"surface\": \"#000\",\n    \"arr\": [{\"x\": 1}, {\"y\": 2}]\n  }\n}";
@@ -327,10 +327,9 @@ mod tests {
         assert_eq!(locate(doc, &["colors", "arr", "1"]), Some((4, 23)));
         assert_eq!(locate(doc, &["colors", "missing"]), Some((2, 3)));
 
-        // position/offset round-trip and clamp inside multi-byte UTF-8 safely.
+        // position/offset round-trip and snap mid-codepoint bytes back to the UTF-8 boundary.
         let utf8 = "a\n€b";
-        let off = offset(utf8, 2, 2); // mid-codepoint byte of '€' (3 bytes) snaps back to boundary
-        assert!(utf8.is_char_boundary(off));
+        assert_eq!(offset(utf8, 2, 2), 2);
         assert_eq!(position(utf8, offset(utf8, 2, 1)), (2, 1));
     }
 }

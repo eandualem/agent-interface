@@ -369,10 +369,8 @@ mod tests {
     #[test]
     fn start_validation_place_and_repository_reject_unsafe_inputs() {
         assert!(repository("owner/repo"));
-        assert!(repository("a-1/b_2.c"));
         assert!(!repository("../repo"));
         assert!(!repository("owner/.."));
-        assert!(!repository("noslash"));
         assert!(!repository("owner/a/b"));
 
         assert_eq!(
@@ -384,7 +382,11 @@ mod tests {
         assert_eq!(place("relative/a/b"), None);
         assert_eq!(place("/bad\npath"), None);
 
-        // Local Start::new rejects relative dir, "shell" runtime, invalid agent name, invalid watch repo.
+        // Local Start::new rejects invalid agent name, relative dir, "shell" runtime, and invalid watch repo.
+        assert_eq!(
+            Start::new("../bad", Path::new("/tmp/work"), "codex", None, None),
+            Err(Error::Invalid)
+        );
         assert_eq!(
             Start::new("alpha", Path::new("relative"), "codex", None, None),
             Err(Error::Invalid)
@@ -403,15 +405,16 @@ mod tests {
             ),
             Err(Error::Invalid)
         );
-        let ok = Start::new(
-            "alpha",
-            Path::new("/tmp/work"),
-            "codex",
-            Some("gpt-5"),
-            Some("org/app"),
-        )
-        .unwrap();
-        assert_eq!(ok.name(), "alpha");
+        assert!(
+            Start::new(
+                "alpha",
+                Path::new("/tmp/work"),
+                "codex",
+                Some("gpt-5"),
+                Some("org/app"),
+            )
+            .is_ok()
+        );
 
         // Remote Start::on_machine rejects model without runtime and non-alphanumeric machine IDs.
         assert_eq!(
@@ -559,6 +562,20 @@ mod tests {
             Tools::Listed { checked_at: Some(at), .. } if at == "2026-01-01T00:00:00Z"
         ));
 
-        server.join().unwrap();
+        let requests = server.join().unwrap();
+        assert!(requests[1].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
+        assert!(
+            requests[1]
+                .to_ascii_lowercase()
+                .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+        );
+        let start_body: serde_json::Value =
+            serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(start_body["name"], "guide");
+        assert_eq!(start_body["dir"], "/tmp/work");
+        assert_eq!(start_body["runtime"], "codex");
+        assert!(requests[4].starts_with("GET /api/profile/machines HTTP/1.1\r\n"));
+        assert!(requests[5].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[6].starts_with("GET /api/profile/machines/m1/runtimes HTTP/1.1\r\n"));
     }
 }

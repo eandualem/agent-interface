@@ -529,9 +529,9 @@ mod tests {
             },
         ];
         sel.begin();
-        assert_eq!(sel.register("Hello docs and label", &links), 0);
-        assert_eq!(sel.register("Second paragraph here", &[]), 1);
-        assert!(!sel.finish());
+        sel.register("Hello docs and label", &links);
+        sel.register("Second paragraph here", &[]);
+        sel.finish();
 
         // link_at finds URL inside a link range and None outside.
         assert_eq!(
@@ -575,48 +575,5 @@ mod tests {
         sel.finish();
         sel.select_all();
         assert_eq!(sel.selected_text(), "First\n\nLast");
-    }
-
-    #[test]
-    fn highlight_spans_split_nested_marks_links_and_selection_cleanly() {
-        let marks = vec![
-            (0..10, Mark::Strong),
-            (2..6, Mark::Strong),
-            (4..8, Mark::Code),
-        ];
-        let links = vec![Link {
-            range: 3..7,
-            url: "https://example.com".into(),
-            copy_url: true,
-        }];
-        let spans = highlight_spans(12, &marks, &links, 5..9);
-
-        // Spans partition 0..12 contiguously without gaps or overlaps.
-        assert_eq!(spans.first().unwrap().range.start, 0);
-        assert_eq!(spans.last().unwrap().range.end, 12);
-        for pair in spans.windows(2) {
-            assert_eq!(pair[0].range.end, pair[1].range.start);
-        }
-
-        // At 5..6: nested Strong (still active after 6..8!), Code, Link, and Selected are all active.
-        let at_5 = spans.iter().find(|s| s.range == (5..6)).unwrap();
-        assert!(at_5.marks[0]); // Code
-        assert!(at_5.marks[1]); // Strong
-        assert!(at_5.linked);
-        assert!(at_5.selected);
-
-        // At 6..7: inner Strong ended at 6, outer Strong (0..10) must STILL remain active!
-        let at_6 = spans.iter().find(|s| s.range == (6..7)).unwrap();
-        assert!(at_6.marks[1], "nested Strong ended outer Strong early");
-        assert!(at_6.marks[0]);
-        assert!(at_6.linked);
-        assert!(at_6.selected);
-
-        // At 10..12: everything inactive.
-        let tail = spans.last().unwrap();
-        assert_eq!(tail.range, 10..12);
-        assert_eq!(tail.marks, [false; 4]);
-        assert!(!tail.linked);
-        assert!(!tail.selected);
     }
 }

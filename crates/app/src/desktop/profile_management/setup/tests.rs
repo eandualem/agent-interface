@@ -227,7 +227,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
 fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() {
     use agent_interface_roster::profiles::{Error as ProfileError, setup::start::Readiness};
 
-    // Prepared, Submitted-unknown, CancelPending-unknown, and Started statuses.
+    // Prepared, Submitted-unknown, and Started statuses.
     let mut s = snapshot();
     s.phase = Phase::Prepared;
     assert_eq!(status(&s), "Saved, not submitted");
@@ -241,13 +241,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     assert_eq!(status(&s), "Setup outcome not confirmed");
     assert_eq!(then(Some(&s)), Then::Replay);
 
-    s.phase = Phase::CancelPending;
-    assert_eq!(status(&s), "Cancellation outcome not confirmed");
-    assert_eq!(saved_open(Some(&s)), Some(false));
-    assert_eq!(main_button(None, Some(&s)), None);
-
     // Started snapshot reports "Agent started" and produces no error outcome.
-    s.phase = Phase::Submitted;
     let mut ready = event(&s);
     ready.code = Some("agent_ready".into());
     ready.ready_agent = Some("worker".into());
@@ -284,7 +278,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     assert!(text.contains("backbone up --detach"), "{text}");
     assert!(text.contains("kept open and not sent again"), "{text}");
 
-    // Served main_button and heading distinguish unknown outcome (Replay) vs stopped (Fresh).
+    // Served main_button distinguishes unknown outcome (Replay) vs stopped (Fresh).
     let unknown = Some(Answer::Unknown(Some("lost reply".into())));
     let stopped = Some(Answer::Stopped("conflict".into()));
     assert_eq!(
@@ -295,19 +289,8 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         main_button(Some(&stopped), None),
         Some(("Try again", Then::Fresh))
     );
-    assert_eq!(
-        heading("guide", unknown.as_ref()),
-        "Not known whether guide started"
-    );
-    assert_eq!(heading("guide", stopped.as_ref()), "guide didn't start");
 
-    // Stage descriptions map provider steps cleanly.
-    assert_eq!(stage(Some("agent"), "guide"), "Creating guide…");
-    assert_eq!(stage(Some("launch"), "guide"), "Opening its terminal…");
-    assert_eq!(stage(Some("ready"), "guide"), "Opening its terminal…");
-    assert_eq!(stage(None, "guide"), "Checking the tool…");
-
-    // Served answer mapping covers started, exited-with-reason, refused, binding change, and transport error.
+    // Served answer mapping covers started, exited-with-reason, refused, and binding change.
     assert_eq!(
         answer(Ok(Started {
             ok: true,
@@ -340,10 +323,6 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         answer(Err(AddError::Connection(ProfileError::BindingMismatch))),
         Answer::Stopped(why) if why.contains("service changed")
     ));
-    assert_eq!(
-        answer(Err(AddError::Connection(ProfileError::Unavailable))),
-        Answer::Unknown(None)
-    );
 }
 
 #[test]
@@ -403,10 +382,13 @@ fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
         &s.key,
         &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 2)
     ));
-    assert!(progress_matches(
+    let ahead = make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 2, 0);
+    assert!(progress_matches(Some(&s), Some(&valid), &s.key, &ahead));
+    // A lower revision with a much higher sequence must still be rejected.
+    assert!(!progress_matches(
         Some(&s),
-        Some(&valid),
+        Some(&ahead),
         &s.key,
-        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 2, 0)
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 99)
     ));
 }

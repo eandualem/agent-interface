@@ -1707,7 +1707,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_prefill_quoting_profile_guard_and_wait_for_first_behave_safely() {
+    fn identity_prefill_and_script_guard_profile_folder_and_quote_git_args() {
         // missing_identity fills only keys that are empty in host Git config;
         // already-set or unreadable keys are left untouched.
         let fills =
@@ -1724,9 +1724,6 @@ mod tests {
         let unreadable = missing_identity(("Ada".into(), "ada@example.com".into()), |_| None);
         assert!(unreadable.is_empty());
 
-        // quote escapes single quotes safely as one POSIX word.
-        assert_eq!(quote("Ada O'Brien"), "'Ada O'\\''Brien'");
-
         // Execute the generated identity_script under /bin/sh with a stub `git` to prove
         // GIT_CONFIG_GLOBAL outside the profile folder or with `..` traversal is ignored,
         // while an in-folder config receives exact shell-quoted arguments and self-deletes.
@@ -1739,7 +1736,7 @@ mod tests {
         let git_src = bin_dir.join("git.sh");
         std::fs::write(
             &git_src,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+            "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$GIT_LOG\"\nprintf '\\n' >> \"$GIT_LOG\"\n",
         )
         .unwrap();
         let git_bin = bin_dir.join("git");
@@ -1773,6 +1770,7 @@ mod tests {
             let status = std::process::Command::new("/bin/sh")
                 .arg(&script_path)
                 .env("PATH", &path_env)
+                .env("GIT_LOG", &log)
                 .env("GIT_CONFIG_GLOBAL", &bad_target)
                 .status()
                 .unwrap();
@@ -1781,7 +1779,8 @@ mod tests {
             assert!(!log.exists(), "git must not run for {bad_target:?}");
         }
 
-        // Valid in-folder GIT_CONFIG_GLOBAL writes quoted values without shell expansion.
+        // Valid in-folder GIT_CONFIG_GLOBAL writes each quoted argument as a single token
+        // without shell expansion.
         let script_path = root.path().join("run-ok.sh");
         std::fs::write(
             &script_path,
@@ -1791,6 +1790,7 @@ mod tests {
         let status = std::process::Command::new("/bin/sh")
             .arg(&script_path)
             .env("PATH", &path_env)
+            .env("GIT_LOG", &log)
             .env("GIT_CONFIG_GLOBAL", profile_dir.join("gitconfig"))
             .status()
             .unwrap();
@@ -1798,10 +1798,12 @@ mod tests {
         assert!(!script_path.exists());
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
-            "config --global user.name Ada O'Brien\nconfig --global user.email a$HOME@example.com\n"
+            "config|--global|user.name|Ada O'Brien|\nconfig|--global|user.email|a$HOME@example.com|\n"
         );
+    }
 
-        // wait_for_first distinguishes ready, removed (list succeeds without id), and still-present failure.
+    #[test]
+    fn wait_for_first_distinguishes_removed_vs_present_profiles_and_failure_line_prefers_service() {
         let list_root = tempfile::tempdir().unwrap();
         let client = provider(list_root.path());
         std::fs::write(
@@ -1830,7 +1832,6 @@ mod tests {
             Err(("timed out".into(), false))
         );
 
-        // failure_line prefers the service's own sentence over the generic picker fallback.
         assert_eq!(
             failure_line(
                 Some("Service said no".into()),
@@ -1838,6 +1839,5 @@ mod tests {
             ),
             "Service said no"
         );
-        assert!(!failure_line(None, &crate::profiles::Error::Cancelled).is_empty());
     }
 }

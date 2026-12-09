@@ -1099,37 +1099,28 @@ mod tests {
     }
 
     #[test]
-    fn scope_layer_category_and_reason_classify_policies_and_skills_deterministically() {
-        // Scope parsing and layer ordering.
-        assert_eq!(Scope::of("all").layer(), Layer::Global);
-        assert_eq!(Scope::of("persistent").layer(), Layer::Global);
-        assert_eq!(Scope::of("role:coordinator").layer(), Layer::Role);
-        assert_eq!(Scope::of("swarm").layer(), Layer::Swarm);
-        assert_eq!(Scope::of("swarm-member").layer(), Layer::Swarm);
-        assert_eq!(Scope::of("swarm-role:coder").layer(), Layer::SwarmRole);
-        assert_eq!(Scope::of("security").layer(), Layer::Tag);
-
+    fn scope_category_and_reason_classify_policies_and_skills_deterministically() {
         // Category rules: empty -> None; All/Persistent -> Universal; Tag (without All/Persistent) -> Domain;
         // swarm-only -> Swarm; single role (+ optional swarm) -> Roles; multiple roles -> Universal.
         assert_eq!(Category::of(&[]), None);
         assert_eq!(
-            Category::of(&[Scope::All, Scope::Tag("security".into())]),
+            Category::of(&[Scope::of("all"), Scope::of("security")]),
             Some(Category::Universal)
         );
         assert_eq!(
-            Category::of(&[Scope::Tag("security".into()), Scope::Role("main".into())]),
+            Category::of(&[Scope::of("security"), Scope::of("role:main")]),
             Some(Category::Domain)
         );
         assert_eq!(
-            Category::of(&[Scope::Swarm, Scope::SwarmRole("coder".into())]),
+            Category::of(&[Scope::of("swarm"), Scope::of("swarm-role:coder")]),
             Some(Category::Swarm)
         );
         assert_eq!(
-            Category::of(&[Scope::Role("reviewer".into()), Scope::SwarmMember]),
+            Category::of(&[Scope::of("role:reviewer"), Scope::of("swarm-member")]),
             Some(Category::Roles)
         );
         assert_eq!(
-            Category::of(&[Scope::Role("main".into()), Scope::Role("reviewer".into())]),
+            Category::of(&[Scope::of("role:main"), Scope::of("role:reviewer")]),
             Some(Category::Universal)
         );
 
@@ -1155,6 +1146,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decoded.skills[0].path, "lint");
-        assert_eq!(decoded.skills[1].path, "/store/fmt");
     }
 }

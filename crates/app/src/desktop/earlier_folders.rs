@@ -610,9 +610,15 @@ mod tests {
             .unwrap();
         assert_eq!(remembered.as_deref(), Some(old_lib.as_path()));
         assert!(!old_lib.exists());
-        assert!(data_home.join("agent-interface/layouts.db").is_file());
+        assert_eq!(
+            fs::read(data_home.join("agent-interface/layouts.db")).unwrap(),
+            b"sqlite-stub"
+        );
         assert!(!old_cfg.exists());
-        assert!(cfg_home.join("agent-interface/settings.toml").is_file());
+        assert_eq!(
+            fs::read(cfg_home.join("agent-interface/settings.toml")).unwrap(),
+            b"theme = \"dark\"\n"
+        );
         assert_eq!(acceptance(&new_settings), Some(terms()));
         assert_eq!(in_place_library(&new_settings).unwrap(), None);
         assert!(!cfg_home.join(PENDING).exists());
@@ -660,7 +666,11 @@ mod tests {
                 .apply_with(Choice::Move, &terms(), |_| Ok(()))
                 .is_err()
         );
-        assert!(custom_lib.join("layouts.db").is_file());
+        assert_eq!(fs::read(custom_lib.join("layouts.db")).unwrap(), b"db");
+        assert_eq!(
+            fs::read(custom_lib.join("unrelated-user-file.txt")).unwrap(),
+            b"keep"
+        );
 
         offer
             .apply_with(Choice::InPlace, &terms(), |_| Ok(()))
@@ -751,5 +761,10 @@ mod tests {
         .expect("resumed for cancel");
         resumed2.cancel().unwrap();
         assert!(!cfg_home2.join(PENDING).exists());
+        assert_eq!(
+            fs::read(offer.destination.join("layouts.db")).unwrap(),
+            b"db"
+        );
+        assert!(!cfg_home2.join("agent-interface").exists());
     }
 }

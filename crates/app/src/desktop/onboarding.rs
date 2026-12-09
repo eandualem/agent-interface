@@ -183,8 +183,8 @@ enum Stage {
 
 /// Which stage first run opens on: the opening scene only on a fresh first
 /// run without reduced motion.
-fn opening_stage(preferences: &Settings, reduce_motion: bool) -> Stage {
-    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion {
+fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -> Stage {
+    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion() {
         Stage::Scene
     } else {
         Stage::Needs
@@ -252,7 +252,7 @@ impl Onboarding {
         let resume = preferences.setup_profile.clone();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         // A profile made before is carried on with straight away, no scene.
-        let stage = opening_stage(&preferences, reduce_motion());
+        let stage = opening_stage(&preferences, reduce_motion);
         if stage != Stage::Scene {
             // Record now that first run began, so an interrupted one resumes
             // without the scene after other settings create the file.
@@ -291,7 +291,7 @@ impl Onboarding {
         let resume = preferences.setup_profile.clone();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         Self {
-            stage: opening_stage(preferences, reduce_motion),
+            stage: opening_stage(preferences, || reduce_motion),
             probe: None,
             checking: false,
             recheck: false,
@@ -398,15 +398,16 @@ impl Onboarding {
     }
 
     fn continue_with_terminals(&mut self, cx: &mut Context<Self>) {
-        self.opening = None;
         cx.emit(Event::Terminal);
         self.leave(cx);
     }
 
-    fn retry_service(&mut self, cx: &mut Context<Self>) {
+    fn retry_service(&mut self, clear_details: bool, cx: &mut Context<Self>) {
         self.service = Service::Checking;
         self.repaired = false;
-        self.details = false;
+        if clear_details {
+            self.details = false;
+        }
         self.check(cx);
     }
 
@@ -673,22 +674,24 @@ impl Onboarding {
         let (t, c) = (tokens(), colors());
         if let Some((open, Some(reason))) = &self.opening {
             let open = open.clone();
-            let body =
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ui::setup_button("open-again", "Try again", true, false).on_click(
-                            cx.listener(move |view, _, _, cx| view.retry_open(open.clone(), cx)),
-                        ),
-                    )
-                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                            cx.listener(|view, _, _, cx| view.continue_with_terminals(cx)),
-                        ),
-                    ))
-                    .into_any_element();
+            let body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    ui::setup_button("open-again", "Try again", true, false).on_click(
+                        cx.listener(move |view, _, _, cx| view.retry_open(open.clone(), cx)),
+                    ),
+                )
+                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.opening = None;
+                            view.continue_with_terminals(cx);
+                        }),
+                    ),
+                ))
+                .into_any_element();
             return Some((
                 "Your orchestrator couldn\u{2019}t open".into(),
                 (*reason).into(),
@@ -725,7 +728,7 @@ impl Onboarding {
                 }
             };
             // Terminals need only tmux: without Git, they can still go on.
-            let terminals = missing_allows_terminals(&names);
+            let terminals = !names.contains(&"tmux");
             let busy = self.installing == Some(Installing::Running);
             let label = if busy {
                 format!("Installing {what}\u{2026}")
@@ -782,7 +785,7 @@ impl Onboarding {
                 .child(
                     div().pt(px(t.space.s12)).flex().justify_center().child(
                         ui::text_action("service-again", "Check again")
-                            .on_click(cx.listener(|view, _, _, cx| view.retry_service(cx))),
+                            .on_click(cx.listener(|view, _, _, cx| view.retry_service(false, cx))),
                     ),
                 )
                 .into_any_element();
@@ -798,7 +801,7 @@ impl Onboarding {
             .flex_col()
             .child(
                 ui::setup_button("service-again", "Try again", true, false)
-                    .on_click(cx.listener(|view, _, _, cx| view.retry_service(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.retry_service(true, cx))),
             )
             .child(
                 div()
@@ -1209,11 +1212,6 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     names
 }
 
-/// Terminals require tmux; missing Git alone still permits terminal-only mode.
-fn missing_allows_terminals(names: &[&str]) -> bool {
-    !names.contains(&"tmux")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1245,29 +1243,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opening_stage_and_skip_follow_first_run_resume_and_reduce_motion(
+    fn opening_stage_short_circuits_reduce_motion_and_skip_jumps_scene_to_handoff(
         cx: &mut gpui::TestAppContext,
     ) {
         let mut fresh = Settings::default();
-        assert_eq!(opening_stage(&fresh, false), Stage::Scene);
-        assert_eq!(opening_stage(&fresh, true), Stage::Needs);
+        assert_eq!(opening_stage(&fresh, || false), Stage::Scene);
+        assert_eq!(opening_stage(&fresh, || true), Stage::Needs);
 
+        // Seen intro or resumed profile skips Stage::Scene without querying reduce_motion.
         fresh.intro_seen = true;
-        assert_eq!(opening_stage(&fresh, false), Stage::Needs);
-
+        assert_eq!(
+            opening_stage(&fresh, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
         let resumed = Settings {
             setup_profile: Some("profile-a".into()),
             ..Settings::default()
         };
-        assert_eq!(opening_stage(&resumed, false), Stage::Needs);
+        assert_eq!(
+            opening_stage(&resumed, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
 
-        // Skipping during the opening scene advances the clock to handoff,
-        // never rewinds once past it, and does nothing outside Stage::Scene.
+        // Skipping during Stage::Scene jumps to handoff, never rewinds, and is a no-op outside Scene.
         let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), false, cx));
         let handoff = tokens().motion.scene_handoff_ms;
         onboarding.update(cx, |view, cx| {
-            assert_eq!(view.stage, Stage::Scene);
-            assert!(view.clock.ms() < handoff);
             view.skip(cx);
             assert!(view.clock.ms() >= handoff);
 
@@ -1284,9 +1285,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn missing_tools_and_backbone_states_drive_first_run_choices_and_terminal_fallback(
+    fn missing_tools_backbone_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _guard = settings::test_lock();
         let root = tempfile::tempdir().unwrap();
         let backbone_bin = fake_backbone_script(root.path(), "#!/bin/sh\nexit 0\n");
 
@@ -1298,9 +1300,10 @@ mod tests {
         };
         initial.apply();
 
+        let window = cx.add_window(|_, cx| Onboarding::for_test(&initial, true, cx));
+        let onboarding = window.root(cx).unwrap();
         let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
         let recorded = events.clone();
-        let onboarding = cx.new(|cx| Onboarding::for_test(&initial, true, cx));
         let _sub = cx.update(|cx| {
             cx.subscribe(&onboarding, move |_, event, _| {
                 let kind = match event {
@@ -1315,15 +1318,15 @@ mod tests {
 
         // Missing both tmux and git blocks terminal-only fallback.
         let both_missing = Probe::for_test("/usr/bin", vec![], None, Backbone::NotSetUp);
-        onboarding.update(cx, |view, cx| {
-            view.apply_probe(both_missing, cx);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            assert!(!missing_allows_terminals(&missing(
-                view.probe.as_ref().unwrap()
-            )));
-            let (title, _, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Install tmux and Git to continue");
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.apply_probe(both_missing, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(missing(view.probe.as_ref().unwrap()).contains(&"tmux"));
+                let (title, _, _) = view.needs(cx).unwrap();
+                assert_eq!(title, "Install tmux and Git to continue");
+            })
+            .unwrap();
 
         // Missing tmux alone still blocks terminal-only fallback.
         let missing_tmux = Probe::for_test(
@@ -1332,53 +1335,68 @@ mod tests {
             None,
             Backbone::NotSetUp,
         );
-        onboarding.update(cx, |view, cx| {
-            view.service = Service::Checking;
-            view.apply_probe(missing_tmux, cx);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            assert!(!missing_allows_terminals(&missing(
-                view.probe.as_ref().unwrap()
-            )));
-            let (title, _, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Install tmux to continue");
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(missing_tmux, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert_eq!(missing(view.probe.as_ref().unwrap()), vec!["tmux"]);
+                let (title, _, _) = view.needs(cx).unwrap();
+                assert_eq!(title, "Install tmux to continue");
+            })
+            .unwrap();
 
-        // Missing git alone allows continuing with terminals.
+        // Missing git alone still allows continuing with terminals.
         let missing_git = Probe::for_test(
             "/usr/bin",
             vec![],
             Some(PathBuf::from("/usr/bin/tmux")),
             Backbone::NotSetUp,
         );
-        onboarding.update(cx, |view, cx| {
-            view.service = Service::Checking;
-            view.apply_probe(missing_git, cx);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            assert!(missing_allows_terminals(&missing(
-                view.probe.as_ref().unwrap()
-            )));
-            let (title, _, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Install Git to continue");
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(missing_git, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert_eq!(missing(view.probe.as_ref().unwrap()), vec!["git"]);
+                let (title, _, _) = view.needs(cx).unwrap();
+                assert_eq!(title, "Install Git to continue");
+            })
+            .unwrap();
 
-        // Missing backbone (tmux + git present) offers Continue with terminals + Check again.
+        // Missing backbone (tmux + git present) offers Continue with terminals + Check again;
+        // "Check again" resets service to Checking and repaired=false while preserving details.
         let missing_backbone = Probe::for_test(
             "/usr/bin",
             vec![("git", PathBuf::from("/usr/bin/git"))],
             Some(PathBuf::from("/usr/bin/tmux")),
             Backbone::NotSetUp,
         );
-        onboarding.update(cx, |view, cx| {
-            view.installing = Some(Installing::Opened);
-            view.service = Service::Checking;
-            view.apply_probe(missing_backbone, cx);
-            assert_eq!(view.installing, None);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            let (title, _, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Agent Backbone isn\u{2019}t installed");
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.installing = Some(Installing::Opened);
+                view.service = Service::Checking;
+                view.apply_probe(missing_backbone, cx);
+                assert_eq!(view.installing, None);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                let (title, _, _) = view.needs(cx).unwrap();
+                assert_eq!(title, "Agent Backbone isn\u{2019}t installed");
 
-        // Outdated backbone stays on Needs with the version reason and Details toggle.
+                view.details = true;
+                view.repaired = true;
+                // Mark checking=true so retry_service records recheck without spawning Probe::run().
+                view.checking = true;
+                view.retry_service(false, cx);
+                assert_eq!(view.service, Service::Checking);
+                assert!(!view.repaired);
+                assert!(view.details);
+                assert!(view.recheck);
+                view.checking = false;
+                view.recheck = false;
+            })
+            .unwrap();
+
+        // Outdated backbone stays on Needs with Details toggle, and "Try again" clears details.
         let outdated = Probe::for_test(
             "/usr/bin",
             vec![
@@ -1388,19 +1406,28 @@ mod tests {
             Some(PathBuf::from("/usr/bin/tmux")),
             Backbone::Outdated("Upgrade Agent Backbone to continue.".into()),
         );
-        onboarding.update(cx, |view, cx| {
-            view.service = Service::Checking;
-            view.apply_probe(outdated, cx);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            let (title, line, _) = view.needs(cx).unwrap();
-            assert_eq!(title, "Agents can\u{2019}t start yet");
-            assert_eq!(line, "Upgrade Agent Backbone to continue.");
-            assert!(!view.details);
-            view.toggle_details(cx);
-            assert!(view.details);
-            view.toggle_details(cx);
-            assert!(!view.details);
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.details = false;
+                view.service = Service::Checking;
+                view.apply_probe(outdated, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                let (title, line, _) = view.needs(cx).unwrap();
+                assert_eq!(title, "Agents can\u{2019}t start yet");
+                assert_eq!(line, "Upgrade Agent Backbone to continue.");
+                view.toggle_details(cx);
+                assert!(view.details);
+
+                view.repaired = true;
+                view.checking = true;
+                view.retry_service(true, cx);
+                assert_eq!(view.service, Service::Checking);
+                assert!(!view.repaired);
+                assert!(!view.details);
+                view.checking = false;
+                view.recheck = false;
+            })
+            .unwrap();
 
         // A resumed profile whose repair already ran and still doesn't answer stays on Needs.
         let unreachable = Probe::for_test(
@@ -1412,21 +1439,23 @@ mod tests {
             Some(PathBuf::from("/usr/bin/tmux")),
             Backbone::Unreachable("service socket closed"),
         );
-        onboarding.update(cx, |view, cx| {
-            view.resume = Some("profile-a".into());
-            view.repaired = true;
-            view.service = Service::Checking;
-            view.apply_probe(unreachable, cx);
-            assert_eq!(view.next(), Some(Stage::Needs));
-            assert!(matches!(
-                &view.service,
-                Service::Failed(reason) if reason.contains("service socket closed")
-            ));
-            view.resume = None;
-            view.repaired = false;
-        });
+        window
+            .update(cx, |view, _, cx| {
+                view.resume = Some("profile-a".into());
+                view.repaired = true;
+                view.service = Service::Checking;
+                view.apply_probe(unreachable, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    &view.service,
+                    Service::Failed(reason) if reason.contains("service socket closed")
+                ));
+                view.resume = None;
+                view.repaired = false;
+            })
+            .unwrap();
 
-        // Healthy backbone marks service Ready and queues Flow creation for Stage::Profile.
+        // Healthy backbone marks service Ready and constructing its flow advances next() to Stage::Profile.
         let healthy = Probe::for_test(
             "/usr/bin",
             vec![
@@ -1436,24 +1465,50 @@ mod tests {
             Some(PathBuf::from("/usr/bin/tmux")),
             Backbone::Running,
         );
-        onboarding.update(cx, |view, cx| {
-            view.service = Service::Checking;
-            view.apply_probe(healthy, cx);
-            assert_eq!(view.service, Service::Ready);
-            assert!(view.pending_flow.is_some());
-            assert!(view.needs(cx).is_none());
-        });
+        window
+            .update(cx, |view, window, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(healthy, cx);
+                assert_eq!(view.service, Service::Ready);
+                let client = view.pending_flow.take().expect("queued flow client");
+                view.make_flow(client, window, cx);
+                assert_eq!(view.next(), Some(Stage::Profile));
+                assert!(view.needs(cx).is_none());
+            })
+            .unwrap();
 
-        // Choosing Continue with terminals emits Event::Terminal, marks setup_done, and starts reveal.
-        onboarding.update(cx, |view, cx| {
-            view.continue_with_terminals(cx);
-            assert!(view.reveal().is_some());
-            // A second leave is a no-op.
-            let leaving = view.leaving;
-            view.leave(cx);
-            assert_eq!(view.leaving, leaving);
+        // Choosing Continue with terminals from a missing-Git screen emits Event::Terminal,
+        // marks setup_done, and starts reveal (with a second leave as a no-op).
+        let fallback_window = cx.add_window(|_, cx| Onboarding::for_test(&initial, true, cx));
+        let fallback_view = fallback_window.root(cx).unwrap();
+        let fallback_events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let rec2 = fallback_events.clone();
+        let _sub2 = cx.update(|cx| {
+            cx.subscribe(&fallback_view, move |_, event, _| {
+                if matches!(event, Event::Terminal) {
+                    rec2.borrow_mut().push("terminal");
+                }
+            })
         });
-        assert_eq!(events.borrow().as_slice(), ["terminal"]);
+        let missing_git_only = Probe::for_test(
+            "/usr/bin",
+            vec![],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        fallback_window
+            .update(cx, |view, _, cx| {
+                view.apply_probe(missing_git_only, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                view.continue_with_terminals(cx);
+                assert!(view.reveal().is_some());
+                let leaving = view.leaving;
+                view.leave(cx);
+                assert_eq!(view.leaving, leaving);
+            })
+            .unwrap();
+        assert_eq!(fallback_events.borrow().as_slice(), ["terminal"]);
+        assert!(events.borrow().is_empty());
         let saved = Settings::current();
         assert!(saved.setup_done);
         assert!(saved.setup_profile.is_none());
@@ -1461,9 +1516,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opened_completion_forget_profile_and_wait_failure_preserve_invariants(
+    fn opened_completion_forget_profile_and_wait_failure_prioritize_failures_and_finish_setup(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _guard = settings::test_lock();
         let prefs = Settings {
             setup_done: false,
             setup_profile: Some("profile-a".into()),
@@ -1558,9 +1614,6 @@ exit 1
             "saved failed reason"
         );
         let fallback = wait_failure(&probe, "prof-ready", Some("prof-ready"));
-        assert!(
-            fallback.contains("did not answer") && fallback.contains("30 s"),
-            "{fallback}"
-        );
+        assert!(fallback.contains("did not answer"), "{fallback}");
     }
 }

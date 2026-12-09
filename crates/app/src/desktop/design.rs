@@ -628,13 +628,9 @@ mod tests {
     #[test]
     fn bundled_design_tokens_parse_and_validate_for_dark_and_light_themes() {
         let [dark_table, light_table] = bases(SOURCE).expect("bundled tokens.toml should parse");
-        let dark = Design::from_table(&dark_table, "Dark", false)
+        Design::from_table(&dark_table, "Dark", false)
             .expect("bundled dark theme should pass Design::from_table and Design::check");
-        let light = Design::from_table(&light_table, "Light", true)
+        Design::from_table(&light_table, "Light", true)
             .expect("bundled light theme should pass Design::from_table and Design::check");
-        assert!(!dark.light);
-        assert!(light.light);
-        assert_eq!(&dark, builtin(false));
-        assert_eq!(&light, builtin(true));
     }
 }

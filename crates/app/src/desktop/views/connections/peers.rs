@@ -913,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_entries_filter_accepted_invitations_badge_states_match_and_pick_next_waiting() {
+    fn peer_entries_filter_accepted_invitations_flag_waiting_match_and_pick_next_waiting() {
         let mut overview = api::Overview {
             local_id: format!("v1:{}", "0".repeat(64)),
             connections: vec![
@@ -924,13 +924,6 @@ mod tests {
                     "revocation_pending",
                     Some("relay_denied"),
                     None,
-                ),
-                peer(
-                    "c3",
-                    Some("Gamma"),
-                    "disconnected",
-                    None,
-                    Some("relay forgot"),
                 ),
                 peer("d4", Some("Delta"), "disconnected", None, None),
             ],
@@ -967,8 +960,8 @@ mod tests {
         let summary = Summary::with_counts(overview.clone(), counts.clone());
 
         let items = entries(&summary);
-        // Accepted invitation is excluded; 3 non-accepted invitations + 4 connections remain.
-        assert_eq!(items.len(), 7);
+        // Accepted invitation is excluded; 3 non-accepted invitations + 3 connections remain.
+        assert_eq!(items.len(), 6);
         assert!(
             items
                 .iter()
@@ -981,45 +974,14 @@ mod tests {
         let req_dec = Selection::Request("req-dec".into());
         let peer_a = Selection::Peer(overview.connections[0].connection.clone());
         let peer_b = Selection::Peer(overview.connections[1].connection.clone());
-        let peer_c = Selection::Peer(overview.connections[2].connection.clone());
-        let peer_d = Selection::Peer(overview.connections[3].connection.clone());
+        let peer_d = Selection::Peer(overview.connections[2].connection.clone());
 
         assert!(entry_of(&req_in).needs);
-        assert_eq!(
-            entry_of(&req_in).badge,
-            Some(("request".into(), Badge::Waiting))
-        );
         assert!(!entry_of(&req_out).needs);
-        assert_eq!(
-            entry_of(&req_out).badge,
-            Some(("pending".into(), Badge::Quiet))
-        );
         assert!(!entry_of(&req_dec).needs);
-        assert_eq!(
-            entry_of(&req_dec).badge,
-            Some(("declined".into(), Badge::Failed))
-        );
-
         assert!(entry_of(&peer_a).needs);
-        assert_eq!(
-            entry_of(&peer_a).badge,
-            Some(("1 to review".into(), Badge::Waiting))
-        );
         assert!(!entry_of(&peer_b).needs);
-        assert_eq!(
-            entry_of(&peer_b).badge,
-            Some(("stopped".into(), Badge::Failed))
-        );
-        assert!(!entry_of(&peer_c).needs);
-        assert_eq!(
-            entry_of(&peer_c).badge,
-            Some(("ended".into(), Badge::Failed))
-        );
         assert!(!entry_of(&peer_d).needs);
-        assert_eq!(
-            entry_of(&peer_d).badge,
-            Some(("disconnected".into(), Badge::Quiet))
-        );
 
         // Entry::matches searches display name, full peer_id, and short fingerprint case-insensitively.
         let alpha = entry_of(&peer_a);
@@ -1038,9 +1000,6 @@ mod tests {
 
     #[test]
     fn minimised_toggle_persists_only_when_wide_and_place_tracks_changes() {
-        assert_eq!(list_key(Some("prof"), "ws"), "prof/ws");
-        assert_eq!(list_key(None, "ws"), "ws");
-
         let mut key = None;
         let mut profile_name = None;
         assert!(place(

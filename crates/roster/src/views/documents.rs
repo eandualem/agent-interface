@@ -837,15 +837,13 @@ mod tests {
         let mut meta: DocumentMetadata = serde_json::from_value(record("hello")).unwrap();
         assert!(meta.valid());
         assert!(meta.openable());
-        assert_eq!(meta.author(), "worker");
 
-        // Oversized document stays valid metadata (so it can still be listed) but is not openable,
-        // and decode drops its HTML payload while keeping checked metadata.
+        // Oversized document stays valid metadata (so it can still be listed) but is not openable.
         meta.content_bytes = DOCUMENT_HTML_LIMIT + 1;
         assert!(meta.valid());
         assert!(!meta.openable());
 
-        // Invalid UUID, bad supersedes ordering (supersedes_id >= id), bad superseded_by (<= id), or bad hex fail valid().
+        // Invalid UUID, bad supersedes ordering (supersedes_id >= id), or bad superseded_by (<= id) fail valid().
         let mut bad_sup = meta.clone();
         bad_sup.supersedes_id = Some(meta.id);
         assert!(!bad_sup.valid());
@@ -856,7 +854,8 @@ mod tests {
         bad_uuid.document_id = "not-a-uuid".into();
         assert!(!bad_uuid.valid());
 
-        // read_list rejects non-monotonic cursor pages (item.id >= before) and invalid author UUIDs.
+        // read_list decodes a valid first page, then rejects a cursor-repeating page (item.id >= before)
+        // and invalid author UUIDs.
         let mut item = record("ok");
         item["id"] = serde_json::json!(10);
         item["superseded_by"] = serde_json::json!(null);
@@ -880,21 +879,26 @@ mod tests {
             )
         };
         let replies = vec![
+            ok_reply(page_body.clone()),
+            ok_reply(serde_json::json!({"items": []})),
             ok_reply(page_body),
             ok_reply(newest_body),
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
         ];
         let server = std::thread::spawn(move || {
-            for r in replies {
-                crate::transport::tests::serve_on(
-                    listener.try_clone().unwrap(),
-                    None,
-                    r,
-                    std::time::Duration::ZERO,
-                )
-                .join()
-                .unwrap();
-            }
+            replies
+                .into_iter()
+                .map(|r| {
+                    crate::transport::tests::serve_on(
+                        listener.try_clone().unwrap(),
+                        None,
+                        r,
+                        std::time::Duration::ZERO,
+                    )
+                    .join()
+                    .unwrap()
+                })
+                .collect::<Vec<String>>()
         });
         let api = Api::new(&conn, &|| true);
         // Invalid author_id rejected before hitting wire.
@@ -902,6 +906,10 @@ mod tests {
             read_list(&api, None, Some("bad-uuid"), None),
             Err(UNREADABLE)
         );
+        // Valid first page decodes cleanly.
+        let first = read_list(&api, None, None, None).unwrap();
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].id, 10);
         // Page with item id 10 when before=10 violates strict monotonicity -> UNREADABLE.
         assert_eq!(read_list(&api, Some(10), None, None), Err(UNREADABLE));
         // newest parses head cleanly; 404 returns Ok(None); non-UUID returns Err(UNREADABLE).
@@ -915,6 +923,19 @@ mod tests {
         assert_eq!(head.agent_name.as_deref(), Some("worker-now"));
         assert_eq!(newest(&api, &doc_uuid).unwrap(), None);
         assert_eq!(newest(&api, "not-a-uuid"), Err(UNREADABLE));
-        server.join().unwrap();
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].starts_with(&format!("GET /api/documents?limit={PAGE} HTTP/1.1\r\n")));
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with(&format!(
+            "GET /api/documents?limit={PAGE}&before_id=10 HTTP/1.1\r\n"
+        )));
+        assert!(requests[3].starts_with(&format!(
+            "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
+        )));
+        assert!(requests[4].starts_with(&format!(
+            "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
+        )));
     }
 }

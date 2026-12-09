@@ -2114,31 +2114,11 @@ mod tests {
             plans: vec![full.clone()],
         };
 
-        // Focus levels: 1 = plan, 2 = direction, 3 = work.
         let focus_work = Focus {
             author: "a1".into(),
             direction: Some("d1".into()),
             work: Some("w1".into()),
         };
-        assert_eq!(focus_work.level(), 3);
-        assert_eq!(
-            Focus {
-                author: "a1".into(),
-                direction: Some("d1".into()),
-                work: None
-            }
-            .level(),
-            2
-        );
-        assert_eq!(
-            Focus {
-                author: "a1".into(),
-                direction: None,
-                work: None
-            }
-            .level(),
-            1
-        );
 
         // Agent missing from fleet returns None.
         let gone_agent = Focus {

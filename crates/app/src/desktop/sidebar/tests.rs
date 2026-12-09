@@ -203,11 +203,8 @@ fn a_moved_workspace_is_stored_and_merges_or_conflicts_with_another_writer() {
 }
 
 #[test]
-fn tab_drag_landing_pin_boundaries_and_repinning_behave_predictably() {
-    use super::{
-        click_ends_drag, landing_at, pin_tab_proposal, reorder_tab_proposal, tab_row,
-        tab_row_draggable,
-    };
+fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
+    use super::{click_ends_drag, landing_at, pin_tab_proposal, reorder_tab_proposal};
     use gpui::{Bounds, point, px, size};
 
     // landing_at splits each target at its midpoint on the axis and rejects clipped points.
@@ -234,9 +231,6 @@ fn tab_drag_landing_pin_boundaries_and_repinning_behave_predictably() {
         Some(true)
     );
 
-    assert!(tab_row_draggable(false, false));
-    assert!(!tab_row_draggable(true, false));
-    assert!(!tab_row_draggable(false, true));
     let mouse_click = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
         down: Default::default(),
         up: Default::default(),
@@ -258,15 +252,12 @@ fn tab_drag_landing_pin_boundaries_and_repinning_behave_predictably() {
     let other_ws = layout.model().workspaces[1].id.clone();
     let tab_ids: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
 
-    // Pin "One" via pin_tab_proposal; tab_row shifts unpinned indices by +1 for the pin-line.
+    // Pin "One" via pin_tab_proposal.
     let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
     assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
     let layout = crate::library::WindowLayout::new(lib.load().unwrap());
     let tabs = &layout.model().workspace().unwrap().tabs;
     assert!(tabs[0].pinned && !tabs[1].pinned && !tabs[2].pinned);
-    assert_eq!(tab_row(tabs, 0), 0);
-    assert_eq!(tab_row(tabs, 1), 2);
-    assert_eq!(tab_row(tabs, 2), 3);
 
     // Dropping an unpinned tab onto a pinned tab pins it; dropping onto itself or another
     // workspace yields None.

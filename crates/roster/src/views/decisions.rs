@@ -625,14 +625,16 @@ mod tests {
             note,
         };
 
-        // fitting caps at MOST_ANSWERS and at BODY_LIMIT bytes.
+        // fitting caps at MOST_ANSWERS and measures serialized JSON bytes (not char count),
+        // so escaped/multibyte notes whose serialized form crosses BODY_LIMIT are rejected.
         let many: Vec<AnswerDraft> = (0..MOST_ANSWERS + 5)
             .map(|i| draft(&format!("d-{i}"), None))
             .collect();
         assert_eq!(fitting(&many), MOST_ANSWERS);
 
-        let huge_note = "x".repeat(BODY_LIMIT);
-        assert_eq!(fitting(&[draft("d-big", Some(huge_note))]), 0);
+        let escaped_note = "\"".repeat(BODY_LIMIT / 2);
+        assert!(escaped_note.len() < BODY_LIMIT);
+        assert_eq!(fitting(&[draft("d-big", Some(escaped_note))]), 0);
 
         // Empty submission is refused locally without hitting the wire.
         let (_dir, conn, listener) = crate::transport::tests::served_connection();
@@ -681,16 +683,19 @@ mod tests {
             reply(500, serde_json::json!({"detail": {"message": "boom"}})),
         ];
         let server = std::thread::spawn(move || {
-            for r in replies {
-                crate::transport::tests::serve_on(
-                    listener.try_clone().unwrap(),
-                    None,
-                    r,
-                    std::time::Duration::ZERO,
-                )
-                .join()
-                .unwrap();
-            }
+            replies
+                .into_iter()
+                .map(|r| {
+                    crate::transport::tests::serve_on(
+                        listener.try_clone().unwrap(),
+                        None,
+                        r,
+                        std::time::Duration::ZERO,
+                    )
+                    .join()
+                    .unwrap()
+                })
+                .collect::<Vec<String>>()
         });
 
         let pair = [draft(&queue.items[0].decision_id, None), draft("d-2", None)];
@@ -701,10 +706,6 @@ mod tests {
         );
         assert!(
             matches!(&judged[1], Judged::Refused { reason, decision: None } if reason == "revised")
-        );
-        assert_eq!(
-            refusal_text("revised"),
-            "The question changed since you read it. Read it again and answer."
         );
 
         let one = [draft("d-1", None)];
@@ -721,6 +722,18 @@ mod tests {
         );
         assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
 
-        server.join().unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (idx, req_id) in ["req-1", "req-2", "req-3", "req-4", "req-5"]
+            .iter()
+            .enumerate()
+        {
+            assert!(requests[idx].starts_with("POST /api/decisions/answers HTTP/1.1\r\n"));
+            assert!(
+                requests[idx]
+                    .to_ascii_lowercase()
+                    .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+            );
+        }
     }
 }

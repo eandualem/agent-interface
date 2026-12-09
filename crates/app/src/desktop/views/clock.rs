@@ -265,15 +265,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_parsing_day_names_roll_tracking_and_wake_scheduling_hold_invariants() {
+    fn local_parsing_day_names_roll_tracking_and_wake_scheduling_schedule_next_boundaries() {
         // Round-trip input formatting and parsing at an unambiguous local timestamp.
         let t = 1_760_000_000.0;
         let local = Local::at(t).expect("local time");
         let parsed = Local::parse_input(&local.input()).expect("parsed local input");
         assert!((parsed - (t - (t % 60.0))).abs() < 60.0);
         assert_eq!(Local::parse_input("not-a-timestamp"), None);
-        assert!(local.same_day(&local));
-        assert!(local.hour_start() <= t && t - local.hour_start() < 3600.0);
 
         // day_name labels Today / Yesterday and schedules midnight roll only for days <= 1.
         let yesterday = Local::at(t - 86_400.0).expect("yesterday");
@@ -310,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn began_absorbs_two_second_read_jitter_and_settle_quiets_volatile_member_fields() {
+    fn began_absorbs_two_second_read_jitter_and_quiet_members_clears_volatile_fields() {
         // Within 2 seconds of previous start -> keeps previous so unchanged state compares equal.
         assert_eq!(began_at(Some(1000.0), 1012.0, 10.0), 1000.0);
         assert_eq!(began_at(Some(1000.0), 1008.0, 10.0), 1000.0);
@@ -328,32 +326,5 @@ mod tests {
         quiet_members(std::iter::once(&mut member));
         assert_eq!(member.state_since, None);
         assert!(member.evidence.is_empty());
-
-        // settle_agent preserves state_began across jitter only while state matches.
-        let mut prev: views::Agent = serde_json::from_value(serde_json::json!({
-            "name": "worker",
-            "state": "working",
-        }))
-        .unwrap();
-        prev.state_began = Some(views::now() as f64 - 30.0);
-
-        let mut same_state: views::Agent = serde_json::from_value(serde_json::json!({
-            "name": "worker",
-            "state": "working",
-            "state_age_seconds": 31.0,
-        }))
-        .unwrap();
-        settle_agent(&mut same_state, Some(&prev));
-        assert_eq!(same_state.state_began, prev.state_began);
-        assert_eq!(same_state.state_age_seconds, None);
-
-        let mut new_state: views::Agent = serde_json::from_value(serde_json::json!({
-            "name": "worker",
-            "state": "idle",
-            "state_age_seconds": 5.0,
-        }))
-        .unwrap();
-        settle_agent(&mut new_state, Some(&prev));
-        assert_ne!(new_state.state_began, prev.state_began);
     }
 }

@@ -909,6 +909,30 @@ fn replace_keeping_with(
 }
 
 #[cfg(test)]
+pub(crate) struct SettingsGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Settings,
+}
+
+#[cfg(test)]
+impl Drop for SettingsGuard {
+    fn drop(&mut self) {
+        self.previous.apply();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_lock() -> SettingsGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let previous = Settings::current();
+    SettingsGuard {
+        _lock: lock,
+        previous,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1054,7 +1078,7 @@ mod tests {
         let size = &super::super::design::builtin(false).size;
         let sidebar = *sidebar_widths_in(size).start() + 10;
         let conversation = *conversation_widths_in(size).start() + 20;
-        let mut settings = Settings {
+        let settings = Settings {
             logging: crate::diagnostics::Level::Debug,
             theme: "light".into(),
             font_size: 15.0,
@@ -1123,8 +1147,10 @@ mod tests {
         assert_eq!(parsed.setup_profile, None);
         assert_eq!(parsed.setup_identity, None);
         assert_eq!(parsed.terms, None);
+    }
 
-        // path_from prefers XDG_CONFIG_HOME, then HOME/.config, then account home.
+    #[test]
+    fn settings_path_prefers_xdg_then_home_then_account_directory() {
         assert_eq!(
             path_from(Some("/xdg".into()), Some("/home/u".into()), || Some(
                 PathBuf::from("/acct")
@@ -1144,17 +1170,11 @@ mod tests {
             Some(PathBuf::from("/acct/.config/agent-interface/settings.toml"))
         );
         assert_eq!(path_from(None, None, || None), None);
-
-        // Reset local variable use cleanly.
-        settings.pane_headers = PaneHeaders::Off;
-        assert_eq!(
-            Settings::parse(&settings.to_toml()).pane_headers,
-            PaneHeaders::Off
-        );
     }
 
     #[test]
     fn widths_clamp_and_peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
+        let _guard = test_lock();
         let size = &super::super::design::tokens().size;
         let sidebar_bounds = sidebar_widths_in(size);
         set_sidebar_width(0);
@@ -1180,7 +1200,7 @@ mod tests {
         assert_eq!(parsed.minimised_peer_lists.last().unwrap(), "dup");
         assert_eq!(parsed.minimised_peer_lists.first().unwrap(), "k-4");
 
-        // Live per-profile peer list tracking evicts oldest past limit and forgets by workspace ID.
+        // Live per-profile peer list tracking forgets only the target workspace across profiles.
         Settings::default().apply();
         set_peer_list_minimised("prof-a/ws-1", true);
         set_peer_list_minimised("prof-b/ws-1", true);

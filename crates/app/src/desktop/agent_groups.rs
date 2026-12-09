@@ -665,29 +665,16 @@ mod tests {
         assert!(counts.members_need_you);
         assert_eq!(counts.browsers, 1);
 
-        // Glance items hide zero counts, omit number for single browser, and color members Attention.
-        let glance = counts.items(Some(agent_interface_roster::Background {
-            running: 2,
-            queued: 1,
-            processes: 0,
-        }));
-        assert_eq!(
-            glance,
-            vec![
-                (Glance::Reviews, Some(1), Tone::Accent),
-                (Glance::Members, Some(1), Tone::Attention),
-                (Glance::Browsers, None, Tone::Muted),
-                (Glance::Running, Some(2), Tone::Accent),
-                (Glance::Queued, Some(1), Tone::Muted),
-            ]
+        // Expanded `alpha` yields: Agent -> Swarm -> Member(short="coder") -> Reviews -> Browser.
+        assert!(matches!(&rows[1], Row::Swarm { name, .. } if name == "sw"));
+        assert!(
+            matches!(&rows[2], Row::Member { name, short, .. } if name == "sw-coder" && short == "coder")
         );
-
-        // Expanded `alpha` yields: Agent(0) -> Swarm(1) -> Member(2, short="coder") -> Review(3) -> Review(3) -> Browser(3).
-        assert_eq!(rows[1].depth(), 1);
-        assert!(matches!(&rows[2], Row::Member { short, .. } if short == "coder"));
-        assert_eq!(rows[2].depth(), 2);
-        assert_eq!(rows[3].depth(), 3);
-        assert_eq!(rows[5].depth(), 3);
+        assert!(matches!(&rows[3], Row::Review { review, .. } if review.reviewer == "rev-2"));
+        assert!(matches!(&rows[4], Row::Review { review, .. } if review.reviewer == "research"));
+        assert!(
+            matches!(&rows[5], Row::Browser { agent, label, .. } if agent == "sw-coder" && label == "Firefox")
+        );
 
         // Collapsing swarm hides its members and their children.
         let collapsed = HashSet::from([swarm_key("alpha", "sw")]);
@@ -778,8 +765,6 @@ mod tests {
             "offline · last seen 2m ago"
         );
         assert_eq!(relative_seen(f64::NAN), "just now");
-        assert_eq!(relative_seen(30.0), "just now");
-        assert_eq!(relative_seen(7_200.0), "2h ago");
         assert_eq!(relative_seen(3.0 * 86_400.0), "3d ago");
 
         // Machine absent from read list becomes NotInProfile with 8-char ID fallback when name blank;

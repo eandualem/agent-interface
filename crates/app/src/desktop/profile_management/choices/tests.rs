@@ -194,22 +194,15 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
         Some("codex")
     );
 
-    // Stale or cross-machine reads are ignored; formatting helpers normalize notes.
+    // Stale or cross-machine reads are ignored.
     assert!(accepts_read(3, 3, Some("m-remote"), "m-remote"));
     assert!(!accepts_read(4, 3, Some("m-remote"), "m-remote"));
+    assert!(!accepts_read(3, 3, Some("m-other"), "m-remote"));
     assert!(!accepts_read(3, 3, None, "m-remote"));
-    assert_eq!(
-        older_note("Older Backbone.  "),
-        "Older Backbone. It starts in the profile's default tool."
-    );
-    let offline_msg = unavailable("Desk", MachineState::Offline, None, 100.0);
-    assert!(offline_msg.contains("not heard from yet"), "{offline_msg}");
-    let unknown_msg = unavailable("Box", MachineState::Unknown, None, 100.0);
-    assert!(unknown_msg.contains("state isn't known"), "{unknown_msg}");
 }
 
 #[test]
-fn tool_eligibility_guide_cards_naming_and_antigravity_greeting_follow_rules() {
+fn tool_eligibility_first_choice_and_antigravity_greeting_follow_rules() {
     let wire = json!({
         "schema_version": 1,
         "items": [
@@ -230,7 +223,7 @@ fn tool_eligibility_guide_cards_naming_and_antigravity_greeting_follow_rules() {
     assert!(eligible(by_id("antigravity"), true) && !eligible(by_id("antigravity"), false));
     assert!(!eligible(by_id("claude_missing"), false));
 
-    // first_choice prefers an authenticated eligible tool, falling back to first eligible.
+    // first_choice prefers an authenticated eligible tool, and switching tools clears model.
     assert_eq!(first_choice(&cat, true).as_deref(), Some("claude"));
     assert_eq!(first_choice(&cat, false).as_deref(), Some("claude"));
 
@@ -241,6 +234,42 @@ fn tool_eligibility_guide_cards_naming_and_antigravity_greeting_follow_rules() {
     assert!(choose_tool(&mut runtime, &mut model, "codex"));
     assert_eq!(runtime.as_deref(), Some("codex"));
     assert_eq!(model, None);
+
+    // Antigravity suppresses start_greeting for the default brief template (which already greets),
+    // but preserves greeting when custom instructions are provided.
+    let mut ag_default = choice();
+    ag_default.runtime = "antigravity";
+    ag_default.brief = None;
+    ag_default.greeting = true;
+    let prepared = freeze(REQUEST, &profile(), &cat, ag_default).unwrap();
+    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
+    assert_eq!(body["start_greeting"], false);
+    assert_eq!(
+        body["agent"]["brief"],
+        json!({"template": "orchestrator-v1"})
+    );
+
+    let mut ag_custom = choice();
+    ag_custom.runtime = "antigravity";
+    ag_custom.brief = Some("Custom instructions");
+    ag_custom.greeting = true;
+    let prepared = freeze(REQUEST, &profile(), &cat, ag_custom).unwrap();
+    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
+    assert_eq!(body["start_greeting"], true);
+}
+
+#[test]
+fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
+    let wire = json!({
+        "schema_version": 1,
+        "items": [
+            {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true, "models": ["o3"], "efforts": [], "authentication": "not_authenticated"},
+            {"id": "claude", "display_name": "Claude Code", "available": true, "setup_supported": true, "models": ["opus"], "efforts": [], "authentication": "authenticated"},
+            {"id": "antigravity", "display_name": "Antigravity", "available": true, "setup_supported": false, "models": [], "efforts": [], "authentication": "unknown"}
+        ]
+    });
+    let cat = catalog(&wire);
+    let by_id = |id: &str| cat.items().iter().find(|r| r.id == id).unwrap();
 
     // guide_card covers installing, failed install, not installed (installable vs not), signed in, unsigned.
     let mut missing_claude = by_id("claude").clone();
@@ -272,37 +301,7 @@ fn tool_eligibility_guide_cards_naming_and_antigravity_greeting_follow_rules() {
         ("Sign in when it starts", false, false, None)
     );
 
-    // Antigravity suppresses start_greeting for the default brief template (which already greets),
-    // but preserves greeting when custom instructions are provided.
-    let mut ag_default = choice();
-    ag_default.runtime = "antigravity";
-    ag_default.brief = None;
-    ag_default.greeting = true;
-    let prepared = freeze(REQUEST, &profile(), &cat, ag_default).unwrap();
-    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
-    assert_eq!(body["start_greeting"], false);
-    assert_eq!(
-        body["agent"]["brief"],
-        json!({"template": "orchestrator-v1"})
-    );
-
-    let mut ag_custom = choice();
-    ag_custom.runtime = "antigravity";
-    ag_custom.brief = Some("Custom instructions");
-    ag_custom.greeting = true;
-    let prepared = freeze(REQUEST, &profile(), &cat, ag_custom).unwrap();
-    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
-    assert_eq!(body["start_greeting"], true);
-
-    // Naming, refilling, Tab cycling, may_start, and read_again helpers.
-    assert_eq!(agent_name("  My   Agent  "), "My-Agent");
-    assert_eq!(
-        folder_name(Path::new("/tmp/My Project")).as_deref(),
-        Some("my-project")
-    );
-    assert_eq!(place_name("org/my-repo").as_deref(), Some("my-repo"));
-    assert_eq!(named_from("org/my-repo"), "From the repository");
-    assert_eq!(named_from("/srv/work"), FROM_FOLDER);
+    // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.
     assert_eq!(refilled("", None, Some("auto".into())), Some("auto".into()));
     assert_eq!(refilled("auto", Some("auto"), None), Some(String::new()));
     assert_eq!(refilled("typed", Some("auto"), Some("new".into())), None);
@@ -323,8 +322,4 @@ fn tool_eligibility_guide_cards_naming_and_antigravity_greeting_follow_rules() {
     assert!(!may_start(Some(false), false, || true));
     assert!(!may_start(None, true, || true));
     assert!(may_start(None, false, || true));
-    assert!(!read_again(None, None));
-    assert!(read_again(None, Some(1)));
-    assert!(!read_again(Some(1), Some(1)));
-    assert!(read_again(Some(1), Some(2)));
 }

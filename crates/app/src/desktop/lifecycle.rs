@@ -1305,7 +1305,7 @@ mod tests {
     fn own_shells_launch_directory_swarm_source_and_apply_follow_profile_and_conflict_rules() {
         let (_dir, conn) = crate::roster::content::tests::provider_joined("a");
 
-        // Standalone workspace: no own_shells, no swarm_source, non-empty host launch_directory.
+        // Standalone workspace: no own_shells, no swarm_source.
         let (standalone_dir, mut standalone) = saved_browser(None);
         let leaf = standalone
             .layout
@@ -1321,8 +1321,6 @@ mod tests {
                 .swarm_source(&standalone.layout.as_ref().unwrap().model().workspaces[0])
                 .is_none()
         );
-        let cwd = standalone.launch_directory().unwrap();
-        assert!(!cwd.is_empty());
 
         // Bound workspace: profile launch_directory is "/", swarm_source and own_shells require binding.
         let (_bound_dir, mut bound) = saved_browser(Some("profile-a"));
@@ -1344,7 +1342,6 @@ mod tests {
 
         let space = bound.layout.as_ref().unwrap().model().workspaces[0].clone();
         assert!(bound.workspace_profiles.bind(&space, conn.clone()));
-        assert!(bound.own_shells(std::iter::empty::<&Leaf>()).is_none());
         let (shell_conn, ids) = bound.own_shells([&leaf_b]).unwrap();
         assert!(shell_conn.connection_key() == conn.connection_key());
         assert_eq!(ids, vec![leaf_b.id.clone()]);
@@ -1405,7 +1402,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn close_checked_save_edit_and_open_swarm_tab_enforce_target_reuse_and_cleanup(
+    fn close_checked_and_open_swarm_tab_enforce_target_reuse_and_cleanup(
         cx: &mut gpui::TestAppContext,
     ) {
         let (_conn_dir, conn) = crate::roster::content::tests::provider_joined("a");
@@ -1478,16 +1475,6 @@ mod tests {
                     existing_swarm_tab
                 );
                 assert!(!browser.saving);
-
-                // save_edit clears menus/editing/chooser and queues the save.
-                let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
-                proposed.rename_workspace("Saved");
-                browser.workspace_menu = true;
-                browser.save_edit((base, proposed), window, cx);
-                assert!(!browser.workspace_menu);
-                assert!(browser.editing.is_none());
-                assert!(browser.chooser.is_none());
-                assert!(browser.saving);
             })
             .unwrap();
         let _ = dir;

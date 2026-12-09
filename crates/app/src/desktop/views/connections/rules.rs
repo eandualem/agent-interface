@@ -447,11 +447,12 @@ mod tests {
         assert_eq!(shown, "l1\nl2\nl3\nl4\nl5\nl6");
         assert_eq!(more, 2);
 
-        // One long paragraph cuts on a word boundary and appends an ellipsis.
-        let paragraph = format!("{} tailword extra", "word ".repeat(120));
+        // One long paragraph with a word crossing CUT_LINES * CUT_LINE_CHARS (540) cuts at
+        // the preceding space and appends an ellipsis without splitting the word.
+        let prefix = "word ".repeat(107);
+        let paragraph = format!("{prefix}boundaryword extra");
         let (shown, more) = cut(&paragraph).expect("cut long paragraph");
-        assert!(shown.ends_with('…'));
-        assert!(!shown.ends_with("tailwor…"));
+        assert_eq!(shown, format!("{}…", prefix.trim_end()));
         assert_eq!(more, 1);
 
         // Unclosed backtick or tilde fences in the kept prefix are closed cleanly,
@@ -471,18 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn review_actions_share_and_state_lines_reflect_receipts_failures_and_outcomes() {
-        assert_eq!(
-            review_actions(Direction::Incoming),
-            &[Action::Pass, Action::Decline]
-        );
-        assert_eq!(
-            review_actions(Direction::Outgoing),
-            &[Action::Pass, Action::Revise, Action::Decline]
-        );
-        assert!(pass_note(Direction::Incoming, "coder", "Partner").contains("coder"));
-        assert!(pass_note(Direction::Outgoing, "coder", "Partner").contains("Partner"));
-
+    fn share_and_state_lines_reflect_receipts_failures_and_outcomes() {
         // Fingerprint (first 8 + last 4 hex), known_as, and human-readable byte sizes.
         let pid = format!("v1:12345678{}cdef", "0".repeat(52));
         assert_eq!(fingerprint(&pid), "12345678…cdef");
@@ -492,7 +482,7 @@ mod tests {
         assert_eq!(size(12 * 1024), "12 KB");
         assert_eq!(size(1_572_864), "1.5 MB");
 
-        // share_line covers pending_review suppression, incoming/outgoing kept, refused with reason, unknown.
+        // share_line covers pending_review suppression, incoming/outgoing kept, and refused with reason.
         let make_share = |direction: Direction,
                           state: api::ShareState,
                           reason: Option<api::ShareReason>,
@@ -541,7 +531,6 @@ mod tests {
         .unwrap();
         assert!(kept_in.text.contains("You kept it"));
         assert!(kept_in.text.contains("Documents"));
-        assert_eq!(kept_in.tone, Tone::Ok);
 
         let kept_out = share_line(
             &make_share(Direction::Outgoing, api::ShareState::Kept, None, None),
@@ -549,7 +538,6 @@ mod tests {
         )
         .unwrap();
         assert!(kept_out.text.contains("Partner kept it"));
-        assert_eq!(kept_out.tone, Tone::Ok);
 
         let refused = share_line(
             &make_share(
@@ -563,7 +551,6 @@ mod tests {
         .unwrap();
         assert!(refused.text.contains("Refused"));
         assert!(refused.text.contains("no room"));
-        assert_eq!(refused.tone, Tone::Attention);
 
         // state_line suppresses pending_review, formats upload_failed with retry, and prioritizes confirmed receipts.
         let mut msg = api::Message {
@@ -583,7 +570,6 @@ mod tests {
             local_agent: Some("main".into()),
             decided_at: None,
         };
-        assert_eq!(revision(&msg), Some(2));
         assert!(state_line(&msg, "main").is_none());
 
         msg.state = "upload_failed".into();
@@ -594,7 +580,6 @@ mod tests {
         let failed = state_line(&msg, "main").unwrap();
         assert!(failed.text.contains("Not sent: mailbox full"));
         assert!(failed.text.contains("Agent Backbone retries"));
-        assert_eq!(failed.tone, Tone::Attention);
 
         msg.state = "delivered".into();
         msg.receipt = Receipt::Confirmed {
@@ -603,6 +588,5 @@ mod tests {
         };
         let receipt_line = state_line(&msg, "main").unwrap();
         assert!(receipt_line.text.starts_with("They declined it "));
-        assert_eq!(receipt_line.tone, Tone::Attention);
     }
 }

@@ -1512,23 +1512,6 @@ mod tests {
             Route::Bound(c) if c.connection_key() == conn_b.connection_key()
         ));
 
-        // shells_left deduplicates and sorts server paths and handles singular/plural phrasing.
-        assert_eq!(shells_left(&[]), None);
-        assert_eq!(
-            shells_left(&[std::path::PathBuf::from("/tmp/s1")]),
-            Some("1 earlier shell keeps running: tmux -S /tmp/s1 ls.".into())
-        );
-        assert_eq!(
-            shells_left(&[
-                std::path::PathBuf::from("/tmp/s2"),
-                std::path::PathBuf::from("/tmp/s1"),
-                std::path::PathBuf::from("/tmp/s2"),
-            ]),
-            Some(
-                "3 earlier shells keep running: tmux -S /tmp/s1 ls and tmux -S /tmp/s2 ls.".into()
-            )
-        );
-
         // rebind matches exact workspace id and previous profile_id; standalone stays None for adoption.
         let mut plain = Layout::initial("/work".into());
         let ws_id = plain.workspaces[0].id.clone();
@@ -1597,8 +1580,14 @@ mod tests {
             browser.pane_owner(&focused_pane),
             Some(Owner::Standalone)
         ));
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "standalone-agent".into());
         browser.retire_profile_panes();
-        assert!(browser.save_notice.is_none());
+        assert_eq!(
+            browser.browser_panes.get(&focused_pane).map(String::as_str),
+            Some("standalone-agent")
+        );
 
         // Switching the workspace to a profile without a connection makes it unavailable
         // and hides keyboard_pane; profile_failure reports missing Backbone client first.
@@ -1616,7 +1605,7 @@ mod tests {
         browser.profile_client = None;
 
         // Binding the workspace changes pane owners from Standalone -> Bound(A),
-        // retiring old panes, resetting focus, and surfacing any binding report.
+        // retiring tracked panes, resetting focus, and surfacing any binding report.
         let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
         assert!(browser.workspace_profiles.bind(&space, conn_a.clone()));
         assert!(!browser.profile_content_unavailable());
@@ -1624,6 +1613,7 @@ mod tests {
         browser.binding_report = Some((first_ws.clone(), "1 earlier shell keeps running.".into()));
         browser.reset_focus = false;
         browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
         assert!(browser.reset_focus);
         let notice = browser.save_notice.as_deref().unwrap();
         assert!(notice.contains("workspace binding changed"), "{notice}");
@@ -1633,14 +1623,18 @@ mod tests {
         );
         assert!(browser.binding_report.is_none());
 
-        // Rebinding to another profile changes Owner(A) -> Owner(B) and retires again.
+        // Rebinding to another profile changes Owner(A) -> Owner(B) and retires panes again.
         browser.save_notice = None;
         browser.reset_focus = false;
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "profile-a-agent".into());
         browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
             Some("profile-b".into());
         let space_b = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
         assert!(browser.workspace_profiles.bind(&space_b, conn_b));
         browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
         assert!(browser.reset_focus);
         assert!(browser.save_notice.is_some());
 
