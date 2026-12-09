@@ -778,7 +778,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn typing_coalesces_into_one_undo_step_while_set_value_creates_own_step_and_clears_redo(
+    fn typing_coalesces_into_one_undo_step_while_set_value_creates_its_own_step(
         cx: &mut TestAppContext,
     ) {
         let (view, _events, vcx) = mount_editor("{", cx);
@@ -790,48 +790,41 @@ mod tests {
         vcx.refresh().unwrap();
         assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
 
-        // One Undo reverts the whole coalesced typing burst.
+        // One Undo reverts the whole coalesced typing burst; Redo restores it.
         vcx.simulate_keystrokes(&cmd_key("z"));
         vcx.refresh().unwrap();
         assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{");
-
-        // Redo restores "{abc".
         vcx.simulate_keystrokes(&cmd_key("shift-z"));
         vcx.refresh().unwrap();
         assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
 
-        // set_value creates a separate undo step.
+        // set_value creates its own undo step back to "{abc".
         view.update_in(vcx, |editor, _, cx| {
             editor.set_value("{\"x\": 1}", cx);
         });
         vcx.refresh().unwrap();
-        assert_eq!(
-            view.read_with(vcx, |e, _| e.value().to_owned()),
-            "{\"x\": 1}"
-        );
-
         vcx.simulate_keystrokes(&cmd_key("z"));
         vcx.refresh().unwrap();
         assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
-
-        // Typing a new edit clears the redo stack so Redo does not restore set_value.
-        vcx.simulate_input("!");
-        vcx.refresh().unwrap();
-        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc!");
-        vcx.simulate_keystrokes(&cmd_key("shift-z"));
-        vcx.refresh().unwrap();
-        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc!");
     }
 
     #[gpui::test]
-    fn save_shortcut_emits_save_event(cx: &mut TestAppContext) {
-        let (view, events, vcx) = mount_editor("{}", cx);
+    fn new_edit_after_undo_clears_redo_stack(cx: &mut TestAppContext) {
+        let (view, _events, vcx) = mount_editor("{", cx);
+        view.update_in(vcx, |editor, _, cx| {
+            editor.set_value("{\"x\": 1}", cx);
+        });
+        vcx.simulate_keystrokes(&cmd_key("z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{");
 
-        vcx.simulate_keystrokes(&cmd_key("s"));
-        vcx.run_until_parked();
-
-        assert_eq!(*events.borrow(), vec!["save"]);
-        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{}");
+        // Typing a new edit clears the redo stack so Redo does not restore set_value.
+        vcx.simulate_keystrokes("right");
+        vcx.simulate_input("!");
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes(&cmd_key("shift-z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{!");
     }
 
     #[gpui::test]

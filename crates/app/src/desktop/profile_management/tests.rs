@@ -88,12 +88,9 @@ fn serving_profile_json(
 }
 
 #[gpui::test]
-fn detail_page_loads_serving_profile_mounts_subpanes_and_escapes_back(
-    cx: &mut gpui::TestAppContext,
-) {
+fn detail_page_mounts_served_subpanes_only_when_profile_is_ready(cx: &mut gpui::TestAppContext) {
     // Management mounts PeerIdentity whose shared Inbox wakes a channel from an OS thread.
-    cx.executor().allow_parking();
-    cx.executor().forbid_parking();
+    crate::desktop::tests::allow_external_wakes(cx);
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -110,27 +107,20 @@ fn detail_page_loads_serving_profile_mounts_subpanes_and_escapes_back(
             "machines": [{"id": "machine-mgmt", "name": "laptop", "home": true, "state": "online"}]
         })),
     );
-    let client = fake_show_cli(&root, &serving_profile_json(&server, "mgmt"));
+    let ready_client = fake_show_cli(&root, &serving_profile_json(&server, "mgmt"));
 
-    let (pane, cx) = cx.add_window_view(|_, cx| {
+    let (ready_pane, cx) = cx.add_window_view(|_, cx| {
         Management::new(
-            Some(client),
-            Some(root),
+            Some(ready_client),
+            Some(root.clone()),
             Some(server.profile_id().to_owned()),
             cx,
         )
     });
-    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
-    let flag = backed.clone();
-    let _sub = cx.update(|_, cx| {
-        cx.subscribe(&pane, move |_, _: &Back, _| {
-            flag.set(true);
-        })
-    });
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    pane.read_with(cx, |view, _| {
+    ready_pane.read_with(cx, |view, _| {
         assert!(!view.busy);
         assert!(matches!(view.page, Page::Detail(_)));
         assert!(view.secrets.is_some());
@@ -140,17 +130,43 @@ fn detail_page_loads_serving_profile_mounts_subpanes_and_escapes_back(
         assert!(view.sign_in.is_some());
     });
 
-    pane.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    cx.simulate_keystrokes("escape");
+    let failed_dir = tempfile::tempdir().unwrap();
+    let failed_root = failed_dir.path().canonicalize().unwrap();
+    let failed = serde_json::json!({
+        "state": "failed",
+        "profile_id": "profile-down",
+        "display_name": "Down",
+        "reason": "Database server did not answer"
+    });
+    let failed_client = fake_show_cli(&failed_root, &failed);
+
+    let (failed_pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(
+            Some(failed_client),
+            Some(failed_root),
+            Some("profile-down".into()),
+            cx,
+        )
+    });
     cx.refresh().unwrap();
     cx.run_until_parked();
-    assert!(backed.get());
+
+    failed_pane.read_with(cx, |view, _| {
+        let Page::Detail(profile) = &view.page else {
+            panic!("expected Page::Detail for failed profile");
+        };
+        assert_eq!(profile.item().state, State::Failed);
+        assert!(view.secrets.is_none());
+        assert!(view.machines.is_none());
+        assert!(view.logins.is_none());
+        assert!(view.github.is_none());
+        assert!(view.sign_in.is_none());
+    });
 }
 
 #[gpui::test]
 fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui::TestAppContext) {
-    cx.executor().allow_parking();
-    cx.executor().forbid_parking();
+    crate::desktop::tests::allow_external_wakes(cx);
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -191,8 +207,16 @@ fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui
     cx.refresh().unwrap();
     cx.run_until_parked();
 
+    pane.read_with(cx, |view, cx| {
+        let (logins, _) = view.logins.as_ref().expect("logins section mounted");
+        assert_eq!(
+            logins.read(cx).stored_label("claude"),
+            Some("Not signed in")
+        );
+    });
+
     let cursor = server.request_cursor();
-    // Notification for another profile must not trigger a status re-read here.
+    // Notification for another profile must not trigger a status re-read or update the row.
     pane.update_in(cx, |view, _, cx| {
         view.sign_in_ended("other-profile", "claude", cx);
     });
@@ -203,53 +227,26 @@ fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui
             .iter()
             .all(|req| req.path != status_path)
     );
+    pane.read_with(cx, |view, cx| {
+        let (logins, _) = view.logins.as_ref().unwrap();
+        assert_eq!(
+            logins.read(cx).stored_label("claude"),
+            Some("Not signed in")
+        );
+    });
 
     pane.update_in(cx, |view, _, cx| {
         view.sign_in_ended(server.profile_id(), "claude", cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
-    let recheck = server.wait_for_request(cursor, "GET", status_path);
-    assert_eq!(
-        recheck.header("X-Backbone-Profile-ID"),
-        Some(server.profile_id())
-    );
-}
-
-#[gpui::test]
-fn failed_profile_detail_shows_reason_without_mounting_served_subpanes(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let failed = serde_json::json!({
-        "state": "failed",
-        "profile_id": "profile-down",
-        "display_name": "Down",
-        "reason": "Database server did not answer"
-    });
-    let client = fake_show_cli(&root, &failed);
-
-    let (pane, cx) = cx.add_window_view(|_, cx| {
-        Management::new(Some(client), Some(root), Some("profile-down".into()), cx)
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    pane.read_with(cx, |view, _| {
-        let Page::Detail(profile) = &view.page else {
-            panic!("expected Page::Detail for failed profile");
-        };
-        assert_eq!(profile.item().state, State::Failed);
+    server.wait_for_request(cursor, "GET", status_path);
+    pane.read_with(cx, |view, cx| {
+        let (logins, _) = view.logins.as_ref().unwrap();
         assert_eq!(
-            state_line(profile.item()).as_ref(),
-            "Database server did not answer"
+            logins.read(cx).stored_label("claude"),
+            Some("Signed in (login stored)")
         );
-        assert!(view.secrets.is_none());
-        assert!(view.machines.is_none());
-        assert!(view.logins.is_none());
-        assert!(view.github.is_none());
-        assert!(view.sign_in.is_none());
     });
 }
 

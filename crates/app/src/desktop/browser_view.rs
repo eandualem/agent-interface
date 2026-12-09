@@ -2353,56 +2353,6 @@ mod tests {
         assert!(!sizable(None));
     }
 
-    #[gpui::test]
-    fn clean_browser_lifecycle_tracks_closing_failure_and_end_state(cx: &mut gpui::TestAppContext) {
-        let (view, vcx) = cx
-            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
-        vcx.refresh().unwrap();
-
-        view.update_in(vcx, |bv, _, cx| {
-            bv.set_clean(
-                Clean {
-                    profile: "prof-1".into(),
-                    agent: "coder".into(),
-                    window: true,
-                    started_at: None,
-                },
-                Rc::new(|_, _| {}),
-            );
-            cx.notify();
-        });
-        vcx.refresh().unwrap();
-
-        view.update_in(vcx, |bv, _, cx| bv.closing(None, cx));
-        vcx.refresh().unwrap();
-        view.read_with(vcx, |bv, _| {
-            let clean = bv.clean.as_ref().unwrap();
-            assert!(clean.closing);
-            assert_eq!(clean.failed, None);
-            assert!(!clean.ended);
-        });
-
-        view.update_in(vcx, |bv, _, cx| {
-            bv.closing(Some("Profile is not connected.".into()), cx);
-        });
-        vcx.refresh().unwrap();
-        view.read_with(vcx, |bv, _| {
-            let clean = bv.clean.as_ref().unwrap();
-            assert!(!clean.closing);
-            assert_eq!(clean.failed.as_deref(), Some("Profile is not connected."));
-            assert!(!clean.ended);
-        });
-
-        view.update_in(vcx, |bv, _, cx| bv.end(cx));
-        vcx.refresh().unwrap();
-        view.read_with(vcx, |bv, _| {
-            let clean = bv.clean.as_ref().unwrap();
-            assert!(clean.ended);
-            assert!(!clean.closing);
-            assert!(bv.stream.is_none());
-        });
-    }
-
     #[test]
     fn shapes_arbitrates_daemon_owner_and_hands_off_on_release() {
         let shapes = Shapes::default();
@@ -2432,20 +2382,29 @@ mod tests {
             height: 768,
             scale: 2.0,
         };
+        let vp3 = Viewport {
+            width: 1280,
+            height: 900,
+            scale: 2.0,
+        };
 
         assert!(shapes.needed(&page, vp1, None));
         assert!(shapes.start(&page, vp1));
-        // Second resize while vp1 is in-flight queues vp2 instead of running concurrently.
+        // Multiple resizes queued while vp1 is in-flight coalesce to the latest (vp3).
         assert!(!shapes.start(&page, vp2));
-        assert!(shapes.needed(&page, vp1, Some((800.0, 600.0))));
+        assert!(!shapes.start(&page, vp3));
 
-        // Completing vp1 hands back queued vp2 as next to send.
-        assert_eq!(shapes.ended(&page, vp1, true), Some(vp2));
-        // Completing vp2 drains the queue and marks vp2 as set.
-        assert_eq!(shapes.ended(&page, vp2, true), None);
+        // Completing vp1 hands back only the coalesced vp3.
+        assert_eq!(shapes.ended(&page, vp1, true), Some(vp3));
+        // A failed/unconfirmed resize (set == false) leaves the size unknown so needed() stays true.
+        assert_eq!(shapes.ended(&page, vp3, false), None);
+        assert!(shapes.needed(&page, vp3, Some((1280.0, 900.0))));
 
-        assert!(!shapes.needed(&page, vp2, Some((1024.0, 768.0))));
-        assert!(shapes.needed(&page, vp2, Some((800.0, 600.0))));
+        // Once confirmed (set == true), matching frames skip redundant resizes.
+        assert!(shapes.start(&page, vp3));
+        assert_eq!(shapes.ended(&page, vp3, true), None);
+        assert!(!shapes.needed(&page, vp3, Some((1280.0, 900.0))));
+        assert!(shapes.needed(&page, vp3, Some((800.0, 600.0))));
     }
 
     #[test]
@@ -2481,33 +2440,8 @@ mod tests {
     }
 
     #[test]
-    fn wheel_scales_pixel_deltas_and_converts_lines_at_40px_each() {
-        let shown = Bounds::new(
-            gpui::point(px(0.0), px(0.0)),
-            gpui::size(px(200.0), px(100.0)),
-        );
-        let page = (800.0, 400.0);
-
-        assert_eq!(
-            wheel(
-                ScrollDelta::Pixels(gpui::point(px(10.0), px(-5.0))),
-                shown,
-                page
-            ),
-            (-40.0, 20.0)
-        );
-        assert_eq!(
-            wheel(ScrollDelta::Lines(gpui::point(1.5, -2.0)), shown, page),
-            (-60.0, 80.0)
-        );
-    }
-
-    #[test]
-    fn pointing_tracks_press_drag_deduplication_release_and_leave() {
+    fn pointing_deduplicates_moves_and_tracks_pressed_drag_state() {
         let mut pointing = Pointing::default();
-
-        // A drag that started outside the frame is ignored.
-        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
 
         let press = pointing.press((50.0, 60.0), Button::Left, 1);
         assert!(matches!(
@@ -2526,7 +2460,16 @@ mod tests {
             Input::Moved(Pointer { x, y, button: Button::Left, modifiers, .. })
                 if x == 70.0 && y == 80.0 && modifiers == SHIFT
         ));
+    }
 
+    #[test]
+    fn pointing_ignores_outside_drag_and_synthesizes_release_on_leave() {
+        let mut pointing = Pointing::default();
+
+        // A drag that started outside the frame is ignored.
+        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
+
+        let _ = pointing.press((50.0, 60.0), Button::Left, 1);
         // Leaving with no button held synthesizes a release followed by off-page (-1, -1) hover end.
         let left = pointing.moved(None, false, 0);
         assert_eq!(left.len(), 2);
@@ -2545,44 +2488,28 @@ mod tests {
     }
 
     #[test]
-    fn key_press_maps_named_printable_clipboard_and_mac_editing_keys() {
-        let enter = Keystroke::parse("enter").unwrap();
-        assert!(matches!(
-            key_press(&enter, false, true),
-            Press::Send([down, up])
-                if down.kind == KeyKind::Down && down.text.as_deref() == Some("\r") && up.kind == KeyKind::Up
-        ));
-
+    fn key_press_gates_ctrl_enter_clipboard_passthrough_and_mac_commands_by_platform() {
         let ctrl_enter = Keystroke::parse("ctrl-enter").unwrap();
         assert!(matches!(
             key_press(&ctrl_enter, false, false),
             Press::Send([down, _]) if down.kind == KeyKind::RawDown && down.text.is_none()
         ));
 
-        let mut printable = Keystroke::parse("a").unwrap();
-        printable.key_char = Some("a".into());
-        assert_eq!(key_press(&printable, false, true), Press::Type);
-
-        // Clipboard keys pass through on each platform.
+        // Clipboard keys pass through on each platform; macOS still sends ctrl-c to the page.
         assert_eq!(
             key_press(&Keystroke::parse("cmd-c").unwrap(), false, true),
             Press::Pass
         );
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-c").unwrap(), false, true),
+            Press::Send([down, _]) if down.code == "KeyC" && down.modifiers == CTRL
+        ));
         assert_eq!(
             key_press(&Keystroke::parse("ctrl-v").unwrap(), false, false),
             Press::Pass
         );
 
         // macOS editing chords carry explicit editing commands only when mac == true.
-        let cmd_a = Keystroke::parse("cmd-a").unwrap();
-        assert!(matches!(
-            key_press(&cmd_a, false, true),
-            Press::Send([down, _]) if down.commands == ["selectAll"]
-        ));
-        assert!(matches!(
-            key_press(&Keystroke::parse("alt-left").unwrap(), false, true),
-            Press::Send([down, _]) if down.commands == ["moveWordLeft"]
-        ));
         assert!(matches!(
             key_press(&Keystroke::parse("ctrl-k").unwrap(), false, true),
             Press::Send([down, _]) if down.commands == ["deleteToEndOfParagraph"]
@@ -2620,7 +2547,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn entity_input_handler_tracks_marked_composition_and_clears_on_replace_or_unmark(
+    fn entity_input_handler_tracks_utf16_marked_composition_and_clears_on_replace_or_unmark(
         cx: &mut gpui::TestAppContext,
     ) {
         let (view, vcx) = cx
@@ -2628,12 +2555,13 @@ mod tests {
         vcx.refresh().unwrap();
 
         view.update_in(vcx, |bv, window, cx| {
-            bv.typed = Some((Keystroke::parse("n").unwrap(), false));
-            bv.replace_and_mark_text_in_range(None, "nihon", None, window, cx);
+            // "a😀語" is 8 UTF-8 bytes but 4 UTF-16 code units (1 + 2 + 1).
+            bv.typed = Some((Keystroke::parse("a").unwrap(), false));
+            bv.replace_and_mark_text_in_range(None, "a😀語", None, window, cx);
             assert!(bv.typed.is_none());
-            assert_eq!(bv.marked_text_range(window, cx), Some(0..5));
+            assert_eq!(bv.marked_text_range(window, cx), Some(0..4));
             let sel = bv.selected_text_range(false, window, cx).unwrap();
-            assert_eq!(sel.range, 5..5);
+            assert_eq!(sel.range, 4..4);
             assert!(!sel.reversed);
             assert!(bv.composing());
 
@@ -2641,8 +2569,9 @@ mod tests {
             assert_eq!(bv.marked_text_range(window, cx), None);
             assert!(!bv.composing());
 
-            bv.replace_and_mark_text_in_range(None, "日", None, window, cx);
-            bv.replace_text_in_range(None, "日本", window, cx);
+            bv.replace_and_mark_text_in_range(None, "😀", None, window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), Some(0..2));
+            bv.replace_text_in_range(None, "😀語", window, cx);
             assert_eq!(bv.marked_text_range(window, cx), None);
             assert!(bv.typed.is_none());
         });

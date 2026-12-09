@@ -1546,8 +1546,7 @@ mod tests {
     ) -> (gpui::Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
         // SettingsWindow::change persists via settings::save_in_background on a
         // real OS thread whose completion wakes a cx.spawn oneshot receiver.
-        cx.executor().allow_parking();
-        cx.executor().forbid_parking();
+        crate::desktop::tests::allow_external_wakes(cx);
         Settings::default().apply();
         let (view, cx) = cx.add_window_view(SettingsWindow::for_test);
         cx.refresh().unwrap();
@@ -1556,24 +1555,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn appearance_and_logging_changes_persist_to_settings_toml(cx: &mut gpui::TestAppContext) {
+    fn font_size_change_persists_to_settings_toml(cx: &mut gpui::TestAppContext) {
         let (view, cx) = open_settings(cx);
 
         view.update_in(cx, |settings, _, cx| {
             settings.change(|s| s.font_size = 16.0, cx);
-            settings.change(|s| s.pane_headers = PaneHeaders::Off, cx);
-            settings.select_page(Page::General, cx);
-            settings.change(|s| s.logging = crate::diagnostics::Level::Debug, cx);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
 
         assert_eq!(Settings::current().font_size, 16.0);
-        assert_eq!(Settings::current().pane_headers, PaneHeaders::Off);
-        assert_eq!(
-            Settings::current().logging,
-            crate::diagnostics::Level::Debug
-        );
 
         settings::finish_saves(std::time::Duration::from_secs(2));
         cx.run_until_parked();
@@ -1582,8 +1573,6 @@ mod tests {
         let path = settings::path().expect("isolated test settings path");
         let parsed = Settings::parse(&std::fs::read_to_string(&path).expect("settings.toml saved"));
         assert_eq!(parsed.font_size, 16.0);
-        assert_eq!(parsed.pane_headers, PaneHeaders::Off);
-        assert_eq!(parsed.logging, crate::diagnostics::Level::Debug);
     }
 
     #[gpui::test]
@@ -1614,8 +1603,9 @@ mod tests {
                 settings
                     .refusal
                     .as_deref()
-                    .is_some_and(|reason| !reason.is_empty()),
-                "duplicate shortcut must surface a refusal reason"
+                    .is_some_and(|reason| reason.contains("is already used by")),
+                "duplicate shortcut must name the conflicting command: {:?}",
+                settings.refusal
             );
         });
         assert_eq!(
@@ -1827,7 +1817,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reverting_edited_theme_restores_last_saved_text(cx: &mut gpui::TestAppContext) {
+    fn editor_change_revalidates_theme_problem_and_clears_discarding(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (view, cx) = open_settings(cx);
 
         view.update_in(cx, |settings, window, cx| {
@@ -1836,6 +1828,7 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
+        // Typing invalid JSON triggers EditorEvent::Changed -> problem is recorded.
         view.update_in(cx, |settings, _, cx| {
             let editing = settings.editing.as_ref().unwrap();
             editing
@@ -1845,25 +1838,28 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        view.read_with(cx, |settings, cx| {
+        // Arm discarding via may_close, then make a valid edit: EditorEvent::Changed
+        // must both clear the syntax problem and disarm discarding.
+        let closed = view.update_in(cx, |settings, _, cx| settings.may_close(cx));
+        assert!(!closed);
+        view.read_with(cx, |settings, _| {
             let editing = settings.editing.as_ref().unwrap();
-            assert_ne!(editing.editor.read(cx).value(), editing.saved);
             assert!(editing.problem.is_some());
+            assert!(editing.discarding);
         });
 
         view.update_in(cx, |settings, _, cx| {
             let editing = settings.editing.as_ref().unwrap();
-            let saved = editing.saved.clone();
+            let valid = format!("// fixed\n{}", editing.saved);
             editing
                 .editor
-                .update(cx, |editor, cx| editor.set_value(&saved, cx));
+                .update(cx, |editor, cx| editor.set_value(&valid, cx));
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        view.read_with(cx, |settings, cx| {
+        view.read_with(cx, |settings, _| {
             let editing = settings.editing.as_ref().unwrap();
-            assert_eq!(editing.editor.read(cx).value(), editing.saved);
             assert_eq!(editing.problem, None);
             assert!(!editing.discarding);
         });

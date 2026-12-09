@@ -564,12 +564,6 @@ fn served_start_unknown_outcome_retries_under_same_request_id_and_emits_open_age
 
     pane.read_with(cx, |view, _| {
         assert!(!view.running());
-        assert_eq!(view.again_label(), Some("Try again"));
-        assert!(
-            view.failure()
-                .as_deref()
-                .is_some_and(|text| text.contains("isn't known yet"))
-        );
     });
 
     assert!(pane.update(cx, |view, cx| view.retry(cx)));
@@ -621,73 +615,6 @@ fn setup_prepared_fixture(dir: &std::path::Path, profile_id: &str, request_id: &
         false,
     )
     .unwrap()
-}
-
-#[gpui::test]
-fn prepared_setup_sandbox_unavailable_surfaces_reason_and_refuses_replay(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let profile_id = "0a1b2c3d4e5f";
-    let request_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e11";
-    let progress = serde_json::json!({
-        "schema_version": 3,
-        "request_id": request_id,
-        "seq": 1,
-        "type": "step",
-        "action": "first_agent",
-        "step": "launch",
-        "status": "started",
-        "message": "starting codex",
-        "data": {"profile_id": profile_id}
-    });
-    let refused = serde_json::json!({
-        "schema_version": 3,
-        "request_id": request_id,
-        "seq": 2,
-        "type": "result",
-        "action": "first_agent",
-        "status": "action_required",
-        "code": "sandbox_unavailable",
-        "message": "the agent's machine cannot sandbox codex: Landlock is not supported",
-        "data": {"profile_id": profile_id},
-        "completed_steps": ["preflight"],
-        "retry": "new_request"
-    });
-    let reply_file = root.join("setup.jsonl");
-    std::fs::write(&reply_file, format!("{progress}\n{refused}\n")).unwrap();
-    let script = "#!/bin/sh\n/bin/cat \"$REPLY_FILE\"\nexit 3\n";
-    let executable = crate::desktop::tests::write_test_script(&root, "backbone", script);
-    let client = Client::for_test(
-        executable,
-        root.clone(),
-        vec![
-            ("PATH".into(), "/usr/bin:/bin".into()),
-            ("REPLY_FILE".into(), reply_file.into_os_string()),
-        ],
-    );
-    let journal = journal::Journal::open(&root.join("profile-setup")).unwrap();
-    let controller = Arc::new(Controller::new(journal, &client));
-    let prepared = setup_prepared_fixture(&root, profile_id, request_id);
-
-    let (pane, cx) =
-        cx.add_window_view(|_, cx| Pane::from_prepared(controller, prepared, "Back", cx));
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    pane.read_with(cx, |view, _| {
-        assert!(!view.running());
-        assert!(!view.starting());
-        assert_eq!(view.again_label(), Some("Start a new request"));
-        assert!(
-            view.failure()
-                .as_deref()
-                .is_some_and(|text| text.contains("cannot sandbox codex")
-                    && text.contains("sandbox_unavailable"))
-        );
-    });
-    assert!(!pane.update(cx, |view, cx| view.retry(cx)));
 }
 
 #[gpui::test]

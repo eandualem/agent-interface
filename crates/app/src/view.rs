@@ -2227,8 +2227,7 @@ mod tests {
         ) -> (gpui::Entity<TerminalView>, &mut gpui::VisualTestContext) {
             // TerminalView spawns an input_queue OS thread that reports errors
             // back to a GPUI mpsc receiver.
-            cx.executor().allow_parking();
-            cx.executor().forbid_parking();
+            crate::desktop::tests::allow_external_wakes(cx);
             let pane = PaneId(1);
             let layout = vec![PaneLayout {
                 id: pane,
@@ -2286,9 +2285,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard_and_escape_clears(
-            cx: &mut TestAppContext,
-        ) {
+        fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
             vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
@@ -2321,29 +2318,72 @@ mod tests {
                 vcx.read_from_clipboard().and_then(|item| item.text()),
                 Some("hello".into())
             );
-
-            // Pressing Escape clears the active selection without sending Escape to the backend.
-            vcx.simulate_keystrokes("escape");
-            vcx.refresh().unwrap();
-            assert!(view.read_with(vcx, |term, _| term.grid.borrow().selection.is_none()));
-            assert!(backend.sent.lock().unwrap().is_empty());
         }
 
         #[gpui::test]
-        fn drop_files_shell_quotes_paths_and_sends_paste_to_targeted_pane(cx: &mut TestAppContext) {
+        fn escape_clears_active_selection_without_sending_escape_to_backend(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+
+            let (start, end) = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                let cell = grid.cell;
+                let y = bounds.origin.y + cell.height * 0.5;
+                (
+                    point(bounds.origin.x + cell.width * 0.2, y),
+                    point(bounds.origin.x + cell.width * 4.8, y),
+                )
+            });
+
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+
+            // Escape clears the selection and is consumed; a following sentinel
+            // key proves Escape itself was never queued to the backend.
+            vcx.simulate_keystrokes("escape x");
+            vcx.refresh().unwrap();
+            assert!(view.read_with(vcx, |term, _| term.grid.borrow().selection.is_none()));
+            let sent = backend.wait_sent(1);
+            assert_eq!(sent.len(), 1);
+            assert!(matches!(
+                &sent[0].1,
+                Input::Key(KeyPress { key, text, .. }) if key == "x" && text.as_deref() == Some("x")
+            ));
+        }
+
+        #[gpui::test]
+        fn drop_files_targets_hovered_pane_and_ignores_drop_outside_pane(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"prompt$ ");
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
 
-            let inside = view.read_with(vcx, |term, _| {
+            let (outside, inside) = view.read_with(vcx, |term, _| {
                 let grid = term.grid.borrow();
                 let bounds = grid.bounds.expect("terminal painted with bounds");
-                point(
-                    bounds.origin.x + grid.cell.width * 2.0,
-                    bounds.origin.y + grid.cell.height * 0.5,
+                (
+                    point(
+                        bounds.origin.x + bounds.size.width + px(20.0),
+                        bounds.origin.y + bounds.size.height + px(20.0),
+                    ),
+                    point(
+                        bounds.origin.x + grid.cell.width * 2.0,
+                        bounds.origin.y + grid.cell.height * 0.5,
+                    ),
                 )
             });
-            vcx.simulate_mouse_move(inside, None, Modifiers::none());
 
+            let ignored_drop =
+                ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
+            vcx.simulate_mouse_move(outside, None, Modifiers::none());
+            view.update_in(vcx, |term, window, cx| {
+                term.drop_files(&ignored_drop, window, cx);
+            });
+
+            vcx.simulate_mouse_move(inside, None, Modifiers::none());
             let dropped = ExternalPaths(
                 [
                     PathBuf::from("/tmp/plain.txt"),
@@ -2357,6 +2397,7 @@ mod tests {
             });
 
             let sent = backend.wait_sent(1);
+            assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, PaneId(1));
             assert!(matches!(
                 &sent[0].1,
@@ -2376,9 +2417,6 @@ mod tests {
             view.update_in(vcx, |term, _, cx| {
                 term.hide(cx);
                 assert!(!term.needs_hide());
-                let grid = term.grid.borrow();
-                assert!(!grid.contributes_size);
-                assert_eq!(grid.requested, None);
             });
 
             assert_eq!(*backend.visible.lock().unwrap(), vec![false]);
@@ -2396,8 +2434,7 @@ mod tests {
 
         #[gpui::test]
         fn hold_size_defers_backend_resizes_until_released(cx: &mut TestAppContext) {
-            cx.executor().allow_parking();
-            cx.executor().forbid_parking();
+            crate::desktop::tests::allow_external_wakes(cx);
             let backend = TestBackend::with_text(PaneId(1), b"ready");
             let pane = PaneId(1);
             let layout = vec![PaneLayout {
@@ -2438,63 +2475,43 @@ mod tests {
             assert!(sizes[0].0 > 0 && sizes[0].1 > 0);
         }
 
-        #[gpui::test]
-        fn quiet_end_suppresses_end_and_input_error_banners_when_ended(cx: &mut TestAppContext) {
-            let backend = TestBackend::with_text(PaneId(1), b"bye");
-            backend.closed.store(true, Ordering::Release);
-            backend.finished.store(true, Ordering::Release);
-            *backend.failure.lock().unwrap() = Some("connection lost".into());
-
-            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
-            view.update_in(vcx, |term, _, cx| {
-                term.input_error = Some("broken pipe".into());
-                cx.notify();
-            });
-            vcx.refresh().unwrap();
-
-            let loud = view.read_with(vcx, |term, _| {
+        #[test]
+        fn painted_banner_honours_quiet_end_and_keeps_local_rejections() {
+            assert_eq!(
                 painted(
-                    term.input_rejection.as_deref(),
-                    term.input_error.as_deref(),
-                    term.quiet_end,
-                    || term.panes().is_finished(),
-                    || term.panes().closed(),
-                    || term.panes().failure(),
+                    None,
+                    Some("broken pipe"),
+                    false,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
                 )
-            });
-            assert_eq!(loud.as_deref(), Some("broken pipe"));
-
-            view.update_in(vcx, |term, _, cx| term.quiet_end(true, cx));
-            vcx.refresh().unwrap();
-
-            let quiet = view.read_with(vcx, |term, _| {
+                .as_deref(),
+                Some("broken pipe")
+            );
+            assert_eq!(
                 painted(
-                    term.input_rejection.as_deref(),
-                    term.input_error.as_deref(),
-                    term.quiet_end,
-                    || term.panes().is_finished(),
-                    || term.panes().closed(),
-                    || term.panes().failure(),
-                )
-            });
-            assert_eq!(quiet, None);
-
-            // Explicit local input rejections still paint even when quiet_end is active.
-            view.update_in(vcx, |term, _, cx| {
-                term.input_rejection = Some("paste exceeds 4 MiB".into());
-                cx.notify();
-            });
-            let rejection = view.read_with(vcx, |term, _| {
+                    None,
+                    Some("broken pipe"),
+                    true,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
+                ),
+                None
+            );
+            assert_eq!(
                 painted(
-                    term.input_rejection.as_deref(),
-                    term.input_error.as_deref(),
-                    term.quiet_end,
-                    || term.panes().is_finished(),
-                    || term.panes().closed(),
-                    || term.panes().failure(),
+                    Some("paste exceeds 4 MiB"),
+                    Some("broken pipe"),
+                    true,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
                 )
-            });
-            assert_eq!(rejection.as_deref(), Some("paste exceeds 4 MiB"));
+                .as_deref(),
+                Some("paste exceeds 4 MiB")
+            );
         }
     }
 }

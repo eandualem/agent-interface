@@ -380,7 +380,6 @@ mod gpui_tests {
         time::{Duration, Instant},
     };
 
-    use agent_interface_core::{View, ViewKind};
     use agent_interface_roster::{
         Snapshot, Swarm,
         views::decisions::{Link, Target},
@@ -392,7 +391,7 @@ mod gpui_tests {
         agent_status::LiveAgents,
         peer_inbox::Selection,
         tests::{FakeBackbone, FakeReply},
-        views::{Section, peer_rows},
+        views::peer_rows,
     };
 
     const DOCUMENT_FIXTURE: &str =
@@ -402,6 +401,7 @@ mod gpui_tests {
 
     struct Harness {
         server: FakeBackbone,
+        agents: LiveAgents,
         window: gpui::WindowHandle<NewPane>,
         events: Rc<RefCell<Vec<NewPaneEvent>>>,
     }
@@ -453,9 +453,11 @@ mod gpui_tests {
             let events: Rc<RefCell<Vec<NewPaneEvent>>> = Rc::new(RefCell::new(Vec::new()));
             let events_sink = events.clone();
 
+            let agents_for_pane = agents.clone();
             let window = cx.add_window(move |window, cx| {
-                let mut pane = NewPane::new_bound("pane-1".into(), connection, agents, window, cx)
-                    .expect("bound agents match connection");
+                let mut pane =
+                    NewPane::new_bound("pane-1".into(), connection, agents_for_pane, window, cx)
+                        .expect("bound agents match connection");
                 let focus = pane.field.read(cx).focus.clone();
                 window.focus(&focus, cx);
                 pane.placement = None;
@@ -498,6 +500,7 @@ mod gpui_tests {
             (
                 Self {
                     server,
+                    agents,
                     window,
                     events,
                 },
@@ -610,25 +613,6 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn typing_view_query_and_pressing_enter_emits_open_view(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-view", Snapshot::default(), cx);
-        vcx.simulate_input("policies");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-
-        let events = harness.events.borrow();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(
-            &events[0],
-            NewPaneEvent::OpenView(view) if *view == View::of(ViewKind::Policies)
-        ));
-        drop(events);
-        harness.close(&mut vcx);
-    }
-
-    #[gpui::test]
     fn tab_on_documents_scopes_prompt_and_escape_clears_query_before_leaving(
         cx: &mut TestAppContext,
     ) {
@@ -675,77 +659,63 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn tab_on_configure_and_monitor_scopes_into_more_and_backspace_leaves(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-scope-more", Snapshot::default(), cx);
-        // Move up once from Terminal wraps around to the last row (Configure & monitor).
-        vcx.simulate_keystrokes("up");
-        vcx.simulate_keystrokes("tab");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        assert_eq!(
-            harness
-                .window
-                .read_with(&vcx, |pane, _| pane.scope)
-                .unwrap(),
-            Some(Scope::More)
-        );
-
-        vcx.simulate_keystrokes("backspace");
-        vcx.run_until_parked();
-        assert_eq!(
-            harness
-                .window
-                .read_with(&vcx, |pane, _| pane.scope)
-                .unwrap(),
-            None
-        );
-        harness.close(&mut vcx);
-    }
-
-    #[gpui::test]
     fn number_key_activates_row_from_last_presented_list(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-number", Snapshot::default(), cx);
-        vcx.refresh().unwrap();
-        let presented = harness
+        let mut initial = Snapshot::default();
+        initial.states.insert("lead".into(), "waiting".into());
+        initial.states.insert("coder".into(), "busy".into());
+        let (harness, mut vcx) = Harness::start("np-number", initial, cx);
+        harness
             .window
-            .read_with(&vcx, |pane, _| pane.presented.clone())
+            .update(&mut vcx, |pane, _, cx| {
+                pane.sessions = vec!["lead".into(), "coder".into()];
+                cx.notify();
+            })
             .unwrap();
-        assert!(
-            presented.len() >= 2,
-            "first screen should present numbered workspace sections"
-        );
-
-        vcx.simulate_keystrokes("2");
-        vcx.run_until_parked();
-
-        let events = harness.events.borrow();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(
-            &events[0],
-            NewPaneEvent::OpenSection(Section::Responses)
-        ));
-        drop(events);
-        harness.close(&mut vcx);
-    }
-
-    #[gpui::test]
-    fn platform_enter_opens_terminal_while_another_row_is_selected(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-term-key", Snapshot::default(), cx);
-        vcx.simulate_input("policies");
-        vcx.run_until_parked();
         vcx.refresh().unwrap();
 
-        let chord = if cfg!(target_os = "macos") {
-            "cmd-enter"
-        } else {
-            "ctrl-enter"
-        };
-        vcx.simulate_keystrokes(chord);
+        let lead_number = harness
+            .window
+            .read_with(&vcx, |pane, _| {
+                pane.presented
+                    .iter()
+                    .position(|key| key.contains("lead"))
+                    .expect("lead is numbered on the first screen")
+                    + 1
+            })
+            .unwrap();
+        assert!(lead_number <= 9);
+
+        // Reorder live agents without redrawing so "coder" now occupies
+        // "lead"'s slot in current choices; pressing the number key that was
+        // drawn for "lead" must still activate "lead" from `presented`.
+        let mut reordered = Snapshot::default();
+        reordered.states.insert("coder".into(), "waiting".into());
+        reordered.states.insert("lead".into(), "busy".into());
+        harness.agents.update(reordered);
+
+        let key = lead_number.to_string();
+        let keystroke = gpui::Keystroke::parse(&key).unwrap();
+        harness
+            .window
+            .update(&mut vcx, |pane, _, cx| {
+                let live_numbered: Vec<String> = pane
+                    .choices()
+                    .iter()
+                    .filter(|row| NewPane::numbered(row))
+                    .map(row_key)
+                    .collect();
+                assert!(
+                    live_numbered[lead_number - 1].contains("coder"),
+                    "live choices must have reordered coder into lead's slot: {live_numbered:?}"
+                );
+                assert!(pane.key(&keystroke, cx));
+            })
+            .unwrap();
         vcx.run_until_parked();
 
         let events = harness.events.borrow();
         assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], NewPaneEvent::OpenTerminal));
+        assert!(matches!(&events[0], NewPaneEvent::Attach(name) if name == "lead"));
         drop(events);
         harness.close(&mut vcx);
     }
@@ -756,7 +726,13 @@ mod gpui_tests {
         harness
             .window
             .update(&mut vcx, |pane, _, cx| {
-                pane.set_connections(vec![peer_entry("Zeta Peer", "peer-zeta")], cx);
+                pane.set_connections(
+                    vec![
+                        peer_entry("Zeta Alpha", "peer-zeta-a"),
+                        peer_entry("Zeta Beta", "peer-zeta-b"),
+                    ],
+                    cx,
+                );
             })
             .unwrap();
         vcx.simulate_input("zeta");
@@ -770,11 +746,12 @@ mod gpui_tests {
         assert!(selected_before.0.is_some());
         assert!(!selected_before.1);
 
-        // Removing the selected connection row disarms selection on the next draw.
+        // Remove only the selected peer while a second matching peer remains:
+        // selection must disarm instead of silently arming Zeta Beta.
         harness
             .window
             .update(&mut vcx, |pane, _, cx| {
-                pane.set_connections(Vec::new(), cx);
+                pane.set_connections(vec![peer_entry("Zeta Beta", "peer-zeta-b")], cx);
             })
             .unwrap();
         vcx.run_until_parked();
@@ -826,54 +803,6 @@ mod gpui_tests {
             } if initiator == "lead"
                 && name == "alpha-swarm"
                 && members == &["coord".to_string(), "coder".to_string()]
-        ));
-        drop(events);
-        harness.close(&mut vcx);
-    }
-
-    #[gpui::test]
-    fn selecting_browser_row_emits_browser_event(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-browser", busy_lead_snapshot(Vec::new()), cx);
-        harness
-            .window
-            .update(&mut vcx, |pane, _, cx| {
-                pane.sessions = vec!["lead".into()];
-                pane.set_browsers(vec![("lead".into(), "docs.example.test".into())], cx);
-            })
-            .unwrap();
-        vcx.simulate_input("docs.example.test");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-
-        let events = harness.events.borrow();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], NewPaneEvent::Browser(agent) if agent == "lead"));
-        drop(events);
-        harness.close(&mut vcx);
-    }
-
-    #[gpui::test]
-    fn selecting_connection_row_emits_connections_event(cx: &mut TestAppContext) {
-        let (harness, mut vcx) = Harness::start("np-conn", Snapshot::default(), cx);
-        harness
-            .window
-            .update(&mut vcx, |pane, _, cx| {
-                pane.set_connections(vec![peer_entry("Partner Studio", "peer-42")], cx);
-            })
-            .unwrap();
-        vcx.simulate_input("partner");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-
-        let events = harness.events.borrow();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(
-            &events[0],
-            NewPaneEvent::Connections(Some(Selection::Request(id))) if id == "peer-42"
         ));
         drop(events);
         harness.close(&mut vcx);

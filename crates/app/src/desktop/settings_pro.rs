@@ -581,12 +581,10 @@ impl Render for Pro {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::desktop::tests::write_test_script;
+    use crate::desktop::tests::{allow_external_wakes, write_test_script};
 
     const FREE_STATUS: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
     const TRIAL_STATUS: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"email":"alice@example.com","account_id":"acct-1","limits":{"profiles":null,"machines":null,"connections":true},"signup":"open"}"#;
@@ -599,8 +597,7 @@ mod tests {
         gpui::Entity<Pro>,
         &'a mut VisualTestContext,
     ) {
-        cx.executor().allow_parking();
-        cx.executor().forbid_parking();
+        allow_external_wakes(cx);
         let dir = tempfile::tempdir().unwrap();
         let script = write_test_script(dir.path(), "backbone", script_body);
         let client = Client::for_test(
@@ -609,25 +606,9 @@ mod tests {
             vec![("PATH".into(), "/usr/bin:/bin".into())],
         );
         let (view, vcx) = cx.add_window_view(move |window, cx| Pro::for_test(client, window, cx));
+        vcx.run_until_parked();
         vcx.refresh().unwrap();
         (dir, view, vcx)
-    }
-
-    fn wait_until(
-        view: &gpui::Entity<Pro>,
-        vcx: &mut VisualTestContext,
-        check: impl Fn(&Pro) -> bool,
-    ) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            vcx.run_until_parked();
-            let _ = vcx.refresh();
-            if view.read_with(vcx, |pro, _| check(pro)) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "timed out waiting for Pro state");
-            std::thread::yield_now();
-        }
     }
 
     #[gpui::test]
@@ -639,7 +620,6 @@ mod tests {
             flag = flag.display(),
         );
         let (_dir, view, vcx) = mount_pro(&script, cx);
-        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
 
         view.read_with(vcx, |pro, _| {
             assert!(matches!(
@@ -650,7 +630,8 @@ mod tests {
         });
 
         view.update_in(vcx, |pro, _, cx| pro.refresh(cx));
-        wait_until(&view, vcx, |pro| pro.stale.is_some());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
 
         view.read_with(vcx, |pro, _| {
             assert!(matches!(
@@ -674,7 +655,6 @@ mod tests {
             log = log.display(),
         );
         let (_dir, view, vcx) = mount_pro(&script, cx);
-        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
 
         view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
         vcx.refresh().unwrap();
@@ -712,26 +692,27 @@ mod tests {
             verified = verified.display(),
         );
         let (_dir, view, vcx) = mount_pro(&script, cx);
-        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
 
         view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
         vcx.refresh().unwrap();
         vcx.simulate_input("alice@example.com");
         vcx.simulate_keystrokes("enter");
-        wait_until(&view, vcx, |pro| {
-            !pro.busy && pro.step == Step::Code("alice@example.com".into())
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        view.read_with(vcx, |pro, _| {
+            assert!(!pro.busy);
+            assert!(pro.step == Step::Code("alice@example.com".into()));
         });
 
         // render() focuses the code input when focus_code is set.
         vcx.simulate_input("123 456");
         vcx.simulate_keystrokes("enter");
-        wait_until(&view, vcx, |pro| {
-            !pro.busy
-                && pro.step == Step::Idle
-                && matches!(&pro.load, Load::Ready(s) if s.plan == Plan::ProTrial)
-        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
 
         view.read_with(vcx, |pro, _| {
+            assert!(!pro.busy);
+            assert!(pro.step == Step::Idle);
             assert!(matches!(
                 &pro.load,
                 Load::Ready(s) if s.plan == Plan::ProTrial && s.email.as_deref() == Some("alice@example.com")
@@ -754,27 +735,21 @@ mod tests {
             "#!/bin/sh\ncase \"$2\" in\n  status) printf '%s\\n' '{FREE_STATUS}' ;;\n  signup) printf '{{}}\\n' ;;\n  verify) printf '{{\"detail\":{{\"code\":\"invalid_code\",\"tries_left\":2}}}}\\n'; exit 1 ;;\n  *) exit 1 ;;\nesac\n",
         );
         let (_dir, view, vcx) = mount_pro(&script, cx);
-        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
 
         view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
         vcx.refresh().unwrap();
         vcx.simulate_input("alice@example.com");
         vcx.simulate_keystrokes("enter");
-        wait_until(&view, vcx, |pro| {
-            !pro.busy && pro.step == Step::Code("alice@example.com".into())
-        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
 
         vcx.simulate_input("999999");
         vcx.simulate_keystrokes("enter");
-        wait_until(&view, vcx, |pro| {
-            !pro.busy
-                && pro
-                    .note
-                    .as_deref()
-                    .is_some_and(|n| n.contains("2 tries left"))
-        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
 
         view.read_with(vcx, |pro, _| {
+            assert!(!pro.busy);
             assert!(pro.step == Step::Code("alice@example.com".into()));
             assert_eq!(
                 pro.note.as_deref(),
@@ -794,7 +769,6 @@ mod tests {
             forgotten = forgotten.display(),
         );
         let (_dir, view, vcx) = mount_pro(&script, cx);
-        wait_until(&view, vcx, |pro| matches!(pro.load, Load::Ready(_)));
 
         // First click arms forgetting without invoking the CLI.
         view.update_in(vcx, |pro, _, cx| pro.forget(cx));
@@ -809,11 +783,12 @@ mod tests {
 
         // Second click sends `pro forget --json` and refreshes to Free.
         view.update_in(vcx, |pro, _, cx| pro.forget(cx));
-        wait_until(&view, vcx, |pro| {
-            !pro.busy && matches!(&pro.load, Load::Ready(s) if s.plan == Plan::Free)
-        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
 
         view.read_with(vcx, |pro, _| {
+            assert!(!pro.busy);
+            assert!(matches!(&pro.load, Load::Ready(s) if s.plan == Plan::Free));
             assert!(!pro.forgetting);
             assert!(
                 pro.note

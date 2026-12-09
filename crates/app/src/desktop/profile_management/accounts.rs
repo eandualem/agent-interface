@@ -206,6 +206,15 @@ impl Section {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn stored_label(&self, runtime: &str) -> Option<&str> {
+        let index = TOOLS.iter().position(|(id, ..)| *id == runtime)?;
+        self.rows[index]
+            .stored
+            .as_ref()
+            .map(|(label, _)| label.as_str())
+    }
+
     /// Read the stored login of the CLI in row `index` again.
     fn read(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {

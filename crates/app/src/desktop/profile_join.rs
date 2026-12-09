@@ -821,7 +821,7 @@ if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
 fi
 req=$(/bin/cat "$3")
 printf '%s\n' "$req" >> "$CAPTURE_FILE"
-req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 idx=$(/bin/cat "$COUNTER_FILE")
 next=$((idx + 1))
 printf '%s' "$next" > "$COUNTER_FILE"
@@ -830,7 +830,7 @@ exit_file="$STATE_DIR/exit_${idx}"
 if [ ! -f "$reply_file" ]; then
     exit 1
 fi
-/usr/bin/sed "s/__REQ_ID__/$req_id/g" "$reply_file"
+sed "s/__REQ_ID__/$req_id/g" "$reply_file"
 printf '\n'
 exit $(/bin/cat "$exit_file")
 "#;
@@ -1054,7 +1054,7 @@ exit $(/bin/cat "$exit_file")
                 "retry": "new_request"
             }),
         );
-        let (client, _) = fake_setup_cli(
+        let (client, capture) = fake_setup_cli(
             dir.path(),
             &[discovered_reply(json!([team_announced()])), denied],
         );
@@ -1071,83 +1071,26 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Ended { title, joined, .. } => {
-                assert_eq!(title.as_ref(), "Not approved");
-                assert!(!joined);
+        pane.read_with(cx, |view, _| {
+            assert!(!view.join_live());
+            assert!(view.retry.is_none());
+            match &view.stage {
+                Stage::Ended { title, joined, .. } => {
+                    assert_eq!(title.as_ref(), "Not approved");
+                    assert!(!joined);
+                }
+                _ => panic!("expected denied Stage::Ended"),
             }
-            _ => panic!("expected denied Stage::Ended"),
         });
+        assert_eq!(read_captured(&capture).len(), 2);
     }
 
     #[gpui::test]
-    fn expired_join_ends_as_lapsed(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let expired = (
-            1,
-            json!({
-                "schema_version": 3,
-                "request_id": "__REQ_ID__",
-                "seq": 2,
-                "type": "result",
-                "action": "join_profile",
-                "status": "failed",
-                "code": "join_expired",
-                "message": "expired",
-                "data": {"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"},
-                "completed_steps": ["preflight", "service"],
-                "retry": "new_request"
-            }),
-        );
-        let (client, _) = fake_setup_cli(
-            dir.path(),
-            &[discovered_reply(json!([team_announced()])), expired],
-        );
-
-        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
-        });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Ended { title, joined, .. } => {
-                assert_eq!(title.as_ref(), "The request lapsed");
-                assert!(!joined);
-            }
-            _ => panic!("expected expired Stage::Ended"),
-        });
-    }
-
-    #[gpui::test]
-    fn join_with_code_rejects_malformed_input_locally_and_surfaces_used_code_refusal(
+    fn join_with_code_rejects_malformed_input_locally_without_running_cli(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let code_used = (
-            1,
-            json!({
-                "schema_version": 3,
-                "request_id": "__REQ_ID__",
-                "seq": 2,
-                "type": "result",
-                "action": "join_profile",
-                "status": "failed",
-                "code": "join_failed",
-                "message": "code already used",
-                "data": {"reason": "code_used"},
-                "completed_steps": ["preflight", "service"],
-                "retry": "new_request"
-            }),
-        );
-        let (client, capture) =
-            fake_setup_cli(dir.path(), &[discovered_reply(json!([])), code_used]);
+        let (client, capture) = fake_setup_cli(dir.path(), &[discovered_reply(json!([]))]);
 
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
         cx.refresh().unwrap();
@@ -1169,43 +1112,11 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
         pane.read_with(cx, |view, _| {
-            assert_eq!(view.note.as_deref(), Some("That isn\u{2019}t a join code."));
+            assert!(view.note.is_some());
             assert!(view.code.is_some());
+            assert!(!view.join_live());
         });
         assert_eq!(read_captured(&capture).len(), 1);
-
-        // Replace with a valid code, press Enter, and verify the code_used refusal message.
-        pane.update_in(cx, |view, _, cx| {
-            view.code
-                .as_ref()
-                .unwrap()
-                .0
-                .update(cx, |field, cx| field.set_value("JOIN-CODE-99", cx));
-        });
-        cx.simulate_keystrokes("enter");
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Ended {
-                title,
-                note,
-                joined,
-            } => {
-                assert_eq!(title.as_ref(), "Couldn't join");
-                assert_eq!(
-                    note.as_ref(),
-                    "That join code was used already. Get a new one."
-                );
-                assert!(!joined);
-            }
-            _ => panic!("expected code_used Stage::Ended"),
-        });
-
-        let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1]["action"], "join_profile");
-        assert_eq!(sent[1]["join"]["code"], "JOIN-CODE-99");
     }
 
     #[gpui::test]

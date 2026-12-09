@@ -344,8 +344,8 @@ if [ "$1" = "runtimes" ]; then
 fi
 if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     req=$(/bin/cat "$3")
-    req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
-    /usr/bin/sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
+    req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+    sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
     printf '\n'
     exit $(/bin/cat "$SETUP_EXIT")
 fi
@@ -365,7 +365,40 @@ exit 2
 }
 
 #[gpui::test]
-fn add_agent_form_auto_fills_name_from_folder_and_submits_served_request(
+fn choose_folder_auto_fills_agent_name_from_folder_basename(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("my-project");
+    std::fs::create_dir(&project).unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-autofill");
+    let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let picked_project = project.clone();
+    form.update_in(cx, |view, _, cx| view.choose_folder(cx));
+    cx.simulate_path_prompt_response(move |_| Some(vec![picked_project]));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.name.read(cx).value(), "my-project");
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -418,22 +451,10 @@ fn add_agent_form_auto_fills_name_from_folder_and_submits_served_request(
     cx.run_until_parked();
 
     form.update_in(cx, |view, _, cx| {
-        assert!(matches!(view.state, State::Ready { .. }));
-        assert_eq!(view.runtime.as_deref(), Some("claude"));
-        assert!(!view.can_start(cx));
-    });
-
-    // Picking a folder auto-fills the agent name from the folder basename.
-    let picked_project = project.clone();
-    form.update_in(cx, |view, _, cx| view.choose_folder(cx));
-    cx.simulate_path_prompt_response(move |_| Some(vec![picked_project]));
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    form.update_in(cx, |view, _, cx| {
-        assert_eq!(view.name.read(cx).value(), "my-project");
+        view.project = Some(project.clone());
+        view.name
+            .update(cx, |field, cx| field.set_value("worker", cx));
         view.more = true;
-        view.model = Some("opus".into());
         view.repository
             .update(cx, |field, cx| field.set_value("org/repo", cx));
         cx.notify();
@@ -454,82 +475,20 @@ fn add_agent_form_auto_fills_name_from_folder_and_submits_served_request(
         .update(cx, |view, _| view.take_served())
         .expect("served request must be captured on Submit");
     let body: Value = serde_json::to_value(&request.start).unwrap();
-    assert_eq!(body["name"], "my-project");
+    assert_eq!(body["name"], "worker");
     assert_eq!(body["runtime"], "claude");
-    assert_eq!(body["model"], "opus");
     assert_eq!(body["watch"], json!(["org/repo"]));
     assert_eq!(body["dir"], project.display().to_string());
 }
 
-#[gpui::test]
-fn add_agent_form_blocks_submission_when_repository_format_is_invalid(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("demo");
-    std::fs::create_dir(&project).unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-invalid-repo");
-    let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
-
-    let (form, cx) = cx.add_window_view(|window, cx| {
-        Form::new(
-            client,
-            dir.path().to_path_buf(),
-            server.profile(),
-            "Cancel",
-            window,
-            cx,
-        )
-    });
-    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
-    let flag = submitted.clone();
-    let _sub = cx.update(|_, cx| {
-        cx.subscribe(&form, move |_, event: &Event, _| {
-            if matches!(event, Event::Submit) {
-                flag.set(true);
-            }
-        })
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    form.update_in(cx, |view, _, cx| {
-        view.project = Some(project);
-        view.name
-            .update(cx, |field, cx| field.set_value("worker", cx));
-        view.more = true;
-        view.repository
-            .update(cx, |field, cx| field.set_value("not a valid repo", cx));
-        cx.notify();
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    form.update_in(cx, |view, _, cx| {
-        assert!(!view.can_start(cx));
-        let ticket = view.ticket.0.clone();
-        view.submit(&ticket, cx);
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    assert!(!submitted.get());
-    form.read_with(cx, |view, _| assert!(!view.finished));
-}
-
-#[gpui::test]
-fn switching_to_remote_machine_loads_remote_tools_and_blocks_existing_agent_name(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-remote");
-    let remote_id = "remotedesk01";
+fn setup_remote_machine_routes(server: &crate::desktop::tests::FakeBackbone, remote_id: &str) {
+    let home_id = server.connection().identity().installation_id.clone();
     server.route(
         "GET",
         "/api/profile/machines",
         crate::desktop::tests::FakeReply::ok(json!({
             "machines": [
-                {"id": "machine-choices-remote", "name": "laptop", "home": true, "state": "online"},
+                {"id": home_id, "name": "laptop", "home": true, "state": "online"},
                 {"id": remote_id, "name": "build-box", "home": false, "state": "online"}
             ]
         })),
@@ -560,6 +519,14 @@ fn switching_to_remote_machine_loads_remote_tools_and_blocks_existing_agent_name
             }]
         })),
     );
+}
+
+#[gpui::test]
+fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-remote");
+    let remote_id = "remotedesk01";
+    setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
 
     let (form, cx) = cx.add_window_view(|window, cx| {
@@ -582,22 +549,48 @@ fn switching_to_remote_machine_loads_remote_tools_and_blocks_existing_agent_name
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    form.update_in(cx, |view, _, cx| {
+    form.read_with(cx, |view, _| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
         assert_eq!(view.runtime.as_deref(), Some("codex"));
+    });
+}
+
+#[gpui::test]
+fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("choices-taken");
+    let remote_id = "remotedesk02";
+    setup_remote_machine_routes(&server, remote_id);
+    let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        view.choose_machine(Some(remote_id.into()), cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
         view.place
             .update(cx, |field, cx| field.set_value("acme/backend", cx));
         cx.notify();
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
 
-    form.update_in(cx, |view, _, cx| {
-        assert_eq!(view.name.read(cx).value(), "backend");
-        assert!(view.can_start(cx));
-    });
-
-    // Using a name already taken on the profile is blocked on a remote machine.
     form.update_in(cx, |view, _, cx| {
         view.name
             .update(cx, |field, cx| field.set_value("existing", cx));
@@ -609,15 +602,17 @@ fn switching_to_remote_machine_loads_remote_tools_and_blocks_existing_agent_name
     form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
 }
 
-#[gpui::test]
-fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
-    cx: &mut gpui::TestAppContext,
+fn setup_guide_fixture(
+    label: &str,
+    root: &std::path::Path,
+    ready_event: Option<(i32, &Value)>,
+) -> (
+    crate::desktop::tests::FakeBackbone,
+    Profile,
+    Connection,
+    Client,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let project = root.join("guide-home");
-    std::fs::create_dir(&project).unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-guide");
+    let server = crate::desktop::tests::FakeBackbone::start(label);
     let profile_id = "0a1b2c3d4e5f";
     let tmux = server.connection().tmux_socket().to_path_buf();
     let api_sock = tmux.parent().unwrap().join("api.sock");
@@ -683,6 +678,37 @@ fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
              "models": [], "efforts": [], "authentication": "unknown"}
         ]
     });
+    let client = fake_runtimes_cli(root, &wire, ready_event);
+    let connection = guide_profile.connect().unwrap();
+    (server, guide_profile, connection, client)
+}
+
+#[gpui::test]
+fn guide_mode_prefers_signed_in_tool_over_unsigned_first_tool(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, guide_profile, connection, client) =
+        setup_guide_fixture("choices-guide-pref", &root, None);
+
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
+        form.as_guide(false, Some(connection), window, cx);
+        form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.read_with(cx, |view, _| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+    });
+}
+
+#[gpui::test]
+fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
     let ready_event = json!({
         "schema_version": 3,
         "request_id": "__REQ_ID__",
@@ -701,8 +727,9 @@ fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
         "completed_steps": ["preflight", "launch", "ready"],
         "retry": "none"
     });
-    let client = fake_runtimes_cli(&root, &wire, Some((0, &ready_event)));
-    let connection = guide_profile.connect().unwrap();
+    let (_server, guide_profile, connection, client) =
+        setup_guide_fixture("choices-guide-open", &root, Some((0, &ready_event)));
+    let profile_id = guide_profile.item().profile_id.clone();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
@@ -722,7 +749,7 @@ fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
     cx.run_until_parked();
 
     form.update_in(cx, |view, _, cx| {
-        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        // Override the default home folder so setup stays inside the test tempdir.
         view.project = Some(project);
         let ticket = view.ticket.0.clone();
         view.submit(&ticket, cx);
@@ -730,8 +757,5 @@ fn guide_mode_prefers_signed_in_tool_and_emits_opened_agent_on_start(
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    assert_eq!(
-        *opened.borrow(),
-        Some((profile_id.to_owned(), "orchestrator".into()))
-    );
+    assert_eq!(*opened.borrow(), Some((profile_id, "orchestrator".into())));
 }

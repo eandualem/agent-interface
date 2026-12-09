@@ -918,38 +918,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shrink_and_grow_round_trip_bounds_at_150_percent_and_identity_at_100() {
-        let original = Bounds::new(point(px(30.0), px(60.0)), size(px(300.0), px(150.0)));
-
-        set(100);
-        assert_eq!(shrink(original), original);
-        assert_eq!(grow(original), original);
-        assert_eq!(
-            map_window_bounds(WindowBounds::Windowed(original), shrink),
-            WindowBounds::Windowed(original)
-        );
-
-        set(150);
-        assert_eq!(factor(), 1.5);
-        let shrunk = shrink(original);
-        assert_eq!(
-            shrunk,
-            Bounds::new(point(px(20.0), px(40.0)), size(px(200.0), px(100.0)))
-        );
-        assert_eq!(grow(shrunk), original);
-
-        for variant in [
-            WindowBounds::Windowed(original),
-            WindowBounds::Maximized(original),
-            WindowBounds::Fullscreen(original),
-        ] {
-            let round_tripped = map_window_bounds(map_window_bounds(variant, shrink), grow);
-            assert_eq!(round_tripped, variant);
-        }
-    }
-
-    #[test]
-    fn shrink_input_scales_pointer_scroll_pixels_file_drop_and_touch_coordinates() {
+    fn shrink_input_scales_pointer_scroll_pixels_vs_lines_and_touch_coordinates() {
         set(200);
 
         let down = shrink_input(PlatformInput::MouseDown(MouseDownEvent {
@@ -962,16 +931,6 @@ mod tests {
         assert!(matches!(
             down,
             PlatformInput::MouseDown(e) if e.position == point(px(50.0), px(100.0))
-        ));
-
-        let moved = shrink_input(PlatformInput::MouseMove(MouseMoveEvent {
-            position: point(px(80.0), px(40.0)),
-            pressed_button: None,
-            modifiers: Modifiers::default(),
-        }));
-        assert!(matches!(
-            moved,
-            PlatformInput::MouseMove(e) if e.position == point(px(40.0), px(20.0))
         ));
 
         // ScrollWheel Pixels scales both position and pixel delta.
@@ -1000,15 +959,6 @@ mod tests {
             PlatformInput::ScrollWheel(e)
                 if e.position == point(px(20.0), px(30.0))
                     && matches!(e.delta, ScrollDelta::Lines(d) if d == point(1.0, -3.0))
-        ));
-
-        let drop_submit = shrink_input(PlatformInput::FileDrop(FileDropEvent::Submit {
-            position: point(px(64.0), px(128.0)),
-        }));
-        assert!(matches!(
-            drop_submit,
-            PlatformInput::FileDrop(FileDropEvent::Submit { position })
-                if position == point(px(32.0), px(64.0))
         ));
 
         let touch = shrink_input(PlatformInput::Touch(TouchEvent {

@@ -369,6 +369,9 @@ fn connection_restart_agent_posts_resume_and_start_flags() {
     assert!(requests[1].starts_with("post /api/agents/coder/restart "));
     assert!(requests[1].contains("\"resume\":false"));
     assert!(requests[1].contains("\"start\":true"));
+    assert!(requests[2].starts_with("post /api/agents/coder/restart "));
+    assert!(requests[2].contains("\"resume\":true"));
+    assert!(requests[2].contains("\"start\":true"));
 }
 
 #[test]

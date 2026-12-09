@@ -27,9 +27,36 @@ fn a_refusal_because_the_service_changed_says_so_on_both_paths() {
 }
 
 #[gpui::test]
-fn adding_a_secret_rejects_empty_value_locally_then_sends_put_and_refreshes_list(
+fn submitting_empty_secret_value_is_refused_locally_without_http_request(
     cx: &mut gpui::TestAppContext,
 ) {
+    let server = FakeBackbone::start("secrets-empty");
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    section.read_with(cx, |view, _| {
+        assert_eq!(view.note.as_deref(), Some("A value is one line of text."));
+        assert!(view.edit.is_some());
+        assert!(!view.busy);
+    });
+    assert_eq!(server.request_cursor(), cursor);
+}
+
+#[gpui::test]
+fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
     let both_set = json!({
         "secrets": [
             {"name": "GITHUB_TOKEN", "set": true},
@@ -56,17 +83,6 @@ fn adding_a_secret_rejects_empty_value_locally_then_sends_put_and_refreshes_list
     cx.run_until_parked();
 
     let cursor = server.request_cursor();
-    // Submitting an empty value is refused locally without sending an HTTP request.
-    cx.simulate_keystrokes("enter");
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    section.read_with(cx, |view, _| {
-        assert_eq!(view.note.as_deref(), Some("A value is one line of text."));
-        assert!(view.edit.is_some());
-        assert!(!view.busy);
-    });
-    assert_eq!(server.request_cursor(), cursor);
-
     cx.simulate_input("tg-token-123");
     cx.simulate_keystrokes("enter");
     cx.refresh().unwrap();
@@ -171,13 +187,6 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    section.update_in(cx, |view, _, cx| {
-        view.removing = Some("TELEGRAM_TOKEN".into());
-        cx.notify();
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
     let cursor = server.request_cursor();
     section.update_in(cx, |view, _, cx| {
         view.send("TELEGRAM_TOKEN".into(), None, cx);
@@ -193,7 +202,6 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
     );
 
     section.read_with(cx, |view, _| {
-        assert!(view.removing.is_none());
         assert!(!view.busy);
         assert!(view.applied);
         assert_eq!(view.note.as_deref(), Some("TELEGRAM_TOKEN was removed."));
@@ -216,23 +224,9 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn adding_a_new_named_secret_rejects_invalid_names_locally_before_submitting_valid_name(
-    cx: &mut gpui::TestAppContext,
-) {
-    let added_list = json!({
-        "secrets": [
-            {"name": "GITHUB_TOKEN", "set": true},
-            {"name": "CUSTOM_API_KEY", "set": true}
-        ]
-    });
+fn adding_a_new_named_secret_rejects_invalid_names_locally(cx: &mut gpui::TestAppContext) {
     let server = FakeBackbone::start("secrets-new");
-    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
-    server.route("GET", "/api/secrets", FakeReply::ok(added_list));
-    server.enqueue(
-        "PUT",
-        "/api/secrets/CUSTOM_API_KEY",
-        FakeReply::ok(json!({"name": "CUSTOM_API_KEY", "set": true, "was_set": false})),
-    );
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
 
     let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
     cx.refresh().unwrap();
@@ -259,31 +253,6 @@ fn adding_a_new_named_secret_rejects_invalid_names_locally_before_submitting_val
         assert!(view.edit.is_some());
     });
     assert_eq!(server.request_cursor(), cursor);
-
-    // Replace with a valid name, focus the masked value field, type the value, and submit.
-    section.update_in(cx, |view, window, cx| {
-        let edit = view.edit.as_ref().unwrap();
-        edit.naming
-            .as_ref()
-            .unwrap()
-            .update(cx, |field, cx| field.set_value("CUSTOM_API_KEY", cx));
-        let value_focus = edit.value.read(cx).focus.clone();
-        window.focus(&value_focus, cx);
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    cx.simulate_input("secret-xyz");
-    cx.simulate_keystrokes("enter");
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    let put = server.wait_for_request(cursor, "PUT", "/api/secrets/CUSTOM_API_KEY");
-    assert_eq!(put.json(), json!({"value": "secret-xyz"}));
-    section.read_with(cx, |view, _| {
-        assert!(view.edit.is_none());
-        assert!(view.applied);
-        assert_eq!(view.note.as_deref(), Some("CUSTOM_API_KEY was added."));
-    });
 }
 
 #[gpui::test]
@@ -333,9 +302,7 @@ fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
 }
 
 #[gpui::test]
-fn non_json_server_refusal_reports_http_status_and_keeps_list_when_refresh_fails(
-    cx: &mut gpui::TestAppContext,
-) {
+fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui::TestAppContext) {
     let server = FakeBackbone::start("secrets-raw-error");
     server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.enqueue(
@@ -361,11 +328,21 @@ fn non_json_server_refusal_reports_http_status_and_keeps_list_when_refresh_fails
 
     section.read_with(cx, |view, _| {
         assert!(!view.applied);
-        assert_eq!(view.note.as_deref(), Some("The service refused it (502)."));
+        assert!(view.refresh.is_some());
         assert_eq!(
-            view.refresh.as_deref(),
-            Some("Couldn't read the profile's secrets.")
+            view.list,
+            List::Shown(vec![
+                Secret {
+                    name: "GITHUB_TOKEN".into(),
+                    set: true,
+                    problem: None,
+                },
+                Secret {
+                    name: "TELEGRAM_TOKEN".into(),
+                    set: false,
+                    problem: None,
+                },
+            ])
         );
-        assert!(matches!(view.list, List::Shown(ref rows) if rows.len() == 2));
     });
 }

@@ -1014,6 +1014,11 @@ impl NewPane {
     pub fn pane(&self) -> &str {
         &self.pane
     }
+
+    #[cfg(test)]
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
 }
 
 impl Drop for NewPane {
