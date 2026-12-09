@@ -14,9 +14,9 @@ use gpui::{AppContext, TestAppContext, VisualTestContext, WindowHandle};
 
 use super::{
     LibraryShellGuard, SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, open_browser,
-    register_app_actions, reload_layout, seed_library, select_all_chord, start_tmux_session,
-    test_shell_environment, type_terminal_command, wait_for_browser_loaded, wait_for_save,
-    wait_for_sh_prompt_ready, wait_for_shell_prompt_ready, wait_for_terminal_ready,
+    print_terminal_marker, register_app_actions, reload_layout, seed_library, select_all_chord,
+    start_tmux_session, test_shell_environment, type_terminal_command, wait_for_browser_loaded,
+    wait_for_save, wait_for_sh_prompt_ready, wait_for_shell_prompt_ready, wait_for_terminal_ready,
     wait_for_terminal_text, wait_until, window_options_sized,
 };
 use crate::desktop::{
@@ -209,7 +209,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
     focus_terminal_pane(browser_window, &mut vcx, &leaf_id);
     wait_for_shell_prompt_ready(browser_window, &mut vcx, &leaf_id);
 
-    type_terminal_command(&mut vcx, "printf 'FIRST_RUN_%s\\n' MARKER_991");
+    print_terminal_marker(&mut vcx, "FIRST_RUN_", "MARKER_991");
     wait_for_terminal_text(browser_window, &mut vcx, &leaf_id, "FIRST_RUN_MARKER_991");
 
     close_browser(browser_window, &mut vcx);
@@ -344,7 +344,7 @@ fn workspace_layout_and_live_shell_restore_after_window_reopen(cx: &mut TestAppC
     // Print a unique marker in shell 1 and observe it on screen.
     focus_terminal_pane(window, &mut vcx, &pane_1);
     wait_for_shell_prompt_ready(window, &mut vcx, &pane_1);
-    type_terminal_command(&mut vcx, "printf 'SURVIVING_SHELL_%s\\n' MARKER_773");
+    print_terminal_marker(&mut vcx, "SURVIVING_SHELL_", "MARKER_773");
     wait_for_terminal_text(window, &mut vcx, &pane_1, "SURVIVING_SHELL_MARKER_773");
 
     // Focus pane 2 and close it via the real ClosePane GPUI action.

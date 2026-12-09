@@ -653,6 +653,11 @@ impl LiveTerminal {
         self.access
     }
 
+    #[cfg(test)]
+    pub(super) fn tmux_socket(&self) -> Option<&std::path::Path> {
+        self.socket.as_deref()
+    }
+
     pub fn new(
         target: Target,
         selected: Option<SessionWindow>,

@@ -425,23 +425,43 @@ pub(super) fn terminal_screen_cursor(
         .expect("read terminal screen cursor")
 }
 
-fn prompt_visible(text: &str, cursor: Option<(u16, u16)>) -> bool {
+pub(super) fn terminal_screen_size(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+    leaf_id: &str,
+) -> Option<(u16, u16)> {
+    window
+        .read_with(vcx, |browser, cx| {
+            browser
+                .terminals
+                .get(leaf_id)
+                .and_then(|term| term.read(cx).terminal_view())
+                .and_then(|view| view.read(cx).screen_size())
+        })
+        .expect("read terminal screen size")
+}
+
+fn prompt_visible(text: &str, cursor: Option<(u16, u16)>, cols: Option<u16>) -> bool {
     let Some((col, row)) = cursor else {
         return false;
     };
-    if col == 0 {
-        return false;
-    }
-    let Some(last_non_empty_row) = text
+    let Some((last_non_empty_row, last_line)) = text
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(idx, _)| idx)
         .last()
     else {
         return false;
     };
-    usize::from(row) == last_non_empty_row
+    if col > 0 && usize::from(row) == last_non_empty_row {
+        return true;
+    }
+    // A prompt whose length is an exact multiple of the pane width (e.g. a long
+    // bash PS1 ending with "$ " at the right edge) wraps the cursor to col 0 on
+    // the following row.
+    col == 0
+        && usize::from(row) == last_non_empty_row + 1
+        && cols.is_some_and(|c| c > 1 && last_line.trim_end().chars().count() + 1 >= usize::from(c))
 }
 
 fn wait_for_prompt_ready(
@@ -459,7 +479,8 @@ fn wait_for_prompt_ready(
         let _ = vcx.refresh();
         let text = terminal_screen_text(window, vcx, leaf_id);
         let cursor = terminal_screen_cursor(window, vcx, leaf_id);
-        if prompt_visible(&text, cursor) {
+        let cols = terminal_screen_size(window, vcx, leaf_id).map(|(c, _)| c);
+        if prompt_visible(&text, cursor, cols) {
             let current = (text, cursor);
             if last_state.as_ref() == Some(&current) {
                 if stable_since.is_some_and(|since| since.elapsed() >= settle) {
@@ -502,6 +523,63 @@ pub(super) fn wait_for_sh_prompt_ready(
     wait_for_prompt_ready(window, vcx, leaf_id, Duration::from_millis(50));
 }
 
+fn capture_pane_diagnostic(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+    leaf_id: &str,
+) -> String {
+    let info = window
+        .read_with(vcx, |browser, cx| {
+            let term = browser.terminals.get(leaf_id)?.read(cx);
+            let socket = term.tmux_socket()?.to_path_buf();
+            let session = term
+                .target
+                .leaf
+                .attachment
+                .as_ref()
+                .map(|a| a.session.clone())
+                .or_else(|| crate::library::ordinary_session(&term.target.leaf.id))?;
+            Some((socket, session))
+        })
+        .ok()
+        .flatten();
+    let Some((socket, session)) = info else {
+        return "<no tmux socket/session attached>".to_owned();
+    };
+    let Some(parent) = socket.parent() else {
+        return "<tmux socket has no parent dir>".to_owned();
+    };
+    let Ok(tmux_bin) = agent_interface_tmux::connection::tmux_binary() else {
+        return "<tmux binary unavailable>".to_owned();
+    };
+    match std::process::Command::new(tmux_bin)
+        .env("TMUX_TMPDIR", parent)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["-S"])
+        .arg(&socket)
+        .args([
+            "capture-pane",
+            "-p",
+            "-J",
+            "-S",
+            "-",
+            "-t",
+            &format!("={session}:"),
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Ok(out) => format!(
+            "<tmux capture-pane exited {:?}: {}>",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(err) => format!("<tmux capture-pane error: {err}>"),
+    }
+}
+
+#[track_caller]
 pub(super) fn wait_for_terminal_text(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
@@ -516,10 +594,13 @@ pub(super) fn wait_for_terminal_text(
         if text.contains(needle) {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {needle:?} on terminal pane {leaf_id}; screen:\n{text}"
-        );
+        if Instant::now() >= deadline {
+            let tmux_cap = capture_pane_diagnostic(window, vcx, leaf_id);
+            let cursor = terminal_screen_cursor(window, vcx, leaf_id);
+            panic!(
+                "timed out waiting for {needle:?} on terminal pane {leaf_id} (cursor={cursor:?});\n--- app screen ---\n{text}\n--- tmux capture-pane -p -J -S - ---\n{tmux_cap}"
+            );
+        }
         thread::yield_now();
     }
 }
@@ -575,6 +656,18 @@ pub(super) fn type_terminal_command(vcx: &mut VisualTestContext, command: &str) 
     type_terminal_text(vcx, command);
     vcx.simulate_keystrokes("enter");
     vcx.run_until_parked();
+}
+
+/// Print `{prefix}{suffix}` in the focused shell with a leading hard newline
+/// (preventing auto-margin soft-wrap joining if `len(PS1) + len(command)` lands
+/// on an exact multiple of the pane width) and trailing blank lines (preventing
+/// GNU Readline's `SIGWINCH` redraw after a split-widen reflow from overwriting
+/// the marker row immediately above a wrapped prompt).
+pub(super) fn print_terminal_marker(vcx: &mut VisualTestContext, prefix: &str, suffix: &str) {
+    type_terminal_command(
+        vcx,
+        &format!("printf '\\n{prefix}%s\\n\\n\\n\\n\\n' {suffix}"),
+    );
 }
 
 /// Seed safe empty default routes on a [`FakeBackbone`] so unrelated workspace
