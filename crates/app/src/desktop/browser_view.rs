@@ -2352,4 +2352,299 @@ mod tests {
         assert!(!sizable(Some(Window::NotStarted)));
         assert!(!sizable(None));
     }
+
+    #[gpui::test]
+    fn clean_browser_lifecycle_tracks_closing_failure_and_end_state(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = cx
+            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, _, cx| {
+            bv.set_clean(
+                Clean {
+                    profile: "prof-1".into(),
+                    agent: "coder".into(),
+                    window: true,
+                    started_at: None,
+                },
+                Rc::new(|_, _| {}),
+            );
+            cx.notify();
+        });
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, _, cx| bv.closing(None, cx));
+        vcx.refresh().unwrap();
+        view.read_with(vcx, |bv, _| {
+            let clean = bv.clean.as_ref().unwrap();
+            assert!(clean.closing);
+            assert_eq!(clean.failed, None);
+            assert!(!clean.ended);
+        });
+
+        view.update_in(vcx, |bv, _, cx| {
+            bv.closing(Some("Profile is not connected.".into()), cx);
+        });
+        vcx.refresh().unwrap();
+        view.read_with(vcx, |bv, _| {
+            let clean = bv.clean.as_ref().unwrap();
+            assert!(!clean.closing);
+            assert_eq!(clean.failed.as_deref(), Some("Profile is not connected."));
+            assert!(!clean.ended);
+        });
+
+        view.update_in(vcx, |bv, _, cx| bv.end(cx));
+        vcx.refresh().unwrap();
+        view.read_with(vcx, |bv, _| {
+            let clean = bv.clean.as_ref().unwrap();
+            assert!(clean.ended);
+            assert!(!clean.closing);
+            assert!(bv.stream.is_none());
+        });
+    }
+
+    #[test]
+    fn shapes_arbitrates_daemon_owner_and_hands_off_on_release() {
+        let shapes = Shapes::default();
+        assert!(shapes.may(42, 1));
+        assert!(!shapes.may(42, 2));
+
+        shapes.choose(42, 2);
+        assert!(shapes.may(42, 2));
+        assert!(!shapes.may(42, 1));
+
+        shapes.release(2);
+        assert!(shapes.may(42, 1));
+        assert!(!shapes.may(42, 2));
+    }
+
+    #[test]
+    fn shapes_needed_and_queue_skip_redundant_resize_and_coalesce_pending() {
+        let shapes = Shapes::default();
+        let page = (42_u32, "tab-1".to_owned());
+        let vp1 = Viewport {
+            width: 800,
+            height: 600,
+            scale: 2.0,
+        };
+        let vp2 = Viewport {
+            width: 1024,
+            height: 768,
+            scale: 2.0,
+        };
+
+        assert!(shapes.needed(&page, vp1, None));
+        assert!(shapes.start(&page, vp1));
+        // Second resize while vp1 is in-flight queues vp2 instead of running concurrently.
+        assert!(!shapes.start(&page, vp2));
+        assert!(shapes.needed(&page, vp1, Some((800.0, 600.0))));
+
+        // Completing vp1 hands back queued vp2 as next to send.
+        assert_eq!(shapes.ended(&page, vp1, true), Some(vp2));
+        // Completing vp2 drains the queue and marks vp2 as set.
+        assert_eq!(shapes.ended(&page, vp2, true), None);
+
+        assert!(!shapes.needed(&page, vp2, Some((1024.0, 768.0))));
+        assert!(shapes.needed(&page, vp2, Some((800.0, 600.0))));
+    }
+
+    #[test]
+    fn page_point_maps_frame_coordinates_and_clamps_only_when_dragging() {
+        let shown = Bounds::new(
+            gpui::point(px(10.0), px(20.0)),
+            gpui::size(px(200.0), px(100.0)),
+        );
+        let page = (800.0, 400.0);
+
+        assert_eq!(
+            page_point(gpui::point(px(110.0), px(70.0)), shown, page, false),
+            Some((400.0, 200.0))
+        );
+        // Outside frame returns None when not dragging, and clamps to edges when dragging.
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(150.0)), shown, page, false),
+            None
+        );
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(150.0)), shown, page, true),
+            Some((0.0, 400.0))
+        );
+        // Zero-sized frame never maps.
+        let empty = Bounds::new(
+            gpui::point(px(0.0), px(0.0)),
+            gpui::size(px(0.0), px(100.0)),
+        );
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(10.0)), empty, page, true),
+            None
+        );
+    }
+
+    #[test]
+    fn wheel_scales_pixel_deltas_and_converts_lines_at_40px_each() {
+        let shown = Bounds::new(
+            gpui::point(px(0.0), px(0.0)),
+            gpui::size(px(200.0), px(100.0)),
+        );
+        let page = (800.0, 400.0);
+
+        assert_eq!(
+            wheel(
+                ScrollDelta::Pixels(gpui::point(px(10.0), px(-5.0))),
+                shown,
+                page
+            ),
+            (-40.0, 20.0)
+        );
+        assert_eq!(
+            wheel(ScrollDelta::Lines(gpui::point(1.5, -2.0)), shown, page),
+            (-60.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn pointing_tracks_press_drag_deduplication_release_and_leave() {
+        let mut pointing = Pointing::default();
+
+        // A drag that started outside the frame is ignored.
+        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
+
+        let press = pointing.press((50.0, 60.0), Button::Left, 1);
+        assert!(matches!(
+            press,
+            Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. })
+                if x == 50.0 && y == 60.0 && buttons == Button::Left.bit()
+        ));
+
+        // Identical coordinates are deduplicated.
+        assert!(pointing.moved(Some((50.0, 60.0)), true, 0).is_empty());
+
+        let drag = pointing.moved(Some((70.0, 80.0)), true, SHIFT);
+        assert_eq!(drag.len(), 1);
+        assert!(matches!(
+            drag[0],
+            Input::Moved(Pointer { x, y, button: Button::Left, modifiers, .. })
+                if x == 70.0 && y == 80.0 && modifiers == SHIFT
+        ));
+
+        // Leaving with no button held synthesizes a release followed by off-page (-1, -1) hover end.
+        let left = pointing.moved(None, false, 0);
+        assert_eq!(left.len(), 2);
+        assert!(matches!(
+            left[0],
+            Input::Released(Pointer {
+                button: Button::Left,
+                ..
+            })
+        ));
+        assert!(matches!(
+            left[1],
+            Input::Moved(Pointer { x, y, button: Button::None, buttons: 0, .. })
+                if x == -1.0 && y == -1.0
+        ));
+    }
+
+    #[test]
+    fn key_press_maps_named_printable_clipboard_and_mac_editing_keys() {
+        let enter = Keystroke::parse("enter").unwrap();
+        assert!(matches!(
+            key_press(&enter, false, true),
+            Press::Send([down, up])
+                if down.kind == KeyKind::Down && down.text.as_deref() == Some("\r") && up.kind == KeyKind::Up
+        ));
+
+        let ctrl_enter = Keystroke::parse("ctrl-enter").unwrap();
+        assert!(matches!(
+            key_press(&ctrl_enter, false, false),
+            Press::Send([down, _]) if down.kind == KeyKind::RawDown && down.text.is_none()
+        ));
+
+        let mut printable = Keystroke::parse("a").unwrap();
+        printable.key_char = Some("a".into());
+        assert_eq!(key_press(&printable, false, true), Press::Type);
+
+        // Clipboard keys pass through on each platform.
+        assert_eq!(
+            key_press(&Keystroke::parse("cmd-c").unwrap(), false, true),
+            Press::Pass
+        );
+        assert_eq!(
+            key_press(&Keystroke::parse("ctrl-v").unwrap(), false, false),
+            Press::Pass
+        );
+
+        // macOS editing chords carry explicit editing commands only when mac == true.
+        let cmd_a = Keystroke::parse("cmd-a").unwrap();
+        assert!(matches!(
+            key_press(&cmd_a, false, true),
+            Press::Send([down, _]) if down.commands == ["selectAll"]
+        ));
+        assert!(matches!(
+            key_press(&Keystroke::parse("alt-left").unwrap(), false, true),
+            Press::Send([down, _]) if down.commands == ["moveWordLeft"]
+        ));
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-k").unwrap(), false, true),
+            Press::Send([down, _]) if down.commands == ["deleteToEndOfParagraph"]
+        ));
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-k").unwrap(), false, false),
+            Press::Send([down, _]) if down.commands.is_empty()
+        ));
+    }
+
+    #[test]
+    fn text_input_sends_key_pair_for_typed_key_and_plain_text_for_ime_composed() {
+        let mut ks = Keystroke::parse("a").unwrap();
+        ks.key_char = Some("a".into());
+
+        let typed = text_input("a", Some(&(ks.clone(), false)), false);
+        assert_eq!(typed.len(), 2);
+        assert!(matches!(
+            &typed[0],
+            Input::Key(Key { kind: KeyKind::Down, code: "KeyA", virtual_key: 65, text: Some(t), .. })
+                if t == "a"
+        ));
+        assert!(matches!(
+            &typed[1],
+            Input::Key(Key {
+                kind: KeyKind::Up,
+                ..
+            })
+        ));
+
+        // IME-composed text always sends plain Input::Text even if key_char matched.
+        let composed = text_input("a", Some(&(ks, false)), true);
+        assert_eq!(composed.len(), 1);
+        assert!(matches!(&composed[0], Input::Text(t) if t == "a"));
+    }
+
+    #[gpui::test]
+    fn entity_input_handler_tracks_marked_composition_and_clears_on_replace_or_unmark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, vcx) = cx
+            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, window, cx| {
+            bv.typed = Some((Keystroke::parse("n").unwrap(), false));
+            bv.replace_and_mark_text_in_range(None, "nihon", None, window, cx);
+            assert!(bv.typed.is_none());
+            assert_eq!(bv.marked_text_range(window, cx), Some(0..5));
+            let sel = bv.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(sel.range, 5..5);
+            assert!(!sel.reversed);
+            assert!(bv.composing());
+
+            bv.unmark_text(window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), None);
+            assert!(!bv.composing());
+
+            bv.replace_and_mark_text_in_range(None, "日", None, window, cx);
+            bv.replace_text_in_range(None, "日本", window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), None);
+            assert!(bv.typed.is_none());
+        });
+    }
 }

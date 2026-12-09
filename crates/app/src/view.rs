@@ -2066,4 +2066,435 @@ mod tests {
         assert_eq!(encode_key(&key("ctrl-c")), b"\x03");
         assert_eq!(encode_key(&key("cmd-q")), b"");
     }
+
+    mod gpui_tests {
+        use std::{
+            io,
+            ops::Range,
+            path::PathBuf,
+            sync::{
+                Arc, Condvar, Mutex,
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+            },
+            time::{Duration, Instant},
+        };
+
+        use gpui::{ClipboardItem, ExternalPaths, Modifiers, MouseButton, TestAppContext};
+
+        use super::*;
+
+        struct TestBackend {
+            pending: Mutex<Option<Update>>,
+            sent: Mutex<Vec<(PaneId, Input)>>,
+            sent_cv: Condvar,
+            visible: Mutex<Vec<bool>>,
+            sizes: Mutex<Vec<(u16, u16)>>,
+            ignore_size_calls: AtomicUsize,
+            closed: AtomicBool,
+            finished: AtomicBool,
+            failure: Mutex<Option<String>>,
+        }
+
+        impl TestBackend {
+            fn with_text(pane: PaneId, text: &[u8]) -> Arc<Self> {
+                let mut term = agent_interface_term::Terminal::new(40, 10, 0).unwrap();
+                term.write(text);
+                let mut screen = Screen::default();
+                term.read_screen(&mut screen).unwrap();
+                let layout = vec![PaneLayout {
+                    id: pane,
+                    left: 0,
+                    top: 0,
+                    cols: 40,
+                    rows: 10,
+                }];
+                Arc::new(Self {
+                    pending: Mutex::new(Some(Update {
+                        layout,
+                        screens: vec![(pane, screen)],
+                    })),
+                    sent: Mutex::new(Vec::new()),
+                    sent_cv: Condvar::new(),
+                    visible: Mutex::new(Vec::new()),
+                    sizes: Mutex::new(Vec::new()),
+                    ignore_size_calls: AtomicUsize::new(0),
+                    closed: AtomicBool::new(false),
+                    finished: AtomicBool::new(false),
+                    failure: Mutex::new(None),
+                })
+            }
+
+            fn wait_sent(&self, count: usize) -> Vec<(PaneId, Input)> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut guard = self.sent.lock().unwrap();
+                while guard.len() < count {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("timed out waiting for TerminalView input delivery");
+                    let (next, _) = self.sent_cv.wait_timeout(guard, remaining).unwrap();
+                    guard = next;
+                }
+                guard.clone()
+            }
+        }
+
+        impl Backend for TestBackend {
+            fn set_visible(&self, visible: bool) {
+                self.visible.lock().unwrap().push(visible);
+            }
+
+            fn take_update(&self) -> Option<Update> {
+                self.pending.lock().unwrap().take()
+            }
+
+            fn recycle(&self, _screens: Vec<Screen>) {}
+
+            fn send_reserved_input(
+                &self,
+                pane: PaneId,
+                input: Input,
+                _reservation: Option<Arc<InputReservation>>,
+            ) -> io::Result<()> {
+                let mut guard = self.sent.lock().unwrap();
+                guard.push((pane, input));
+                self.sent_cv.notify_all();
+                Ok(())
+            }
+
+            fn read_rows(&self, _pane: PaneId, _rows: Range<usize>) -> io::Result<Screen> {
+                Ok(Screen::default())
+            }
+
+            fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
+                self.sizes.lock().unwrap().push((cols, rows));
+                Ok(())
+            }
+
+            fn set_colors(&self, _foreground: Rgba, _background: Rgba) {}
+
+            fn ignore_size(&self) -> io::Result<()> {
+                self.ignore_size_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+
+            fn failure(&self) -> Option<String> {
+                self.failure.lock().unwrap().clone()
+            }
+
+            fn is_finished(&self) -> bool {
+                self.finished.load(Ordering::Acquire)
+            }
+
+            fn closed(&self) -> bool {
+                self.closed.load(Ordering::Acquire)
+            }
+
+            fn take_windows_changed(&self) -> bool {
+                false
+            }
+
+            fn shutdown(&self) {}
+        }
+
+        fn test_appearance() -> Appearance {
+            let fg = Rgba {
+                r: 0.9,
+                g: 0.9,
+                b: 0.9,
+                a: 1.0,
+            };
+            let bg = Rgba {
+                r: 0.1,
+                g: 0.1,
+                b: 0.1,
+                a: 1.0,
+            };
+            Appearance {
+                font_family: "Menlo".into(),
+                font_size: 13.0,
+                foreground: fg,
+                background: bg,
+                cursor: fg,
+                selection: fg,
+                selection_text: bg,
+                palette: [fg; 16],
+            }
+        }
+
+        fn mount_terminal(
+            backend: Arc<TestBackend>,
+            cx: &mut TestAppContext,
+        ) -> (gpui::Entity<TerminalView>, &mut gpui::VisualTestContext) {
+            // TerminalView spawns an input_queue OS thread that reports errors
+            // back to a GPUI mpsc receiver.
+            cx.executor().allow_parking();
+            cx.executor().forbid_parking();
+            let pane = PaneId(1);
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                TerminalView::embedded(backend, layout, pane, test_appearance(), wake_rx, cx)
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            (view, vcx)
+        }
+
+        #[gpui::test]
+        fn key_down_sends_printable_control_arrow_and_paste_inputs_to_backend(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            vcx.write_to_clipboard(ClipboardItem::new_string("pasted text".into()));
+
+            view.update_in(vcx, |term, window, cx| {
+                term.focus_terminal(window, cx);
+            });
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes("a ctrl-c up");
+            let paste_chord = if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-shift-v"
+            };
+            vcx.simulate_keystrokes(paste_chord);
+
+            let sent = backend.wait_sent(4);
+            assert_eq!(sent[0].0, PaneId(1));
+            assert!(matches!(
+                &sent[0].1,
+                Input::Key(KeyPress { key, text, control: false, .. })
+                    if key == "a" && text.as_deref() == Some("a")
+            ));
+            assert!(matches!(
+                &sent[1].1,
+                Input::Key(KeyPress { key, control: true, .. }) if key == "c"
+            ));
+            assert!(matches!(
+                &sent[2].1,
+                Input::Key(KeyPress { key, control: false, .. }) if key == "up"
+            ));
+            assert!(matches!(&sent[3].1, Input::Paste(text) if text == "pasted text"));
+        }
+
+        #[gpui::test]
+        fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard_and_escape_clears(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+
+            let (start, end) = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                let cell = grid.cell;
+                let y = bounds.origin.y + cell.height * 0.5;
+                (
+                    point(bounds.origin.x + cell.width * 0.2, y),
+                    point(bounds.origin.x + cell.width * 4.8, y),
+                )
+            });
+
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+
+            let copy_chord = if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-shift-c"
+            };
+            vcx.simulate_keystrokes(copy_chord);
+            vcx.run_until_parked();
+
+            assert_eq!(
+                vcx.read_from_clipboard().and_then(|item| item.text()),
+                Some("hello".into())
+            );
+
+            // Pressing Escape clears the active selection without sending Escape to the backend.
+            vcx.simulate_keystrokes("escape");
+            vcx.refresh().unwrap();
+            assert!(view.read_with(vcx, |term, _| term.grid.borrow().selection.is_none()));
+            assert!(backend.sent.lock().unwrap().is_empty());
+        }
+
+        #[gpui::test]
+        fn drop_files_shell_quotes_paths_and_sends_paste_to_targeted_pane(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"prompt$ ");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+
+            let inside = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                point(
+                    bounds.origin.x + grid.cell.width * 2.0,
+                    bounds.origin.y + grid.cell.height * 0.5,
+                )
+            });
+            vcx.simulate_mouse_move(inside, None, Modifiers::none());
+
+            let dropped = ExternalPaths(
+                [
+                    PathBuf::from("/tmp/plain.txt"),
+                    PathBuf::from("/tmp/my file's.txt"),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            view.update_in(vcx, |term, window, cx| {
+                term.drop_files(&dropped, window, cx);
+            });
+
+            let sent = backend.wait_sent(1);
+            assert_eq!(sent[0].0, PaneId(1));
+            assert!(matches!(
+                &sent[0].1,
+                Input::Paste(text) if text == "'/tmp/plain.txt' '/tmp/my file'\\''s.txt'"
+            ));
+        }
+
+        #[gpui::test]
+        fn hide_and_show_toggle_backend_visibility_and_release_size_contribution(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            assert!(!backend.sizes.lock().unwrap().is_empty());
+            assert!(view.read_with(vcx, |term, _| term.needs_hide()));
+
+            view.update_in(vcx, |term, _, cx| {
+                term.hide(cx);
+                assert!(!term.needs_hide());
+                let grid = term.grid.borrow();
+                assert!(!grid.contributes_size);
+                assert_eq!(grid.requested, None);
+            });
+
+            assert_eq!(*backend.visible.lock().unwrap(), vec![false]);
+            assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 1);
+
+            view.update_in(vcx, |term, _, cx| term.show(cx));
+            vcx.refresh().unwrap();
+            assert_eq!(*backend.visible.lock().unwrap(), vec![false, true]);
+            assert!(view.read_with(vcx, |term, _| term.needs_hide()));
+            assert!(
+                backend.sizes.lock().unwrap().len() >= 2,
+                "repainting after hide+show re-declares size to the backend"
+            );
+        }
+
+        #[gpui::test]
+        fn hold_size_defers_backend_resizes_until_released(cx: &mut TestAppContext) {
+            cx.executor().allow_parking();
+            cx.executor().forbid_parking();
+            let backend = TestBackend::with_text(PaneId(1), b"ready");
+            let pane = PaneId(1);
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let backend_for_view = Arc::clone(&backend);
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                let mut view = TerminalView::embedded(
+                    backend_for_view,
+                    layout,
+                    pane,
+                    test_appearance(),
+                    wake_rx,
+                    cx,
+                );
+                view.hold_size(true, cx);
+                view
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+
+            assert!(
+                backend.sizes.lock().unwrap().is_empty(),
+                "hold_size(true) must defer set_size during paint"
+            );
+
+            view.update_in(vcx, |term, _, cx| term.hold_size(false, cx));
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+
+            let sizes = backend.sizes.lock().unwrap().clone();
+            assert_eq!(sizes.len(), 1);
+            assert!(sizes[0].0 > 0 && sizes[0].1 > 0);
+        }
+
+        #[gpui::test]
+        fn quiet_end_suppresses_end_and_input_error_banners_when_ended(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"bye");
+            backend.closed.store(true, Ordering::Release);
+            backend.finished.store(true, Ordering::Release);
+            *backend.failure.lock().unwrap() = Some("connection lost".into());
+
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            view.update_in(vcx, |term, _, cx| {
+                term.input_error = Some("broken pipe".into());
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+
+            let loud = view.read_with(vcx, |term, _| {
+                painted(
+                    term.input_rejection.as_deref(),
+                    term.input_error.as_deref(),
+                    term.quiet_end,
+                    || term.panes().is_finished(),
+                    || term.panes().closed(),
+                    || term.panes().failure(),
+                )
+            });
+            assert_eq!(loud.as_deref(), Some("broken pipe"));
+
+            view.update_in(vcx, |term, _, cx| term.quiet_end(true, cx));
+            vcx.refresh().unwrap();
+
+            let quiet = view.read_with(vcx, |term, _| {
+                painted(
+                    term.input_rejection.as_deref(),
+                    term.input_error.as_deref(),
+                    term.quiet_end,
+                    || term.panes().is_finished(),
+                    || term.panes().closed(),
+                    || term.panes().failure(),
+                )
+            });
+            assert_eq!(quiet, None);
+
+            // Explicit local input rejections still paint even when quiet_end is active.
+            view.update_in(vcx, |term, _, cx| {
+                term.input_rejection = Some("paste exceeds 4 MiB".into());
+                cx.notify();
+            });
+            let rejection = view.read_with(vcx, |term, _| {
+                painted(
+                    term.input_rejection.as_deref(),
+                    term.input_error.as_deref(),
+                    term.quiet_end,
+                    || term.panes().is_finished(),
+                    || term.panes().closed(),
+                    || term.panes().failure(),
+                )
+            });
+            assert_eq!(rejection.as_deref(), Some("paste exceeds 4 MiB"));
+        }
+    }
 }

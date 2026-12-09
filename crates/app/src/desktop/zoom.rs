@@ -910,3 +910,159 @@ impl<H: InputHandler> InputHandler for Input<H> {
         self.0.text_input_configuration(window, cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{MouseDownEvent, ScrollWheelEvent, TouchEvent, TouchPhase, px};
+
+    use super::*;
+
+    #[test]
+    fn shrink_and_grow_round_trip_bounds_at_150_percent_and_identity_at_100() {
+        let original = Bounds::new(point(px(30.0), px(60.0)), size(px(300.0), px(150.0)));
+
+        set(100);
+        assert_eq!(shrink(original), original);
+        assert_eq!(grow(original), original);
+        assert_eq!(
+            map_window_bounds(WindowBounds::Windowed(original), shrink),
+            WindowBounds::Windowed(original)
+        );
+
+        set(150);
+        assert_eq!(factor(), 1.5);
+        let shrunk = shrink(original);
+        assert_eq!(
+            shrunk,
+            Bounds::new(point(px(20.0), px(40.0)), size(px(200.0), px(100.0)))
+        );
+        assert_eq!(grow(shrunk), original);
+
+        for variant in [
+            WindowBounds::Windowed(original),
+            WindowBounds::Maximized(original),
+            WindowBounds::Fullscreen(original),
+        ] {
+            let round_tripped = map_window_bounds(map_window_bounds(variant, shrink), grow);
+            assert_eq!(round_tripped, variant);
+        }
+    }
+
+    #[test]
+    fn shrink_input_scales_pointer_scroll_pixels_file_drop_and_touch_coordinates() {
+        set(200);
+
+        let down = shrink_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(100.0), px(200.0)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        assert!(matches!(
+            down,
+            PlatformInput::MouseDown(e) if e.position == point(px(50.0), px(100.0))
+        ));
+
+        let moved = shrink_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(80.0), px(40.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        assert!(matches!(
+            moved,
+            PlatformInput::MouseMove(e) if e.position == point(px(40.0), px(20.0))
+        ));
+
+        // ScrollWheel Pixels scales both position and pixel delta.
+        let wheel_px = shrink_input(PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(40.0), px(60.0)),
+            delta: ScrollDelta::Pixels(point(px(20.0), px(-10.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        }));
+        assert!(matches!(
+            wheel_px,
+            PlatformInput::ScrollWheel(e)
+                if e.position == point(px(20.0), px(30.0))
+                    && matches!(e.delta, ScrollDelta::Pixels(d) if d == point(px(10.0), px(-5.0)))
+        ));
+
+        // ScrollWheel Lines scales position only, preserving line count delta.
+        let wheel_lines = shrink_input(PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(40.0), px(60.0)),
+            delta: ScrollDelta::Lines(point(1.0, -3.0)),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        }));
+        assert!(matches!(
+            wheel_lines,
+            PlatformInput::ScrollWheel(e)
+                if e.position == point(px(20.0), px(30.0))
+                    && matches!(e.delta, ScrollDelta::Lines(d) if d == point(1.0, -3.0))
+        ));
+
+        let drop_submit = shrink_input(PlatformInput::FileDrop(FileDropEvent::Submit {
+            position: point(px(64.0), px(128.0)),
+        }));
+        assert!(matches!(
+            drop_submit,
+            PlatformInput::FileDrop(FileDropEvent::Submit { position })
+                if position == point(px(32.0), px(64.0))
+        ));
+
+        let touch = shrink_input(PlatformInput::Touch(TouchEvent {
+            id: gpui::TouchId(1),
+            phase: TouchPhase::Moved,
+            position: point(px(90.0), px(30.0)),
+            predicted_position: Some(point(px(100.0), px(50.0))),
+            force: None,
+        }));
+        assert!(matches!(
+            touch,
+            PlatformInput::Touch(e)
+                if e.position == point(px(45.0), px(15.0))
+                    && e.predicted_position == Some(point(px(50.0), px(25.0)))
+        ));
+    }
+
+    #[test]
+    fn drop_pointer_synthesizes_left_move_for_entered_and_submit_only() {
+        let entered = PlatformInput::FileDrop(FileDropEvent::Entered {
+            position: point(px(12.0), px(34.0)),
+            paths: gpui::ExternalPaths::default(),
+        });
+        assert!(matches!(
+            drop_pointer(&entered),
+            Some(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..
+            })) if position == point(px(12.0), px(34.0))
+        ));
+
+        let submit = PlatformInput::FileDrop(FileDropEvent::Submit {
+            position: point(px(56.0), px(78.0)),
+        });
+        assert!(matches!(
+            drop_pointer(&submit),
+            Some(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..
+            })) if position == point(px(56.0), px(78.0))
+        ));
+
+        let pending = PlatformInput::FileDrop(FileDropEvent::Pending {
+            position: point(px(12.0), px(34.0)),
+        });
+        assert!(drop_pointer(&pending).is_none());
+
+        let non_drop = PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(1.0), px(2.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+        assert!(drop_pointer(&non_drop).is_none());
+    }
+}
