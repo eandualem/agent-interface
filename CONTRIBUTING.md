@@ -113,7 +113,10 @@ graphical checks run on runners of their own, in parallel, and the graphical
 checks run the debug app that the Linux build job built (tests and build
 run side by side from `.github/workflows/ci-test.yml`; the test job compiles
 the workspace without debug information, which builds its test binaries
-faster). Linux jobs install
+faster). Each test job keeps Cargo's compile timings for its runner as the
+`cargo-timings-test-<runner>` artifact. Its cache leaves out the workspace
+crates' own artifacts, which every run rebuilds, and keeps Zig's package
+cache, `.zig-cache`, once per key. Linux jobs install
 their Ubuntu packages through `.github/actions/linux-packages`: it keeps apt's
 package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow
