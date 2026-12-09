@@ -31,6 +31,386 @@ pub(in crate::desktop) fn write_test_script(
     target
 }
 
+/// One API request captured by [`FakeBackbone`] (excluding auto-served
+/// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desktop) struct RecordedRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: std::collections::HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    /// Case-insensitive header lookup, trimmed of surrounding whitespace.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    /// Decode the request body as JSON.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!(
+                "expected JSON body for {} {}, got {:?}: {error}",
+                self.method,
+                self.path,
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+}
+
+/// One canned HTTP response served by [`FakeBackbone`].
+#[derive(Clone, Debug)]
+pub(in crate::desktop) struct FakeReply {
+    pub status: u16,
+    pub body: String,
+}
+
+impl FakeReply {
+    pub fn ok(body: impl std::borrow::Borrow<serde_json::Value>) -> Self {
+        Self::json(200, body)
+    }
+
+    pub fn json(status: u16, body: impl std::borrow::Borrow<serde_json::Value>) -> Self {
+        Self {
+            status,
+            body: body.borrow().to_string(),
+        }
+    }
+
+    pub fn raw(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+        }
+    }
+
+    pub fn refused(status: u16, code: &str, message: &str) -> Self {
+        Self::json(
+            status,
+            serde_json::json!({"detail": {"code": code, "message": message}}),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RouteKey {
+    method: String,
+    path: String,
+}
+
+impl RouteKey {
+    fn new(method: &str, path: &str) -> Self {
+        Self {
+            method: method.to_ascii_uppercase(),
+            path: path.to_owned(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ServerState {
+    routes: std::collections::HashMap<RouteKey, FakeReply>,
+    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
+    recorded: Vec<RecordedRequest>,
+}
+
+/// Route-table HTTP-over-Unix-socket fake Agent Backbone server for desktop tests.
+///
+/// Automatically serves `GET /health`, `GET /api/profile`, and `GET /api/stream*`
+/// (404) unless explicitly routed or enqueued, excluding auto-served boilerplate
+/// from [`Self::requests`]. Unmatched requests return 404 and are still recorded.
+pub(in crate::desktop) struct FakeBackbone {
+    socket_path: PathBuf,
+    profile_id: String,
+    profile: agent_interface_roster::profiles::Profile,
+    connection: agent_interface_roster::profiles::Connection,
+    shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl FakeBackbone {
+    const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+    pub fn start(label: &str) -> Self {
+        use agent_interface_roster::profiles::{MINIMUM_BACKBONE, Profile};
+        use agent_interface_test_support::unix_http;
+        use serde_json::json;
+        use std::sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().expect("create fake backbone tempdir");
+        let (socket_path, listener) =
+            unix_http::bind_private(dir.path(), "api.sock").expect("bind fake backbone socket");
+        let profile_id = format!("profile-{label}");
+        let version = MINIMUM_BACKBONE.to_string();
+        let identity = json!({
+            "protocol_version": 2,
+            "backbone_version": version,
+            "profile_id": profile_id,
+            "display_name": label,
+            "instance_id": format!("instance-{label}"),
+            "machine": {"id": format!("machine-{label}"), "name": "laptop"},
+            "home": true,
+        });
+        let entry = json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": identity["backbone_version"],
+            "profile_id": identity["profile_id"],
+            "display_name": label,
+            "instance_id": identity["instance_id"],
+            "machine": identity["machine"],
+            "home": true,
+            "socket": socket_path,
+            "tmux_socket": dir.path().join("tmux.sock"),
+            "credential_reference": {"type": "socket"},
+        });
+        let profile = Profile::parse(&serde_json::to_vec(&entry).expect("serialize fake profile"))
+            .expect("parse fake profile");
+
+        let shared = Arc::new((Mutex::new(ServerState::default()), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_shared = Arc::clone(&shared);
+        let server_stop = Arc::clone(&stop);
+        let identity_body = identity.to_string();
+        let health_body = json!({"version": MINIMUM_BACKBONE.to_string()}).to_string();
+
+        let server = std::thread::Builder::new()
+            .name(format!("fake-backbone-{label}"))
+            .spawn(move || {
+                serve_loop(
+                    listener,
+                    server_shared,
+                    server_stop,
+                    identity_body,
+                    health_body,
+                );
+            })
+            .expect("spawn fake backbone server");
+
+        let connection = profile.connect().expect("connect to fake backbone");
+        debug_assert!(!stop.load(Ordering::Acquire));
+
+        Self {
+            socket_path,
+            profile_id,
+            profile,
+            connection,
+            shared,
+            stop,
+            server: Some(server),
+            _dir: dir,
+        }
+    }
+
+    pub fn connection(&self) -> agent_interface_roster::profiles::Connection {
+        self.connection.clone()
+    }
+
+    pub fn profile(&self) -> agent_interface_roster::profiles::Profile {
+        self.profile.clone()
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    /// Standing reply served on every matching `(method, path)` request when no
+    /// one-shot reply is queued for that key.
+    pub fn route(&self, method: &str, path: &str, reply: FakeReply) {
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.routes.insert(RouteKey::new(method, path), reply);
+    }
+
+    /// One-shot reply consumed in FIFO order before any standing route for the
+    /// same `(method, path)` key.
+    pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state
+            .queues
+            .entry(RouteKey::new(method, path))
+            .or_default()
+            .push_back(reply);
+    }
+
+    /// Snapshot of all non-boilerplate requests recorded so far.
+    pub fn requests(&self) -> Vec<RecordedRequest> {
+        self.shared
+            .0
+            .lock()
+            .expect("lock fake backbone state")
+            .recorded
+            .clone()
+    }
+
+    /// Current index into recorded requests; pass to [`Self::wait_for_request`]
+    /// to wait only for requests arriving after this point.
+    pub fn request_cursor(&self) -> usize {
+        self.shared
+            .0
+            .lock()
+            .expect("lock fake backbone state")
+            .recorded
+            .len()
+    }
+
+    /// Wait via condvar up to a fixed generous timeout for a matching request at
+    /// or after `since`.
+    pub fn wait_for_request(&self, since: usize, method: &str, path: &str) -> RecordedRequest {
+        let expected_method = method.to_ascii_uppercase();
+        let deadline = std::time::Instant::now() + Self::WAIT_TIMEOUT;
+        let (lock, condvar) = &*self.shared;
+        let mut state = lock.lock().expect("lock fake backbone state");
+        loop {
+            if let Some(found) = state.recorded.get(since..).and_then(|slice| {
+                slice
+                    .iter()
+                    .find(|req| req.method == expected_method && req.path == path)
+                    .cloned()
+            }) {
+                return found;
+            }
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                let seen: Vec<String> = state
+                    .recorded
+                    .iter()
+                    .enumerate()
+                    .map(|(i, req)| format!("#{i} {} {}", req.method, req.path))
+                    .collect();
+                panic!(
+                    "timed out after {:?} waiting for {expected_method} {path} (since #{since}); recorded: {seen:?}",
+                    Self::WAIT_TIMEOUT
+                );
+            };
+            let (next_state, _) = condvar
+                .wait_timeout(state, remaining)
+                .expect("wait on fake backbone condvar");
+            state = next_state;
+        }
+    }
+}
+
+impl Drop for FakeBackbone {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
+        if let Some(handle) = self.server.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_loop(
+    listener: std::os::unix::net::UnixListener,
+    shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    identity_body: String,
+    health_body: String,
+) {
+    use agent_interface_test_support::unix_http;
+    use std::io;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    while !stop.load(Ordering::Acquire) {
+        let stream = match unix_http::accept_until(
+            &listener,
+            Instant::now() + Duration::from_secs(1),
+            "fake backbone request",
+        ) {
+            Ok(stream) => stream,
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+            Err(_) => break,
+        };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        handle_connection(stream, &shared, &identity_body, &health_body);
+    }
+}
+
+fn handle_connection(
+    mut stream: std::os::unix::net::UnixStream,
+    shared: &std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    identity_body: &str,
+    health_body: &str,
+) {
+    use agent_interface_test_support::unix_http;
+
+    let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
+        return;
+    };
+    let lower_headers = raw_headers.to_ascii_lowercase();
+    let Ok(body) = unix_http::read_body(&mut stream, &lower_headers, FakeBackbone::MAX_BODY_BYTES)
+    else {
+        return;
+    };
+    let Some((method, path, headers)) = parse_request(&raw_headers) else {
+        return;
+    };
+
+    let (reply, is_boilerplate) = {
+        let mut state = shared.0.lock().expect("lock fake backbone state");
+        let key = RouteKey::new(&method, &path);
+        if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
+            (queued, false)
+        } else if let Some(exact) = state.routes.get(&key).cloned() {
+            (exact, false)
+        } else if key.method == "GET" && key.path == "/api/profile" {
+            (FakeReply::raw(200, identity_body), true)
+        } else if key.method == "GET" && key.path == "/health" {
+            (FakeReply::raw(200, health_body), true)
+        } else if key.method == "GET"
+            && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
+        {
+            (FakeReply::raw(404, ""), true)
+        } else {
+            (FakeReply::raw(404, ""), false)
+        }
+    };
+
+    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+    drop(stream);
+
+    if !is_boilerplate {
+        let (lock, condvar) = &**shared;
+        let mut state = lock.lock().expect("lock fake backbone state");
+        state.recorded.push(RecordedRequest {
+            method,
+            path,
+            headers,
+            body,
+        });
+        condvar.notify_all();
+    }
+}
+
+fn parse_request(
+    raw_headers: &str,
+) -> Option<(String, String, std::collections::HashMap<String, String>)> {
+    let mut lines = raw_headers.lines();
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let path = parts.next()?.to_owned();
+    let mut headers = std::collections::HashMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    Some((method, path, headers))
+}
+
 #[test]
 fn close_pane_preserves_siblings_and_rejects_a_refreshed_target() {
     let directory = tempfile::tempdir().unwrap();
