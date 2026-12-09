@@ -463,3 +463,141 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
     }
     row
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{FakeReply, StreamViewHarness},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use serde_json::json;
+
+    fn usage_payload() -> serde_json::Value {
+        json!({
+            "totals": {
+                "input": 1000,
+                "output": 500,
+                "cache_read": 200,
+                "cache_write": 0,
+                "total": 1700,
+                "coverage": "measured",
+                "estimated_usd": "1.25"
+            },
+            "items": [
+                {
+                    "agent_name": "builder",
+                    "runtime": "claude",
+                    "models": ["claude-opus"],
+                    "input": 600,
+                    "output": 300,
+                    "cache_read": 100,
+                    "cache_write": 0,
+                    "total": 1000,
+                    "coverage": "measured",
+                    "estimated_usd": "0.80"
+                },
+                {
+                    "agent_name": "researcher",
+                    "runtime": "codex",
+                    "models": ["gpt-a", "gpt-b"],
+                    "input": 400,
+                    "output": 200,
+                    "cache_read": 100,
+                    "cache_write": 0,
+                    "total": 700,
+                    "coverage": "partial",
+                    "estimated_usd": "0.45"
+                }
+            ],
+            "unavailable": [],
+            "has_more": false
+        })
+    }
+
+    #[gpui::test]
+    fn usage_grouping_summarizes_by_agent_model_cli(cx: &mut gpui::TestAppContext) {
+        let mut harness = StreamViewHarness::open(
+            "usage-grouping",
+            View::of(ViewKind::Usage),
+            |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/usage?refresh=false&limit=1000&since=",
+                    FakeReply::ok(usage_payload()),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
+        harness.draw();
+
+        let (by_agent, by_model, by_cli) = harness.read(|pane, _| {
+            let Some(Data::Usage(usage)) = &pane.data else {
+                panic!("expected usage data");
+            };
+            let keys = |by| {
+                summarize_usage(usage, by)
+                    .0
+                    .into_iter()
+                    .map(|r| r.key.into_owned())
+                    .collect::<Vec<_>>()
+            };
+            (
+                keys(UsageBy::Agent),
+                keys(UsageBy::Model),
+                keys(UsageBy::Cli),
+            )
+        });
+        assert_eq!(by_agent, vec!["builder", "researcher"]);
+        assert_eq!(by_model, vec!["claude-opus", "gpt-a + gpt-b"]);
+        assert_eq!(by_cli, vec!["claude", "codex"]);
+
+        for (by, cost) in [
+            (UsageBy::Model, true),
+            (UsageBy::Cli, false),
+            (UsageBy::Agent, true),
+        ] {
+            harness.update(|pane, _, cx| {
+                pane.usage_by = by;
+                pane.cost = cost;
+                cx.notify();
+            });
+            harness.draw();
+        }
+        assert!(harness.read(|pane, _| pane.cost));
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn changing_usage_range_refetches_with_earlier_since_timestamp(cx: &mut gpui::TestAppContext) {
+        let mut harness = StreamViewHarness::open(
+            "usage-range-switch",
+            View::of(ViewKind::Usage),
+            |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/usage?refresh=false&limit=1000&since=",
+                    FakeReply::ok(usage_payload()),
+                );
+            },
+            cx,
+        );
+        let day_req =
+            harness.drive_until_prefix(0, "GET", "/api/usage?refresh=false&limit=1000&since=");
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
+        harness.draw();
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| pane.set_range(Range::Week, cx));
+        let week_req =
+            harness.drive_until_prefix(since, "GET", "/api/usage?refresh=false&limit=1000&since=");
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
+        harness.draw();
+
+        assert_ne!(day_req.path, week_req.path);
+        assert_eq!(harness.read(|pane, _| pane.range), Range::Week);
+        harness.finish();
+    }
+}

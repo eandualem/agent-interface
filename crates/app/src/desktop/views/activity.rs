@@ -512,3 +512,114 @@ pub(super) fn body(
         .child(ui::view_footer(&[], "recent records, newest first"))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{FakeReply, StreamViewHarness},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use serde_json::json;
+
+    #[gpui::test]
+    fn activity_record_filter_narrows_entries_by_kind(cx: &mut gpui::TestAppContext) {
+        let mut harness = StreamViewHarness::open(
+            "activity-filters",
+            View::of(ViewKind::Activity),
+            |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({
+                        "items": [{
+                            "name": "builder",
+                            "runtime": "claude",
+                            "dir": "/repo",
+                            "online": true,
+                            "state": "idle"
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/deliveries?limit=200",
+                    FakeReply::ok(json!({
+                        "items": [
+                            {
+                                "created_at": "2026-11-10T10:00:00Z",
+                                "kind": "direct_message",
+                                "from": "owner",
+                                "to": "builder",
+                                "outcome": "delivered",
+                                "preview": "Delivered note"
+                            },
+                            {
+                                "created_at": "2026-11-10T09:55:00Z",
+                                "kind": "direct_message",
+                                "from": "owner",
+                                "to": "builder",
+                                "outcome": "queued",
+                                "preview": "Held note"
+                            }
+                        ]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/events?limit=200",
+                    FakeReply::ok(json!({
+                        "items": [
+                            {
+                                "created_at": "2026-11-10T09:50:00Z",
+                                "kind": "comment_created",
+                                "source": "github",
+                                "target": "builder",
+                                "outcome": "delivered",
+                                "preview": "PR comment"
+                            }
+                        ]
+                    })),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/agents/states?",
+                    FakeReply::ok(json!({ "items": [], "next_cursor": null })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Activity(_))));
+        harness.draw();
+
+        let count_for = |harness: &mut StreamViewHarness, mode: Records| {
+            harness.update(|pane, _, cx| {
+                pane.records = mode;
+                cx.notify();
+            });
+            harness.draw();
+            harness.read(|pane, _| {
+                let Some(Data::Activity(activity)) = &pane.data else {
+                    panic!("expected activity data");
+                };
+                activity
+                    .entries
+                    .iter()
+                    .filter(|entry| match pane.records {
+                        Records::All => true,
+                        Records::Deliveries => !entry.inbound,
+                        Records::GitHub => entry.inbound,
+                        Records::Held => held(entry),
+                    })
+                    .count()
+            })
+        };
+
+        assert_eq!(count_for(&mut harness, Records::All), 3);
+        assert_eq!(count_for(&mut harness, Records::Deliveries), 2);
+        assert_eq!(count_for(&mut harness, Records::GitHub), 1);
+        assert_eq!(count_for(&mut harness, Records::Held), 1);
+        harness.finish();
+    }
+}

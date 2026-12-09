@@ -1029,3 +1029,243 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Section,
+        test_backbone::{FakeReply, StreamViewHarness},
+    };
+    use serde_json::Value;
+
+    fn summary_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/summary.json"
+        ))
+        .expect("interactions summary fixture")
+    }
+
+    fn history_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/history.json"
+        ))
+        .expect("interactions history fixture")
+    }
+
+    fn detail_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/detail.json"
+        ))
+        .expect("interactions detail fixture")
+    }
+
+    fn state_spans_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/state-spans.json"
+        ))
+        .expect("interactions state-spans fixture")
+    }
+
+    fn open_interactions(
+        label: &str,
+        setup: impl FnOnce(&crate::desktop::views::test_backbone::StreamBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> StreamViewHarness {
+        let mut harness = StreamViewHarness::open_section(
+            label,
+            Section::Interactions,
+            move |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/summary?",
+                    FakeReply::ok(summary_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions?",
+                    FakeReply::ok(history_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/state-spans?",
+                    FakeReply::ok(state_spans_fixture()),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/interactions/11111111111111111111111111111111",
+                    FakeReply::ok(detail_fixture()),
+                );
+                setup(backbone);
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading && (v.snapshot.is_some() || v.error.is_some())
+            })
+        });
+        harness.draw();
+        harness
+    }
+
+    #[gpui::test]
+    fn interactions_view_loads_summary_for_current_window(cx: &mut gpui::TestAppContext) {
+        let harness = open_interactions("inter-summary", |_| {}, cx);
+        let agent_names: Vec<String> = harness.read(|pane, cx| {
+            pane.interactions
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .summary
+                .items
+                .iter()
+                .map(|item| item.agent.name.clone())
+                .collect()
+        });
+        assert_eq!(agent_names, vec!["coordinator", "writer"]);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let req = harness.drive_until_prefix(since, "GET", "/api/interactions?");
+        assert!(
+            req.path
+                .contains("agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading
+                    && v.snapshot
+                        .as_ref()
+                        .and_then(|s| s.history.as_ref())
+                        .is_some_and(|h| !h.items.is_empty())
+            })
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.interactions
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .id
+                    .clone()
+            }),
+            "11111111111111111111111111111111"
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn selecting_interaction_fetches_detail_into_reader(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-select-detail", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                v.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+            })
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.drive_until_prefix(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.detail_reading && v.selected.is_some()
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.interactions
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .clone()
+            }),
+            "Illustrative fixture: inspect the test change."
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
+        let initial_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.change_window(Preset::Day, cx));
+        });
+        harness.drive_until_prefix(since, "GET", "/api/interactions/summary?");
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.reading && v.snapshot.is_some()
+        });
+        harness.draw();
+        let wider_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+        assert!(wider_start < initial_start);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn interactions_forbidden_response_surfaces_error_state(cx: &mut gpui::TestAppContext) {
+        let harness = open_interactions(
+            "inter-forbidden",
+            |backbone| {
+                backbone.route_prefix("GET", "/api/interactions/summary?", FakeReply::raw(403, ""));
+            },
+            cx,
+        );
+        assert_eq!(
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).error),
+            Some(Error::Forbidden)
+        );
+        harness.finish();
+    }
+}

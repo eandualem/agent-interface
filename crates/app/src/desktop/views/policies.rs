@@ -447,3 +447,109 @@ pub(super) fn page<'a>(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    fn policies_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/policies.json"
+        ))
+        .expect("policies fixture")
+    }
+
+    fn amendments_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/amendments.json"
+        ))
+        .expect("amendments fixture")
+    }
+
+    #[gpui::test]
+    fn policies_view_opens_listed_policy_in_reader(cx: &mut gpui::TestAppContext) {
+        let artifact_id = "019a7a3c5d107c2e9b1f3e8d2c4a6b70";
+        let content = "# Review practice\n\nReview every change before it merges.\n";
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let mut harness = BoundViewHarness::open(
+            "policies-reader",
+            View::of(ViewKind::Policies),
+            move |backbone| {
+                backbone.route("GET", "/api/policies", FakeReply::ok(policies_fixture()));
+                backbone.route(
+                    "GET",
+                    "/api/amendments",
+                    FakeReply::ok(amendments_fixture()),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/policies/{artifact_id}/versions?limit=1"),
+                    FakeReply::ok(json!({ "items": [{ "revision_id": "12" }] })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/policies/{artifact_id}/versions/12"),
+                    FakeReply::ok(json!({
+                        "revision_id": "12",
+                        "label": "rev 12",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "sha256": digest,
+                        "content": content
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+        harness.draw();
+
+        let target = harness.read(|pane, _| {
+            let Some(Data::Policies(library)) = &pane.data else {
+                panic!("expected policy library");
+            };
+            let source = library
+                .all()
+                .into_iter()
+                .find(|s| s.name.as_ref() == "review-practice")
+                .expect("review-practice listed");
+            Target::Policy(source.path.to_string())
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| pane.open(target, cx));
+        harness.drive_until_request(
+            since,
+            "GET",
+            &format!("/api/policies/{artifact_id}/versions/12"),
+        );
+        harness.wait_until(|pane, _| {
+            pane.open
+                .as_ref()
+                .and_then(|o| o.text.as_ref())
+                .is_some_and(|r| r.is_ok())
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| {
+                pane.open
+                    .as_ref()
+                    .and_then(|o| o.text.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.to_string())
+            }),
+            Some(content.to_owned())
+        );
+
+        harness.update(|pane, _, cx| pane.close(cx));
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.open.is_none()));
+        harness.finish();
+    }
+}

@@ -96,3 +96,180 @@ fn removal_refuses_a_registration_replaced_after_the_check() {
 // the switch queued then starts. Coming back to Skills does not make the
 // stalled read wanted again.
 // The skill catalog a Skills read lists stops waiting too once unwanted.
+
+mod view_tests {
+    use super::*;
+    use crate::desktop::views::{
+        Target as ViewTarget,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use serde_json::json;
+
+    fn instructions_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../roster/src/views/fixtures/instructions.json"
+        ))
+        .expect("instructions fixture")
+    }
+
+    fn bound_agent_view() -> View {
+        let mut view = View::agent("builder".into(), Some(AgentSection::Overview));
+        view.registration_id = Some(REG.into());
+        view
+    }
+
+    fn inspect_builder() -> serde_json::Value {
+        json!({
+            "name": "builder",
+            "registration_id": REG,
+            "runtime": "claude",
+            "model_source": "runtime_default",
+            "known": true,
+            "repo": "/repo/builder"
+        })
+    }
+
+    #[gpui::test]
+    fn bound_agent_card_switches_section_to_policies_fetching_instructions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-sections",
+            bound_agent_view(),
+            move |backbone| {
+                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                backbone.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(instructions_fixture()),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.draw();
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.set_section(AgentSection::Policies, cx));
+        });
+        harness.drive_until_request(since, "GET", "/api/agents/builder/instructions");
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent.as_ref().is_some_and(|c| {
+                c.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|a| a.brief.as_ref().is_some_and(Result::is_ok))
+            })
+        });
+        harness.draw();
+
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.bound_agent
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .brief
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .sources
+                    .len()
+            }),
+            4
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn bound_agent_card_opens_policy_in_pane_reader(cx: &mut gpui::TestAppContext) {
+        let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-open-reader",
+            bound_agent_view(),
+            move |backbone| {
+                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                backbone.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(instructions_fixture()),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.set_section(AgentSection::Policies, cx));
+        });
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent.as_ref().is_some_and(|c| {
+                c.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|a| a.brief.as_ref().is_some_and(Result::is_ok))
+            })
+        });
+
+        let policy_path = harness.read(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .brief
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .sources[1]
+                .path
+                .to_string()
+        });
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.open_row(ViewTarget::Policy(policy_path), cx));
+        });
+        harness.draw();
+
+        assert!(harness.read(|pane, _| pane.open.is_some()));
+        assert_eq!(
+            harness.read(|pane, _| {
+                pane.open
+                    .as_ref()
+                    .and_then(|o| o.text.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.to_string())
+            }),
+            Some("Review every change before it merges.\n".into())
+        );
+
+        harness.update(|pane, _, cx| pane.close(cx));
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.open.is_none()));
+        harness.finish();
+    }
+}
