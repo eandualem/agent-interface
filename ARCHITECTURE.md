@@ -569,10 +569,13 @@ the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
 the save. A save that replaces a settings file the settings in memory were
 not read from, as a returning symlink target, a mended file or a link, or
-a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
-file was, it publishes without replacing one that appears meanwhile, then
-keeps that one; on a filesystem that cannot rename without replacing, it
-renames as any save does. A save that replaces a settings file it cannot
+a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`.
+The file is compared by its device, inode, modification time and size as well
+as its path, so a file another tool replaced at the same path, or rewrote in
+place, is kept too. Where no file was, it publishes without replacing one that
+appears meanwhile, then keeps that one; on a filesystem that cannot rename
+without replacing, it links the new file into place, which never replaces
+either, and where it cannot link, the save fails. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
 person's file: it links the file there, or, where linking is refused, swaps
