@@ -18,7 +18,7 @@ use agent_interface_roster::{
 };
 use std::{
     ffi::OsString,
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -27,7 +27,7 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
-/// Sign-up waits on the website, through Agent Backbone.
+/// Signing in waits on the website, through Agent Backbone.
 const PRO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Fixed diagnostics; command output, credentials and provider prose stay private.
@@ -162,31 +162,35 @@ impl Client {
     /// Agent Backbone's Pro status. An Agent Backbone without the `pro`
     /// commands fails with [`ProFailure::Failed`].
     pub fn pro_status(&self, live: &dyn Fn() -> bool) -> Result<pro::Status, ProFailure> {
-        let bytes = self.pro_output(&["status"], live, TIMEOUT)?;
+        let bytes = self.pro_output(&["status", "--json"], None, live, TIMEOUT)?;
         pro::Status::parse(&bytes).ok_or(ProFailure::Failed(Error::Profile(
             profiles::Error::Unsupported,
         )))
     }
 
-    /// Runs `backbone pro VERB --json ARGUMENTS`, such as `signup`, `verify`
-    /// or `forget`, and returns its body when it succeeds.
-    pub fn pro(&self, arguments: &[&str], live: &dyn Fn() -> bool) -> Result<Vec<u8>, ProFailure> {
-        self.pro_output(arguments, live, PRO_TIMEOUT)
+    /// Runs `backbone pro ARGUMENTS`, such as `forget --json`, with `input`
+    /// on its stdin, and returns its body when it succeeds.
+    pub fn pro(
+        &self,
+        arguments: &[&str],
+        input: Option<&[u8]>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, ProFailure> {
+        self.pro_output(arguments, input, live, PRO_TIMEOUT)
     }
 
     fn pro_output(
         &self,
         arguments: &[&str],
+        input: Option<&[u8]>,
         live: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<Vec<u8>, ProFailure> {
-        let (verb, rest) = arguments
-            .split_first()
-            .ok_or(ProFailure::Failed(Error::Invalid))?;
-        let mut command = vec!["pro", verb, "--json"];
-        command.extend(rest);
+        let command: Vec<&str> = std::iter::once("pro")
+            .chain(arguments.iter().copied())
+            .collect();
         let (code, bytes) = self
-            .output(&command, live, timeout, true)
+            .output(&command, input, live, timeout, true)
             .map_err(ProFailure::Failed)?;
         if code == Some(0) {
             return Ok(bytes);
@@ -209,18 +213,19 @@ impl Client {
         live: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
-        match self.output(arguments, live, timeout, false)? {
+        match self.output(arguments, None, live, timeout, false)? {
             (Some(0), bytes) => Ok(bytes),
             _ => Err(Error::CommandFailed),
         }
     }
 
-    /// Runs the command, and returns its exit code and what it printed on
-    /// stdout. A non-zero exit is a failure at once unless `drain`, which
-    /// reads stdout to its end, for a refusal printed there.
+    /// Runs the command with `input` on its stdin, and returns its exit code
+    /// and what it printed on stdout. A non-zero exit is a failure at once
+    /// unless `drain`, which reads stdout to its end, for a refusal printed there.
     fn output(
         &self,
         arguments: &[&str],
+        input: Option<&[u8]>,
         live: &dyn Fn() -> bool,
         timeout: Duration,
         drain: bool,
@@ -232,12 +237,21 @@ impl Client {
             .command()
             .args(arguments)
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Error::Unavailable)?;
         let mut running = Running::new(child);
+        // Input is a few bytes, well within the pipe's buffer; closing stdin
+        // before reading tells the command it has all of it.
+        if let (Some(input), Some(mut stdin)) = (input, running.child.stdin.take()) {
+            let _ = stdin.write_all(input);
+        }
         let mut output = running.child.stdout.take().ok_or(Error::Unavailable)?;
         let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Error::Unavailable)?;
         rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)

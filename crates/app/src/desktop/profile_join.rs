@@ -716,7 +716,7 @@ impl Render for Pane {
 /// The most the code field takes, well above the longest code `backbone
 /// setup` takes, 256 characters, so a longer paste shows and is refused as
 /// not a code rather than cut.
-const CODE_LIMIT: usize = 1024;
+pub(super) const CODE_LIMIT: usize = 1024;
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {

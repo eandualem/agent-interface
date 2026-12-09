@@ -1,16 +1,23 @@
-//! Settings › Pro: the plan Agent Backbone reports, and sign-up with an email
-//! and the 6-digit code sent to it. Agent Backbone holds the licence and
-//! enforces every limit; this page only shows them and asks it to sign up.
+//! Settings › Pro: the plan Agent Backbone reports, and signing in on the
+//! website, which Agent Backbone carries out. Agent Backbone holds the licence
+//! and enforces every limit; this page only shows them and asks it to sign in.
 use super::{
     components as ui,
     design::{colors, tokens},
     name::{NameEvent, NameField},
-    settings::Settings,
 };
 use crate::profiles::{Client, Error, ProFailure};
-use agent_interface_roster::pro::{Code, Feature, Plan, Refusal, Standing, Status};
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
-use std::sync::atomic::{AtomicBool, Ordering};
+use agent_interface_roster::pro::{
+    Code, Feature, LoginStart, LoginState, LoginStatus, Plan, Refusal, Standing, Status,
+};
+use gpui::{
+    BackgroundExecutor, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*,
+    px,
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 /// Whether a `pro` request is under way, wherever it was started.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -23,18 +30,46 @@ enum Load {
     Ready(Status),
 }
 
-#[derive(Clone, PartialEq)]
 enum Step {
     Idle,
-    Email,
-    Code(String),
+    /// A sign-in waits on the browser.
+    Waiting(Login),
+    /// A sign-in did not finish; the note says why.
+    Ended,
+}
+
+/// A sign-in under way. Dropping it, by Cancel or with the page, stops its
+/// polling and asks Agent Backbone to cancel it, unless it has ended.
+struct Login {
+    id: String,
+    url: String,
+    client: Client,
+    executor: BackgroundExecutor,
+    /// Whether Agent Backbone may still be waiting on it.
+    armed: bool,
+    /// Whether the field for a one-time code is shown.
+    pasting: bool,
+    _poll: Task<()>,
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (client, id) = (self.client.clone(), std::mem::take(&mut self.id));
+        self.executor
+            .spawn(async move {
+                let _ = client.pro(&["login", "cancel", "--json", &id], None, &|| true);
+            })
+            .detach();
+    }
 }
 
 pub(super) struct Pro {
     client: Option<Client>,
     load: Load,
     step: Step,
-    email: Entity<NameField>,
     code: Entity<NameField>,
     busy: bool,
     /// What the last action did, or why it was refused.
@@ -45,8 +80,6 @@ pub(super) struct Pro {
     reads: u64,
     /// Why the plan shown could not be read again, so it may be out of date.
     stale: Option<SharedString>,
-    /// A code was sent: the code field takes the keyboard when it is drawn.
-    focus_code: bool,
     _events: Vec<Subscription>,
 }
 
@@ -61,32 +94,23 @@ impl Pro {
     }
 
     fn build(client: Option<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let email = cx.new(|cx| NameField::bare("", window, cx));
-        let code = cx.new(|cx| NameField::bare("", window, cx));
-        let events = vec![
-            cx.subscribe_in(&email, window, |page, _, event, window, cx| match event {
-                NameEvent::Save => page.send(window, cx),
-                NameEvent::Cancel => page.cancel(cx),
-                NameEvent::Changed(_) => {}
-            }),
-            cx.subscribe_in(&code, window, |page, _, event, _, cx| match event {
-                NameEvent::Save => page.verify(cx),
-                NameEvent::Cancel => page.cancel(cx),
-                NameEvent::Changed(_) => {}
-            }),
-        ];
+        let code = cx
+            .new(|cx| NameField::bare("", window, cx).with_limit(super::profile_join::CODE_LIMIT));
+        let events = vec![cx.subscribe_in(&code, window, |page, _, event, _, cx| {
+            if let NameEvent::Save = event {
+                page.complete(cx);
+            }
+        })];
         let mut page = Self {
             client,
             load: Load::Loading,
             step: Step::Idle,
-            email,
             code,
             busy: false,
             note: None,
             forgetting: false,
             reads: 0,
             stale: None,
-            focus_code: false,
             _events: events,
         };
         page.refresh(cx);
@@ -136,15 +160,141 @@ impl Pro {
         .detach();
     }
 
-    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts signing in on the website: opens it in the browser, then
+    /// asks Agent Backbone once a second how it stands.
+    fn start(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        self.step = Step::Email;
-        self.note = None;
+        // Until it is under way, a refusal offers to try again.
+        self.step = Step::Ended;
+        self.run(
+            vec!["login".into(), "start".into(), "--json".into()],
+            None,
+            cx,
+            |page, body, cx| {
+                let (Some(start), Some(client)) = (LoginStart::parse(body), page.client.clone())
+                else {
+                    page.note = Some(unavailable(&ProFailure::Failed(Error::CommandFailed)));
+                    return;
+                };
+                cx.open_url(&start.authorize_url);
+                let (poller, id) = (client.clone(), start.login_id.clone());
+                let poll = cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let (client, id) = (poller.clone(), id.clone());
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                client.pro(&["login", "status", "--json", &id], None, &|| true)
+                            })
+                            .await;
+                        if this
+                            .update(cx, |page, cx| page.polled(result, cx))
+                            .unwrap_or(true)
+                        {
+                            break;
+                        }
+                    }
+                });
+                page.step = Step::Waiting(Login {
+                    id: start.login_id,
+                    url: start.authorize_url,
+                    client,
+                    executor: cx.background_executor().clone(),
+                    armed: true,
+                    pasting: false,
+                    _poll: poll,
+                });
+            },
+        );
+    }
+
+    /// Shows how the sign-in stands; whether it has ended.
+    fn polled(&mut self, result: Result<Vec<u8>, ProFailure>, cx: &mut Context<Self>) -> bool {
+        let Step::Waiting(login) = &mut self.step else {
+            return true;
+        };
+        let login_status = match result {
+            Ok(body) => LoginStatus::parse(&body).ok_or(ProFailure::Failed(Error::CommandFailed)),
+            Err(failure) => Err(failure),
+        };
+        let note = match login_status {
+            Ok(LoginStatus {
+                state: LoginState::Pending,
+                ..
+            }) => return false,
+            Ok(LoginStatus {
+                state: LoginState::Completed,
+                status,
+                ..
+            }) => {
+                login.armed = false;
+                self.step = Step::Idle;
+                self.note = None;
+                match status {
+                    Some(status) => {
+                        // A read started earlier may still say Free.
+                        self.reads += 1;
+                        super::pro_banner::show(&status, cx);
+                        self.stale = None;
+                        self.load = Load::Ready(status);
+                    }
+                    None => self.refresh(cx),
+                }
+                None
+            }
+            Ok(LoginStatus {
+                state: LoginState::Cancelled,
+                ..
+            }) => {
+                login.armed = false;
+                self.step = Step::Idle;
+                self.note = None;
+                None
+            }
+            Ok(LoginStatus {
+                error: Some(error), ..
+            }) => {
+                login.armed = false;
+                Some(refused(&error).into())
+            }
+            Ok(LoginStatus {
+                state: LoginState::Expired,
+                ..
+            }) => {
+                login.armed = false;
+                Some("The sign-in timed out.".into())
+            }
+            Ok(_) => {
+                login.armed = false;
+                Some(unavailable(&ProFailure::Failed(Error::CommandFailed)))
+            }
+            // Agent Backbone no longer knows this sign-in.
+            Err(ProFailure::Refused(refusal)) => {
+                login.armed = false;
+                Some(refused(&refusal).into())
+            }
+            Err(failure) => Some(unavailable(&failure)),
+        };
+        if let Some(note) = note {
+            self.step = Step::Ended;
+            self.note = Some(note);
+        }
         self.code.update(cx, |field, cx| field.clear(cx));
-        window.focus(&self.email.read(cx).focus.clone(), cx);
         cx.notify();
+        true
+    }
+
+    /// Shows the field for the one-time code the website offers when the
+    /// browser can't hand the sign-in back.
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Step::Waiting(login) = &mut self.step {
+            login.pasting = true;
+            window.focus(&self.code.read(cx).focus.clone(), cx);
+            cx.notify();
+        }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -152,72 +302,45 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        self.step = Step::Idle;
+        // Dropping a sign-in under way cancels it. It may have completed in
+        // the browser a moment ago, so read the plan again.
+        if matches!(
+            std::mem::replace(&mut self.step, Step::Idle),
+            Step::Waiting(_)
+        ) {
+            self.refresh(cx);
+        }
         self.note = None;
         self.code.update(cx, |field, cx| field.clear(cx));
         cx.notify();
     }
 
-    /// Asks Agent Backbone to send a code to the typed email.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.email.read(cx).composing() {
-            return;
-        }
-        let email = self.email.read(cx).value().trim().to_owned();
-        if !plausible_email(&email) {
-            self.note = Some("Type the email address to send the code to.".into());
-            cx.notify();
-            return;
-        }
-        let Some((version, accepted_at)) = Settings::current().terms else {
-            self.note = Some("Accept the terms first: restart Agent Interface.".into());
-            cx.notify();
-            return;
-        };
-        self.run(
-            vec![
-                "signup".into(),
-                email.clone(),
-                "--terms-version".into(),
-                version,
-                "--terms-accepted-at".into(),
-                accepted_at,
-            ],
-            cx,
-            move |page, _, _| {
-                page.step = Step::Code(email.clone());
-                page.focus_code = true;
-                page.note = Some(
-                    format!("A 6-digit code is on its way to {email}. It works for 10 minutes.")
-                        .into(),
-                );
-            },
-        );
-    }
-
-    /// Asks Agent Backbone to check the typed code.
-    fn verify(&mut self, cx: &mut Context<Self>) {
-        let Step::Code(email) = self.step.clone() else {
+    /// Finishes signing in with the one-time code the website shows, passed
+    /// to Agent Backbone on its stdin.
+    fn complete(&mut self, cx: &mut Context<Self>) {
+        let Step::Waiting(login) = &self.step else {
             return;
         };
         if self.busy || self.code.read(cx).composing() {
             return;
         }
-        let code: String = self
-            .code
-            .read(cx)
-            .value()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            self.note = Some("Type the 6-digit code from the email.".into());
-            cx.notify();
+        let code = self.code.read(cx).value().trim().to_owned();
+        if code.is_empty() {
             return;
         }
-        self.run(vec!["verify".into(), email, code], cx, |page, body, _| {
+        let arguments = vec![
+            "login".into(),
+            "complete".into(),
+            "--json".into(),
+            login.id.clone(),
+            "--code-stdin".into(),
+        ];
+        self.run(arguments, Some(code.into_bytes()), cx, |page, body, cx| {
+            if let Step::Waiting(login) = &mut page.step {
+                login.armed = false;
+            }
             page.step = Step::Idle;
-            page.note = None;
+            page.code.update(cx, |field, cx| field.clear(cx));
             if let Some(status) = Status::parse(body) {
                 page.load = Load::Ready(status);
             }
@@ -234,18 +357,26 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        self.run(vec!["forget".into()], cx, |page, _, _| {
-            page.note = Some("The account was deleted, and Pro removed from this machine.".into());
-            // Its plan is gone: show none until the next read says what is.
-            page.load = Load::Loading;
-        });
+        self.run(
+            vec!["forget".into(), "--json".into()],
+            None,
+            cx,
+            |page, _, _| {
+                page.note =
+                    Some("The account was deleted, and Pro removed from this machine.".into());
+                // Its plan is gone: show none until the next read says what is.
+                page.load = Load::Loading;
+            },
+        );
     }
 
-    /// Runs `backbone pro ARGUMENTS`, then `done` with its body, or shows
-    /// why it was refused. The status is read again afterwards either way.
+    /// Runs `backbone pro ARGUMENTS` with `input` on its stdin, then `done`
+    /// with its body, or shows why it was refused. The status is read again
+    /// afterwards either way.
     fn run(
         &mut self,
         arguments: Vec<String>,
+        input: Option<Vec<u8>>,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, &[u8], &mut Context<Self>) + 'static,
     ) {
@@ -264,7 +395,7 @@ impl Pro {
         let forgets = arguments.first().map(String::as_str) == Some("forget");
         let work = cx.background_executor().spawn(async move {
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            let result = client.pro(&arguments, &|| true);
+            let result = client.pro(&arguments, input.as_deref(), &|| true);
             RUNNING.store(false, Ordering::SeqCst);
             result
         });
@@ -288,17 +419,6 @@ impl Pro {
         .detach();
         cx.notify();
     }
-}
-
-/// A first check before Agent Backbone and the website check it properly.
-fn plausible_email(email: &str) -> bool {
-    let mut parts = email.splitn(2, '@');
-    let (local, domain) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    !local.is_empty()
-        && !local.starts_with('-')
-        && domain.contains('.')
-        && email.len() <= 254
-        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Why the plan could not be read.
@@ -337,29 +457,11 @@ fn unavailable(failure: &ProFailure) -> SharedString {
 /// The sentence a refusal from a `pro` command is shown with.
 fn refused(refusal: &Refusal) -> String {
     match &refusal.code {
-        Code::InvalidEmail => "That email address wasn't accepted. Check it and try again.".into(),
-        Code::InvalidCode => match refusal.tries_left {
-            Some(0) => "That code isn't right, and no tries are left. Ask for a new code.".into(),
-            Some(1) => "That code isn't right. 1 try left.".into(),
-            Some(tries) => format!("That code isn't right. {tries} tries left."),
-            None => "That code isn't right.".into(),
-        },
-        Code::CodeExpired => "That code has expired. Ask for a new one.".into(),
-        Code::TooManyAttempts => match refusal.retry_after {
-            Some(seconds) => {
-                let minutes = seconds.div_ceil(60).max(1);
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                format!("Too many tries. Try again in {minutes} {unit}.")
-            }
-            None => "Too many tries. Try again later.".into(),
-        },
+        Code::InvalidCode => "That code isn't right.".into(),
+        Code::RateLimited => "Too many tries. Try again later.".into(),
         Code::SignupClosed => "Pro sign-up isn't open yet.".into(),
         Code::SignupUnavailable => {
             "Agent Backbone couldn't reach the sign-up service. Check the connection and try again."
-                .into()
-        }
-        Code::TermsOutdated => {
-            "Sign-up needs newer terms than this Agent Interface shows. Update Agent Interface, then sign up."
                 .into()
         }
         Code::ProRequired => refusal.feature.unwrap_or(Feature::Other).needs_pro().into(),
@@ -402,19 +504,14 @@ fn standing(status: &Status) -> String {
         None => String::new(),
     };
     match (status.plan, status.standing, end) {
-        (Plan::Free, ..) if status.signup_closed() => "One profile on one machine, with every \
-            feature but Connections. Pro adds more profiles, more machines and Connections with \
-            other people."
-            .into(),
         (Plan::Free, ..) => "One profile on one machine, with every feature but Connections. \
-            Pro adds more profiles, more machines and Connections with other people. Sign up with your email \
-            for a free month of Pro."
+            Pro adds more profiles, more machines, and sharing and Connections with other people."
             .into(),
         (Plan::Owner, ..) => "The owner's licence. It doesn't end.".into(),
         (_, Standing::Expired, Some(end)) => format!(
             "Ended on {end}. Your main profile stays fully usable. Other profiles are locked and \
-             signed out, and machines and Connections have stopped. Nothing was deleted: sign \
-             up again to get them back."
+             signed out, and machines and Connections have stopped. Nothing was deleted: choose \
+             Upgrade / Sign in to get them back."
         ),
         (_, Standing::Expired, None) => "Ended. Your main profile stays fully usable.".into(),
         (_, _, Some(end)) => format!("Ends on {end}.{days}"),
@@ -442,9 +539,6 @@ fn limits(status: &Status) -> [(&'static str, String); 3] {
 
 impl Render for Pro {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_code) {
-            window.focus(&self.code.read(cx).focus.clone(), cx);
-        }
         let (t, c) = (tokens(), colors());
         let mut body = div()
             .flex()
@@ -506,55 +600,71 @@ impl Render for Pro {
         }
         let signed_up = status.account_id.is_some() || status.email.is_some();
         let mut actions = div().flex().items_center().gap(px(t.space.s8));
+        let mut paste = None;
         match &self.step {
-            Step::Idle if !status.is_pro() && status.signup_closed() => {
+            Step::Idle | Step::Ended if !status.is_pro() && status.signup_closed() => {
                 body = body.child(ui::group_note("Pro sign-up isn't open yet."));
             }
-            Step::Idle if !status.is_pro() => {
-                actions = actions.child(
-                    ui::button("pro-sign-up", "Sign up", ui::Button::Primary)
-                        .on_click(cx.listener(|page, _, window, cx| page.begin(window, cx))),
-                );
-            }
-            Step::Idle => {}
-            Step::Email | Step::Code(_) => {
-                let (field, label, id, action) = match &self.step {
-                    Step::Email => (&self.email, "Email", "pro-send", "Send code"),
-                    _ => (&self.code, "Code", "pro-verify", "Verify"),
+            Step::Idle | Step::Ended if !status.is_pro() => {
+                let label = if matches!(self.step, Step::Ended) && !self.busy {
+                    "Try again"
+                } else {
+                    "Upgrade / Sign in"
                 };
-                let focused = field.read(cx).focus.is_focused(window);
-                actions = actions
-                    .child(div().text_color(c.text_2).child(label))
-                    .child(
-                        div()
-                            .w(px(t.size.settings_nav))
-                            .child(ui::setup_field(focused).child(field.clone())),
+                body = body.child(ui::group_note(
+                    "7-day free trial; Founding Members who start by December 31, 2026 get one \
+                     month; no credit card",
+                ));
+                actions = actions.child(if self.busy {
+                    ui::busy_button("pro-sign-in", label)
+                } else {
+                    ui::button("pro-sign-in", label, ui::Button::Primary)
+                        .on_click(cx.listener(|page, _, _, cx| page.start(cx)))
+                });
+            }
+            Step::Idle | Step::Ended => {}
+            Step::Waiting(login) => {
+                body = body.child(ui::group_note("Finish signing in in your browser…"));
+                let url = login.url.clone();
+                actions = actions.child(
+                    ui::button(
+                        "pro-open-browser",
+                        "Open browser again",
+                        ui::Button::Secondary,
                     )
-                    .child(if self.busy {
-                        ui::busy_button(id, "Sending")
-                    } else {
-                        ui::button(id, action, ui::Button::Primary).on_click(cx.listener(
-                            |page, _, window, cx| match page.step {
-                                Step::Email => page.send(window, cx),
-                                _ => page.verify(cx),
-                            },
-                        ))
-                    });
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+                // Cancel waits while a pasted code is being checked.
                 if !self.busy {
                     actions = actions.child(
                         ui::text_action("pro-cancel", "Cancel")
                             .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
                     );
                 }
-                if matches!(self.step, Step::Code(_)) && !self.busy {
-                    actions = actions.child(
-                        ui::text_action("pro-resend", "New code")
-                            .on_click(cx.listener(|page, _, window, cx| page.begin(window, cx))),
-                    );
-                }
+                let row = div().flex().items_center().gap(px(t.space.s8));
+                paste = Some(if login.pasting {
+                    let focused = self.code.read(cx).focus.is_focused(window);
+                    row.child(div().text_color(c.text_2).child("Code"))
+                        .child(
+                            div()
+                                .w(px(t.size.settings_nav))
+                                .child(ui::setup_field(focused).child(self.code.clone())),
+                        )
+                        .child(if self.busy {
+                            ui::busy_button("pro-verify", "Verify")
+                        } else {
+                            ui::button("pro-verify", "Verify", ui::Button::Primary)
+                                .on_click(cx.listener(|page, _, _, cx| page.complete(cx)))
+                        })
+                } else {
+                    row.child(
+                        ui::text_action("pro-paste", "Paste a one-time code")
+                            .on_click(cx.listener(|page, _, window, cx| page.paste(window, cx))),
+                    )
+                });
             }
         }
-        if signed_up && self.step == Step::Idle {
+        if signed_up && !matches!(self.step, Step::Waiting(_)) {
             let label = if self.forgetting {
                 "Forget it: sign out and delete the account"
             } else {
@@ -571,7 +681,7 @@ impl Render for Pro {
                 );
             }
         }
-        body = body.child(actions);
+        body = body.child(actions).children(paste);
         if let Some(note) = &self.note {
             body = body.child(ui::group_note(note.clone()));
         }
@@ -646,116 +756,190 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn invalid_email_is_refused_locally_without_invoking_backbone(cx: &mut TestAppContext) {
-        let log_dir = tempfile::tempdir().unwrap();
-        let log = log_dir.path().join("calls.log");
-        let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\nprintf '%s\\n' '{FREE_STATUS}'\n",
-            log = log.display(),
-        );
-        let (_dir, view, vcx) = mount_pro(&script, cx);
-
-        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
-        vcx.refresh().unwrap();
-        vcx.simulate_input("not-an-email");
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-
-        view.read_with(vcx, |pro, _| {
-            assert!(pro.step == Step::Email);
-            assert!(!pro.busy);
-            assert!(
-                pro.note
-                    .as_deref()
-                    .is_some_and(|n| n.contains("Type the email address"))
-            );
-        });
-        let calls = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["pro status --json"]);
+    /// A fake `backbone` for signing in, logging each call's arguments in
+    /// `dir/calls.log` and the code it was given on stdin in `dir/stdin`.
+    /// `poll` is the shell that answers `login status`, with the login's ID
+    /// in `$5`; touching `dir/done` makes `status` report the trial.
+    fn sign_in_script(dir: &std::path::Path, poll: &str) -> String {
+        let dir = dir.display();
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{dir}/calls.log'\ncase \"$2 $3\" in\n\
+             \x20 'status --json') if [ -f '{dir}/done' ]; then printf '%s\\n' '{TRIAL_STATUS}'; \
+             else printf '%s\\n' '{FREE_STATUS}'; fi ;;\n\
+             \x20 'login start') n=$(( $(cat '{dir}/n' 2>/dev/null || echo 0) + 1 )); echo $n > '{dir}/n'; \
+             printf '{{\"login_id\":\"login-%s\",\"authorize_url\":\"https://example.com/sign-in/%s\",\
+             \"expires_at\":\"2026-12-09T12:10:00Z\"}}\\n' $n $n ;;\n\
+             \x20 'login status') {poll} ;;\n\
+             \x20 'login cancel') printf '{{\"cancelled\":true}}\\n' ;;\n\
+             \x20 'login complete') cat > '{dir}/stdin'; touch '{dir}/done'; printf '%s\\n' '{TRIAL_STATUS}' ;;\n\
+             \x20 *) exit 1 ;;\nesac\n"
+        )
     }
 
+    fn calls(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn polls(dir: &std::path::Path) -> usize {
+        calls(dir)
+            .iter()
+            .filter(|call| call.starts_with("pro login status"))
+            .count()
+    }
+
+    fn tick(vcx: &mut VisualTestContext) {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        vcx.run_until_parked();
+    }
+
+    const PENDING: &str =
+        r#"printf '{"login_id":"%s","state":"pending","status":null,"error":null}\n' "$5""#;
+
     #[gpui::test]
-    fn sending_signup_code_and_verifying_updates_plan_status(cx: &mut TestAppContext) {
-        Settings {
-            terms: Some(("2026-01".into(), "2026-01-01T00:00:00Z".into())),
-            ..Settings::default()
-        }
-        .apply();
-        let state_dir = tempfile::tempdir().unwrap();
-        let log = state_dir.path().join("calls.log");
-        let verified = state_dir.path().join("verified");
-        let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  status)\n    if [ -f '{verified}' ]; then\n      printf '%s\\n' '{TRIAL_STATUS}'\n    else\n      printf '%s\\n' '{FREE_STATUS}'\n    fi\n    ;;\n  signup)\n    printf '{{}}\\n'\n    ;;\n  verify)\n    touch '{verified}'\n    printf '%s\\n' '{TRIAL_STATUS}'\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
-            log = log.display(),
-            verified = verified.display(),
+    fn signing_in_opens_the_browser_polls_and_shows_the_new_plan(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let dir = state.path().display();
+        let poll = format!(
+            "if [ -f '{dir}/polled' ]; then touch '{dir}/done'; \
+             printf '{{\"login_id\":\"%s\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' \"$5\" '{TRIAL_STATUS}'; \
+             else touch '{dir}/polled'; {PENDING}; fi"
         );
-        let (_dir, view, vcx) = mount_pro(&script, cx);
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), &poll), cx);
 
-        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
-        vcx.refresh().unwrap();
-        vcx.simulate_input("alice@example.com");
-        vcx.simulate_keystrokes("enter");
+        view.update_in(vcx, |pro, _, cx| pro.start(cx));
         vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        view.read_with(vcx, |pro, _| {
-            assert!(!pro.busy);
-            assert!(pro.step == Step::Code("alice@example.com".into()));
-        });
+        assert_eq!(
+            vcx.opened_url().as_deref(),
+            Some("https://example.com/sign-in/1")
+        );
+        view.read_with(vcx, |pro, _| assert!(matches!(pro.step, Step::Waiting(_))));
 
-        // render() focuses the code input when focus_code is set.
-        vcx.simulate_input("123 456");
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-
+        tick(vcx);
+        view.read_with(vcx, |pro, _| assert!(matches!(pro.step, Step::Waiting(_))));
+        tick(vcx);
         view.read_with(vcx, |pro, _| {
-            assert!(!pro.busy);
-            assert!(pro.step == Step::Idle);
+            assert!(matches!(pro.step, Step::Idle));
             assert!(matches!(
                 &pro.load,
                 Load::Ready(s) if s.plan == Plan::ProTrial && s.email.as_deref() == Some("alice@example.com")
             ));
         });
-        let calls = std::fs::read_to_string(&log).unwrap();
-        let lines: Vec<&str> = calls.lines().collect();
-        assert!(lines.contains(&"pro signup --json alice@example.com --terms-version 2026-01 --terms-accepted-at 2026-01-01T00:00:00Z"));
-        assert!(lines.contains(&"pro verify --json alice@example.com 123456"));
+
+        tick(vcx);
+        assert_eq!(polls(state.path()), 2);
+        let calls = calls(state.path());
+        assert!(calls.contains(&"pro login start --json".to_owned()));
+        assert!(calls.contains(&"pro login status --json login-1".to_owned()));
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("pro login cancel"))
+        );
     }
 
     #[gpui::test]
-    fn backbone_refusal_during_verify_surfaces_formatted_refusal_note(cx: &mut TestAppContext) {
-        Settings {
-            terms: Some(("2026-01".into(), "2026-01-01T00:00:00Z".into())),
-            ..Settings::default()
-        }
-        .apply();
-        let script = format!(
-            "#!/bin/sh\ncase \"$2\" in\n  status) printf '%s\\n' '{FREE_STATUS}' ;;\n  signup) printf '{{}}\\n' ;;\n  verify) printf '{{\"detail\":{{\"code\":\"invalid_code\",\"tries_left\":2}}}}\\n'; exit 1 ;;\n  *) exit 1 ;;\nesac\n",
-        );
-        let (_dir, view, vcx) = mount_pro(&script, cx);
+    fn cancel_cancels_the_login_and_stops_polling(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), PENDING), cx);
 
-        view.update_in(vcx, |pro, window, cx| pro.begin(window, cx));
+        view.update_in(vcx, |pro, _, cx| pro.start(cx));
+        vcx.run_until_parked();
+        tick(vcx);
+        view.update_in(vcx, |pro, _, cx| pro.cancel(cx));
+        vcx.run_until_parked();
+        view.read_with(vcx, |pro, _| assert!(matches!(pro.step, Step::Idle)));
+
+        tick(vcx);
+        tick(vcx);
+        assert_eq!(polls(state.path()), 1);
+        assert!(calls(state.path()).contains(&"pro login cancel --json login-1".to_owned()));
+    }
+
+    #[gpui::test]
+    fn a_pasted_code_reaches_backbone_on_stdin_only(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), PENDING), cx);
+
+        view.update_in(vcx, |pro, _, cx| pro.start(cx));
+        vcx.run_until_parked();
+        view.update_in(vcx, |pro, window, cx| pro.paste(window, cx));
         vcx.refresh().unwrap();
-        vcx.simulate_input("alice@example.com");
+        vcx.simulate_input("  K7Q-29X  ");
         vcx.simulate_keystrokes("enter");
         vcx.run_until_parked();
-        vcx.refresh().unwrap();
-
-        vcx.simulate_input("999999");
-        vcx.simulate_keystrokes("enter");
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
 
         view.read_with(vcx, |pro, _| {
-            assert!(!pro.busy);
-            assert!(pro.step == Step::Code("alice@example.com".into()));
-            assert_eq!(
-                pro.note.as_deref(),
-                Some("That code isn't right. 2 tries left.")
-            );
+            assert!(matches!(pro.step, Step::Idle));
+            assert!(matches!(&pro.load, Load::Ready(s) if s.plan == Plan::ProTrial));
         });
+        assert_eq!(
+            std::fs::read_to_string(state.path().join("stdin")).unwrap(),
+            "K7Q-29X"
+        );
+        // A finished sign-in is not cancelled, and is no longer polled.
+        tick(vcx);
+        let calls = calls(state.path());
+        assert!(calls.contains(&"pro login complete --json login-1 --code-stdin".to_owned()));
+        assert!(!calls.iter().any(|call| call.contains("K7Q")));
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("pro login cancel"))
+        );
+        assert_eq!(polls(state.path()), 0);
+    }
+
+    #[gpui::test]
+    fn a_failed_expired_or_refused_login_says_why_and_offers_to_try_again(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let poll = r#"case "$5" in
+  login-1) printf '{"login_id":"login-1","state":"failed","status":null,"error":{"code":"access_denied","message":"Sign-in was declined in the browser."}}\n' ;;
+  login-2) printf '{"login_id":"login-2","state":"expired","status":null,"error":null}\n' ;;
+  *) printf '{"detail":{"code":"rate_limited","message":"Slow down."}}\n'; exit 1 ;;
+esac"#;
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), poll), cx);
+
+        for expected in [
+            "Sign-in was declined in the browser.",
+            "The sign-in timed out.",
+            "Too many tries. Try again later.",
+        ] {
+            view.update_in(vcx, |pro, _, cx| pro.start(cx));
+            vcx.run_until_parked();
+            tick(vcx);
+            view.read_with(vcx, |pro, _| {
+                assert!(matches!(pro.step, Step::Ended));
+                assert_eq!(pro.note.as_deref(), Some(expected));
+            });
+        }
+        assert!(
+            !calls(state.path())
+                .iter()
+                .any(|call| call.starts_with("pro login cancel"))
+        );
+    }
+
+    #[gpui::test]
+    fn closing_the_page_cancels_the_login_and_stops_polling(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, view, vcx) = mount_pro(&sign_in_script(state.path(), PENDING), cx);
+
+        view.update_in(vcx, |pro, _, cx| pro.start(cx));
+        vcx.run_until_parked();
+        tick(vcx);
+        drop(view);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+
+        tick(vcx);
+        tick(vcx);
+        assert_eq!(polls(state.path()), 1);
+        assert!(calls(state.path()).contains(&"pro login cancel --json login-1".to_owned()));
     }
 
     #[gpui::test]

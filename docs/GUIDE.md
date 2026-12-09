@@ -885,17 +885,21 @@ status without locking the record).
 
 Without signing up, one profile on one machine has every feature but
 Connections. Pro adds more profiles on a machine, more machines in a profile,
-and Connections with other people's profiles. Signing up needs only an email
-and gives a month of Pro free.
+and sharing and Connections with other people's profiles. Pro starts with a
+7-day free trial; Founding Members who start by December 31, 2026 get one
+month. No credit card is needed.
 Agent Backbone keeps the licence and decides what is allowed; Agent Interface
-shows the plan and asks Agent Backbone to sign up.
+shows the plan and asks Agent Backbone to sign in.
 
 **Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
-allows, when it ends and the account's email. To sign up, choose **Sign up**,
-type your email and choose **Send code**, then type the 6-digit code from the
-email and choose **Verify**. Until Pro sign-up opens, Agent Backbone answers
-that it isn't open yet, and the page says so. The code works for 10 minutes; **New code** goes
-back to the email to send another. Sign-up sends the terms version you accepted and when. **Forget
+allows, when it ends and the account's email. To sign up or sign back in,
+choose **Upgrade / Sign in**: the website opens in your browser, and the page
+waits while you finish there, then shows your plan. **Open browser again**
+reopens the website, and **Cancel** stops signing in. If the browser can't
+hand the sign-in back, the website shows a one-time code: choose **Paste a
+one-time code**, paste it and choose **Verify**. If signing in fails or times
+out, the page says why and offers **Try again**. Until Pro sign-up opens,
+Agent Backbone answers that it isn't open yet, and the page says so. **Forget
 this account**, chosen twice, deletes the account and removes Pro from this
 machine.
 

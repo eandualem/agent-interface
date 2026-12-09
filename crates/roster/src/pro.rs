@@ -10,7 +10,7 @@ use serde::Deserialize;
 pub enum Plan {
     /// No sign-up: one profile on one machine.
     Free,
-    /// The free month of Pro after sign-up.
+    /// The free trial of Pro after sign-up.
     ProTrial,
     /// Paid Pro.
     Pro,
@@ -40,7 +40,7 @@ pub enum Standing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Signup {
-    /// Sign-up takes an email and a code.
+    /// Sign-in on the website is open.
     Open,
     /// Sign-up isn't open yet.
     Closed,
@@ -63,7 +63,7 @@ pub struct Limits {
     pub connections: bool,
 }
 
-/// The body of `backbone pro status --json`, and of a successful verify.
+/// The body of `backbone pro status --json`, and of a completed sign-in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Status {
     /// The account's plan.
@@ -158,20 +158,14 @@ impl Feature {
 pub enum Code {
     /// The action needs Pro.
     ProRequired,
-    /// The email address was not accepted.
-    InvalidEmail,
-    /// The sign-up code was wrong.
+    /// The pasted sign-in code was wrong.
     InvalidCode,
-    /// The sign-up code is no longer valid.
-    CodeExpired,
     /// Too many tries; wait before the next.
-    TooManyAttempts,
+    RateLimited,
     /// Agent Backbone could not reach the sign-up service.
     SignupUnavailable,
     /// Pro sign-up isn't open yet.
     SignupClosed,
-    /// The accepted terms are older than the ones in force.
-    TermsOutdated,
     /// A code this app does not know.
     Other(String),
 }
@@ -180,19 +174,16 @@ impl Code {
     fn of(code: &str) -> Code {
         match code {
             "pro_required" => Code::ProRequired,
-            "invalid_email" => Code::InvalidEmail,
             "invalid_code" => Code::InvalidCode,
-            "code_expired" => Code::CodeExpired,
-            "too_many_attempts" => Code::TooManyAttempts,
+            "rate_limited" => Code::RateLimited,
             "signup_unavailable" => Code::SignupUnavailable,
             "signup_closed" => Code::SignupClosed,
-            "terms_outdated" => Code::TermsOutdated,
             other => Code::Other(other.to_owned()),
         }
     }
 }
 
-/// A refusal's `{"detail": {...}}` body.
+/// A refusal's `{"detail": {...}}` body, or a failed sign-in's `error`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     /// What was refused.
@@ -201,10 +192,25 @@ pub struct Refusal {
     pub feature: Option<Feature>,
     /// Agent Backbone's own sentence, when it gave one.
     pub message: Option<String>,
-    /// For a wrong code, the tries left.
-    pub tries_left: Option<u32>,
-    /// For too many attempts, the seconds to wait.
-    pub retry_after: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    code: String,
+    #[serde(default, deserialize_with = "crate::lenient")]
+    feature: Option<Feature>,
+    #[serde(default, deserialize_with = "crate::lenient")]
+    message: Option<String>,
+}
+
+impl From<Detail> for Refusal {
+    fn from(detail: Detail) -> Refusal {
+        Refusal {
+            code: Code::of(&detail.code),
+            feature: detail.feature,
+            message: detail.message.filter(|message| !message.trim().is_empty()),
+        }
+    }
 }
 
 impl Refusal {
@@ -214,31 +220,81 @@ impl Refusal {
         struct Body {
             detail: Detail,
         }
-        #[derive(Deserialize)]
-        struct Detail {
-            code: String,
-            #[serde(default, deserialize_with = "crate::lenient")]
-            feature: Option<Feature>,
-            #[serde(default, deserialize_with = "crate::lenient")]
-            message: Option<String>,
-            #[serde(default, deserialize_with = "crate::lenient")]
-            tries_left: Option<u32>,
-            #[serde(default, deserialize_with = "crate::lenient")]
-            retry_after: Option<u64>,
-        }
-        let detail = serde_json::from_slice::<Body>(bytes).ok()?.detail;
-        Some(Refusal {
-            code: Code::of(&detail.code),
-            feature: detail.feature,
-            message: detail.message.filter(|message| !message.trim().is_empty()),
-            tries_left: detail.tries_left,
-            retry_after: detail.retry_after,
-        })
+        Some(serde_json::from_slice::<Body>(bytes).ok()?.detail.into())
     }
 
     /// The feature, when this refusal says the action needs Pro.
     pub fn pro_required(&self) -> Option<Feature> {
         (self.code == Code::ProRequired).then(|| self.feature.unwrap_or(Feature::Other))
+    }
+}
+
+/// The body of `backbone pro login start --json`: a sign-in on the website.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LoginStart {
+    /// The sign-in's ID, for its later `login` commands.
+    pub login_id: String,
+    /// The page to open in the browser.
+    pub authorize_url: String,
+}
+
+impl LoginStart {
+    /// Parses a start body, or `None` when it is not one or its page is not
+    /// a web page: the app opens only http and https links.
+    pub fn parse(bytes: &[u8]) -> Option<LoginStart> {
+        serde_json::from_slice::<LoginStart>(bytes)
+            .ok()
+            .filter(|start| {
+                start.authorize_url.starts_with("https://")
+                    || start.authorize_url.starts_with("http://")
+            })
+    }
+}
+
+/// Where a sign-in stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginState {
+    /// Waiting for the browser.
+    Pending,
+    /// Signed in: the status is the new plan.
+    Completed,
+    /// Ended without signing in.
+    Failed,
+    /// Cancelled.
+    Cancelled,
+    /// Ran out of time.
+    Expired,
+}
+
+/// The body of `backbone pro login status --json ID`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginStatus {
+    /// Where the sign-in stands.
+    pub state: LoginState,
+    /// The plan, once signed in.
+    pub status: Option<Status>,
+    /// Why it ended, when it failed.
+    pub error: Option<Refusal>,
+}
+
+impl LoginStatus {
+    /// Parses a login status body, or `None` when it is not one.
+    pub fn parse(bytes: &[u8]) -> Option<LoginStatus> {
+        #[derive(Deserialize)]
+        struct Body {
+            state: LoginState,
+            #[serde(default, deserialize_with = "crate::lenient")]
+            status: Option<Status>,
+            #[serde(default, deserialize_with = "crate::lenient")]
+            error: Option<Detail>,
+        }
+        let body = serde_json::from_slice::<Body>(bytes).ok()?;
+        Some(LoginStatus {
+            state: body.state,
+            status: body.status,
+            error: body.error.map(Refusal::from),
+        })
     }
 }
 
