@@ -15,6 +15,8 @@ use std::{
 
 mod checkout;
 mod git;
+#[cfg(test)]
+pub(crate) use git::tests::repository;
 mod json;
 mod pointer;
 mod render;

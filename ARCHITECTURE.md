@@ -1370,7 +1370,9 @@ for at most 8 seconds; after that it serves the page as stored, and what Git
 had read by then is kept for the next opening. Leaving the reader, or a newer
 revision, stops that work, a running Git command included. Refresh reads the
 pointers again, so a commit fetched since then appears; a pointer that could
-not be read is never remembered.
+not be read is never remembered. A Document kept from a peer's share is given
+no folders, so its pointers stay as authored and no local checkout is read for
+it; its tagged JSON, which reads nothing here, is still shown.
 
 - **Finding pointers.** A fast `memchr`-accelerated ASCII case-insensitive scan
   first checks for `data-backbone-code`, `data-backbone-diff`, or
@@ -1602,7 +1604,11 @@ the integration and event loop are described below.
 Artifacts use a private in-memory URL, an ephemeral browser session and a
 content policy that permits inline HTML/CSS/JavaScript, SVG, canvas and data
 assets but blocks external resources, network requests, frames and form
-submission. Navigation, downloads, new windows and permission requests are
+submission. A Document kept from a peer's share is served with
+`script-src 'none'` and `worker-src 'none'` in that policy instead, its other
+directives unchanged: its own scripts never run, while the reader's theme and
+focus scripts, injected as user scripts the policy does not govern, still do.
+Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
 private preference SPI; Linux uses its public settings API. Both are checked at runtime; if unavailable or ineffective, HTML

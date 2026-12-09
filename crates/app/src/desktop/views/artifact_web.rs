@@ -108,12 +108,25 @@ pub(super) enum Notice {
     Loaded,
 }
 
-/// A canvas that paints `html` on `surface` in the reader's theme. What the
-/// page tells its pane goes to `on_notice`; a failure to paint reaches
-/// `on_error`, on the view, once the frame is drawn.
+/// The content policy a page is served with. A page with `scripts` may run
+/// its own; one without runs none. The reader's own scripts, which the page
+/// does not carry, run either way.
+pub(super) fn content_policy(scripts: bool) -> &'static str {
+    if scripts {
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+}
+
+/// A canvas that paints `html` on `surface` in the reader's theme, served
+/// with the content `policy`. What the page tells its pane goes to
+/// `on_notice`; a failure to paint reaches `on_error`, on the view, once
+/// the frame is drawn.
 pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
     html: std::sync::Arc<H>,
+    policy: &'static str,
     cx: &mut gpui::Context<V>,
     on_notice: impl Fn(Notice, &gpui::WeakEntity<V>, &mut gpui::AsyncApp) + 'static,
     on_error: impl FnOnce(&mut V, String, &mut gpui::Context<V>) + 'static,
@@ -127,13 +140,15 @@ pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
-            if let Err(error) =
-                surface
-                    .borrow_mut()
-                    .paint(bounds, window, cx, &html, &theme, move |notice| {
-                        on_notice(notice, &focus_entity, &mut async_cx.borrow_mut())
-                    })
-            {
+            if let Err(error) = surface.borrow_mut().paint(
+                bounds,
+                window,
+                cx,
+                &html,
+                policy,
+                &theme,
+                move |notice| on_notice(notice, &focus_entity, &mut async_cx.borrow_mut()),
+            ) {
                 cx.defer(move |cx| {
                     let _ = entity.update(cx, |view, cx| on_error(view, error, cx));
                 });
@@ -160,6 +175,8 @@ pub(super) struct Surface {
     #[cfg(target_os = "macos")]
     clipped: Option<bool>,
     occluded: bool,
+    /// The content policy its page is served with, once one is painted.
+    policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
     /// Whether the page was given keyboard focus, by a press in it or by
@@ -201,6 +218,12 @@ impl Surface {
         }
     }
 
+    /// The content policy its page is served with, once one is painted.
+    #[cfg(test)]
+    pub fn policy(&self) -> Option<&'static str> {
+        self.policy
+    }
+
     pub fn clear(&mut self) {
         #[cfg(target_os = "linux")]
         {
@@ -213,6 +236,7 @@ impl Surface {
         }
         self.bounds = None;
         self.theme = None;
+        self.policy = None;
         self.parked.set(false);
         #[cfg(target_os = "macos")]
         {
@@ -331,15 +355,25 @@ impl Surface {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
         html: &std::sync::Arc<H>,
+        policy: &'static str,
         theme: &std::rc::Rc<str>,
         on_notice: impl Fn(Notice) + 'static,
     ) -> Result<(), String> {
+        // A page keeps the policy it was served with: for another, it is
+        // made again.
+        if self.policy != Some(policy) {
+            if self.policy.is_some() {
+                self.clear();
+            }
+            self.policy = Some(policy);
+        }
         #[cfg(target_os = "linux")]
         {
             if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
@@ -485,7 +519,7 @@ impl Surface {
                         let valid = request.uri().host() == Some("document") && request.uri().path() == "/index.html";
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
-                            .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+                            .header("Content-Security-Policy", policy)
                             .body(if valid { (*body).as_ref().as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
@@ -559,7 +593,7 @@ impl Surface {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (bounds, window, html, theme, on_notice);
+            let _ = (bounds, window, html, policy, theme, on_notice);
             Err("HTML rendering is unavailable on this platform.".into())
         }
     }
