@@ -132,6 +132,7 @@ enum TabAction {
     Pin(bool),
     ReturnToShell,
     OpenTerminal,
+    Attach,
     Detach,
     Transfer(String),
     Close,

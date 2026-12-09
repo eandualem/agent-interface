@@ -61,9 +61,11 @@ pub(super) struct State {
     /// The width the list and reader share, to show one at a time when
     /// both do not fit.
     width: listing::Width,
-    /// Each answer's question and text in lower case, by its ID, for the
-    /// search: authored text never changes, so it is folded once.
-    folded: RefCell<HashMap<u64, String>>,
+    /// Each answer's question and text in lower case, by its ID, with the
+    /// time it was published, for the search. Authored text never changes,
+    /// but the service can begin its numbering again, so an ID published at
+    /// another time is folded again.
+    folded: RefCell<HashMap<u64, (String, String)>>,
     /// When each answer's chain began, by the answer's number, with the
     /// time the answer was published, as a read last learned it: a later
     /// read that cannot learn it again still names the same chain.
@@ -245,9 +247,11 @@ fn found(state: &State, item: &ReportItem, query: &str) -> bool {
         return false;
     };
     let mut folded = state.folded.borrow_mut();
-    let text = folded
-        .entry(item.id)
-        .or_insert_with(|| format!("{question}\u{0}{answer}").to_lowercase());
+    let (published, text) = folded.entry(item.id).or_default();
+    if *published != item.created_at || text.is_empty() {
+        *published = item.created_at.clone();
+        *text = format!("{question}\u{0}{answer}").to_lowercase();
+    }
     text.contains(query) || item.author.to_lowercase().contains(query)
 }
 
@@ -1470,6 +1474,38 @@ mod tests {
                 "action": "Done"
             }
         })
+    }
+
+    #[test]
+    fn search_reads_a_reused_response_number_as_the_new_answer() {
+        let answer = |created_at: &str, question: &str| ReportItem {
+            id: 7,
+            author: "worker".into(),
+            author_id: None,
+            registered: true,
+            created_at: created_at.into(),
+            conversation_id: None,
+            content: ReportContent::Response {
+                question: question.into(),
+                answer: "Done.".into(),
+                action: String::new(),
+                superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
+                began: None,
+            },
+        };
+        let state = State::default();
+        assert!(found(
+            &state,
+            &answer("2026-12-05T10:00:00Z", "Old question"),
+            "old"
+        ));
+
+        // The service numbered again: 7 is now another answer.
+        let reused = answer("2026-12-09T10:00:00Z", "New question");
+        assert!(found(&state, &reused, "new"));
+        assert!(!found(&state, &reused, "old"));
     }
 
     fn initial_responses_page() -> Value {

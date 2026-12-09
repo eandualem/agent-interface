@@ -865,6 +865,40 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn dropping_an_image_file_on_the_conversation_adds_it_to_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ExternalPaths, FileDropEvent, point, px};
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-drop-png",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        let position = point(px(40.0), px(120.0));
+        let paths = ExternalPaths([file.path().to_path_buf()].into_iter().collect());
+        harness
+            .visual
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        harness
+            .visual
+            .simulate_event(FileDropEvent::Submit { position });
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn attaching_unsupported_file_surfaces_inline_format_error(cx: &mut gpui::TestAppContext) {
         use std::io::Write;
         let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
