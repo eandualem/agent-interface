@@ -167,10 +167,12 @@ a session, and ended run views or non-transient remote refusals do not arm the
 reconnect task. On reader EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
-`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane discards any stale pre-hide update slot and
+`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane sets aside any stale pre-hide update slot and
 requests a fresh worker copy without blocking the UI thread: ready panes
 refresh immediately on reveal, while a pane awaiting a deferred idle-resize
-capture updates once its capture finishes. A stopped
+capture updates once its capture finishes. The set-aside update is dropped once
+a fresh one is made; if the client exits first, it is handed over as the
+newest frame there is. A stopped
 Backbone agent's pane can ask Backbone to start or resume it (one authenticated
 local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
