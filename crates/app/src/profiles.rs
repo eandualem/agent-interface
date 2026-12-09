@@ -91,6 +91,21 @@ impl Client {
         })
     }
 
+    /// Build a client with an explicit isolated environment (never inheriting
+    /// host `HOME`, `BACKBONE_DIR`, `XDG_DATA_HOME`, or `TMUX`).
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        executable: PathBuf,
+        directory: PathBuf,
+        environment: Vec<(OsString, OsString)>,
+    ) -> Self {
+        Self {
+            executable,
+            directory,
+            environment,
+        }
+    }
+
     /// The same provider with a new PATH, such as after an agent tool was
     /// installed into a folder that did not exist when this was captured.
     pub fn with_path(&self, path_env: OsString) -> Self {

@@ -69,7 +69,7 @@ mod menu_actions;
 mod pane_open;
 mod render;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use launch::run;
 use launch::{browser_window, configure_menu, edit_key, open_browser_with_status, window_options};

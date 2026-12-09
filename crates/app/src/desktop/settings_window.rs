@@ -196,52 +196,68 @@ pub fn show(cx: &mut App) {
         cx,
     );
     if let Ok(handle) = cx.open_window(options, |window, cx| {
-        let id = window.window_handle().window_id();
-        cx.new(|cx| {
-            let closing = cx.entity().downgrade();
-            window.on_window_should_close(cx, move |_, cx| {
-                closing
-                    .update(cx, |view: &mut SettingsWindow, cx| view.may_close(cx))
-                    .unwrap_or(true)
-            });
-            // Record before shortcut dispatch, so keys such as Command-W are
-            // assigned instead of closing the window.
-            let view = cx.entity().downgrade();
-            let keys = cx.intercept_keystrokes(move |event, window, cx| {
-                if window.window_handle().window_id() != id {
-                    return;
-                }
-                let recorded = view
-                    .update(cx, |view: &mut SettingsWindow, cx| {
-                        view.record(&event.keystroke, cx)
-                    })
-                    .unwrap_or(false);
-                if recorded {
-                    cx.stop_propagation();
-                }
-            });
-            SettingsWindow {
-                origin,
-                page: Page::Appearance,
-                profiles: None,
-                pro: None,
-                error: None,
-                focus: cx.focus_handle(),
-                recording: None,
-                refusal: None,
-                themes: theme_list(),
-                vscode: themes::vscode::chosen(),
-                theme_note: None,
-                editing: None,
-                _keys: keys,
-            }
-        })
+        cx.new(|cx| SettingsWindow::build(origin, themes::vscode::chosen(), window, cx))
     }) {
         cx.set_global(Open(handle));
     }
 }
 
 impl SettingsWindow {
+    fn build(
+        origin: super::settings_profiles::Origin,
+        vscode: Option<themes::vscode::Chosen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let id = window.window_handle().window_id();
+        let closing = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing
+                .update(cx, |view: &mut SettingsWindow, cx| view.may_close(cx))
+                .unwrap_or(true)
+        });
+        // Record before shortcut dispatch, so keys such as Command-W are
+        // assigned instead of closing the window.
+        let view = cx.entity().downgrade();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != id {
+                return;
+            }
+            let recorded = view
+                .update(cx, |view: &mut SettingsWindow, cx| {
+                    view.record(&event.keystroke, cx)
+                })
+                .unwrap_or(false);
+            if recorded {
+                cx.stop_propagation();
+            }
+        });
+        SettingsWindow {
+            origin,
+            page: Page::Appearance,
+            profiles: None,
+            pro: None,
+            error: None,
+            focus: cx.focus_handle(),
+            recording: None,
+            refusal: None,
+            themes: theme_list(),
+            vscode,
+            theme_note: None,
+            editing: None,
+            _keys: keys,
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(
+            super::settings_profiles::Origin::capture(cx),
+            None,
+            window,
+            cx,
+        )
+    }
     /// Apply new settings everywhere, then save them.
     fn change(&mut self, update: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut next = Settings::current();
@@ -1518,5 +1534,363 @@ impl Render for SettingsWindow {
                 }),
         );
         super::window_controls::frame(body, "Settings", window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_settings(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
+        // SettingsWindow::change persists via settings::save_in_background on a
+        // real OS thread whose completion wakes a cx.spawn oneshot receiver.
+        crate::desktop::tests::allow_external_wakes(cx);
+        Settings::default().apply();
+        let (view, cx) = cx.add_window_view(SettingsWindow::for_test);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn duplicate_shortcut_is_refused_without_closing_window_and_keeps_existing_binding(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = open_settings(cx);
+        let original = Settings::current()
+            .shortcuts
+            .chord(shortcuts::Command::NewTab)
+            .cloned();
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.select_page(Page::Shortcuts, cx);
+            settings.recording = Some(shortcuts::Command::NewTab);
+            settings.refusal = None;
+            window.focus(&settings.focus, cx);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes(shortcuts::platform_key("cmd-w"));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.update(|_, cx| cx.windows().len()),
+            1,
+            "intercepted Close shortcut must not close SettingsWindow while recording"
+        );
+        view.read_with(cx, |settings, _| {
+            assert_eq!(settings.recording, Some(shortcuts::Command::NewTab));
+            assert!(
+                settings
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("is already used by")),
+                "duplicate shortcut must name the conflicting command: {:?}",
+                settings.refusal
+            );
+        });
+        assert_eq!(
+            Settings::current()
+                .shortcuts
+                .chord(shortcuts::Command::NewTab)
+                .cloned(),
+            original
+        );
+    }
+
+    #[gpui::test]
+    fn rebound_shortcut_is_saved_to_settings_toml(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        let replacement = shortcuts::platform_key("cmd-shift-y");
+        let expected_chord = shortcuts::Chord::parse(replacement).unwrap();
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.select_page(Page::Shortcuts, cx);
+            settings.recording = Some(shortcuts::Command::NewTab);
+            settings.refusal = None;
+            window.focus(&settings.focus, cx);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes(replacement);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        view.read_with(cx, |settings, _| {
+            assert_eq!(settings.recording, None);
+            assert_eq!(settings.refusal, None);
+        });
+        assert_eq!(
+            Settings::current()
+                .shortcuts
+                .chord(shortcuts::Command::NewTab),
+            Some(&expected_chord)
+        );
+
+        settings::finish_saves(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        view.read_with(cx, |settings, _| assert_eq!(settings.error, None));
+
+        let path = settings::path().expect("isolated test settings path");
+        let parsed = Settings::parse(&std::fs::read_to_string(&path).expect("settings.toml saved"));
+        assert_eq!(
+            parsed.shortcuts.chord(shortcuts::Command::NewTab),
+            Some(&expected_chord)
+        );
+    }
+
+    #[gpui::test]
+    fn escape_cancels_shortcut_recording_without_changing_binding(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        let original = Settings::current()
+            .shortcuts
+            .chord(shortcuts::Command::NewTab)
+            .cloned();
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.select_page(Page::Shortcuts, cx);
+            settings.recording = Some(shortcuts::Command::NewTab);
+            settings.refusal = Some("stale refusal".into());
+            window.focus(&settings.focus, cx);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        view.read_with(cx, |settings, _| {
+            assert_eq!(settings.recording, None);
+            assert_eq!(settings.refusal, None);
+        });
+        assert_eq!(
+            Settings::current()
+                .shortcuts
+                .chord(shortcuts::Command::NewTab)
+                .cloned(),
+            original
+        );
+    }
+
+    #[gpui::test]
+    fn customize_theme_creates_user_theme_file_and_opens_editor(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        settings::finish_saves(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+
+        let id = view.read_with(cx, |settings, _| {
+            assert_eq!(settings.theme_note, None);
+            let editing = settings
+                .editing
+                .as_ref()
+                .expect("customize_theme opens ThemeEditor");
+            assert_eq!(editing.problem, None);
+            editing.id.clone()
+        });
+
+        let file = themes::file(&id).expect("user theme file path");
+        assert!(file.is_file(), "customized theme file must exist on disk");
+        let on_disk = std::fs::read_to_string(&file).expect("read customized theme");
+        view.read_with(cx, |settings, cx| {
+            let editing = settings.editing.as_ref().unwrap();
+            assert_eq!(editing.editor.read(cx).value(), on_disk);
+        });
+        assert_eq!(Settings::current().theme, id);
+    }
+
+    #[gpui::test]
+    fn saving_valid_jsonc_theme_persists_file_and_selects_theme(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Switch active theme away from the customized theme so saving proves re-selection.
+        let (id, updated_jsonc) = view.update_in(cx, |settings, _, cx| {
+            settings.change(|s| s.theme = Settings::default().theme, cx);
+            let editing = settings.editing.as_ref().unwrap();
+            let base = editing.saved.clone();
+            let updated = format!("// custom comment\n{}", base);
+            editing
+                .editor
+                .update(cx, |editor, cx| editor.set_value(&updated, cx));
+            (editing.id.clone(), updated)
+        });
+        assert_ne!(Settings::current().theme, id);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let save_chord = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        cx.simulate_keystrokes(save_chord);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        settings::finish_saves(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+
+        view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            assert_eq!(editing.problem, None);
+            assert_eq!(editing.saved, updated_jsonc);
+        });
+        let file = themes::file(&id).expect("theme file");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), updated_jsonc);
+        assert_eq!(Settings::current().theme, id);
+    }
+
+    #[gpui::test]
+    fn saving_invalid_json_surfaces_mistake_without_overwriting_saved_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = open_settings(cx);
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let (id, original_saved) = view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            (editing.id.clone(), editing.saved.clone())
+        });
+
+        let broken = "{\n  \"name\": \"Broken\",\n  \"colors\": {\n    oops\n  }\n}";
+        view.update_in(cx, |settings, _, cx| {
+            let editing = settings.editing.as_ref().unwrap();
+            editing
+                .editor
+                .update(cx, |editor, cx| editor.set_value(broken, cx));
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let save_chord = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        cx.simulate_keystrokes(save_chord);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            assert!(
+                editing.problem.is_some(),
+                "invalid JSON must record a problem"
+            );
+            assert_eq!(editing.saved, original_saved);
+        });
+        let file = themes::file(&id).expect("theme file");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            original_saved,
+            "invalid JSON must not overwrite the saved theme file"
+        );
+    }
+
+    #[gpui::test]
+    fn editor_change_revalidates_theme_problem_and_clears_discarding(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = open_settings(cx);
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Typing invalid JSON triggers EditorEvent::Changed -> problem is recorded.
+        view.update_in(cx, |settings, _, cx| {
+            let editing = settings.editing.as_ref().unwrap();
+            editing
+                .editor
+                .update(cx, |editor, cx| editor.set_value("{ not valid json", cx));
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Arm discarding via may_close, then make a valid edit: EditorEvent::Changed
+        // must both clear the syntax problem and disarm discarding.
+        let closed = view.update_in(cx, |settings, _, cx| settings.may_close(cx));
+        assert!(!closed);
+        view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            assert!(editing.problem.is_some());
+            assert!(editing.discarding);
+        });
+
+        view.update_in(cx, |settings, _, cx| {
+            let editing = settings.editing.as_ref().unwrap();
+            let valid = format!("// fixed\n{}", editing.saved);
+            editing
+                .editor
+                .update(cx, |editor, cx| editor.set_value(&valid, cx));
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            assert_eq!(editing.problem, None);
+            assert!(!editing.discarding);
+        });
+    }
+
+    #[gpui::test]
+    fn may_close_refuses_first_close_when_dirty_and_allows_second_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = open_settings(cx);
+
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        view.update_in(cx, |settings, _, cx| {
+            let editing = settings.editing.as_ref().unwrap();
+            let dirty = format!("// unsaved\n{}", editing.saved);
+            editing
+                .editor
+                .update(cx, |editor, cx| editor.set_value(&dirty, cx));
+            settings.select_page(Page::General, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let first = view.update_in(cx, |settings, _, cx| settings.may_close(cx));
+        assert!(!first, "first close with unsaved edits must be refused");
+        view.read_with(cx, |settings, _| {
+            assert!(settings.page == Page::Appearance);
+            assert!(settings.editing.as_ref().unwrap().discarding);
+        });
+
+        let second = view.update_in(cx, |settings, _, cx| settings.may_close(cx));
+        assert!(second, "second close must allow discarding unsaved edits");
     }
 }

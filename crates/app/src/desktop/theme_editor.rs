@@ -723,3 +723,172 @@ impl Render for ThemeEditor {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn mount_editor<'a>(
+        initial: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<ThemeEditor>, &'a mut VisualTestContext) {
+        let initial = initial.to_owned();
+        let (view, vcx) = cx.add_window_view(move |window, cx| {
+            let editor = ThemeEditor::new(&initial, cx);
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        (view, vcx)
+    }
+
+    fn cmd_key(key: &str) -> String {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{key}")
+        } else {
+            format!("ctrl-{key}")
+        }
+    }
+
+    fn word_key(dir: &str) -> String {
+        if cfg!(target_os = "macos") {
+            format!("alt-{dir}")
+        } else {
+            format!("ctrl-{dir}")
+        }
+    }
+
+    #[gpui::test]
+    fn typing_coalesces_into_one_undo_step_while_set_value_creates_its_own_step(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vcx) = mount_editor("{", cx);
+        // Move caret to end of "{" before typing.
+        vcx.simulate_keystrokes("right");
+        vcx.simulate_input("a");
+        vcx.simulate_input("b");
+        vcx.simulate_input("c");
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
+
+        // One Undo reverts the whole coalesced typing burst; Redo restores it.
+        vcx.simulate_keystrokes(&cmd_key("z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{");
+        vcx.simulate_keystrokes(&cmd_key("shift-z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
+
+        // set_value creates its own undo step back to "{abc".
+        view.update_in(vcx, |editor, _, cx| {
+            editor.set_value("{\"x\": 1}", cx);
+        });
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes(&cmd_key("z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{abc");
+    }
+
+    #[gpui::test]
+    fn new_edit_after_undo_clears_redo_stack(cx: &mut TestAppContext) {
+        let (view, vcx) = mount_editor("{", cx);
+        view.update_in(vcx, |editor, _, cx| {
+            editor.set_value("{\"x\": 1}", cx);
+        });
+        vcx.simulate_keystrokes(&cmd_key("z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{");
+
+        // Typing a new edit clears the redo stack so Redo does not restore set_value.
+        vcx.simulate_keystrokes("right");
+        vcx.simulate_input("!");
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes(&cmd_key("shift-z"));
+        vcx.refresh().unwrap();
+        assert_eq!(view.read_with(vcx, |e, _| e.value().to_owned()), "{!");
+    }
+
+    #[gpui::test]
+    fn show_mistake_moves_caret_to_error_location_and_clears_on_edit(cx: &mut TestAppContext) {
+        let source = "{\n  \"name\": \"Bad\",\n  \"bg\": oops\n}";
+        let expected_offset = jsonc::offset(source, 3, 9);
+        let (view, vcx) = mount_editor(source, cx);
+
+        view.update_in(vcx, |editor, _, cx| {
+            editor.show_mistake(Some(3), Some(9), cx);
+        });
+        vcx.refresh().unwrap();
+
+        view.read_with(vcx, |editor, _| {
+            assert_eq!(editor.mistake, Some(3));
+            assert_eq!(editor.text.cursor, expected_offset);
+            assert_eq!(editor.text.anchor, expected_offset);
+        });
+
+        vcx.simulate_input("x");
+        vcx.refresh().unwrap();
+
+        view.read_with(vcx, |editor, _| {
+            assert_eq!(editor.mistake, None);
+        });
+    }
+
+    #[gpui::test]
+    fn word_navigation_moves_caret_across_word_boundaries(cx: &mut TestAppContext) {
+        let (view, vcx) = mount_editor("alpha beta_two gamma", cx);
+        assert_eq!(view.read_with(vcx, |e, _| e.text.cursor), 0);
+
+        vcx.simulate_keystrokes(&word_key("right"));
+        assert_eq!(view.read_with(vcx, |e, _| e.text.cursor), "alpha".len());
+
+        vcx.simulate_keystrokes(&word_key("right"));
+        assert_eq!(
+            view.read_with(vcx, |e, _| e.text.cursor),
+            "alpha beta_two".len()
+        );
+
+        vcx.simulate_keystrokes(&word_key("left"));
+        assert_eq!(view.read_with(vcx, |e, _| e.text.cursor), "alpha ".len());
+    }
+
+    #[gpui::test]
+    fn clipboard_copy_cut_and_paste_round_trip_selected_text(cx: &mut TestAppContext) {
+        let (view, vcx) = mount_editor("hello world", cx);
+        vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+
+        // Select "hello", copy it, move to end of line, and paste.
+        view.update_in(vcx, |editor, _, cx| {
+            editor.text.anchor = 0;
+            editor.text.cursor = 5;
+            cx.notify();
+        });
+        vcx.simulate_keystrokes(&cmd_key("c"));
+        vcx.simulate_keystrokes("end");
+        vcx.simulate_keystrokes(&cmd_key("v"));
+        vcx.refresh().unwrap();
+        assert_eq!(
+            view.read_with(vcx, |e, _| e.value().to_owned()),
+            "hello worldhello"
+        );
+
+        // Select "world" (bytes 6..11) and cut it.
+        view.update_in(vcx, |editor, _, cx| {
+            editor.text.anchor = 6;
+            editor.text.cursor = 11;
+            cx.notify();
+        });
+        vcx.simulate_keystrokes(&cmd_key("x"));
+        vcx.refresh().unwrap();
+        assert_eq!(
+            view.read_with(vcx, |e, _| e.value().to_owned()),
+            "hello hello"
+        );
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some("world".into())
+        );
+    }
+}
