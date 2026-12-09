@@ -82,6 +82,22 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Add image files dropped on the conversation to the draft.
+    pub(super) fn drop_images(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.attachable() {
+            return;
+        }
+        let sources = paths.paths().iter().cloned().map(images::Source::File);
+        self.attach(sources.collect(), cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
     /// Ask for image files to add to the draft.
     pub(super) fn choose_images(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {

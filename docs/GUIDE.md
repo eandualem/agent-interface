@@ -1087,8 +1087,9 @@ which delivers it again without adding it twice.
 
 In a Document's conversation you can add up to four images to a message, such
 as screenshots: paste them with **⌘V**, either copied image data or copied
-image files, or choose them with the image button beside **Send**. On Linux,
-Ctrl-V pastes copied image data; choose image files with the button. When
+image files, drop image files on the conversation, or choose them with the
+image button beside **Send**. On Linux, Ctrl-V pastes copied image data; drop
+image files or choose them with the button. When
 what you copied holds text as well as a picture, ⌘V pastes the text; save the
 picture and choose it with the button instead. Each shows as a thumbnail in the message box until you send it, with
 a button that removes it. PNG, JPEG, GIF and WebP images go as they are, up to
