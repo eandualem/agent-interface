@@ -1405,6 +1405,8 @@ mod tests {
     fn close_checked_and_open_swarm_tab_enforce_target_reuse_and_cleanup(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Binding starts a real roster polling thread, whose wakes cross threads.
+        crate::desktop::tests::allow_external_wakes(cx);
         let (_conn_dir, conn) = crate::roster::content::tests::provider_joined("a");
         let (dir, initial) = saved_browser(Some("profile-a"));
         let window = cx.add_window(|_, _| initial);
