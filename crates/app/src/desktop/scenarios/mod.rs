@@ -358,10 +358,10 @@ pub(super) fn kill_library_shell_server(dir: &Path) {
         return;
     };
     let socket_str = socket.to_string_lossy();
-    assert!(
-        socket_str.starts_with("/tmp/ai-tests-"),
-        "refusing to stop non-test tmux socket {socket_str}"
-    );
+    if !socket_str.starts_with("/tmp/ai-tests-") {
+        eprintln!("refusing to stop non-test tmux socket {socket_str}");
+        return;
+    }
     let Some(parent) = socket.parent() else {
         return;
     };

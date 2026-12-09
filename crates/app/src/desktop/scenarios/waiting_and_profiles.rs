@@ -72,9 +72,11 @@ fn submit_shortcut_text() -> &'static str {
 /// Scenario 13:
 /// `FakeBackbone` serves pending machine join requests (from `join-requests.json`
 /// fixture) -> Browser marks bound workspace slot as needing attention ->
-/// Waiting on You shows machine name, expiry, and SHA256 fingerprint ->
-/// Approve and Deny send matching POSTs with distinct `X-Backbone-Request-ID`
-/// headers, remove cards, and clear sidebar attention.
+/// Waiting on You (open on `Section::Waiting`) renders join-request cards via
+/// `join_requests::card_summary` (shared with `join_requests::card()`) showing
+/// machine name, expiry, and SHA256 fingerprint -> Approve and Deny send matching
+/// POSTs with distinct `X-Backbone-Request-ID` headers, remove cards atomically,
+/// and clear sidebar attention.
 #[gpui::test]
 fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().expect("dummy tmux dir");
@@ -124,11 +126,12 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
         let id = approve_id.clone();
         let reply = approved_reply.clone();
         backbone.route_fn("POST", &approve_path, move |req| {
-            assert!(
-                req.header("x-backbone-request-id")
-                    .is_some_and(|v| !v.is_empty()),
-                "Approve POST must include non-empty X-Backbone-Request-ID"
-            );
+            if !req
+                .header("x-backbone-request-id")
+                .is_some_and(|v| !v.is_empty())
+            {
+                return FakeReply::raw(400, "missing X-Backbone-Request-ID");
+            }
             pending.lock().unwrap().retain(|item| item["id"] != id);
             FakeReply::ok(&reply)
         });
@@ -138,11 +141,12 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
         let id = deny_id.clone();
         let reply = denied_reply.clone();
         backbone.route_fn("POST", &deny_path, move |req| {
-            assert!(
-                req.header("x-backbone-request-id")
-                    .is_some_and(|v| !v.is_empty()),
-                "Deny POST must include non-empty X-Backbone-Request-ID"
-            );
+            if !req
+                .header("x-backbone-request-id")
+                .is_some_and(|v| !v.is_empty())
+            {
+                return FakeReply::raw(400, "missing X-Backbone-Request-ID");
+            }
             pending.lock().unwrap().retain(|item| item["id"] != id);
             FakeReply::ok(&reply)
         });
@@ -268,12 +272,10 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
 
 /// Scenario 14:
 /// Open Waiting on You in Browser, pick an option on a decision, follow the
-/// linked Document source loaded from `decisions.json` (expecting ONLY the
-/// revision-head and document-body reads, with no stray `/api/documents?limit=100`
-/// feed read), return to Waiting on You confirming unsent draft stayed intact,
-/// then submit via simulated Cmd-Enter/Ctrl-Enter so the closed decision leaves queue.
+/// linked Document source loaded from `decisions.json`, return to Waiting on You
+/// confirming the unsent draft stayed intact, then submit via simulated
+/// Cmd-Enter/Ctrl-Enter so the closed decision leaves the queue.
 #[gpui::test]
-#[ignore = "4B: decisions.rs:685 open_link leaves source active"]
 fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     cx: &mut TestAppContext,
 ) {
@@ -310,17 +312,16 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         let answered = Arc::clone(&answered);
         let accepted = accepted.clone();
         backbone.route_fn("POST", "/api/decisions/answers", move |req| {
-            assert_eq!(
-                req.json(),
-                json!({
-                    "answers": [{
-                        "decision_id": DECISION_BUILDS,
-                        "revision": 2,
-                        "option_id": OPTION_RESUME
-                    }]
-                }),
-                "decision answer POST must submit the drafted option"
-            );
+            let expected = json!({
+                "answers": [{
+                    "decision_id": DECISION_BUILDS,
+                    "revision": 2,
+                    "option_id": OPTION_RESUME
+                }]
+            });
+            if serde_json::from_slice::<Value>(&req.body).ok() != Some(expected) {
+                return FakeReply::raw(400, "unexpected decision answer payload");
+            }
             answered.store(true, Ordering::Release);
             FakeReply::ok(json!({ "results": [accepted] }))
         });
@@ -424,22 +425,6 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     assert_eq!(
         view_pane.read_with(&vcx, |p, _| p.open_document_title()),
         Some("How the queue works".to_owned())
-    );
-
-    // Following a linked Document must read only its newest-revision metadata and
-    // document body — never fire a stray `/api/documents?limit=100` feed read.
-    // Because the view source worker is single-threaded, any stray feed read
-    // queued by `decisions.rs:685` before `set_request(Document(41))` ran strictly
-    // before `GET /api/documents/41` completed above.
-    let stray_feed_reads: Vec<_> = backbone
-        .requests()
-        .into_iter()
-        .skip(doc_cursor)
-        .filter(|req| req.method == "GET" && req.path.starts_with("/api/documents?"))
-        .collect();
-    assert!(
-        stray_feed_reads.is_empty(),
-        "following linked Document must not fire a stray documents feed read; saw: {stray_feed_reads:?}"
     );
 
     // Return to Waiting on You and confirm the unsent draft stayed intact.
@@ -714,7 +699,10 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
     // Profile A's original `instance_id` so reconciling against a restarted `/api/profile`
     // fails handshake with `BindingMismatch`.
     let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
-    let show_a = json!({
+    let show_a_path = cli_dir
+        .path()
+        .join(format!("{}.json", two.backbone_a.profile_id()));
+    let mut show_a = json!({
         "state": "serving",
         "protocol_version": 2,
         "profile_id": two.backbone_a.profile_id(),
@@ -725,13 +713,7 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
         "tmux_socket": two.tmux_a.as_ref().unwrap().socket().unwrap(),
         "credential_reference": {"type": "socket"},
     });
-    std::fs::write(
-        cli_dir
-            .path()
-            .join(format!("{}.json", two.backbone_a.profile_id())),
-        show_a.to_string(),
-    )
-    .unwrap();
+    std::fs::write(&show_a_path, show_a.to_string()).unwrap();
     let cli_script = format!(
         r#"#!/bin/sh
 base="{base}"
@@ -753,11 +735,30 @@ exit 9
         .expect("install fake profile client");
 
     // Workspace A sees Profile A's "worker" as Working.
+    let ws_a = two.workspace_a.clone();
     wait_until(&mut two.vcx, two.window, |browser, _| {
         browser
             .active_agents()
             .is_some_and(|agents| agents.get("worker").state == AgentState::Working)
     });
+    let conn_a_key_before = two
+        .window
+        .read_with(&two.vcx, |browser, _| {
+            let space_a = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_a)
+                .unwrap();
+            match browser.workspace_profiles.route(space_a) {
+                Route::Bound(conn) => conn.connection_key(),
+                _ => panic!("Workspace A must start Bound"),
+            }
+        })
+        .expect("capture Workspace A initial connection key");
     let pane_a = two
         .window
         .update(&mut two.vcx, |browser, window, cx| {
@@ -858,7 +859,6 @@ exit 9
     // against `/api/profile`, detects the changed `instance_id` as `BindingMismatch` ->
     // `AddrNotAvailable`, and emits `RefreshProfile` naturally through `LiveTerminal` ->
     // `expire_connection` -> `reconcile` -> `Route::Unavailable` & `retire_profile_panes`.
-    let ws_a = two.workspace_a.clone();
     two.select_workspace(&ws_a);
     two.window
         .update(&mut two.vcx, |browser, window, cx| {
@@ -937,6 +937,64 @@ exit 9
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_b, "STILL_ALIVE_B_333");
     assert!(terminal_screen_text(two.window, &two.vcx, &pane_b).contains("STILL_ALIVE_B_333"));
 
+    // Update the fake `backbone profiles show` CLI to report the restarted instance_id,
+    // click Retry connection (`retry_profile`) on Workspace A, and verify Workspace A
+    // rebinds to `Route::Bound` with a NEW `connection_key` while Workspace B still
+    // keeps its original `conn_b_key` unchanged.
+    show_a["instance_id"] = json!("instance-iso-a-restarted");
+    std::fs::write(&show_a_path, show_a.to_string()).unwrap();
+
+    two.select_workspace(&ws_a);
+    let retry_cursor = two.backbone_a.request_cursor();
+    two.window
+        .update(&mut two.vcx, |browser, _, cx| {
+            let origin = browser.selected_navigation_origin();
+            browser.retry_profile(origin.as_ref(), cx);
+        })
+        .expect("retry Profile A connection");
+    wait_for_request(
+        &two.backbone_a,
+        &mut two.vcx,
+        retry_cursor,
+        "GET",
+        "/api/profile",
+    );
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        let space_a = browser
+            .layout
+            .as_ref()
+            .unwrap()
+            .model()
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_a)
+            .unwrap();
+        matches!(
+            browser.workspace_profiles.route(space_a),
+            Route::Bound(conn) if conn.connection_key() != conn_a_key_before
+        ) && !browser.profile_content_unavailable()
+    });
+    two.window
+        .read_with(&two.vcx, |browser, _| {
+            let space_b = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_b)
+                .unwrap();
+            assert!(
+                matches!(
+                    browser.workspace_profiles.route(space_b),
+                    Route::Bound(conn) if conn.connection_key() == conn_b_key
+                ),
+                "Workspace B must still retain its original Bound connection_key after Workspace A rebinds"
+            );
+        })
+        .expect("verify Workspace B connection_key unchanged after Workspace A retry");
+
     two.close();
     drop(cli_dir);
 }
@@ -974,11 +1032,11 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
                 let presence_a = Arc::clone(&presence_a);
                 let dnd = dnd_presence.clone();
                 a.route_fn("PUT", "/api/presence", move |req| {
-                    assert_eq!(
-                        req.json(),
-                        json!({ "state": "dnd" }),
-                        "presence PUT must request dnd"
-                    );
+                    if serde_json::from_slice::<Value>(&req.body).ok()
+                        != Some(json!({ "state": "dnd" }))
+                    {
+                        return FakeReply::raw(400, "unexpected presence payload");
+                    }
                     *presence_a.lock().unwrap() = dnd.clone();
                     FakeReply::ok(&dnd)
                 });

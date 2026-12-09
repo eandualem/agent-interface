@@ -231,6 +231,34 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
                 assert_eq!(record.mode, Mode::Unknown);
             }
         });
+        // Exercise real write handlers on the read-only record so the fenced
+        // zero-writes check below proves mutations are genuinely refused.
+        view_pane.update_in(&mut vcx, |pane, window, cx| {
+            assert!(
+                !pane.access_confirm_switch_for_test(cx),
+                "confirm_switch on read-only {name} must return false"
+            );
+            pane.access_start_add_repo_for_test(
+                RepositoryAccess::Write,
+                "example/nope",
+                window,
+                cx,
+            );
+            assert!(
+                !pane.access_submit_add_for_test(cx),
+                "submit_add on fail-closed {name} must return false"
+            );
+        });
+        vcx.refresh().expect("draw fail-closed refusal");
+        view_pane.read_with(&vcx, |pane, cx| {
+            let err = pane
+                .access_add_error_text(cx)
+                .expect("read-only agent must show inline refusal");
+            assert!(
+                err.contains("can't change this"),
+                "{name} refusal must explain read-only lock; got: {err:?}"
+            );
+        });
     }
 
     // Switch to Agent Y and wait for its GET /access to fence any prior async work.
@@ -462,11 +490,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         let switched = Arc::clone(&switched);
         let after = sandboxed_worker.clone();
         backbone.route_fn("PUT", "/api/agents/worker/mode", move |req| {
-            assert_eq!(
-                req.json(),
-                json!({ "mode": "sandboxed" }),
-                "mode switch PUT must request sandboxed mode"
-            );
+            if serde_json::from_slice::<Value>(&req.body).ok()
+                != Some(json!({ "mode": "sandboxed" }))
+            {
+                return FakeReply::raw(400, "unexpected mode switch payload");
+            }
             switched.store(true, Ordering::Release);
             FakeReply::ok(json!({
                 "access": after,

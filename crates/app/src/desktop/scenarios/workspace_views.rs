@@ -913,11 +913,11 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
         let kept = Arc::clone(&kept);
         let reply = keep_reply.clone();
         backbone.route_fn("POST", &keep_path, move |req| {
-            assert_eq!(req.json(), json!({}));
-            assert!(
-                req.header("x-backbone-request-id").is_some(),
-                "Keep as document POST must carry X-Backbone-Request-ID"
-            );
+            if serde_json::from_slice::<Value>(&req.body).ok() != Some(json!({}))
+                || req.header("x-backbone-request-id").is_none()
+            {
+                return FakeReply::raw(400, "unexpected keep-as request");
+            }
             kept.store(true, Ordering::Release);
             FakeReply::json(201, &reply)
         });

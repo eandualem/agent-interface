@@ -321,7 +321,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
 /// `layouts.db`, live output visible); then remove the swarm from `FakeBackbone`'s
 /// next roster read and verify the swarm tab auto-closes.
 #[gpui::test]
-fn swarm_opened_from_sidebar_tiles_members_then_auto_closes_when_finished(cx: &mut TestAppContext) {
+fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &mut TestAppContext) {
     let swarms_json: Value = serde_json::from_str(SWARMS_FIXTURE).expect("parse swarms fixture");
     let swarm = &swarms_json["items"][0];
     let swarm_name = swarm["name"].as_str().unwrap().to_owned();
