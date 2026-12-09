@@ -306,7 +306,8 @@ fn removal(source: &Source, removal: &Removal, cx: &mut Context<ViewPane>) -> Op
     let (action, question) = if source.has_default {
         (
             "Restore default",
-            "Replace this policy's text with Backbone's default? Earlier versions stay readable.",
+            "Replace this policy's text with Agent Backbone's default? Earlier versions stay \
+             readable.",
         )
     } else {
         (
