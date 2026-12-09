@@ -95,7 +95,17 @@ jobs:
           git update-index -q --refresh
 
       - name: Test
-        run: cargo nextest run --workspace --locked
+        run: cargo nextest run --workspace --locked --timings
+
+      # What each crate took to compile on this runner, to find what slows the job.
+      - name: Keep the compile timings
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: cargo-timings-test-${{ inputs.os }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: GLib optimized regression (Linux)
         if: runner.os == 'Linux'
