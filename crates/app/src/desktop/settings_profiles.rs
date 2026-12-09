@@ -56,6 +56,8 @@ impl Origin {
 
 pub(super) struct Profiles {
     origin: Origin,
+    /// Settings' own focus, given the keyboard back when a page goes back.
+    settings: gpui::FocusHandle,
     client: Option<Client>,
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
@@ -63,9 +65,10 @@ pub(super) struct Profiles {
 }
 
 impl Profiles {
-    pub fn new(origin: Origin, cx: &mut Context<Self>) -> Self {
+    pub fn new(origin: Origin, settings: gpui::FocusHandle, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
             origin,
+            settings,
             client: None,
             list: List::Loading,
             detail: None,
@@ -78,9 +81,15 @@ impl Profiles {
     }
 
     #[cfg(test)]
-    pub(super) fn new_with_client(origin: Origin, client: Client, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new_with_client(
+        origin: Origin,
+        settings: gpui::FocusHandle,
+        client: Client,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut page = Self {
             origin,
+            settings,
             client: Some(client),
             list: List::Loading,
             detail: None,
@@ -147,8 +156,9 @@ impl Profiles {
         };
         let pane = cx.new(|cx| super::profile_join::Pane::new(client, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
-        let back = cx.subscribe(&pane, |page, _, _: &Back, cx| {
+        let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.join = None;
+            window.focus(&page.settings, cx);
             page.refresh(cx);
         });
         self.join = Some((pane, back));
@@ -160,8 +170,9 @@ impl Profiles {
         let directory = self.origin.directory.clone();
         let pane = cx.new(|cx| Management::new(client, directory.clone(), id, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
-        let back = cx.subscribe(&pane, |page, _, _: &Back, cx| {
+        let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.detail = None;
+            window.focus(&page.settings, cx);
             page.refresh(cx);
         });
         let location = directory.clone();
@@ -183,7 +194,9 @@ impl Profiles {
                         .find(|w| w.read(cx).is_ok_and(|b| b.directory == directory))
                     {
                         let _ = w.update(cx, |b, window, cx| {
-                            b.open_profile_connections(&profile, &name, window, cx)
+                            if b.leave_settings(cx) {
+                                b.open_profile_connections(&profile, &name, window, cx)
+                            }
                         });
                     }
                 });
@@ -195,6 +208,18 @@ impl Profiles {
         });
         self.detail = Some((pane, vec![back, open, connections]));
         cx.notify();
+    }
+
+    /// Whether closing the page would give up a join or drop a form or
+    /// setup under way.
+    pub fn under_way(&self, cx: &App) -> bool {
+        self.join
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).join_live())
+            || self
+                .detail
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).under_way(cx))
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -234,7 +259,11 @@ fn show_in_browser(
             if let Some(client) = client {
                 browser.use_profile_client(client);
             }
-            browser.open_from_setup(open, None, window, cx);
+            // What opens is in the window, under Settings: unsaved theme
+            // edits keep Settings open, asking, and nothing opens.
+            if browser.leave_settings(cx) {
+                browser.open_from_setup(open, None, window, cx);
+            }
         });
     }
 }
@@ -246,7 +275,9 @@ fn new_profile(origin: &Origin, client: Option<Client>, cx: &mut App) {
                 browser.use_profile_client(client);
             }
             window.activate_window();
-            browser.open_profile_flow(String::new(), window, cx);
+            if browser.leave_settings(cx) {
+                browser.open_profile_flow(String::new(), window, cx);
+            }
         });
     }
 }

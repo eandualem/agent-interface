@@ -328,7 +328,7 @@ background runs, connections, skills, next-start policies and usage.
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
-workspace window can be seen (a Settings window does not count). Team, Activity
+workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
@@ -596,7 +596,9 @@ is approved there.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
-**Back**, gives a join in progress up. Adding a machine needs Pro on the
+**Back**, gives a join in progress up, as closing Settings with its close
+button or closing the window does. Esc or a click outside Settings leaves a
+join in progress alone. Adding a machine needs Pro on the
 profile's home, and a machine that serves a profile already needs Pro to join
 another.
 
@@ -1283,7 +1285,7 @@ Control keys such as Ctrl-C, Ctrl-D and Ctrl-R still reach the terminal.
 | Previous / next workspace | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down |
 | Focus panel / Jump | Ctrl+Shift+B / Ctrl+Shift+K |
 | Select tab / workspace 1–9 | Alt+1–9 / Ctrl+Alt+1–9 |
-| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Close pane / close tab | Ctrl+Shift+W / Ctrl+Alt+Shift+W |
 | Detach pane contents | Ctrl+Shift+X |
 | New window | Ctrl+Shift+N |

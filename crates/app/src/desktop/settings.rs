@@ -365,7 +365,7 @@ impl Settings {
             logging: crate::diagnostics::level(),
             theme: super::themes::current(),
             font_size: font_size(),
-            interface_size: (super::zoom::factor() * 100.0).round() as u32,
+            interface_size: super::zoom::percent(),
             shortcuts: super::shortcuts::current(),
             sidebar_width: sidebar_width(),
             conversation_width: conversation_width(),

@@ -84,6 +84,11 @@ pub(super) struct Pro {
 }
 
 impl Pro {
+    /// Whether a sign-in waits on the browser: closing the page cancels it.
+    pub fn signing_in(&self) -> bool {
+        matches!(&self.step, Step::Waiting(login) if login.armed)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::build(None, window, cx)
     }

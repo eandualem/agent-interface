@@ -17,13 +17,16 @@ pub(super) fn frame(
     window: &mut Window,
     _cx: &mut gpui::App,
 ) -> Div {
+    // A tiling window manager places and frames its windows itself.
+    let tiling = tiling_window_manager();
     #[cfg(target_os = "linux")]
-    let owned_caption = linux::caption(window, _cx);
+    let owned_caption = !tiling && linux::caption(window, _cx);
     #[cfg(not(target_os = "linux"))]
     let owned_caption = false;
-    let client = (owned_caption
-        || (cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), Decorations::Client { .. })))
+    let client = !tiling
+        && (owned_caption
+            || (cfg!(target_os = "linux")
+                && matches!(window.window_decorations(), Decorations::Client { .. })))
         && !window.is_fullscreen();
     let (t, c) = (tokens(), colors());
     let mut frame = div().relative().size_full().flex().flex_col();
@@ -117,6 +120,51 @@ pub(super) fn frame(
     frame
 }
 
+/// Whether a tiling window manager, such as Hyprland, Sway, i3, niri or
+/// river, runs the desktop. It gives windows no minimize or maximize and
+/// frames them itself, so the app draws no caption of its own there.
+pub(super) fn tiling_window_manager() -> bool {
+    static TILING: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        cfg!(target_os = "linux") && tiling_in(|name| std::env::var(name).ok())
+    });
+    *TILING
+}
+
+/// The desktop's own names first (`XDG_CURRENT_DESKTOP` may list several);
+/// a window manager that sets none, as i3 doesn't, is known by its IPC socket.
+fn tiling_in(var: impl Fn(&str) -> Option<String>) -> bool {
+    const TILING: [&str; 15] = [
+        "hyprland",
+        "sway",
+        "i3",
+        "niri",
+        "river",
+        "qtile",
+        "bspwm",
+        "dwm",
+        "dwl",
+        "awesome",
+        "xmonad",
+        "herbstluftwm",
+        "leftwm",
+        "spectrwm",
+        "miracle-wm",
+    ];
+    const SOCKETS: [&str; 4] = [
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "SWAYSOCK",
+        "I3SOCK",
+        "NIRI_SOCKET",
+    ];
+    let set = |name: &str| var(name).filter(|value| !value.trim().is_empty());
+    match set("XDG_CURRENT_DESKTOP") {
+        Some(desktops) => desktops
+            .split(':')
+            .any(|desktop| TILING.contains(&desktop.trim().to_ascii_lowercase().as_str())),
+        None => SOCKETS.iter().any(|socket| set(socket).is_some()),
+    }
+}
+
 fn button(
     id: &'static str,
     label: &'static str,
@@ -141,4 +189,34 @@ fn button(
             .child(ui::icon(label, t.size.icon, c.text_2)),
         &t.text.body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tiling_in;
+
+    fn tiling(pairs: &[(&str, &str)]) -> bool {
+        tiling_in(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn a_tiling_window_manager_is_known_by_its_desktop_name_or_its_socket() {
+        assert!(tiling(&[("XDG_CURRENT_DESKTOP", "Hyprland")]));
+        assert!(tiling(&[("XDG_CURRENT_DESKTOP", "sway")]));
+        assert!(tiling(&[("XDG_CURRENT_DESKTOP", "niri")]));
+        assert!(tiling(&[("I3SOCK", "/run/user/1000/i3/ipc-socket.1")]));
+        // A floating desktop's name wins over a socket left in the environment.
+        assert!(!tiling(&[
+            ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"),
+            ("SWAYSOCK", "/run/user/1000/sway-ipc.sock")
+        ]));
+        assert!(!tiling(&[("XDG_CURRENT_DESKTOP", "KDE")]));
+        assert!(!tiling(&[("XDG_CURRENT_DESKTOP", "XFCE")]));
+        assert!(!tiling(&[]));
+    }
 }

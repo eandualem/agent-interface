@@ -497,6 +497,14 @@ struct Browser {
         gpui::Entity<profile_picker::ProfilePicker>,
         gpui::Subscription,
     )>,
+    /// Settings, a layer over the window until it closes.
+    settings: Option<(
+        gpui::Entity<settings_window::SettingsWindow>,
+        gpui::Subscription,
+    )>,
+    /// What had the keyboard when Settings opened, and the pane then
+    /// selected: given back on close while that pane is still selected.
+    focus_before_settings: Option<(gpui::FocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
     /// First run asked to open its guide's pane and waits to hear how it went.

@@ -20,7 +20,7 @@ is built, where each part lives, and how to change it.
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
 | Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
 | Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |
-| The Settings window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
+| Settings, over the main window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
 | The opening scene | `crates/app/src/desktop/onboarding/scene.rs` | change the first-run scene |
 | Icons | `crates/app/assets/icons/`, listed in `crates/app/src/desktop/icons.rs` | add an icon |
 

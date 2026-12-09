@@ -239,6 +239,8 @@ const RESERVED: &[&str] = &[
     "cmd-,",
     "ctrl-shift-c",
     "ctrl-shift-v",
+    // Linux terminals copy with it; no Mac keyboard has the key.
+    "ctrl-insert",
 ];
 
 /// One key with its modifiers, independent of keyboard-layout shifting.

@@ -174,7 +174,7 @@ on every system). Each `text` style is a `size` and a `weight`:
   `composer`.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
-  Settings window.
+  Settings panel.
 
 ### Timing (`motion`)
 

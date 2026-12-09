@@ -63,7 +63,7 @@ pub struct Appearance {
 
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
-    let font = terminal_font(&appearance.font_family);
+    let font = terminal_font(text_system, &appearance.font_family);
     let font_id = text_system.resolve_font(&font);
     let font_size = px(appearance.font_size);
     let width = text_system
@@ -76,10 +76,11 @@ pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixe
     size(width, px((ascent + descent).ceil()))
 }
 
-/// Returns the font for terminal text: `family` with ligatures and other
-/// contextual substitutions off, so that each character keeps its own cell.
-fn terminal_font(family: &SharedString) -> Font {
-    let mut font = gpui::font(family.clone());
+/// Returns the font for terminal text: `family`, or the font that stands in
+/// for it ([`monospace_family`]), with ligatures and other contextual
+/// substitutions off, so that each character keeps its own cell.
+fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
+    let mut font = gpui::font(monospace_family(text_system, family));
     font.features = FontFeatures(Arc::new(
         ["calt", "liga", "dlig", "clig"]
             .into_iter()
@@ -89,14 +90,98 @@ fn terminal_font(family: &SharedString) -> Font {
     font
 }
 
+/// Monospaced families tried, in order, when the chosen one can't be used and
+/// the system names none that can.
+const MONOSPACE_FAMILIES: [&str; 6] = [
+    "Menlo",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+    "Liberation Mono",
+    "Ubuntu Mono",
+    "JetBrains Mono",
+];
+
+/// `family` when it is installed and monospaced; otherwise the system's
+/// monospace font (fontconfig's `monospace`, on Linux), then the first of
+/// [`MONOSPACE_FAMILIES`] installed. GPUI draws a family it can't load in a
+/// proportional interface font, and a grid sized by that font's `M` leaves a
+/// gap after every narrower letter. Each family's answer is kept.
+pub(crate) fn monospace_family(text_system: &TextSystem, family: &SharedString) -> SharedString {
+    static CHOSEN: std::sync::Mutex<Vec<(SharedString, SharedString)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut chosen = CHOSEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, usable)) = chosen.iter().find(|(asked, _)| asked == family) {
+        return usable.clone();
+    }
+    let usable = std::iter::once(family.clone())
+        // Asked only when the family itself won't do.
+        .chain(
+            std::iter::once_with(system_monospace)
+                .flatten()
+                .map(SharedString::from),
+        )
+        .chain(MONOSPACE_FAMILIES.map(SharedString::from))
+        .find(|candidate| {
+            let id = text_system.resolve_font(&gpui::font(candidate.clone()));
+            // A family that didn't load resolves to a fallback of another name.
+            text_system
+                .get_font_for_id(id)
+                .is_some_and(|font| font.family == *candidate)
+                // Rounding in a font's metrics doesn't replace it.
+                && advances_alike(text_system, id, px(13.0), 0.01)
+        })
+        .unwrap_or_else(|| family.clone());
+    if usable != *family {
+        tracing::warn!(
+            "terminal font {family} is not an installed monospaced font; using {usable}"
+        );
+    }
+    chosen.push((family.clone(), usable.clone()));
+    usable
+}
+
+/// The family fontconfig gives for `monospace`, such as the one a desktop's
+/// font settings chose.
+fn system_monospace() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "monospace"])
+        .output()
+        .ok()?;
+    let family = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !family.is_empty()).then_some(family)
+}
+
 /// Returns whether every printable ASCII character of the font advances as
 /// far as `M`, so a run of them can be shaped as one line.
 fn is_monospaced(text_system: &TextSystem, appearance: &Appearance) -> bool {
-    let font_id = text_system.resolve_font(&terminal_font(&appearance.font_family));
-    let size = px(appearance.font_size);
+    let font = terminal_font(text_system, &appearance.font_family);
+    advances_alike(
+        text_system,
+        text_system.resolve_font(&font),
+        px(appearance.font_size),
+        // Batched runs need cells exactly alike, or they drift.
+        0.0,
+    )
+}
+
+fn advances_alike(
+    text_system: &TextSystem,
+    font_id: gpui::FontId,
+    size: Pixels,
+    tolerance: f32,
+) -> bool {
     let advance = |ch| text_system.advance(font_id, size, ch).map(|a| a.width).ok();
-    let cell = advance('M');
-    cell.is_some() && (b' '..=b'~').all(|byte| advance(char::from(byte)) == cell)
+    let Some(cell) = advance('M') else {
+        return false;
+    };
+    (b' '..=b'~').all(|byte| {
+        advance(char::from(byte)).is_some_and(|width| (width - cell).abs() <= px(tolerance))
+    })
 }
 
 /// A view that draws the panes of one tmux window and sends typed keys to one
@@ -363,7 +448,7 @@ impl TerminalView {
         .detach();
         let cell = cell_size(cx.text_system(), &appearance);
         let batch_ascii = is_monospaced(cx.text_system(), &appearance);
-        let font = terminal_font(&appearance.font_family);
+        let font = terminal_font(cx.text_system(), &appearance.font_family);
         panes.set_colors(appearance.foreground, appearance.background);
         Self {
             panes: Some(panes),
@@ -443,7 +528,7 @@ impl TerminalView {
             grid.cell = cell;
             grid.original_font_size = appearance.font_size;
             grid.batch_ascii = is_monospaced(cx.text_system(), appearance);
-            grid.font = terminal_font(&appearance.font_family);
+            grid.font = terminal_font(cx.text_system(), &appearance.font_family);
             grid.requested = None;
         }
         let scaled = grid.appearance.font_size;
@@ -648,6 +733,8 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        // Linux also takes the CUA keys, which Omarchy's universal Super+C
+        // and Super+V send to every window.
         let copy = (key.modifiers.platform
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -656,7 +743,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "c");
+                && key.key == "c")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.control
+                && !key.modifiers.shift
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         if copy {
             self.copy(cx);
             cx.stop_propagation();
@@ -694,7 +787,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "v");
+                && key.key == "v")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.shift
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         let scroll = if key.modifiers.shift
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -2342,6 +2441,13 @@ mod tests {
             ));
             assert_eq!(sent[1].0, PaneId(1));
             assert!(matches!(&sent[1].1, Input::Paste(text) if text == "pasted text"));
+
+            // Omarchy's universal paste arrives as Shift+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.simulate_keystrokes("shift-insert");
+                let sent = backend.wait_sent(3);
+                assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
+            }
         }
 
         #[gpui::test]
@@ -2378,6 +2484,17 @@ mod tests {
                 vcx.read_from_clipboard().and_then(|item| item.text()),
                 Some("hello".into())
             );
+
+            // Omarchy's universal copy arrives as Ctrl+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                vcx.simulate_keystrokes("ctrl-insert");
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("hello".into())
+                );
+            }
         }
 
         #[gpui::test]

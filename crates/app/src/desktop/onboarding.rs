@@ -103,7 +103,7 @@ fn wsl_named(name: &str) -> bool {
 
 /// Windows' Linux, whose windows reach the screen through a remote
 /// display, so each frame costs far more than on a computer's own screen.
-fn under_wsl() -> bool {
+pub(in crate::desktop) fn under_wsl() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
             || std::fs::read_to_string("/proc/sys/kernel/osrelease")
@@ -779,18 +779,17 @@ impl Onboarding {
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
         let note = |text: SharedString, attention: bool| {
-            div()
-                .pt(px(t.space.s10))
-                .flex()
-                .justify_center()
-                .text_center()
-                .child(
-                    ui::text(
-                        div().text_color(if attention { c.attention_text } else { c.muted }),
-                        &t.text.meta,
-                    )
-                    .child(text),
+            div().pt(px(t.space.s10)).child(
+                ui::text(
+                    div().w_full().text_center().text_color(if attention {
+                        c.attention_text
+                    } else {
+                        c.muted
+                    }),
+                    &t.text.meta,
                 )
+                .child(text),
+            )
         };
         match self.needs_screen()? {
             NeedsScreen::OpenFailed { open, reason } => {

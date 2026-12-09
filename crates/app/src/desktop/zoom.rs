@@ -45,12 +45,91 @@ pub const SIZES: [u32; 6] = [75, 100, 125, 150, 175, 200];
 
 static FACTOR: AtomicU32 = AtomicU32::new(0);
 
-/// The interface size as a factor of the display's scale.
-pub fn factor() -> f32 {
-    match FACTOR.load(Ordering::Relaxed) {
+/// How far the scale GPUI reports must be corrected, as a factor; 0 until
+/// the first window shows whether it must ([`xwayland_scale`]).
+static DISPLAY: AtomicU32 = AtomicU32::new(0);
+
+fn load(factor: &AtomicU32) -> f32 {
+    match factor.load(Ordering::Relaxed) {
         0 => 1.0,
         bits => f32::from_bits(bits),
     }
+}
+
+/// The interface size as a factor of the display's scale, with the
+/// display's own correction.
+pub fn factor() -> f32 {
+    load(&FACTOR) * load(&DISPLAY)
+}
+
+/// The interface size chosen, in percent.
+pub fn percent() -> u32 {
+    (load(&FACTOR) * 100.0).round() as u32
+}
+
+/// The scale an X11 window should draw at under XWayland, when GPUI would
+/// guess another. Without `Xft.dpi`, GPUI takes the scale from the screen's
+/// pixels per millimetre, but a Wayland compositor sets the scale itself:
+/// it either scales X11 windows up, or, as Hyprland does with
+/// `force_zero_scaling`, asks X11 apps through `GDK_SCALE` to draw at it.
+/// On a 2.8K 13-inch screen the guess is 2.67 where Omarchy asks for 2. WSLg
+/// sets its own scale and is left alone, as is a scale set in
+/// `GPUI_X11_SCALE_FACTOR` or `Xft.dpi`.
+fn xwayland_scale() -> Option<f32> {
+    #[cfg(target_os = "linux")]
+    {
+        static SCALE: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| {
+            xwayland_scale_in(
+                |name| std::env::var(name).ok(),
+                super::onboarding::under_wsl(),
+                xft_dpi_set,
+            )
+        });
+        *SCALE
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// `xwayland_scale` from the environment `var` gives, whether this is WSL,
+/// and whether `Xft.dpi` is set, asked last as it needs the X server.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn xwayland_scale_in(
+    var: impl Fn(&str) -> Option<String>,
+    wsl: bool,
+    xft_dpi_set: impl FnOnce() -> bool,
+) -> Option<f32> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    if set("WAYLAND_DISPLAY").is_none() || set("GPUI_X11_SCALE_FACTOR").is_some() || wsl {
+        return None;
+    }
+    if xft_dpi_set() {
+        return None;
+    }
+    Some(
+        set("GDK_SCALE")
+            .and_then(|scale| scale.trim().parse::<f32>().ok())
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0),
+    )
+}
+
+/// Whether `Xft.dpi` is set where GPUI looks for it: `x11rb`'s default
+/// resource database (the server's resources, else the user's resource
+/// files), wildcards such as `*dpi` included.
+#[cfg(target_os = "linux")]
+fn xft_dpi_set() -> bool {
+    let read = || -> Result<bool, Box<dyn std::error::Error>> {
+        let (connection, _) = x11rb::connect(None)?;
+        let resources = x11rb::resource_manager::new_from_default(&connection)?;
+        Ok(resources
+            .get_value::<f32>("Xft.dpi", "Xft.dpi")
+            .ok()
+            .flatten()
+            .is_some())
+    };
+    // Unreadable resources leave GPUI's own choice.
+    read().unwrap_or(true)
 }
 
 /// Draw at this size, in percent, from the next frame each window lays out.
@@ -239,7 +318,24 @@ impl Platform for Zoomed {
         if let Some(titlebar) = &mut options.titlebar {
             titlebar.traffic_light_position = titlebar.traffic_light_position.map(grow_point);
         }
-        Ok(Box::new(Window(self.0.open_window(handle, options)?)))
+        let requested = options.bounds.size;
+        let mut window = self.0.open_window(handle, options)?;
+        // The first window shows the scale GPUI chose; every window keeps
+        // the correction, and this one takes the size it was asked for.
+        if let Some(wanted) = xwayland_scale()
+            && DISPLAY.load(Ordering::Relaxed) == 0
+        {
+            let correction = wanted / window.scale_factor();
+            DISPLAY.store(correction.to_bits(), Ordering::Relaxed);
+            if (correction - 1.0).abs() > 0.01 {
+                tracing::info!(event = "xwayland_scale", wanted, correction);
+                window.resize(size(
+                    requested.width * correction,
+                    requested.height * correction,
+                ));
+            }
+        }
+        Ok(Box::new(Window(window)))
     }
     fn window_appearance(&self) -> WindowAppearance {
         self.0.window_appearance()
@@ -916,6 +1012,39 @@ mod tests {
     use gpui::{MouseDownEvent, ScrollWheelEvent, TouchEvent, TouchPhase, px};
 
     use super::*;
+
+    #[test]
+    fn xwayland_draws_at_the_compositors_scale_unless_a_scale_is_set() {
+        let scale = |pairs: &[(&str, &str)], wsl: bool, xft: bool| {
+            xwayland_scale_in(
+                |name| {
+                    pairs
+                        .iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                wsl,
+                || xft,
+            )
+        };
+        let wayland = ("WAYLAND_DISPLAY", "wayland-1");
+        assert_eq!(
+            scale(&[wayland, ("GDK_SCALE", "2")], false, false),
+            Some(2.0)
+        );
+        assert_eq!(scale(&[wayland], false, false), Some(1.0));
+        assert_eq!(
+            scale(&[wayland, ("GDK_SCALE", "0.5")], false, false),
+            Some(1.0)
+        );
+        assert_eq!(scale(&[("GDK_SCALE", "2")], false, false), None);
+        assert_eq!(
+            scale(&[wayland, ("GPUI_X11_SCALE_FACTOR", "1.5")], false, false),
+            None
+        );
+        assert_eq!(scale(&[wayland, ("GDK_SCALE", "2")], true, false), None);
+        assert_eq!(scale(&[wayland, ("GDK_SCALE", "2")], false, true), None);
+    }
 
     #[test]
     fn shrink_input_scales_pointer_scroll_pixels_vs_lines_and_touch_coordinates() {
