@@ -235,6 +235,8 @@ impl Pro {
                 self.note = None;
                 match status {
                     Some(status) => {
+                        // A read started earlier may still say Free.
+                        self.reads += 1;
                         super::pro_banner::show(&status, cx);
                         self.stale = None;
                         self.load = Load::Ready(status);
@@ -624,19 +626,21 @@ impl Render for Pro {
             Step::Waiting(login) => {
                 body = body.child(ui::group_note("Finish signing in in your browser…"));
                 let url = login.url.clone();
-                actions = actions
-                    .child(
-                        ui::button(
-                            "pro-open-browser",
-                            "Open browser again",
-                            ui::Button::Secondary,
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                actions = actions.child(
+                    ui::button(
+                        "pro-open-browser",
+                        "Open browser again",
+                        ui::Button::Secondary,
                     )
-                    .child(
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+                // Cancel waits while a pasted code is being checked.
+                if !self.busy {
+                    actions = actions.child(
                         ui::text_action("pro-cancel", "Cancel")
                             .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
                     );
+                }
                 let row = div().flex().items_center().gap(px(t.space.s8));
                 paste = Some(if login.pasting {
                     let focused = self.code.read(cx).focus.is_focused(window);

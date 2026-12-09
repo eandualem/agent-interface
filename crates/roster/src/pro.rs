@@ -10,7 +10,7 @@ use serde::Deserialize;
 pub enum Plan {
     /// No sign-up: one profile on one machine.
     Free,
-    /// The free month of Pro after sign-up.
+    /// The free trial of Pro after sign-up.
     ProTrial,
     /// Paid Pro.
     Pro,
