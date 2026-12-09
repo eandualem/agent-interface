@@ -81,6 +81,8 @@ mod skills;
 pub(super) mod source;
 mod tags;
 mod team;
+#[cfg(test)]
+mod test_backbone;
 mod usage;
 
 /// A kind of view's icon and name.

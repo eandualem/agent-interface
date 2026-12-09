@@ -31,6 +31,8 @@ mod browsers;
 mod bulk;
 mod model;
 mod scope;
+#[cfg(test)]
+mod tests;
 
 /// How often the pane reads Backbone again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
