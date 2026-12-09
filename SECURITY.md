@@ -105,8 +105,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
     status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
     schema-1 record writable.
-  - *Machine identity, mode switches and Skip prompts:* Interface displays
-    Backbone-reported machine names or IDs, runs a preflight check before mode
+  - *Machine identity, mode switches and Skip prompts:* Interface displays the
+    machine names or IDs Agent Backbone reports, runs a preflight check before mode
     switches (showing incompatibility reasons, upfront native-session reset and
     **Skip prompts** clear notices, and warnings before confirmation), and
     enforces the unsandboxed-only **Skip prompts** placement and upfront
@@ -138,7 +138,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     owner-approved **External, read-only** folders outside the Dedicated
     Workspace Root (or `agents.toolchains`) are explicitly authorized
     behaviors, not Interface defects. See Agent
-    Backbone's security documentation for Backbone-owned defaults (such as
+    Backbone's security documentation for the defaults it owns (such as
     role defaults, delegation separated from personal access, and network
     reach).
   - *Real security defects in Interface:* Failing open on unknown, missing or
@@ -147,13 +147,13 @@ capabilities. It opens no network listener and runs no daemon of its own.
     (such as presenting a missing path as active, hiding `Revocation pending`,
     or presenting `Recorded only (unsandboxed)` grants as OS-enforced); or
     unintended terminal input routing or bypassing watch-only restrictions. See
-    Agent Backbone's security documentation for Backbone-side enforcement
-    defects (sandbox escape, silent fallback, self-modification, workspace-root
+    Agent Backbone's security documentation for enforcement defects on its
+    side (sandbox escape, silent fallback, self-modification, workspace-root
     escape or credential-custody leaks).
   - *Non-goals:* Interface is not a general-purpose secret vault or universal
     output/log redactor, and makes no OS-isolation promises for unsandboxed
     agents or other programs running under your OS account. See Agent
-    Backbone's security documentation for Backbone's non-goals.
+    Backbone's security documentation for its non-goals.
 
 ## Optional diagnostics and functional data
 

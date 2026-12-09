@@ -250,7 +250,7 @@ it; run the installer without `--archive` to install Agent Backbone.
 
 If the installer recognizes the Agent Backbone from Agent Interface 0.3.0,
 it offers to [replace it](#upgrading-from-agent-interface-030). It leaves
-unrecognized Backbone programs, bundles and login services in place and
+unrecognized Agent Backbone programs, bundles and login services in place and
 finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept

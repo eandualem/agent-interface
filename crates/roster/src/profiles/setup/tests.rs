@@ -116,3 +116,21 @@ fn a_machine_that_cannot_sandbox_the_tool_is_read_as_setups_refusal() {
         )
     );
 }
+
+#[test]
+fn a_message_is_kept_without_controls_direction_or_zero_width_characters() {
+    for hidden in [
+        '\u{7}', '\u{1b}', '\n', '\u{85}', '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}',
+        '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+        '\u{2060}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{feff}',
+    ] {
+        assert_eq!(
+            super::one_line(&format!("a{hidden}b")),
+            "a b",
+            "{:x}",
+            hidden as u32
+        );
+    }
+    assert_eq!(super::one_line("  é  ok\t\tnow "), "é ok now");
+    assert_eq!(super::one_line(&"x".repeat(400)).chars().count(), 300);
+}

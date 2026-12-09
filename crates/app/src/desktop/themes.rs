@@ -351,7 +351,7 @@ type MergeError = (Vec<String>, String);
 
 /// Size tokens since removed. A theme written for an earlier version may
 /// still set them; they change nothing.
-const RETIRED_SIZES: [&str; 16] = [
+const RETIRED_SIZES: [&str; 17] = [
     "choice_button",
     "minimap_height",
     "minimap_width",
@@ -367,6 +367,7 @@ const RETIRED_SIZES: [&str; 16] = [
     "record_age",
     "record_who",
     "reference_row",
+    "section_label",
     "shelf_card",
 ];
 
@@ -540,6 +541,16 @@ pub fn problem() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_token_removed_since_0_4_2_still_loads() {
+        // A theme written for 0.4.2 keeps working: its retired sizes change
+        // nothing.
+        for token in RETIRED_SIZES {
+            let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
+            assert!(resolve_text("mine", &theme).is_ok(), "{token}");
+        }
+    }
 
     #[test]
     fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
