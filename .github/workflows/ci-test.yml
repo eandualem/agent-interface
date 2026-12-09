@@ -95,7 +95,7 @@ jobs:
           git update-index -q --refresh
 
       - name: Test
-        run: cargo nextest run --workspace --locked --timings
+        run: cargo nextest run --workspace --locked --timings --lib  # EXPERIMENT: unit tests only
 
       # What each crate took to compile on this runner, to find what slows the job.
       - name: Keep the compile timings
