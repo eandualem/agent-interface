@@ -28,7 +28,26 @@ pub(crate) fn into_restore(snapshot: Snapshot) -> Restore {
     }
 }
 
+#[cfg(test)]
+static OMIT_BRACKETED_PASTE_FOR_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+#[allow(dead_code)] // Included via #[path] from crates/bench where this test hook is unused.
+pub(crate) fn set_omit_bracketed_paste_for_test(omit: bool) {
+    OMIT_BRACKETED_PASTE_FOR_TEST.store(omit, std::sync::atomic::Ordering::Release);
+}
+
 fn modes(modes: &recovery::Modes) -> restore::Modes {
+    #[cfg(test)]
+    let bracketed_paste =
+        if OMIT_BRACKETED_PASTE_FOR_TEST.load(std::sync::atomic::Ordering::Acquire) {
+            None
+        } else {
+            modes.bracketed_paste
+        };
+    #[cfg(not(test))]
+    let bracketed_paste = modes.bracketed_paste;
     restore::Modes {
         cursor_keys: modes.cursor_keys,
         keypad: modes.keypad,
@@ -40,7 +59,7 @@ fn modes(modes: &recovery::Modes) -> restore::Modes {
         mouse_all: modes.mouse_all,
         mouse_utf8: modes.mouse_utf8,
         mouse_sgr: modes.mouse_sgr,
-        bracketed_paste: modes.bracketed_paste,
+        bracketed_paste,
         extended_keys: modes.extended_keys.map(|keys| match keys {
             recovery::ExtendedKeys::Off => restore::ExtendedKeys::Off,
             recovery::ExtendedKeys::Level1 => restore::ExtendedKeys::Level1,

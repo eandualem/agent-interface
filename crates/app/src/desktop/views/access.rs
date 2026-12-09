@@ -196,7 +196,7 @@ struct AddDraft {
     generation: u64,
 }
 
-pub(super) struct Pane {
+pub(in crate::desktop) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
@@ -289,6 +289,122 @@ impl Drop for BrowserStream {
 }
 
 impl Pane {
+    #[cfg(test)]
+    pub(in crate::desktop) fn agent_access(
+        &self,
+        name: &str,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.model
+            .as_ref()?
+            .agent(name)
+            .map(|agent| agent.access.clone())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn selected_agent_name(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn is_switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn preflight_result(
+        &self,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.switching.as_ref()?.preflight.clone()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn add_form_open(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn add_draft_value(&self, cx: &gpui::App) -> String {
+        self.add_field.read(cx).value().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn add_error_text(&self) -> Option<&str> {
+        self.add_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn notice_text(&self) -> Option<(&str, bool)> {
+        self.notice
+            .as_ref()
+            .map(|notice| (notice.text.as_str(), notice.refused))
+    }
+
+    /// Mirrors `access/agents.rs:910`: Skip prompts is rendered only when `mode == Mode::Unsandboxed`.
+    #[cfg(test)]
+    pub(in crate::desktop) fn shows_skip_prompts(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(|agent| agent.access.mode == Mode::Unsandboxed)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_agent(name.to_owned(), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn start_add_repo_for_test(
+        &mut self,
+        access: RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_add(Adding::Repository(access), window, cx);
+        self.add_field
+            .update(cx, |field, cx| field.set_value(value, cx));
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn submit_add_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.submit_add(cx)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_switch(agent.to_owned(), mode, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn confirm_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        self.send(
+            "access-mode".into(),
+            Change::Mode(agent.to_owned(), mode),
+            cx,
+        );
+    }
+
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,

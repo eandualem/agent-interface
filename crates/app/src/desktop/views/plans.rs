@@ -436,6 +436,40 @@ impl Plans {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn is_read(&self) -> bool {
+        self.frame.read
+    }
+
+    #[cfg(test)]
+    pub(super) fn zoom_work_for_test(
+        &mut self,
+        author: &str,
+        direction: &str,
+        work: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus(
+            Some(Focus {
+                author: author.to_owned(),
+                direction: Some(direction.to_owned()),
+                work: Some(work.to_owned()),
+            }),
+            cx,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn focused_place(&self) -> Option<(String, Option<String>, Option<String>)> {
+        let f = self.frame.focus.as_ref()?;
+        Some((f.author.clone(), f.direction.clone(), f.work.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_plan_loaded(&self) -> bool {
+        self.frame.plan.is_some()
+    }
+
     /// Focus an agent's plan, a direction or a work item, or go back to the
     /// fleet. Another agent's plan, or a finished direction, is read whole.
     pub(super) fn focus(&mut self, focus: Option<Focus>, cx: &mut Context<Self>) {

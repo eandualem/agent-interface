@@ -767,6 +767,37 @@ impl Interactions {
         indexes
     }
 
+    #[cfg(test)]
+    pub(super) fn summary_ready(&self) -> bool {
+        !self.reading && self.snapshot.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_history(&self) -> bool {
+        !self.reading
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.history.as_ref())
+                .is_some_and(|h| !h.items.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_for_test(&mut self, id: String, cx: &mut Context<Self>) {
+        self.choose(id, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_place(&self) -> (Option<String>, Option<String>) {
+        if self.detail_reading {
+            return (self.agent.clone(), None);
+        }
+        (
+            self.agent.clone(),
+            self.selected.as_ref().map(|item| item.id.clone()),
+        )
+    }
+
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();

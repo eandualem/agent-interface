@@ -1,0 +1,772 @@
+//! Shared black-box scenario harness for end-to-end desktop tests.
+//!
+//! Scenarios mount real [`Browser`] windows over isolated [`Store`] directories,
+//! private [`TmuxServer`] instances, and route-table [`FakeBackbone`] Unix-socket
+//! servers. Nothing in this module reads host PATH or touches the default tmux
+//! server.
+
+mod access;
+mod backbone_terminals;
+mod input_and_resize;
+mod standalone;
+mod waiting_and_profiles;
+mod workspace_views;
+
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use agent_interface_core::{Direction, Layout};
+use agent_interface_store::Store;
+use agent_interface_test_support::TmuxServer;
+use gpui::{
+    Bounds, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
+};
+
+use super::{
+    Browser, ClosePane, CloseTab, CloseWindow, DetachSession, OpenLibrary, OpenSettings, launch,
+    settings, settings_window, shortcuts,
+    tests::{FakeBackbone, FakeReply, RecordedRequest},
+};
+
+pub(super) const SCENARIO_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn paste_chord() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-shift-v"
+    }
+}
+
+pub(super) fn copy_chord() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-shift-c"
+    }
+}
+
+pub(super) fn select_all_chord() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
+pub(super) fn next_pane_chord() -> String {
+    shortcuts::current()
+        .chord(shortcuts::Command::NextPane)
+        .expect("default NextPane binding")
+        .to_text()
+}
+
+pub(super) fn jump_chord() -> String {
+    shortcuts::current()
+        .chord(shortcuts::Command::Jump)
+        .expect("default Jump binding")
+        .to_text()
+}
+
+pub(super) fn register_app_actions(cx: &mut gpui::App) {
+    cx.clear_key_bindings();
+    cx.bind_keys(launch::application_bindings(&shortcuts::current()));
+    cx.on_action(|_: &OpenSettings, cx| {
+        if !launch::waiting_for_terms(cx) {
+            cx.defer(settings_window::show);
+        }
+    });
+    cx.on_action(|_: &ClosePane, cx| {
+        if let Some(window) = cx.active_window() {
+            cx.defer(move |cx| {
+                if let Some(browser) = window.downcast::<Browser>() {
+                    let _ = browser.update(cx, |browser, window, cx| {
+                        browser.close_pane(window, cx);
+                    });
+                } else if settings_window::may_close_window(window, cx) {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        }
+    });
+    cx.on_action(|_: &CloseTab, cx| {
+        if let Some(window) = cx.active_window() {
+            cx.defer(move |cx| {
+                if let Some(browser) = window.downcast::<Browser>() {
+                    let _ = browser.update(cx, |browser, window, cx| {
+                        browser.close_tab(window, cx);
+                    });
+                }
+            });
+        }
+    });
+    cx.on_action(|_: &DetachSession, cx| {
+        if let Some(window) = cx
+            .active_window()
+            .and_then(|window| window.downcast::<Browser>())
+        {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |browser, window, cx| {
+                    browser.detach_focused(window, cx);
+                });
+            });
+        }
+    });
+    cx.on_action(|_: &CloseWindow, cx| {
+        if let Some(window) = cx.active_window() {
+            cx.defer(move |cx| {
+                if settings_window::may_close_window(window, cx) {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        }
+    });
+    cx.on_action(|_: &OpenLibrary, cx| {
+        if launch::waiting_for_terms(cx) {
+            return;
+        }
+        if let Some(window) = launch::browser_window(cx) {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |browser, _, cx| browser.pick_library(cx));
+            });
+        }
+    });
+}
+
+pub(super) fn test_shell_environment() -> Result<agent_interface_tmux::shells::Environment, String>
+{
+    let environment = agent_interface_tmux::shells::Environment::capture();
+    #[cfg(target_os = "macos")]
+    let environment =
+        environment.map(|env| env.prepared(agent_interface_native_fs::clear_signal_mask));
+    environment.map_err(|error| error.to_string())
+}
+
+pub(super) fn window_options_sized(width: f32, height: f32) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(width), px(height)),
+        ))),
+        ..Default::default()
+    }
+}
+
+/// Mount a real [`Browser`] window on `directory` and `source`, without probing
+/// host PATH or host agent-browser daemons.
+pub(super) fn open_browser(
+    directory: Option<PathBuf>,
+    source: Result<PathBuf, String>,
+    profile_client: Option<crate::profiles::Client>,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<Browser>, VisualTestContext) {
+    cx.executor().allow_parking();
+    settings::Settings::default().apply();
+    cx.update(register_app_actions);
+    let shell_environment = Some(test_shell_environment());
+    let window = cx.open_window(size(px(1200.0), px(800.0)), |_, cx| {
+        let mut browser = Browser {
+            source: Some(source),
+            shell_environment,
+            navigation: Some(cx.focus_handle()),
+            // Explicit client prevents refresh_profiles from probing host PATH.
+            profile_client: Some(profile_client.ok_or(())),
+            ..Browser::default()
+        };
+        browser.open(directory, cx);
+        browser
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    let _ = window.update(&mut vcx, |_, window, _| window.activate_window());
+    vcx.run_until_parked();
+    vcx.refresh().expect("initial Browser refresh");
+    (window, vcx)
+}
+
+/// Stop every watcher, poller, terminal, view, and library owned by `window`
+/// before closing it so nothing real outlives `#[gpui::test]`.
+pub(super) fn close_browser(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    let _ = window.update(vcx, |browser, window, cx| {
+        browser.stop_reader(cx);
+        browser.onboarding = None;
+        browser.chooser = None;
+        browser.jump = None;
+        browser.profile_picker = None;
+        browser.profile_flow = None;
+        for (chooser, _) in browser.new_panes.values() {
+            chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+        }
+        browser.new_panes.clear();
+        for (view, _) in browser.views.values() {
+            view.update(cx, |pane, cx| {
+                let _ = pane.set_visible(false, true, cx);
+            });
+        }
+        browser.views.clear();
+        browser.terminals.clear();
+        browser.workspace_rosters.clear();
+        browser.peer_inboxes.clear();
+        browser.join_requests.clear();
+        window.remove_window();
+    });
+    vcx.run_until_parked();
+}
+
+#[track_caller]
+pub(super) fn wait_until<V: gpui::Render + 'static>(
+    vcx: &mut VisualTestContext,
+    window: WindowHandle<V>,
+    mut check: impl FnMut(&V, &gpui::App) -> bool,
+) {
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        if window
+            .read_with(vcx, |view, cx| check(view, cx))
+            .expect("window open during wait_until")
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out after {SCENARIO_TIMEOUT:?} waiting for scenario condition"
+        );
+        thread::yield_now();
+    }
+}
+
+pub(super) fn wait_for_browser_loaded(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    wait_until(vcx, window, |browser, _| {
+        !browser.loading && (browser.layout.is_some() || browser.error.is_some())
+    });
+}
+
+pub(super) fn wait_for_save(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    wait_until(vcx, window, |browser, _| !browser.saving);
+}
+
+pub(super) fn wait_for_request(
+    backbone: &FakeBackbone,
+    vcx: &mut VisualTestContext,
+    since: usize,
+    method: &str,
+    path: &str,
+) -> RecordedRequest {
+    wait_for_request_matching(backbone, vcx, since, method, path, |actual| actual == path)
+}
+
+pub(super) fn wait_for_request_prefix(
+    backbone: &FakeBackbone,
+    vcx: &mut VisualTestContext,
+    since: usize,
+    method: &str,
+    prefix: &str,
+) -> RecordedRequest {
+    wait_for_request_matching(
+        backbone,
+        vcx,
+        since,
+        method,
+        &format!("{prefix}*"),
+        |actual| actual.starts_with(prefix),
+    )
+}
+
+fn wait_for_request_matching(
+    backbone: &FakeBackbone,
+    vcx: &mut VisualTestContext,
+    since: usize,
+    method: &str,
+    description: &str,
+    mut matches_path: impl FnMut(&str) -> bool,
+) -> RecordedRequest {
+    let expected_method = method.to_ascii_uppercase();
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let recorded = backbone.requests();
+        if let Some(found) = recorded.get(since..).and_then(|slice| {
+            slice
+                .iter()
+                .find(|req| req.method == expected_method && matches_path(&req.path))
+                .cloned()
+        }) {
+            return found;
+        }
+        if Instant::now() >= deadline {
+            let seen: Vec<String> = recorded
+                .iter()
+                .enumerate()
+                .map(|(i, req)| format!("#{i} {} {}", req.method, req.path))
+                .collect();
+            panic!(
+                "timed out after {SCENARIO_TIMEOUT:?} waiting for {expected_method} {description} (since #{since}); recorded: {seen:?}"
+            );
+        }
+        thread::yield_now();
+    }
+}
+
+pub(super) fn reload_layout(dir: &Path) -> Layout {
+    let store = Store::open_existing_writable(dir).expect("open saved layouts.db");
+    store.load().expect("load layouts.db").model().clone()
+}
+
+/// Stop the private test-only ordinary-shell tmux server created for `dir`
+/// (under `/tmp/ai-tests-*`), if any, without ever touching any non-test server.
+pub(super) fn kill_library_shell_server(dir: &Path) {
+    let Ok(resolved) = crate::library::library_directory(Some(dir)) else {
+        return;
+    };
+    let Ok(Some((socket, _))) = crate::library::existing_shell_sessions(&resolved) else {
+        return;
+    };
+    let socket_str = socket.to_string_lossy();
+    assert!(
+        socket_str.starts_with("/tmp/ai-tests-"),
+        "refusing to stop non-test tmux socket {socket_str}"
+    );
+    let _ = std::process::Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["-S"])
+        .arg(&socket)
+        .arg("kill-server")
+        .output();
+}
+
+pub(super) fn wait_for_terminal_ready(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+) {
+    wait_until(vcx, window, |browser, cx| {
+        browser
+            .terminals
+            .get(leaf_id)
+            .and_then(|term| term.read(cx).terminal_view())
+            .is_some_and(|view| view.read(cx).screen_size().is_some())
+    });
+}
+
+pub(super) fn terminal_screen_text(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+    leaf_id: &str,
+) -> String {
+    window
+        .read_with(vcx, |browser, cx| {
+            browser
+                .terminals
+                .get(leaf_id)
+                .and_then(|term| term.read(cx).terminal_view())
+                .map(|view| view.read(cx).screen_text())
+                .unwrap_or_default()
+        })
+        .expect("read terminal screen text")
+}
+
+pub(super) fn wait_for_terminal_text(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+    needle: &str,
+) {
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let text = terminal_screen_text(window, vcx, leaf_id);
+        if text.contains(needle) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {needle:?} on terminal pane {leaf_id}; screen:\n{text}"
+        );
+        thread::yield_now();
+    }
+}
+
+pub(super) fn focus_terminal_pane(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    leaf_id: &str,
+) {
+    wait_for_terminal_ready(window, vcx, leaf_id);
+    window
+        .update(vcx, |browser, window, cx| {
+            if let Some(layout) = &mut browser.layout {
+                layout.navigate_mut(|m| m.choose_pane(leaf_id));
+            }
+            if let Some(term) = browser.terminals.get(leaf_id).cloned() {
+                term.update(cx, |term, cx| term.focus_terminal(window, cx));
+            }
+            cx.notify();
+        })
+        .expect("focus terminal pane");
+    vcx.refresh().expect("refresh after focus");
+    vcx.run_until_parked();
+}
+
+/// Simulate typing printable ASCII text into the focused `TerminalView` as real
+/// key-down events (matching how `TerminalView::key_down` receives keyboard input).
+pub(super) fn type_terminal_text(vcx: &mut VisualTestContext, text: &str) {
+    for ch in text.chars() {
+        let s = ch.to_string();
+        let keystroke = Keystroke {
+            modifiers: Modifiers {
+                shift: ch.is_ascii_uppercase(),
+                ..Modifiers::none()
+            },
+            key: if ch == ' ' {
+                "space".into()
+            } else {
+                s.to_ascii_lowercase()
+            },
+            key_char: Some(s),
+        };
+        vcx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        });
+    }
+    vcx.run_until_parked();
+}
+
+pub(super) fn type_terminal_command(vcx: &mut VisualTestContext, command: &str) {
+    type_terminal_text(vcx, command);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+}
+
+/// Seed safe empty default routes on a [`FakeBackbone`] so unrelated workspace
+/// background pollers (join requests, peer inbox, runs, swarms, presence) answer
+/// cleanly with 200 JSON while tests override only the endpoints they exercise.
+pub(super) fn route_default_backbone(server: &FakeBackbone) {
+    use serde_json::json;
+    server.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({ "items": [], "total": 0 })),
+    );
+    server.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+    server.route("GET", "/api/runs", FakeReply::ok(json!({ "items": [] })));
+    server.route(
+        "GET",
+        "/api/profile/join-requests",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/presence",
+        FakeReply::ok(json!({ "state": "available", "updated_at": "2026-04-12T10:00:00Z" })),
+    );
+    server.route(
+        "GET",
+        "/api/peers/overview",
+        FakeReply::ok(json!({
+            "local_profile": {
+                "profile_id": server.profile_id(),
+                "display_name": server.profile_id(),
+            },
+            "relay": { "configured": false, "status": "unconfigured" },
+            "connections": [],
+            "pending_invitations": [],
+            "pending_shares": 0,
+            "pending_reviews": 0,
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/peers/shares",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    server.route(
+        "GET",
+        "/api/peers/reviews",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    server.route(
+        "GET",
+        "/api/decisions",
+        FakeReply::ok(json!({ "items": [], "next_before_id": null })),
+    );
+    server.route(
+        "GET",
+        "/api/policies",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    server.route(
+        "GET",
+        "/api/browsers",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    server.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({ "items": [], "has_more": false, "next_before_id": null })),
+    );
+    server.route(
+        "GET",
+        "/api/sheets?limit=50",
+        FakeReply::ok(json!({ "items": [], "next_cursor": null })),
+    );
+}
+
+/// Bind `workspaces[workspace_index]` in an open [`Browser`] to `server` so
+/// `Browser::render` starts real `LiveAgents`, `join_requests::Requests`, and
+/// `peer_inbox::Inbox` polling `server`.
+pub(super) fn bind_workspace(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    workspace_index: usize,
+    server: &FakeBackbone,
+) {
+    window
+        .update(vcx, |browser, _, cx| {
+            let space = browser
+                .layout
+                .as_ref()
+                .expect("loaded layout")
+                .model()
+                .workspaces[workspace_index]
+                .clone();
+            assert!(
+                browser.workspace_profiles.bind(&space, server.connection()),
+                "bind workspace {} to {}",
+                space.id,
+                server.profile_id()
+            );
+            cx.notify();
+        })
+        .expect("bind workspace");
+    vcx.refresh().expect("refresh after workspace bind");
+    vcx.run_until_parked();
+}
+
+/// Create a [`Store`] in `dir` pre-populated with `workspaces` (name, optional
+/// `profile_id`, empty initial tab flag) so tests that start from a bound
+/// multi-workspace library open directly onto it.
+pub(super) fn seed_library(dir: &Path, workspaces: &[(&str, Option<&str>, bool)]) -> Layout {
+    drop(Store::open_or_create(dir).expect("create layouts.db"));
+    let mut store = Store::open_existing_writable(dir).expect("open layouts.db");
+    let mut base = store.load().expect("load layouts.db");
+    let mut model = base.model().clone();
+    let cwd = dir.to_string_lossy().into_owned();
+    for (idx, (name, profile_id, empty)) in workspaces.iter().enumerate() {
+        if idx == 0 {
+            model.rename_workspace(name);
+            model.add_tab(Some("First".into()), cwd.clone(), *empty);
+        } else {
+            model.add_workspace((*name).to_owned());
+            model.add_tab(Some("First".into()), cwd.clone(), *empty);
+        }
+        model.workspaces[idx].profile_id = profile_id.map(str::to_owned);
+    }
+    model.choose_workspace(&model.workspaces[0].id.clone());
+    let saved = store.save(&mut base, &model).expect("save seeded layout");
+    assert!(!saved.conflict);
+    store.load().expect("reload seeded layout").model().clone()
+}
+
+/// Open a bound [`Browser`] with a single workspace bound to `server`.
+pub(super) fn open_bound_browser(
+    server: &FakeBackbone,
+    tmux_socket: PathBuf,
+    empty_pane: bool,
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
+    let dir = tempfile::tempdir().expect("create library tempdir");
+    seed_library(
+        dir.path(),
+        &[("Workspace", Some(server.profile_id()), empty_pane)],
+    );
+    let (window, mut vcx) = open_browser(Some(dir.path().to_owned()), Ok(tmux_socket), None, cx);
+    wait_for_browser_loaded(window, &mut vcx);
+    bind_workspace(window, &mut vcx, 0, server);
+    (dir, window, vcx)
+}
+
+/// Create a disposable tmux session named `session` on `server` running `sh`
+/// (with `cwd` in a tempdir) and print `banner` once ready.
+pub(super) fn start_tmux_session(server: &TmuxServer, session: &str, banner: &str) {
+    server
+        .run(&[
+            "new-session",
+            "-d",
+            "-x",
+            "100",
+            "-y",
+            "30",
+            "-s",
+            session,
+            "sh",
+        ])
+        .expect("create tmux session");
+    server
+        .run(&[
+            "send-keys",
+            "-t",
+            &format!("={session}:"),
+            &format!("printf '{banner}\\n'"),
+            "Enter",
+        ])
+        .expect("print session banner");
+}
+
+/// Shared two-profile browser fixture for scenarios #16 and #17:
+/// Workspace A (`Profile A` + `TmuxServer A`) and Workspace B (`Profile B` +
+/// `TmuxServer B`), both exposing an agent named `"worker"`.
+pub(super) struct TwoProfileBrowser {
+    pub dir: tempfile::TempDir,
+    pub tmux_a: TmuxServer,
+    pub tmux_b: TmuxServer,
+    pub backbone_a: FakeBackbone,
+    pub backbone_b: FakeBackbone,
+    pub workspace_a: String,
+    pub workspace_b: String,
+    pub window: WindowHandle<Browser>,
+    pub vcx: VisualTestContext,
+}
+
+impl TwoProfileBrowser {
+    pub fn start(
+        label_a: &str,
+        label_b: &str,
+        setup_a: impl FnOnce(&FakeBackbone),
+        setup_b: impl FnOnce(&FakeBackbone),
+        cx: &mut TestAppContext,
+    ) -> Self {
+        let tmux_a = TmuxServer::start().expect("start tmux A");
+        let tmux_b = TmuxServer::start().expect("start tmux B");
+        start_tmux_session(&tmux_a, "worker", "WORKER_A_READY");
+        start_tmux_session(&tmux_b, "worker", "WORKER_B_READY");
+
+        let backbone_a = FakeBackbone::start_with_tmux(label_a, Some(tmux_a.socket().unwrap()));
+        let backbone_b = FakeBackbone::start_with_tmux(label_b, Some(tmux_b.socket().unwrap()));
+        route_default_backbone(&backbone_a);
+        route_default_backbone(&backbone_b);
+        setup_a(&backbone_a);
+        setup_b(&backbone_b);
+
+        let dir = tempfile::tempdir().expect("create two-profile library dir");
+        let layout = seed_library(
+            dir.path(),
+            &[
+                ("Workspace A", Some(backbone_a.profile_id()), true),
+                ("Workspace B", Some(backbone_b.profile_id()), true),
+            ],
+        );
+        let workspace_a = layout.workspaces[0].id.clone();
+        let workspace_b = layout.workspaces[1].id.clone();
+
+        let (window, mut vcx) = open_browser(
+            Some(dir.path().to_owned()),
+            Ok(tmux_a.socket().unwrap()),
+            None,
+            cx,
+        );
+        wait_for_browser_loaded(window, &mut vcx);
+        bind_workspace(window, &mut vcx, 0, &backbone_a);
+        bind_workspace(window, &mut vcx, 1, &backbone_b);
+
+        Self {
+            dir,
+            tmux_a,
+            tmux_b,
+            backbone_a,
+            backbone_b,
+            workspace_a,
+            workspace_b,
+            window,
+            vcx,
+        }
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: &str) {
+        self.window
+            .update(&mut self.vcx, |browser, _, cx| {
+                if let Some(layout) = &mut browser.layout {
+                    layout.navigate_mut(|m| m.choose_workspace(workspace_id));
+                }
+                cx.notify();
+            })
+            .expect("select workspace");
+        self.vcx.refresh().expect("refresh after workspace switch");
+        self.vcx.run_until_parked();
+    }
+
+    pub fn close(mut self) {
+        close_browser(self.window, &mut self.vcx);
+        drop(self.backbone_a);
+        drop(self.backbone_b);
+        drop(self.tmux_a);
+        drop(self.tmux_b);
+        drop(self.dir);
+    }
+}
+
+/// Split the current tab in `window` and wait for the save to finish.
+pub(super) fn split_current_pane(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    direction: Direction,
+    empty: bool,
+) -> String {
+    let before: std::collections::HashSet<String> = window
+        .read_with(vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaves()
+                .into_iter()
+                .map(|leaf| leaf.id.clone())
+                .collect()
+        })
+        .expect("read leaves before split");
+    window
+        .update(vcx, |browser, window, cx| {
+            let cwd = browser
+                .directory
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/tmp".into());
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.split(direction, cwd, empty));
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("split pane");
+    wait_for_save(window, vcx);
+    vcx.refresh().expect("refresh after split");
+    window
+        .read_with(vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaves()
+                .into_iter()
+                .find(|leaf| !before.contains(&leaf.id))
+                .expect("newly split pane leaf")
+                .id
+                .clone()
+        })
+        .expect("read new pane id")
+}

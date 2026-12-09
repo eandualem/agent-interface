@@ -77,6 +77,39 @@ impl Profiles {
         page
     }
 
+    #[cfg(test)]
+    pub(super) fn new_with_client(origin: Origin, client: Client, cx: &mut Context<Self>) -> Self {
+        let mut page = Self {
+            origin,
+            client: Some(client),
+            list: List::Loading,
+            detail: None,
+            join: None,
+        };
+        cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
+            .detach();
+        page.refresh(cx);
+        page
+    }
+
+    #[cfg(test)]
+    pub(super) fn profile_names(&self) -> Option<Vec<String>> {
+        match &self.list {
+            List::Ready(items) => Some(items.iter().map(|i| i.display_name.clone()).collect()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_join_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.join(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn join_pane(&self) -> Option<Entity<super::profile_join::Pane>> {
+        self.join.as_ref().map(|(pane, _)| pane.clone())
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.list = List::Loading;
         let client = self.client.clone();

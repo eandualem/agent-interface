@@ -508,6 +508,43 @@ impl Sheets {
         })
         .detach();
     }
+    #[cfg(test)]
+    pub(super) fn catalog_ready(&self) -> bool {
+        !self.busy && !self.catalog.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_sheet_tab_for_test(
+        &mut self,
+        sheet_id: &str,
+        tab_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(record) = self
+            .catalog
+            .iter()
+            .find(|r| r.sheet_id.to_string() == sheet_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let tab = tab_id.and_then(Id::parse);
+        self.open_record(record, tab, 0, 0, cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_place(&self) -> Option<(String, String)> {
+        if self.busy {
+            return None;
+        }
+        let open = self.open.as_ref()?;
+        Some((
+            open.record.sheet_id.to_string(),
+            open.grid.tab_id.to_string(),
+        ))
+    }
+
     /// Open workbook `sheet_id` at its newest revision, as a link to it
     /// asks: once the shelf is first read, or now.
     pub(super) fn open_sheet(&mut self, sheet_id: &str, cx: &mut Context<Self>) {

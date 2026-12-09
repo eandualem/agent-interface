@@ -329,7 +329,7 @@ impl Browser {
         .into_any_element()
     }
 
-    fn open_presence_menu(
+    pub(super) fn open_presence_menu(
         &mut self,
         workspace: String,
         connection: agent_interface_roster::profiles::Connection,
@@ -445,7 +445,7 @@ impl Browser {
     /// or an earlier choice for that profile is still on its way. The stream brings the new
     /// state back to the pill; a refusal is said in the bar whenever that
     /// workspace is shown, until a choice there succeeds.
-    fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
+    pub(super) fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
         let Some((workspace, connection)) = self.presence_menu.take() else {
             return;
         };

@@ -331,6 +331,49 @@ impl Onboarding {
         Self::build(preferences, stage, None, cx.focus_handle())
     }
 
+    #[cfg(test)]
+    pub(super) fn new_with_probe(
+        directory: Option<PathBuf>,
+        probe: Probe,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let preferences = Settings::current();
+        let stage = opening_stage(&preferences, || reduce_motion);
+        if stage != Stage::Scene {
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
+        view.apply_probe(probe, cx);
+        view
+    }
+
+    #[cfg(test)]
+    pub(super) fn shows_backbone_missing(&self) -> bool {
+        matches!(self.needs_screen(), Some(NeedsScreen::BackboneMissing))
+    }
+
+    #[cfg(test)]
+    pub(super) fn continue_with_terminals(&mut self, cx: &mut Context<Self>) {
+        assert!(
+            matches!(
+                self.needs_screen(),
+                Some(
+                    NeedsScreen::BackboneMissing
+                        | NeedsScreen::Missing {
+                            allows_terminals: true,
+                            ..
+                        }
+                )
+            ),
+            "Continue with terminals is not offered on the current onboarding screen"
+        );
+        self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
+    }
+
     /// How far the layer has faded, while it is leaving.
     pub fn reveal(&self) -> Option<f32> {
         self.leaving.map(|since| {

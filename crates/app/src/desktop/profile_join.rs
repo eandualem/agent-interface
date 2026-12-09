@@ -229,6 +229,35 @@ impl Pane {
     }
 
     /// Show the field a join code is typed in.
+    #[cfg(test)]
+    pub(super) fn ask_for_code_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_code(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_code_for_test(&mut self, value: &str, cx: &mut Context<Self>) {
+        if let Some((field, _)) = &self.code {
+            field.update(cx, |field, cx| field.set_value(value, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn joined_title(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Ended {
+                title,
+                joined: true,
+                ..
+            } => Some(title.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn back_for_test(&mut self, cx: &mut Context<Self>) {
+        self.back(cx);
+    }
+
     fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() || self.join_live() {
             return;

@@ -1,0 +1,922 @@
+//! Workspace views place retention, Jump navigation, and Connections
+//! Keep-as-document scenarios (18-20).
+//!
+//! Contract fixtures referenced in this file:
+//! - `crates/roster/src/views/fixtures/document-summary.json`
+//! - `crates/roster/src/views/fixtures/agent-plans.json`
+//! - `crates/roster/src/views/fixtures/agent-plan.json`
+//! - `crates/roster/tests/fixtures/sheets-api.json`
+//! - `crates/roster/tests/fixtures/interactions/{summary,history,detail,state-spans}.json`
+//! - `crates/roster/src/profiles/peers/fixtures/{peer-overview,peer-reviews,peer-history,peer-shares,peer-share-keep-as}.json`
+//! - `crates/roster/tests/fixtures/swarms-integration.json`
+
+use agent_interface_core::{View, ViewKind};
+use agent_interface_roster::profiles::peers::Generation;
+use agent_interface_test_support::TmuxServer;
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{
+    close_browser, jump_chord, open_bound_browser, reload_layout, route_default_backbone,
+    start_tmux_session, terminal_screen_text, wait_for_request, wait_for_request_prefix,
+    wait_for_save, wait_for_terminal_text, wait_until,
+};
+use crate::desktop::peer_inbox::Selection as PeerSelection;
+use crate::desktop::tests::{FakeBackbone, FakeReply};
+use crate::desktop::views::Section;
+
+const DOCUMENT_SUMMARY_FIXTURE: &str =
+    include_str!("../../../../roster/src/views/fixtures/document-summary.json");
+const AGENT_PLANS_FIXTURE: &str =
+    include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
+const AGENT_PLAN_FIXTURE: &str =
+    include_str!("../../../../roster/src/views/fixtures/agent-plan.json");
+const SHEETS_API_FIXTURE: &str = include_str!("../../../../roster/tests/fixtures/sheets-api.json");
+const INTERACTIONS_SUMMARY_FIXTURE: &str =
+    include_str!("../../../../roster/tests/fixtures/interactions/summary.json");
+const INTERACTIONS_HISTORY_FIXTURE: &str =
+    include_str!("../../../../roster/tests/fixtures/interactions/history.json");
+const INTERACTIONS_DETAIL_FIXTURE: &str =
+    include_str!("../../../../roster/tests/fixtures/interactions/detail.json");
+const INTERACTIONS_SPANS_FIXTURE: &str =
+    include_str!("../../../../roster/tests/fixtures/interactions/state-spans.json");
+const PEER_OVERVIEW_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/peers/fixtures/peer-overview.json");
+const PEER_REVIEWS_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/peers/fixtures/peer-reviews.json");
+const PEER_HISTORY_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/peers/fixtures/peer-history.json");
+const PEER_SHARES_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/peers/fixtures/peer-shares.json");
+const PEER_SHARE_KEEP_AS_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/peers/fixtures/peer-share-keep-as.json");
+const AGENTS_FIXTURE: &str =
+    include_str!("../../../../roster/tests/fixtures/swarms-integration.json");
+
+const BUILDER_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+const DIRECTION_ID: &str = "019b0d4e000001017a108b203c40d5e6";
+const WORK_ID: &str = "019b0d4e000001027a108b203c40d5e6";
+const SHEET_ID: &str = "674071ef70e145c9ba59e9d4a9fae63a";
+const SECOND_TAB_ID: &str = "ae6e262b083c5562b8a279943bb70ec6";
+const INTERACTION_AGENT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const INTERACTION_DETAIL_ID: &str = "11111111111111111111111111111111";
+
+const PEER_ID: &str = "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
+const PEER_GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+const KEPT_INCOMING_SHARE_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4d0e";
+
+/// Scenario 18:
+/// In bound `Browser`, open Responses (open unread record), Documents (open revision),
+/// Plans (zoom into work item), Sheets (open workbook + second tab), and Interactions
+/// (select agent + open detail); switch tabs and workspaces and return confirming each
+/// view retains its open place, then leave back to empty-pane chooser.
+#[gpui::test]
+fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestAppContext) {
+    let tmux_dir = tempfile::tempdir().unwrap();
+    let tmux_socket = tmux_dir.path().join("tmux.sock");
+    let backbone = FakeBackbone::start_with_tmux("views-place", Some(tmux_socket.clone()));
+    route_default_backbone(&backbone);
+
+    // 1. Responses fixture route.
+    backbone.route_prefix(
+        "GET",
+        "/api/responses?",
+        FakeReply::ok(json!({
+            "items": [{
+                "id": 101,
+                "author_name": "builder",
+                "author_id": BUILDER_ID,
+                "agent_name": "builder",
+                "created_at": "2026-12-05T15:00:00Z",
+                "conversation_id": "101",
+                "response": {
+                    "question": "Is the release artifact ready?",
+                    "answer": "Signed build passed verification.",
+                    "action": "Ready to ship"
+                },
+                "superseded_by": null,
+                "blocks": [],
+                "part_of": null
+            }],
+            "has_more": false,
+            "next_before_id": null
+        })),
+    );
+
+    // 2. Documents fixture routes.
+    let doc_detail: Value =
+        serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    let doc_list_item = json!({
+        "id": doc_detail["id"],
+        "document_id": doc_detail["document_id"],
+        "author_id": doc_detail["author_id"],
+        "author_name": doc_detail["author_name"],
+        "agent_name": doc_detail["agent_name"],
+        "title": doc_detail["title"],
+        "summary": doc_detail["summary"],
+        "created_at": doc_detail["created_at"],
+        "content_bytes": doc_detail["content_bytes"],
+        "content_sha256": doc_detail["content_sha256"],
+        "supersedes_id": doc_detail["supersedes_id"],
+        "superseded_by": doc_detail["superseded_by"],
+    });
+    backbone.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(
+            json!({ "items": [doc_list_item], "has_more": false, "next_before_id": null }),
+        ),
+    );
+    backbone.route(
+        "GET",
+        "/api/documents/41",
+        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
+    );
+
+    // 3. Plans fixture routes.
+    backbone.route(
+        "GET",
+        "/api/agent-plans",
+        FakeReply::raw(200, AGENT_PLANS_FIXTURE),
+    );
+    backbone.route_prefix(
+        "GET",
+        &format!("/api/agent-plans/{BUILDER_ID}"),
+        FakeReply::raw(200, AGENT_PLAN_FIXTURE),
+    );
+
+    // 4. Sheets fixture routes (workbook + both tabs, matching requested `order=view`).
+    let sheets_fixture: Value =
+        serde_json::from_str(SHEETS_API_FIXTURE).expect("sheets api fixture");
+    let mut first_range = sheets_fixture["range"].clone();
+    first_range["order"] = json!("view");
+    let second_range = json!({
+        "sheet_id": SHEET_ID,
+        "revision_id": sheets_fixture["metadata"]["revision_id"],
+        "tab_id": SECOND_TAB_ID,
+        "order": "view",
+        "total_rows": 1,
+        "total_columns": 1,
+        "rows": [{ "row_id": "11111111111111111111111111111111", "index": 1 }],
+        "columns": [{ "column_id": "22222222222222222222222222222222", "index": 1 }],
+        "cells": [{
+            "row_id": "11111111111111111111111111111111",
+            "column_id": "22222222222222222222222222222222",
+            "display": "42",
+            "input": { "kind": "number", "value": 42.0 },
+            "number_format": null,
+            "value": { "kind": "number", "value": 42.0 }
+        }],
+        "next_row_offset": null
+    });
+    backbone.route(
+        "GET",
+        "/api/sheets?limit=50",
+        FakeReply::ok(&sheets_fixture["list"]),
+    );
+    backbone.route_prefix(
+        "GET",
+        &format!("/api/sheets/{SHEET_ID}/tabs/dd01fcfa08e254d49cdd3d91819966ed/range?"),
+        FakeReply::ok(&first_range),
+    );
+    backbone.route_prefix(
+        "GET",
+        &format!("/api/sheets/{SHEET_ID}/tabs/{SECOND_TAB_ID}/range?"),
+        FakeReply::ok(&second_range),
+    );
+
+    // 5. Interactions fixture routes.
+    backbone.route_prefix(
+        "GET",
+        "/api/interactions/summary?",
+        FakeReply::raw(200, INTERACTIONS_SUMMARY_FIXTURE),
+    );
+    backbone.route_prefix(
+        "GET",
+        "/api/interactions?",
+        FakeReply::raw(200, INTERACTIONS_HISTORY_FIXTURE),
+    );
+    backbone.route_prefix(
+        "GET",
+        "/api/interactions/state-spans?",
+        FakeReply::raw(200, INTERACTIONS_SPANS_FIXTURE),
+    );
+    backbone.route(
+        "GET",
+        &format!("/api/interactions/{INTERACTION_DETAIL_ID}"),
+        FakeReply::raw(200, INTERACTIONS_DETAIL_FIXTURE),
+    );
+
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+
+    // Create a second workspace ("Notes") to switch away to later, then return to Workspace 1.
+    let bound_ws_id = window
+        .read_with(&vcx, |b, _| {
+            b.layout.as_ref().unwrap().model().selected.clone()
+        })
+        .expect("bound workspace id");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            proposed.add_workspace("Notes".into());
+            proposed.selected = bound_ws_id.clone();
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("add Notes workspace");
+    wait_for_save(window, &mut vcx);
+    let notes_ws_id = window
+        .read_with(&vcx, |b, _| {
+            b.layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.name == "Notes")
+                .unwrap()
+                .id
+                .clone()
+        })
+        .expect("Notes workspace id");
+
+    // Helper: open a new tab (except for the first) in the bound workspace with a Workspace ViewPane on `section`.
+    let open_section_tab = |first_tab: bool,
+                            name: &str,
+                            section: Section,
+                            vcx: &mut gpui::VisualTestContext|
+     -> (String, String) {
+        if !first_tab {
+            let before: Vec<String> = window
+                .read_with(vcx, |browser, _| {
+                    browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .workspace()
+                        .unwrap()
+                        .tabs
+                        .iter()
+                        .map(|t| t.id.clone())
+                        .collect()
+                })
+                .expect("tabs before add");
+            window
+                .update(vcx, |browser, window, cx| {
+                    let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+                    assert!(proposed.add_tab(Some(name.into()), "/".into(), true));
+                    browser.save_edit((base, proposed), window, cx);
+                })
+                .expect("add tab");
+            wait_for_save(window, vcx);
+            window
+                .update(vcx, |browser, _, cx| {
+                    let layout = browser.layout.as_mut().unwrap();
+                    let new_tab = layout
+                        .model()
+                        .workspace()
+                        .unwrap()
+                        .tabs
+                        .iter()
+                        .find(|t| !before.contains(&t.id))
+                        .expect("newly added tab")
+                        .id
+                        .clone();
+                    assert!(layout.navigate_mut(|m| m.choose_tab(&new_tab)));
+                    cx.notify();
+                })
+                .expect("select newly added tab");
+            vcx.refresh().expect("draw newly added tab");
+        }
+        let (tab_id, pane_id) = window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let tab = model.tab().unwrap();
+                let pane = model.pane().unwrap();
+                (tab.id.clone(), pane.id.clone())
+            })
+            .expect("tab and pane id");
+        window
+            .update(vcx, |browser, window, cx| {
+                assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+            })
+            .expect("open Workspace view");
+        wait_for_save(window, vcx);
+        let vp = window
+            .read_with(vcx, |browser, _| browser.views[pane_id.as_str()].0.clone())
+            .expect("ViewPane entity");
+        vp.update_in(vcx, |pane, window, cx| {
+            pane.open_section(section, window, cx);
+        });
+        vcx.refresh().expect("draw section");
+        (tab_id, pane_id)
+    };
+
+    // --- Tab 1: Responses (open unread record 101) ---
+    let (resp_tab, resp_pane) = open_section_tab(true, "Responses", Section::Responses, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&resp_pane)
+            .is_some_and(|(vp, _)| vp.read(cx).shown_reports_count() == 1)
+    });
+    let resp_vp = window
+        .read_with(&vcx, |b, _| b.views[&resp_pane].0.clone())
+        .unwrap();
+    resp_vp.update(&mut vcx, |pane, cx| {
+        assert!(pane.open_first_report_for_test(cx));
+    });
+    vcx.refresh().expect("draw opened response");
+    assert_eq!(
+        resp_vp.read_with(&vcx, |p, _| p.open_report_id()),
+        Some(101)
+    );
+
+    // --- Tab 2: Documents (open revision 41) ---
+    let (doc_tab, doc_pane) = open_section_tab(false, "Documents", Section::Documents, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&doc_pane)
+            .is_some_and(|(vp, _)| vp.read(cx).shown_reports_count() == 1)
+    });
+    let doc_vp = window
+        .read_with(&vcx, |b, _| b.views[&doc_pane].0.clone())
+        .unwrap();
+    doc_vp.update(&mut vcx, |pane, cx| {
+        assert!(pane.open_first_report_for_test(cx));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        doc_vp.read(cx).open_document_id() == Some(41)
+    });
+
+    // --- Tab 3: Plans (zoom into work item) ---
+    let (plan_tab, plan_pane) = open_section_tab(false, "Plans", Section::Plans, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&plan_pane)
+            .is_some_and(|(vp, _)| vp.read(cx).plans_ready(cx))
+    });
+    let plan_vp = window
+        .read_with(&vcx, |b, _| b.views[&plan_pane].0.clone())
+        .unwrap();
+    plan_vp.update(&mut vcx, |pane, cx| {
+        pane.zoom_plan_work_for_test(BUILDER_ID, DIRECTION_ID, WORK_ID, cx);
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        plan_vp.read(cx).focused_plan_place(cx)
+            == Some((
+                BUILDER_ID.to_owned(),
+                Some(DIRECTION_ID.to_owned()),
+                Some(WORK_ID.to_owned()),
+            ))
+    });
+
+    // --- Tab 4: Sheets (open workbook + switch to second tab) ---
+    let (sheet_tab, sheet_pane) = open_section_tab(false, "Sheets", Section::Sheets, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&sheet_pane)
+            .is_some_and(|(vp, _)| vp.read(cx).sheets_catalog_ready(cx))
+    });
+    let sheet_vp = window
+        .read_with(&vcx, |b, _| b.views[&sheet_pane].0.clone())
+        .unwrap();
+    sheet_vp.update(&mut vcx, |pane, cx| {
+        assert!(pane.open_sheet_tab_for_test(SHEET_ID, None, cx));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        sheet_vp.read(cx).open_sheet_place(cx)
+            == Some((
+                SHEET_ID.to_owned(),
+                "dd01fcfa08e254d49cdd3d91819966ed".to_owned(),
+            ))
+    });
+    sheet_vp.update(&mut vcx, |pane, cx| {
+        assert!(pane.open_sheet_tab_for_test(SHEET_ID, Some(SECOND_TAB_ID), cx));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        sheet_vp.read(cx).open_sheet_place(cx)
+            == Some((SHEET_ID.to_owned(), SECOND_TAB_ID.to_owned()))
+    });
+
+    // --- Tab 5: Interactions (select agent + open detail) ---
+    let (inter_tab, inter_pane) =
+        open_section_tab(false, "Interactions", Section::Interactions, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&inter_pane)
+            .is_some_and(|(vp, _)| vp.read(cx).interactions_ready(cx))
+    });
+    let inter_vp = window
+        .read_with(&vcx, |b, _| b.views[&inter_pane].0.clone())
+        .unwrap();
+    inter_vp.update(&mut vcx, |pane, cx| {
+        pane.open_interaction_agent_for_test(INTERACTION_AGENT_ID, cx);
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        inter_vp.read(cx).interactions_has_history(cx)
+    });
+    inter_vp.update(&mut vcx, |pane, cx| {
+        pane.open_interaction_detail_for_test(INTERACTION_DETAIL_ID, cx);
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        inter_vp.read(cx).open_interaction_place(cx)
+            == (
+                Some(INTERACTION_AGENT_ID.to_owned()),
+                Some(INTERACTION_DETAIL_ID.to_owned()),
+            )
+    });
+
+    // --- Switch across workspace ("Notes") and back, then revisit every tab ---
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&notes_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Notes workspace");
+    vcx.refresh().expect("draw Notes workspace");
+
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&bound_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("return to bound workspace");
+    vcx.refresh().expect("draw bound workspace");
+
+    let visit_tab = |tab_id: &str, vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |browser, _, cx| {
+                assert!(
+                    browser
+                        .layout
+                        .as_mut()
+                        .unwrap()
+                        .navigate_mut(|m| m.choose_tab(tab_id))
+                );
+                cx.notify();
+            })
+            .expect("select tab");
+        vcx.refresh().expect("draw visited tab");
+    };
+
+    visit_tab(&resp_tab, &mut vcx);
+    assert_eq!(
+        resp_vp.read_with(&vcx, |p, _| p.open_report_id()),
+        Some(101),
+        "Responses must retain its open record across workspace/tab switches"
+    );
+
+    visit_tab(&doc_tab, &mut vcx);
+    assert_eq!(
+        doc_vp.read_with(&vcx, |p, _| p.open_document_id()),
+        Some(41),
+        "Documents must retain its open revision across workspace/tab switches"
+    );
+
+    visit_tab(&plan_tab, &mut vcx);
+    assert_eq!(
+        plan_vp.read_with(&vcx, |p, cx| p.focused_plan_place(cx)),
+        Some((
+            BUILDER_ID.to_owned(),
+            Some(DIRECTION_ID.to_owned()),
+            Some(WORK_ID.to_owned()),
+        )),
+        "Plans must retain zoomed work item across workspace/tab switches"
+    );
+
+    visit_tab(&sheet_tab, &mut vcx);
+    assert_eq!(
+        sheet_vp.read_with(&vcx, |p, cx| p.open_sheet_place(cx)),
+        Some((SHEET_ID.to_owned(), SECOND_TAB_ID.to_owned())),
+        "Sheets must retain open workbook and second tab across workspace/tab switches"
+    );
+
+    visit_tab(&inter_tab, &mut vcx);
+    assert_eq!(
+        inter_vp.read_with(&vcx, |p, cx| p.open_interaction_place(cx)),
+        (
+            Some(INTERACTION_AGENT_ID.to_owned()),
+            Some(INTERACTION_DETAIL_ID.to_owned()),
+        ),
+        "Interactions must retain selected agent and detail across workspace/tab switches"
+    );
+
+    // --- Leave back to the empty-pane chooser ---
+    visit_tab(&resp_tab, &mut vcx);
+    resp_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));
+    wait_for_save(window, &mut vcx);
+    window
+        .read_with(&vcx, |browser, _| {
+            let leaf = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .expect("pane exists");
+            assert!(leaf.empty, "leaving view must return pane to empty chooser");
+            assert!(leaf.view.is_none());
+            assert!(!browser.views.contains_key(&resp_pane));
+        })
+        .expect("verify pane returned to chooser");
+
+    close_browser(window, &mut vcx);
+    drop(backbone);
+    drop(tmux_dir);
+    drop(dir);
+}
+
+/// Scenario 19:
+/// In `Browser` with two workspaces (one bound to `FakeBackbone` with a live tmux
+/// agent), open Jump (`Cmd-K` / `Ctrl-K`) to jump to a tab in the other workspace,
+/// then open Jump again to focus/open the agent's pane.
+#[gpui::test]
+fn jump_navigates_across_workspaces_to_tab_and_agent(cx: &mut TestAppContext) {
+    let tmux = TmuxServer::start().expect("private tmux server");
+    let tmux_socket = tmux.socket().expect("tmux socket");
+    start_tmux_session(&tmux, "worker", "JUMP_AGENT_READY");
+
+    let backbone = FakeBackbone::start_with_tmux("jump-bb", Some(tmux_socket.clone()));
+    route_default_backbone(&backbone);
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("agents fixture");
+    let local_machine = backbone.connection().identity().installation_id.clone();
+    let mut worker = agents["items"][0].clone();
+    worker["name"] = json!("worker");
+    worker["session"] = json!("worker");
+    worker["state"] = json!("idle");
+    worker["machine"]["id"] = json!(local_machine);
+    agents["items"] = json!([worker]);
+    backbone.route("GET", "/api/agents", FakeReply::ok(agents));
+
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+
+    // Wait for bound workspace's roster to include "worker", attach "worker" in Tab 1,
+    // add Tab 2 "DeployChecklist", and create a second standalone workspace "Scratch" (selected).
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .active_agents()
+            .and_then(|a| a.names())
+            .is_some_and(|names| names.iter().any(|n| n == "worker"))
+    });
+    let bound_ws_id = window
+        .read_with(&vcx, |b, _| {
+            b.layout.as_ref().unwrap().model().selected.clone()
+        })
+        .unwrap();
+    let worker_pane_id = window
+        .update(&mut vcx, |browser, window, cx| {
+            let pane_id = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone();
+            assert!(browser.attach_into(&pane_id, "worker", None, window, cx));
+            pane_id
+        })
+        .expect("attach worker");
+    wait_for_save(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &worker_pane_id, "JUMP_AGENT_READY");
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.add_tab(Some("DeployChecklist".into()), "/".into(), true));
+            proposed.add_workspace("Scratch".into());
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("add DeployChecklist tab and Scratch workspace");
+    wait_for_save(window, &mut vcx);
+
+    // Ensure we start on Scratch (the standalone workspace).
+    let scratch_ws_id = window
+        .read_with(&vcx, |b, _| {
+            b.layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.name == "Scratch")
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("select Scratch workspace");
+    vcx.refresh().expect("draw Scratch workspace");
+
+    // 1. Open Jump via real shortcut (Cmd-K / Ctrl-K), type "DeployChecklist", Enter.
+    vcx.simulate_keystrokes(&jump_chord());
+    vcx.refresh().expect("draw Jump popover");
+    assert!(window.read_with(&vcx, |b, _| b.jump.is_some()).unwrap());
+    vcx.simulate_input("DeployChecklist");
+    vcx.refresh().expect("draw filtered Jump hits");
+    vcx.simulate_keystrokes("enter");
+    vcx.refresh().expect("draw jumped tab");
+
+    window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.selected, bound_ws_id);
+            assert_eq!(model.tab().unwrap().name, "DeployChecklist");
+            assert!(browser.jump.is_none());
+        })
+        .expect("verify Jump landed on DeployChecklist in bound workspace");
+
+    // 2. Open Jump again via real shortcut, type "worker", Enter -> focuses agent pane.
+    vcx.simulate_keystrokes(&jump_chord());
+    vcx.refresh().expect("draw Jump popover for agent");
+    assert!(window.read_with(&vcx, |b, _| b.jump.is_some()).unwrap());
+    vcx.simulate_input("worker");
+    vcx.refresh().expect("draw filtered worker hit");
+    vcx.simulate_keystrokes("enter");
+    vcx.refresh().expect("draw focused worker pane");
+
+    window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.selected, bound_ws_id);
+            assert_eq!(model.pane().unwrap().id, worker_pane_id);
+            assert_eq!(
+                model
+                    .pane()
+                    .unwrap()
+                    .attachment
+                    .as_ref()
+                    .map(|a| a.session.as_str()),
+                Some("worker")
+            );
+        })
+        .expect("verify Jump focused worker pane");
+    assert!(terminal_screen_text(window, &vcx, &worker_pane_id).contains("JUMP_AGENT_READY"));
+
+    close_browser(window, &mut vcx);
+    drop(backbone);
+    drop(tmux);
+    drop(dir);
+}
+
+/// Scenario 20:
+/// Open Connections from bound sidebar in `Browser`, choose `Keep as document`
+/// on a kept incoming share (`POST` to `FakeBackbone`), then click `Open document` ->
+/// `Browser` splits beside Connections, persists split to `layouts.db`, and opens
+/// that Document in a Workspace `ViewPane`.
+#[gpui::test]
+fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppContext) {
+    let tmux_dir = tempfile::tempdir().unwrap();
+    let tmux_socket = tmux_dir.path().join("tmux.sock");
+    let backbone = FakeBackbone::start_with_tmux("conn-keep-doc", Some(tmux_socket.clone()));
+    route_default_backbone(&backbone);
+    backbone.enable_peer_stream();
+
+    let overview: Value =
+        serde_json::from_str(PEER_OVERVIEW_FIXTURE).expect("peer overview fixture");
+    let reviews: Value = serde_json::from_str(PEER_REVIEWS_FIXTURE).expect("peer reviews fixture");
+    let history: Value = serde_json::from_str(PEER_HISTORY_FIXTURE).expect("peer history fixture");
+    let shares_before: Value =
+        serde_json::from_str(PEER_SHARES_FIXTURE).expect("peer shares fixture");
+    let keep_as_fixture: Value =
+        serde_json::from_str(PEER_SHARE_KEEP_AS_FIXTURE).expect("peer share keep-as fixture");
+
+    let mut keep_reply = keep_as_fixture["keep_document"]["response"].clone();
+    keep_reply["record"]["origin"]["share_id"] = json!(KEPT_INCOMING_SHARE_ID);
+    let kept_doc_id = keep_reply["record"]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let kept_rev_id = keep_reply["record"]["id"].as_u64().unwrap();
+
+    // Build the post-keep shares page where the kept incoming share now carries `kept_as`.
+    let mut shares_after = shares_before.clone();
+    for item in shares_after["items"].as_array_mut().unwrap() {
+        if item["share_id"] == KEPT_INCOMING_SHARE_ID {
+            item["kept_as"] = json!({
+                "kind": "document",
+                "document_id": kept_doc_id,
+            });
+        }
+    }
+
+    // Build the stored document detail for revision `kept_rev_id` with exact valid SHA-256.
+    let doc_html = "<!doctype html><html><body><h1>Release plan</h1></body></html>";
+    let digest = format!("{:x}", Sha256::digest(doc_html.as_bytes()));
+    let mut doc_body = keep_reply["record"].clone();
+    doc_body["content_bytes"] = json!(doc_html.len());
+    doc_body["content_sha256"] = json!(digest);
+    doc_body["html"] = json!(doc_html);
+
+    let shares_path = format!("/api/peer-connections/{PEER_GEN_ID}/shares");
+    let keep_path =
+        format!("/api/peer-connections/{PEER_GEN_ID}/shares/{KEPT_INCOMING_SHARE_ID}/keep-as");
+    let rev_path = format!("/api/documents/{kept_doc_id}/revisions?limit=1");
+    let doc_path = format!("/api/documents/{kept_rev_id}");
+
+    backbone.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+    backbone.route(
+        "GET",
+        "/api/peer-connections/reviews",
+        FakeReply::ok(&reviews),
+    );
+    backbone.route(
+        "GET",
+        &format!("/api/peer-connections/{PEER_GEN_ID}/history"),
+        FakeReply::ok(&history),
+    );
+    backbone.route("GET", &shares_path, FakeReply::ok(&shares_before));
+    backbone.route("POST", &keep_path, FakeReply::json(201, &keep_reply));
+    backbone.route(
+        "GET",
+        &rev_path,
+        FakeReply::ok(json!({
+            "items": [{
+                "revision_id": kept_rev_id.to_string(),
+                "created_at": doc_body["created_at"],
+                "author_id": doc_body["author_id"],
+                "author_name": doc_body["author_name"],
+                "agent_name": doc_body["agent_name"],
+            }]
+        })),
+    );
+    backbone.route("GET", &doc_path, FakeReply::ok(&doc_body));
+    backbone.route_prefix(
+        "GET",
+        "/api/documents?",
+        FakeReply::ok(json!({ "items": [], "has_more": false, "next_before_id": null })),
+    );
+
+    let (dir, window, mut vcx) = open_bound_browser(&backbone, tmux_socket, true, cx);
+
+    // Open Connections from the bound sidebar.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.creation_target().expect("creation target");
+            assert!(browser.open_connections(Some(&target), None, false, window, cx));
+        })
+        .expect("open Connections from sidebar");
+    wait_for_save(window, &mut vcx);
+
+    let conn_pane_id = window
+        .read_with(&vcx, |b, _| {
+            b.layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .expect("connections pane id");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.views.contains_key(&conn_pane_id)
+    });
+    let conn_vp = window
+        .read_with(&vcx, |b, _| b.views[&conn_pane_id].0.clone())
+        .unwrap();
+
+    // Select the connected peer and wait for the kept incoming document share.
+    conn_vp.update(&mut vcx, |pane, cx| {
+        pane.pick_peer(
+            PeerSelection::Peer(Generation {
+                peer_id: PEER_ID.into(),
+                generation: PEER_GEN_ID.into(),
+            }),
+            cx,
+        );
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        conn_vp
+            .read(cx)
+            .connections_share_ready(KEPT_INCOMING_SHARE_ID, cx)
+    });
+
+    // Switch `/shares` to the post-keep state right as we submit `Keep as document`.
+    backbone.route("GET", &shares_path, FakeReply::ok(&shares_after));
+    let keep_cursor = backbone.request_cursor();
+    conn_vp.update_in(&mut vcx, |pane, window, cx| {
+        assert!(pane.connections_keep_share_as_document_for_test(
+            KEPT_INCOMING_SHARE_ID,
+            window,
+            cx
+        ));
+    });
+    let keep_req = wait_for_request(&backbone, &mut vcx, keep_cursor, "POST", &keep_path);
+    assert_eq!(keep_req.json(), json!({}));
+    assert!(
+        keep_req.header("x-backbone-request-id").is_some(),
+        "Keep as document POST must carry X-Backbone-Request-ID"
+    );
+
+    // Wait for the refreshed share card to show `kept_as` pointing at `kept_doc_id`.
+    wait_until(&mut vcx, window, |_, cx| {
+        conn_vp
+            .read(cx)
+            .connections_share_kept_document_id(KEPT_INCOMING_SHARE_ID, cx)
+            .as_deref()
+            == Some(kept_doc_id.as_str())
+    });
+
+    // Click "Open document" -> Browser splits beside Connections and opens Document 57.
+    let open_cursor = backbone.request_cursor();
+    conn_vp.update(&mut vcx, |pane, cx| {
+        assert!(pane.connections_open_kept_document_for_test(KEPT_INCOMING_SHARE_ID, cx));
+    });
+    wait_for_save(window, &mut vcx);
+
+    // Verify Browser split beside Connections and persisted the split to layouts.db.
+    let doc_pane_id = window
+        .read_with(&vcx, |browser, _| {
+            let leaves = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaves();
+            assert_eq!(
+                leaves.len(),
+                2,
+                "Open document must split beside Connections"
+            );
+            let doc_leaf = leaves
+                .iter()
+                .find(|leaf| leaf.id != conn_pane_id)
+                .expect("sibling document pane");
+            assert_eq!(
+                doc_leaf.view.as_ref().map(|v| v.kind),
+                Some(ViewKind::Reports),
+                "sibling pane must be a Workspace view"
+            );
+            doc_leaf.id.clone()
+        })
+        .expect("verify split layout");
+
+    let persisted = reload_layout(dir.path());
+    let persisted_leaves = persisted.tab().expect("saved tab").tree.leaves();
+    assert_eq!(
+        persisted_leaves.len(),
+        2,
+        "split beside Connections must persist to layouts.db"
+    );
+    assert!(
+        persisted_leaves
+            .iter()
+            .any(|l| l.id == doc_pane_id
+                && l.view.as_ref().map(|v| v.kind) == Some(ViewKind::Reports))
+    );
+
+    // Verify the new Workspace ViewPane fetches and opens the kept Document revision.
+    wait_for_request_prefix(&backbone, &mut vcx, open_cursor, "GET", &rev_path);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .views
+            .get(&doc_pane_id)
+            .is_some_and(|(vp, _)| vp.read(cx).open_document_id() == Some(kept_rev_id))
+    });
+    let doc_title = window
+        .read_with(&vcx, |browser, cx| {
+            browser.views[&doc_pane_id].0.read(cx).open_document_title()
+        })
+        .expect("document title");
+    assert_eq!(doc_title.as_deref(), Some("Release plan"));
+
+    close_browser(window, &mut vcx);
+    drop(backbone);
+    drop(tmux_dir);
+    drop(dir);
+}

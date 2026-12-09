@@ -276,6 +276,37 @@ impl State {
             || self.picks.values().any(|pick| pick.option.is_some())
     }
 
+    #[cfg(test)]
+    pub(super) fn pick_option_for_test(
+        &mut self,
+        decision_id: &str,
+        revision: u32,
+        option_id: &str,
+    ) {
+        let pick = self
+            .touch(decision_id, revision)
+            .expect("decision available for picking");
+        pick.option = Some(option_id.to_owned());
+        self.settle(decision_id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn picked_option(&self, decision_id: &str) -> Option<String> {
+        self.picks
+            .get(decision_id)
+            .and_then(|pick| pick.option.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_sending(&self) -> bool {
+        self.sending
+    }
+
+    #[cfg(test)]
+    pub(super) fn sent_summary(&self) -> Option<&str> {
+        self.sent.as_deref()
+    }
+
     /// Escape in Waiting on You: close what is open over the list. Whether
     /// anything was.
     pub(super) fn escape(&mut self) -> bool {

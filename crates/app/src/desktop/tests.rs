@@ -111,6 +111,15 @@ impl RouteKey {
     }
 }
 
+struct RemoteTerminalConfig {
+    agent: String,
+    access: String,
+    cols: u16,
+    rows: u16,
+    initial_output: Vec<u8>,
+    received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
 #[derive(Default)]
 struct ServerState {
     routes: std::collections::HashMap<RouteKey, FakeReply>,
@@ -118,6 +127,7 @@ struct ServerState {
     queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
     recorded: Vec<RecordedRequest>,
     peer_stream: bool,
+    remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
 }
 
 /// Route-table HTTP-over-Unix-socket fake Agent Backbone server for desktop tests.
@@ -136,6 +146,7 @@ pub(in crate::desktop) struct FakeBackbone {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     server: Option<std::thread::JoinHandle<()>>,
     _dir: tempfile::TempDir,
 }
@@ -145,6 +156,10 @@ impl FakeBackbone {
     const MAX_BODY_BYTES: usize = 1024 * 1024;
 
     pub fn start(label: &str) -> Self {
+        Self::start_with_tmux(label, None)
+    }
+
+    pub fn start_with_tmux(label: &str, tmux_socket: Option<PathBuf>) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_BACKBONE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
@@ -167,6 +182,7 @@ impl FakeBackbone {
             "machine": {"id": format!("machine-{label}"), "name": "laptop"},
             "home": true,
         });
+        let tmux_socket = tmux_socket.unwrap_or_else(|| dir.path().join("tmux.sock"));
         let entry = json!({
             "state": "serving",
             "protocol_version": 2,
@@ -177,7 +193,7 @@ impl FakeBackbone {
             "machine": identity["machine"],
             "home": true,
             "socket": socket_path,
-            "tmux_socket": dir.path().join("tmux.sock"),
+            "tmux_socket": tmux_socket,
             "credential_reference": {"type": "socket"},
         });
         let profile = Profile::parse(&serde_json::to_vec(&entry).expect("serialize fake profile"))
@@ -187,26 +203,20 @@ impl FakeBackbone {
         let stop = Arc::new(AtomicBool::new(false));
         let sse_stop = Arc::new((Mutex::new(false), Condvar::new()));
         let sse_threads = Arc::new(Mutex::new(Vec::new()));
-        let server_shared = Arc::clone(&shared);
-        let server_stop = Arc::clone(&stop);
-        let server_sse_stop = Arc::clone(&sse_stop);
-        let server_sse_threads = Arc::clone(&sse_threads);
-        let identity_body = identity.to_string();
-        let health_body = json!({"version": MINIMUM_BACKBONE.to_string()}).to_string();
+        let upgraded_sockets = Arc::new(Mutex::new(Vec::new()));
+        let ctx = ServeContext {
+            shared: Arc::clone(&shared),
+            stop: Arc::clone(&stop),
+            sse_stop: Arc::clone(&sse_stop),
+            sse_threads: Arc::clone(&sse_threads),
+            upgraded_sockets: Arc::clone(&upgraded_sockets),
+            identity_body: identity.to_string(),
+            health_body: json!({"version": MINIMUM_BACKBONE.to_string()}).to_string(),
+        };
 
         let server = std::thread::Builder::new()
             .name(format!("fake-backbone-{label}"))
-            .spawn(move || {
-                serve_loop(
-                    listener,
-                    server_shared,
-                    server_stop,
-                    server_sse_stop,
-                    server_sse_threads,
-                    identity_body,
-                    health_body,
-                );
-            })
+            .spawn(move || serve_loop(listener, ctx))
             .expect("spawn fake backbone server");
 
         let connection = profile.connect().expect("connect to fake backbone");
@@ -221,9 +231,37 @@ impl FakeBackbone {
             stop,
             sse_stop,
             sse_threads,
+            upgraded_sockets,
             server: Some(server),
             _dir: dir,
         }
+    }
+
+    /// Upgrade `POST /api/terminals/open` for `agent` to `101 Switching Protocols`
+    /// (`backbone-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
+    /// returning a shared buffer of every NDJSON client frame received on the stream.
+    pub fn enable_remote_terminal(
+        &self,
+        agent: &str,
+        access: &str,
+        cols: u16,
+        rows: u16,
+        initial_output: Vec<u8>,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.remote_terminals.insert(
+            agent.to_owned(),
+            RemoteTerminalConfig {
+                agent: agent.to_owned(),
+                access: access.to_owned(),
+                cols,
+                rows,
+                initial_output,
+                received: std::sync::Arc::clone(&received),
+            },
+        );
+        received
     }
 
     pub fn connection(&self) -> agent_interface_roster::profiles::Connection {
@@ -345,6 +383,14 @@ impl Drop for FakeBackbone {
             *stopped = true;
             self.sse_stop.1.notify_all();
         }
+        for sock in std::mem::take(
+            &mut *self
+                .upgraded_sockets
+                .lock()
+                .expect("lock fake backbone upgraded sockets"),
+        ) {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
         if let Some(handle) = self.server.take() {
             let _ = handle.join();
@@ -361,21 +407,23 @@ impl Drop for FakeBackbone {
     }
 }
 
-fn serve_loop(
-    listener: std::os::unix::net::UnixListener,
+struct ServeContext {
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     identity_body: String,
     health_body: String,
-) {
+}
+
+fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
     use agent_interface_test_support::unix_http;
     use std::io;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    while !stop.load(Ordering::Acquire) {
+    while !ctx.stop.load(Ordering::Acquire) {
         let stream = match unix_http::accept_until(
             &listener,
             Instant::now() + Duration::from_secs(1),
@@ -396,30 +444,23 @@ fn serve_loop(
             }
             Err(_) => break,
         };
-        if stop.load(Ordering::Acquire) {
+        if ctx.stop.load(Ordering::Acquire) {
             break;
         }
-        handle_connection(
-            stream,
-            &shared,
-            &sse_stop,
-            &sse_threads,
-            &identity_body,
-            &health_body,
-        );
+        handle_connection(stream, &ctx);
     }
 }
 
-fn handle_connection(
-    mut stream: std::os::unix::net::UnixStream,
-    shared: &std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
-    sse_stop: &std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    sse_threads: &std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
-    identity_body: &str,
-    health_body: &str,
-) {
+fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
+    let shared = &ctx.shared;
+    let sse_stop = &ctx.sse_stop;
+    let sse_threads = &ctx.sse_threads;
+    let upgraded_sockets = &ctx.upgraded_sockets;
+    let identity_body = ctx.identity_body.as_str();
+    let health_body = ctx.health_body.as_str();
     use agent_interface_test_support::unix_http;
-    use std::io::Write;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::{BufRead, BufReader, Write};
 
     let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
         return;
@@ -436,40 +477,65 @@ fn handle_connection(
     enum Action {
         Reply(FakeReply),
         HoldPeerStream,
+        UpgradeRemoteTerminal {
+            agent: String,
+            access: String,
+            cols: u16,
+            rows: u16,
+            initial_output: Vec<u8>,
+            received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        },
     }
 
     let action = {
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake backbone state");
         let key = RouteKey::new(&method, &path);
-        let (action, is_boilerplate) =
-            if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
-                (Action::Reply(queued), false)
-            } else if let Some(exact) = state.routes.get(&key).cloned() {
-                (Action::Reply(exact), false)
-            } else if let Some(prefix_reply) = state
-                .prefixes
-                .iter()
-                .filter(|(m, p, _)| *m == key.method && key.path.starts_with(p.as_str()))
-                .max_by_key(|(_, p, _)| p.len())
-                .map(|(_, _, r)| r.clone())
-            {
-                (Action::Reply(prefix_reply), false)
-            } else if key.method == "GET" && key.path == "/api/profile" {
-                (Action::Reply(FakeReply::raw(200, identity_body)), true)
-            } else if key.method == "GET" && key.path == "/health" {
-                (Action::Reply(FakeReply::raw(200, health_body)), true)
-            } else if key.method == "GET"
-                && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
-            {
-                if state.peer_stream {
-                    (Action::HoldPeerStream, false)
-                } else {
-                    (Action::Reply(FakeReply::raw(404, "")), true)
-                }
+        let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["agent"].as_str().map(str::to_owned))
+                .and_then(|agent| state.remote_terminals.get(&agent))
+                .map(|cfg| Action::UpgradeRemoteTerminal {
+                    agent: cfg.agent.clone(),
+                    access: cfg.access.clone(),
+                    cols: cfg.cols,
+                    rows: cfg.rows,
+                    initial_output: cfg.initial_output.clone(),
+                    received: std::sync::Arc::clone(&cfg.received),
+                })
+        } else {
+            None
+        };
+        let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
+            (upgrade, false)
+        } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
+            (Action::Reply(queued), false)
+        } else if let Some(exact) = state.routes.get(&key).cloned() {
+            (Action::Reply(exact), false)
+        } else if let Some(prefix_reply) = state
+            .prefixes
+            .iter()
+            .filter(|(m, p, _)| *m == key.method && key.path.starts_with(p.as_str()))
+            .max_by_key(|(_, p, _)| p.len())
+            .map(|(_, _, r)| r.clone())
+        {
+            (Action::Reply(prefix_reply), false)
+        } else if key.method == "GET" && key.path == "/api/profile" {
+            (Action::Reply(FakeReply::raw(200, identity_body)), true)
+        } else if key.method == "GET" && key.path == "/health" {
+            (Action::Reply(FakeReply::raw(200, health_body)), true)
+        } else if key.method == "GET"
+            && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
+        {
+            if state.peer_stream {
+                (Action::HoldPeerStream, false)
             } else {
-                (Action::Reply(FakeReply::raw(404, "")), false)
-            };
+                (Action::Reply(FakeReply::raw(404, "")), true)
+            }
+        } else {
+            (Action::Reply(FakeReply::raw(404, "")), false)
+        };
 
         if !is_boilerplate {
             state.recorded.push(RecordedRequest {
@@ -487,6 +553,61 @@ fn handle_connection(
         Action::Reply(reply) => {
             let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
             drop(stream);
+        }
+        Action::UpgradeRemoteTerminal {
+            agent,
+            access,
+            cols,
+            rows,
+            initial_output,
+            received,
+        } => {
+            if let Ok(closer) = stream.try_clone() {
+                upgraded_sockets
+                    .lock()
+                    .expect("lock fake backbone upgraded sockets")
+                    .push(closer);
+            }
+            let opened = serde_json::json!({
+                "type": "opened",
+                "agent": agent,
+                "access": access,
+                "cols": cols,
+                "rows": rows,
+            });
+            let output = serde_json::json!({
+                "type": "output",
+                "data_b64": STANDARD.encode(&initial_output),
+            });
+            let payload = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
+            );
+            let _ = stream.write_all(payload.as_bytes());
+            let _ = stream.flush();
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-remote-terminal".into())
+                .spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    while let Ok(n) = reader.read_line(&mut line) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&line) {
+                            received
+                                .lock()
+                                .expect("lock remote terminal received frames")
+                                .push(frame);
+                        }
+                        line.clear();
+                    }
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake backbone sse threads")
+                    .push(handle);
+            }
         }
         Action::HoldPeerStream => {
             let stop_sse = std::sync::Arc::clone(sse_stop);
