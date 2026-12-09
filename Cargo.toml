@@ -57,7 +57,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Schema-v2 library access.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
-serde = "=1.0.229"
+serde = "=1.0.230"
 toml = "=0.8.23"
 serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision"] }
 unicode-segmentation = "=1.13.3"
