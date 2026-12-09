@@ -265,6 +265,11 @@ impl Browser {
             TabAction::ReturnToShell => unreachable!("handled before the whole-tab move guard"),
             TabAction::Rename => self.begin_name(true, window, cx),
             TabAction::Pin(pinned) => self.set_tab_pinned(&menu.tab.id, pinned, cx),
+            TabAction::Attach => {
+                if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {
+                    self.open_attach(&pane, window, cx);
+                }
+            }
             TabAction::Detach => self.detach_focused(window, cx),
             TabAction::Close => self.close_tab_id(Some(menu.tab.id.clone()), window, cx),
             TabAction::OpenTerminal => {

@@ -915,7 +915,8 @@ them.
 Changes saved to the library elsewhere refresh automatically. Double-click the workspace
 name or the active tab's name to rename it. An inactive tab must first be selected.
 Command-R renames the active tab; Command-Shift-R renames the workspace.
-Right-clicking any tab opens options to rename it, pin or unpin it, move its
+Right-clicking any tab opens options to rename it, pin or unpin it, attach
+another session to its focused pane when that pane is occupied, move its
 complete layout to another workspace or close it; drag a tab to reorder it. Workspace options also offer
 **Rename**. A tab changed by another window must have its options
 opened again before editing it.
