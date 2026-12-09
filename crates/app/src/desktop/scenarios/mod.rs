@@ -2,8 +2,9 @@
 //!
 //! Scenarios mount real [`Browser`] windows over isolated [`Store`] directories,
 //! private [`TmuxServer`] instances, and route-table [`FakeBackbone`] Unix-socket
-//! servers. Nothing in this module reads host PATH or touches the default tmux
-//! server.
+//! servers. Shell panes run `/bin/sh` with a cleared environment and a private
+//! home, never the person's login shell or its files. Nothing in this module
+//! reads host PATH or touches the default tmux server.
 
 mod access;
 mod backbone_terminals;
@@ -151,13 +152,60 @@ pub(super) fn register_app_actions(cx: &mut gpui::App) {
     });
 }
 
+/// The environment shell panes start with: `/bin/sh`, a minimal PATH and a
+/// home and folders of this test process's own, as the bench's servers have.
 pub(super) fn test_shell_environment() -> Result<agent_interface_tmux::shells::Environment, String>
 {
-    let environment = agent_interface_tmux::shells::Environment::capture();
-    #[cfg(target_os = "macos")]
-    let environment =
-        environment.map(|env| env.prepared(agent_interface_native_fs::clear_signal_mask));
-    environment.map_err(|error| error.to_string())
+    use std::os::unix::fs::DirBuilderExt;
+    // Kept for the test process, one scenario under nextest, and swept by a
+    // later run, as the test shell registry is.
+    static ROOT: std::sync::LazyLock<std::io::Result<agent_interface_test_support::ProcessDir>> =
+        std::sync::LazyLock::new(|| {
+            agent_interface_test_support::process_dir(Path::new("/tmp"), "ai-home-")
+        });
+    let root = ROOT.as_ref().map_err(|error| error.to_string())?.path();
+    let private = |name: &str| -> Result<PathBuf, String> {
+        let path = root.join(name);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .map_err(|error| error.to_string())?;
+        Ok(path)
+    };
+    let home = private("home")?;
+    let variables = [
+        ("HOME", home.clone()),
+        ("TMPDIR", private("tmp")?),
+        ("XDG_CONFIG_HOME", private("config")?),
+        ("XDG_DATA_HOME", private("data")?),
+        ("XDG_STATE_HOME", private("state")?),
+        ("XDG_CACHE_HOME", private("cache")?),
+        ("XDG_RUNTIME_DIR", private("run")?),
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ("SHELL", "/bin/sh".into()),
+        ("LANG", "en_US.UTF-8".into()),
+    ]
+    .map(|(name, value)| (name.into(), value.into_os_string()));
+    // Every command names its server with -S; its private folder is also the
+    // server's default namespace. On macOS its shells start with no signal
+    // blocked.
+    fn prepare(command: &mut std::process::Command) {
+        #[cfg(target_os = "macos")]
+        agent_interface_native_fs::clear_signal_mask(command);
+        let folder = command
+            .get_args()
+            .skip_while(|arg| *arg != "-S")
+            .nth(1)
+            .and_then(|socket| Path::new(socket).parent())
+            .map(Path::to_owned);
+        if let Some(folder) = folder {
+            command.env("TMUX_TMPDIR", folder);
+        }
+    }
+    agent_interface_tmux::shells::Environment::from_variables(variables, home)
+        .map(|environment| environment.prepared(prepare))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn window_options_sized(width: f32, height: f32) -> WindowOptions {

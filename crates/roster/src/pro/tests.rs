@@ -53,6 +53,12 @@ fn a_pending_login_has_no_plan_or_error() {
 }
 
 #[test]
+fn a_login_state_this_app_does_not_know_reads_as_unknown() {
+    let body = br#"{"login_id": "x", "state": "exchanging", "status": null, "error": null}"#;
+    assert_eq!(LoginStatus::parse(body).unwrap().state, LoginState::Unknown);
+}
+
+#[test]
 fn a_completed_login_carries_the_new_plan() {
     let login =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-completed.json")).unwrap();

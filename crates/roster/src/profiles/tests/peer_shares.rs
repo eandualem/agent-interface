@@ -247,6 +247,11 @@ fn peer_share_routes_enforce_generation_origin_and_refusal_guards() {
         Err(KeepError::Refused(reason)) if reason == NO_AGENT
     ));
     c.delete_peer_share("gen1", "sh1", "k10").unwrap();
+    // An ID that could leave its segment is never sent.
+    assert!(matches!(
+        c.keep_peer_share_as("gen1", "..", None, "k11"),
+        Err(KeepError::Connection(Error::Invalid))
+    ));
 
     let requests = server.join().unwrap();
     let body = |at: usize| -> Value {

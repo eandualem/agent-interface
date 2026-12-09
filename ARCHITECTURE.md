@@ -2855,9 +2855,10 @@ through the `backbone` command line, as for other machine-level work:
 account. The roster crate's `pro` module reads the status, login start and
 login status bodies and the refusal body (`{"detail": {"code", "feature",
 ...}}`, also a failed login's `error`) into types,
-and the screens key what they show off the refusal's code and feature, never its
-message. The command runner in `crates/app/src/profiles.rs` reads stdout to the
-end on a non-zero exit, so a refused command's body reaches the app; every other
+and the screens key what they show off the refusal's code and feature. Only for
+a code the app does not know do they show Agent Backbone's own message. The
+command runner in `crates/app/src/profiles.rs` reads stdout to the end on a
+non-zero exit, so a refused command's body reaches the app; every other
 caller still treats any non-zero exit as a failure.
 
 Agent Backbone owns the whole browser sign-in: the PKCE exchange, its loopback
@@ -2865,8 +2866,11 @@ listener and storing the licence. The app registers no URL scheme and holds no
 secret. Settings › Pro reads the status each time the page opens. **Upgrade /
 Sign in** runs `pro login start`, opens the returned page in the browser and
 asks `pro login status ID` once a second, on a task the page owns, until the
-login completes, fails, expires or is cancelled. Polls are reads, outside the
-page's one-request-at-a-time guard. The login is held with that task; dropping
+login completes, fails, expires or is cancelled, or Agent Backbone refuses the
+poll. A state it doesn't know, a body it can't read, or a poll that fails
+without a refusal, such as one that times out or finds the service
+unreachable, keeps it polling. Polls are reads, outside the page's
+one-request-at-a-time guard. The login is held with that task; dropping
 it, by **Cancel** or because Settings closed, stops polling and sends `pro
 login cancel ID` in the background, unless the login already ended. A one-time
 code pasted from the website goes to `pro login complete ID --code-stdin` on

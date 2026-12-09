@@ -526,6 +526,45 @@ mod tests {
     }
 
     #[test]
+    fn a_socket_alias_must_stay_in_the_folder_and_lead_to_a_socket() {
+        // Short private fixture paths stay within macOS's Unix socket limit.
+        let fixture = tempfile::Builder::new()
+            .prefix("ai-s-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let private = |name: &str| {
+            let directory = fixture.path().join(name);
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            directory
+        };
+        let (directory, outside) = (private("s"), private("o"));
+        let uid = uzers::get_current_uid();
+        let name = socket_name("/tmp/example library");
+        let socket = directory.join(&name);
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert_eq!(
+            existing_socket_in(&directory, uid, &name).unwrap(),
+            Some(socket)
+        );
+        // A link to a validly named socket in another private folder.
+        let _elsewhere = UnixListener::bind(outside.join(&name)).unwrap();
+        let alias = socket_name("/tmp/alias library");
+        std::os::unix::fs::symlink(outside.join(&name), directory.join(&alias)).unwrap();
+        assert!(existing_socket_in(&directory, uid, &alias).is_err());
+        // A file under a socket's name is refused and left as it is.
+        let file = socket_name("/tmp/file library");
+        std::fs::write(directory.join(&file), b"preserve").unwrap();
+        assert_eq!(
+            existing_socket_in(&directory, uid, &file)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(std::fs::read(directory.join(&file)).unwrap(), b"preserve");
+    }
+
+    #[test]
     fn explicit_creation_makes_only_a_private_parent_and_rejects_unsafe_reuse() {
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("shells");

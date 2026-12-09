@@ -596,6 +596,80 @@ fn an_older_release_a_missing_target_and_a_wrong_digest_are_refused() {
 }
 
 #[test]
+fn the_built_in_key_is_unset_or_a_key() {
+    let fixture = Fixture::new();
+    match RELEASE_KEY {
+        None => {
+            let command = fixture.release("0.2.0", &good(&program("0.2.0")));
+            for command in [check(TARGET), manifest_only(&command), command] {
+                let failure =
+                    execute(&command, RELEASE_KEY, &TEST_MINIMUM, &fixture.places).unwrap_err();
+                assert_eq!(failure, Failure::NotPublished);
+                assert!(failure.to_string().contains("not published yet"));
+            }
+            assert!(fixture.bin().is_empty());
+        }
+        Some(key) => assert!(TrustedKey::from_base64(key).is_ok()),
+    }
+    // A build without a key changes nothing, with either layout.
+    for target in [TARGET, APPLE] {
+        let fixture = Fixture::new();
+        let release = match target {
+            TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+            _ => fixture.bundle_release("0.2.0"),
+        };
+        for command in [
+            check(target),
+            manifest_only(&release),
+            verify_only(&release),
+            release,
+        ] {
+            let failure = execute(&command, None, &TEST_MINIMUM, &fixture.places).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::NOT_PUBLISHED,
+                "{target}: {failure}"
+            );
+        }
+        assert!(!fixture.places.bin.exists(), "{target}");
+        assert!(!fixture.places.applications.exists(), "{target}");
+    }
+}
+
+#[test]
+fn a_release_older_than_the_app_s_minimum_is_refused() {
+    // The app's own rule: full semantic precedence, so a pre-release of the
+    // minimum is older than it.
+    let pre = Version {
+        pre: semver::Prerelease::new("rc.1").unwrap(),
+        ..TEST_MINIMUM
+    };
+    for version in ["0.1.9".to_owned(), pre.to_string()] {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            let release = match target {
+                TARGET => fixture.release(&version, &good(&program(&version))),
+                _ => fixture.bundle_release(&version),
+            };
+            for command in [manifest_only(&release), verify_only(&release), release] {
+                let failure = fixture.run(&command).unwrap_err();
+                assert_eq!(failure.status(), status::REFUSED, "{failure}");
+                assert!(
+                    failure
+                        .to_string()
+                        .contains(&format!("needs {TEST_MINIMUM} or newer")),
+                    "{failure}"
+                );
+            }
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{version} {target}");
+            assert_eq!(fixture.share(), Vec::<String>::new(), "{version} {target}");
+        }
+    }
+    let fixture = Fixture::new();
+    fixture.installed(&TEST_MINIMUM.to_string());
+}
+
+#[test]
 fn a_bundle_is_put_in_place_and_linked() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(&check(APPLE)), Ok(String::new()));
@@ -996,4 +1070,194 @@ fn an_applications_folder_replaced_during_the_install_changes_nothing() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn a_linked_applications_folder_is_refused() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.path().join("elsewhere");
+    make_dir(elsewhere.join(".agent-backbone.kept")).unwrap();
+    make_dir(fixture.places.applications.parent().unwrap()).unwrap();
+    symlink(&elsewhere, &fixture.places.applications).unwrap();
+    let release = fixture.bundle_release("0.2.0");
+    for command in [verify_only(&release), release] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("is a link"), "{failure}");
+    }
+    assert_eq!(names(&elsewhere), [".agent-backbone.kept"]);
+    assert_eq!(fixture.bin(), Vec::<String>::new());
+
+    // A file, or a link that leads nowhere, is refused the same way.
+    type Setup = fn(&Path);
+    let cases: [(&str, Setup); 2] = [
+        ("a file", |path| fs::write(path, b"").unwrap()),
+        ("a link to nothing", |path| {
+            symlink(path.with_extension("missing"), path).unwrap();
+        }),
+    ];
+    for (case, setup) in cases {
+        let fixture = Fixture::new();
+        make_dir(fixture.places.applications.parent().unwrap()).unwrap();
+        setup(&fixture.places.applications);
+        let release = fixture.bundle_release("0.2.0");
+        for command in [
+            check(APPLE),
+            manifest_only(&release),
+            verify_only(&release),
+            release,
+        ] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{case}: {failure}");
+            assert!(
+                failure.to_string().contains("is a link or not a folder"),
+                "{case}: {failure}"
+            );
+        }
+        assert_eq!(fixture.bin(), Vec::<String>::new(), "{case}");
+    }
+
+    // Checking does not run the program behind the link either, so the
+    // installer stops before it downloads anything.
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.path().join("elsewhere");
+    let ran = fixture.root.path().join("ran");
+    let program = elsewhere.join(BUNDLE).join(BUNDLE_PROGRAM);
+    make_dir(program.parent().unwrap()).unwrap();
+    fs::write(&program, sentinel(&ran, "0.2.0")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
+    write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Bundle).unwrap();
+    symlink(&elsewhere, &fixture.places.applications).unwrap();
+    symlink(fixture.places.bundle_program(), fixture.places.program()).unwrap();
+    let release = fixture.bundle_release("0.2.0");
+    for command in [check(APPLE), manifest_only(&release)] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert!(failure.to_string().contains("is a link"), "{failure}");
+    }
+    assert!(!ran.exists());
+}
+
+#[test]
+fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
+    // Group write is refused on macOS only, as for staging.
+    #[derive(PartialEq)]
+    enum Folder {
+        Bin,
+        Applications,
+        Programs,
+    }
+    for (target, which, mode) in [
+        (TARGET, Folder::Bin, 0o757),
+        (TARGET, Folder::Bin, 0o777),
+        (APPLE, Folder::Applications, 0o775),
+        (APPLE, Folder::Applications, 0o757),
+        (APPLE, Folder::Bin, 0o775),
+        (APPLE, Folder::Bin, 0o777),
+        (APPLE, Folder::Programs, 0o775),
+        (APPLE, Folder::Programs, 0o757),
+    ] {
+        let fixture = Fixture::new();
+        let ran = fixture.root.path().join("ran");
+        // An owned install whose program would run for its version: with
+        // the bundle, the one in it, with the link missing; with the
+        // launcher layout, the program in Backbone's folder.
+        let release = if target == TARGET {
+            fixture.installed("0.2.0");
+            fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
+            fixture.release("0.3.0", &good(&program("0.3.0")))
+        } else if which == Folder::Programs {
+            let release = fixture.launcher_release("0.2.1", &program("0.2.1"));
+            assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+            fs::write(fixture.places.launcher_program(), sentinel(&ran, "0.2.1")).unwrap();
+            fixture.launcher_release("0.3.0", &program("0.3.0"))
+        } else {
+            fixture.install_bundle("0.2.0");
+            fs::remove_file(fixture.places.program()).unwrap();
+            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
+            fixture.bundle_release("0.3.0")
+        };
+        let folder = match which {
+            Folder::Bin => &fixture.places.bin,
+            Folder::Applications => &fixture.places.applications,
+            Folder::Programs => &fixture.places.programs,
+        };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        for command in [
+            check(target),
+            manifest_only(&release),
+            verify_only(&release),
+            release,
+        ] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::FAILED,
+                "{target} {} {mode:o}: {failure}",
+                folder.display()
+            );
+            assert!(
+                failure.to_string().contains("other accounts can change"),
+                "{failure}"
+            );
+        }
+        assert!(!ran.exists(), "{target} {} {mode:o}", folder.display());
+    }
+}
+
+#[test]
+fn a_bundle_others_can_change_is_not_run() {
+    for part in ["", "Contents", "Contents/MacOS", "Contents/MacOS/backbone"] {
+        for linked in [true, false] {
+            let fixture = Fixture::new();
+            let ran = fixture.root.path().join("ran");
+            fixture.install_bundle("0.2.0");
+            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
+            if !linked {
+                fs::remove_file(fixture.places.program()).unwrap();
+            }
+            let path = match part {
+                "" => fixture.places.bundle(),
+                part => fixture.places.bundle().join(part),
+            };
+            let mode = fs::metadata(&path).unwrap().mode() & 0o777;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o020)).unwrap();
+            let release = fixture.bundle_release("0.3.0");
+            for command in [
+                check(APPLE),
+                manifest_only(&release),
+                verify_only(&release),
+                release,
+            ] {
+                let failure = fixture.run(&command).unwrap_err();
+                assert_eq!(
+                    failure.status(),
+                    status::FAILED,
+                    "{part} {linked}: {failure}"
+                );
+                assert!(
+                    failure
+                        .to_string()
+                        .contains(&format!("other accounts can change {}", path.display())),
+                    "{part} {linked}: {failure}"
+                );
+            }
+            assert!(!ran.exists(), "{part} {linked}");
+        }
+    }
+}
+
+#[test]
+fn a_program_folder_others_can_write_is_refused() {
+    let fixture = Fixture::new();
+    fixture.install_bundle("0.2.0");
+    make_dir(&fixture.places.programs).unwrap();
+    fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
+    let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+    for command in [verify_only(&release), release] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("other accounts"), "{failure}");
+    }
+    fixture.assert_bundle("0.2.0");
 }
