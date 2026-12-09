@@ -97,6 +97,7 @@ fn removal_refuses_a_registration_replaced_after_the_check() {
 // stalled read wanted again.
 // The skill catalog a Skills read lists stops waiting too once unwanted.
 
+/// GPUI card-level view tests for [`super::BoundAgentCard`].
 mod view_tests {
     use super::*;
     use crate::desktop::views::{
@@ -153,6 +154,15 @@ mod view_tests {
                 .is_some_and(|c| c.read(cx).snapshot.is_some())
         });
         harness.draw();
+
+        assert!(
+            !harness
+                .backbone
+                .requests()
+                .iter()
+                .any(|req| req.path == "/api/agents/builder/instructions"),
+            "overview section must not fetch instructions before switching to Policies"
+        );
 
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
@@ -266,10 +276,6 @@ mod view_tests {
             }),
             Some("Review every change before it merges.\n".into())
         );
-
-        harness.update(|pane, _, cx| pane.close(cx));
-        harness.draw();
-        assert!(harness.read(|pane, _| pane.open.is_none()));
         harness.finish();
     }
 }

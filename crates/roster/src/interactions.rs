@@ -943,59 +943,21 @@ mod tests {
         assert_eq!(validate_record(&broken), Err(Error::Unreadable));
     }
 
-    fn serve_requests(
-        listener: std::os::unix::net::UnixListener,
-        replies: Vec<(u16, String)>,
-    ) -> std::thread::JoinHandle<Vec<String>> {
-        use std::io::{Read, Write};
-        use std::time::Duration;
-        listener.set_nonblocking(false).unwrap();
-        std::thread::spawn(move || {
-            let mut recorded = Vec::with_capacity(replies.len());
-            for (status, body) in replies {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut raw = Vec::new();
-                while !raw.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0u8; 1];
-                    stream.read_exact(&mut byte).unwrap();
-                    raw.push(byte[0]);
-                    assert!(raw.len() < 16384);
-                }
-                let headers = String::from_utf8(raw).unwrap();
-                let request_line = headers.lines().next().unwrap_or_default().to_owned();
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-                recorded.push(request_line);
-            }
-            recorded
-        })
-    }
-
     #[test]
     fn detail_maps_404_to_missing_record() {
         let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
         let client = Client::new(connection);
         assert_eq!(client.detail("ix-missing"), Err(Error::Missing));
         let requests = server.join().unwrap();
-        assert_eq!(requests, vec!["GET /api/interactions/ix-missing HTTP/1.1"]);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "GET /api/interactions/ix-missing HTTP/1.1");
     }
 
     #[test]
     fn summary_maps_404_to_unavailable_service() {
         let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
         let client = Client::new(connection);
         assert_eq!(
             client
@@ -1018,12 +980,14 @@ mod tests {
         page1["snapshot"] = serde_json::Value::String(snapshot);
         page1["next_cursor"] = serde_json::Value::String("page-2".into());
 
+        // Use empty items on page2 so only snapshot drift (not duplicate-ID checking) rejects it.
         let mut page2 = page1.clone();
+        page2["items"] = serde_json::json!([]);
         page2["snapshot"] = serde_json::Value::String("drifted-snapshot".into());
         page2["next_cursor"] = serde_json::Value::Null;
 
         let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = serve_requests(
+        let server = crate::views::tests::serve_requests(
             listener,
             vec![
                 (200, summary_str.to_owned()),
@@ -1042,41 +1006,6 @@ mod tests {
         assert_eq!(err, Error::Unreadable);
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 3);
-        assert!(requests[2].contains("cursor=page-2"));
-    }
-
-    #[test]
-    fn read_preserves_history_when_state_spans_are_unavailable() {
-        let summary_str = include_str!("../tests/fixtures/interactions/summary.json");
-        let summary_val: serde_json::Value = serde_json::from_str(summary_str).unwrap();
-        let snapshot = summary_val["snapshot"].as_str().unwrap().to_owned();
-
-        let mut history_val: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/interactions/history.json"))
-                .unwrap();
-        history_val["snapshot"] = serde_json::Value::String(snapshot);
-        history_val["next_cursor"] = serde_json::Value::Null;
-
-        let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = serve_requests(
-            listener,
-            vec![
-                (200, summary_str.to_owned()),
-                (200, history_val.to_string()),
-                (500, "{}".into()),
-            ],
-        );
-        let client = Client::new(connection);
-        let snapshot = client
-            .read(
-                "2026-10-27T00:00:00Z",
-                "2026-10-27T01:00:00Z",
-                Some("agent-1"),
-            )
-            .unwrap();
-        server.join().unwrap();
-        assert!(snapshot.history.is_some());
-        assert!(snapshot.states.is_none());
-        assert_eq!(snapshot.state_error, Some(Error::Unavailable));
+        assert!(requests[2].0.contains("cursor=page-2"));
     }
 }

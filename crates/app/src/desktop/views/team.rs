@@ -710,74 +710,45 @@ mod tests {
         json!({ "items": list, "agents": list })
     }
 
-    #[gpui::test]
-    fn team_view_switches_grouping_across_dimensions(cx: &mut gpui::TestAppContext) {
+    fn open_team(
+        label: &str,
+        setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
         let mut harness = BoundViewHarness::open(
-            "team-grouping",
+            label,
             View::of(ViewKind::Team),
-            |backbone| {
+            move |backbone| {
                 backbone.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
                 backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+                setup(backbone);
             },
             cx,
         );
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Team(_))));
         harness.draw();
-
-        for mode in [
-            Grouping::Folder,
-            Grouping::Tag,
-            Grouping::Swarm,
-            Grouping::Machine,
-        ] {
-            harness.update(|pane, _, cx| {
-                pane.grouping = mode;
-                cx.notify();
-            });
-            harness.draw();
-            assert!(harness.read(|pane, _| pane.grouping == mode));
-        }
-
-        let member_count = harness.read(|pane, _| match &pane.data {
-            Some(Data::Team(team)) => team.members.len(),
-            _ => 0,
-        });
-        assert_eq!(member_count, 2);
-        harness.finish();
+        harness
     }
 
     #[gpui::test]
-    fn team_lifecycle_actions_post_routes_with_notices(cx: &mut gpui::TestAppContext) {
-        let mut harness = BoundViewHarness::open(
-            "team-actions",
-            View::of(ViewKind::Team),
+    fn team_start_action_posts_start_route_with_starting_notice(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_team(
+            "team-start",
             |backbone| {
-                backbone.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
-                backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
                 backbone.route(
                     "POST",
                     "/api/agents/worker/start",
-                    FakeReply::ok(
-                        json!({ "ok": true, "outcome": "started", "message": "Started worker." }),
-                    ),
-                );
-                backbone.route(
-                    "POST",
-                    &format!("/api/agents/coord/stop?expected_registration_id={REG_ID}"),
-                    FakeReply::ok(
-                        json!({ "ok": true, "outcome": "stopped", "message": "Stopped coord." }),
-                    ),
-                );
-                backbone.route(
-                    "POST",
-                    "/api/agents/coord/restart",
-                    FakeReply::ok(json!({ "ok": true, "outcome": "restarted", "message": "Restarted coord." })),
+                    FakeReply::ok(json!({
+                        "ok": true,
+                        "session": "worker",
+                        "already_existed": false,
+                        "ready": "ready",
+                        "reason": null
+                    })),
                 );
             },
             cx,
         );
-        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Team(_))));
-        harness.draw();
 
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
@@ -788,11 +759,30 @@ mod tests {
                 cx,
             );
         });
-        let start_req = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
-        assert_eq!(start_req.json(), json!({ "resume": false, "wait": false }));
+        let req = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
+        assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
         harness.draw();
-        assert!(harness.read(|pane, _| pane.team_notice.is_some()));
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Starting…".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_stop_action_posts_expected_registration_with_stopped_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stop_path = format!("/api/agents/coord/stop?expected_registration_id={REG_ID}");
+        let route_path = stop_path.clone();
+        let mut harness = open_team(
+            "team-stop",
+            move |backbone| {
+                backbone.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
+            },
+            cx,
+        );
 
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
@@ -803,26 +793,45 @@ mod tests {
                 cx,
             );
         });
-        harness.drive_until_request(
-            since,
-            "POST",
-            &format!("/api/agents/coord/stop?expected_registration_id={REG_ID}"),
-        );
+        let req = harness.drive_until_request(since, "POST", &stop_path);
+        assert!(req.body.is_empty());
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Stopped coord.".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_restart_action_posts_restart_body_with_restarting_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_team(
+            "team-restart",
+            |backbone| {
+                backbone.route(
+                    "POST",
+                    "/api/agents/coord/restart",
+                    FakeReply::ok(json!({ "ok": true })),
+                );
+            },
+            cx,
+        );
 
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
             pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
         });
-        let restart_req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
-        assert_eq!(
-            restart_req.json(),
-            json!({ "resume": false, "start": true })
-        );
+        let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+        assert_eq!(req.json(), json!({ "resume": false, "start": true }));
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
-
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Restarting coord…".into())
+        );
         harness.finish();
     }
 }

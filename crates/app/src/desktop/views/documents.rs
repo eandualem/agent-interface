@@ -1347,9 +1347,7 @@ mod tests {
                 pane.occlude_web(true, cx);
                 open(pane, meta.clone(), cx);
             });
-            let req =
-                harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
-            assert_eq!(req.method, "GET");
+            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
             harness.wait_until(|pane, _| {
                 pane.documents
                     .loaded
@@ -1498,7 +1496,8 @@ mod tests {
             harness.draw();
 
             let since = harness.backbone.requests().len();
-            harness.update(|pane, window, cx| pane.close_record(window, cx));
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            harness.update(|pane, window, cx| assert!(pane.key(&escape, window, cx)));
             harness.drive_until_request(since, "GET", "/api/documents?limit=100");
             harness.wait_until(|pane, _| {
                 pane.reports.open.is_none() && matches!(pane.data, Some(Data::Reports(_)))

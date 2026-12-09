@@ -472,6 +472,7 @@ mod tests {
         test_backbone::{BoundViewHarness, FakeReply},
     };
     use agent_interface_core::{View, ViewKind};
+    use agent_interface_roster::views::{Session, Tokens, Usage, epoch_seconds};
     use serde_json::json;
 
     fn usage_payload() -> serde_json::Value {
@@ -497,18 +498,6 @@ mod tests {
                     "total": 1000,
                     "coverage": "measured",
                     "estimated_usd": "0.80"
-                },
-                {
-                    "agent_name": "researcher",
-                    "runtime": "codex",
-                    "models": ["gpt-a", "gpt-b"],
-                    "input": 400,
-                    "output": 200,
-                    "cache_read": 100,
-                    "cache_write": 0,
-                    "total": 700,
-                    "coverage": "partial",
-                    "estimated_usd": "0.45"
                 }
             ],
             "unavailable": [],
@@ -516,68 +505,81 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn usage_grouping_summarizes_by_agent_model_cli(cx: &mut gpui::TestAppContext) {
-        let mut harness = BoundViewHarness::open(
-            "usage-grouping",
-            View::of(ViewKind::Usage),
-            |backbone| {
-                backbone.route_prefix(
-                    "GET",
-                    "/api/usage?refresh=false&limit=1000&since=",
-                    FakeReply::ok(usage_payload()),
-                );
-            },
-            cx,
-        );
-        let usage_req = harness.drive_until_request_prefix(
-            0,
-            "GET",
-            "/api/usage?refresh=false&limit=1000&since=",
-        );
-        let since_value = usage_req
-            .path
-            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
-            .expect("usage query includes since=");
-        assert!(since_value.ends_with('Z'), "unexpected since={since_value}");
-        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
-        harness.draw();
+    #[test]
+    fn summarize_usage_merges_sessions_summing_tokens_cost_weakest_coverage_sorted() {
+        let usage = Usage {
+            sessions: vec![
+                Session {
+                    agent: "builder".into(),
+                    runtime: "claude".into(),
+                    models: vec!["claude-opus".into()],
+                    coverage: "measured".into(),
+                    estimated_usd: Some("0.80".into()),
+                    tokens: Tokens {
+                        input: 600,
+                        cache_read: 100,
+                        cache_write: 0,
+                        output: 300,
+                        total: 1000,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    agent: "builder".into(),
+                    runtime: "claude".into(),
+                    models: vec!["claude-opus".into()],
+                    coverage: "partial".into(),
+                    estimated_usd: Some("0.20".into()),
+                    tokens: Tokens {
+                        input: 200,
+                        cache_read: 50,
+                        cache_write: 0,
+                        output: 100,
+                        total: 350,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    agent: "researcher".into(),
+                    runtime: "codex".into(),
+                    models: vec!["gpt-a".into(), "gpt-b".into()],
+                    coverage: "measured".into(),
+                    estimated_usd: Some("1.50".into()),
+                    tokens: Tokens {
+                        input: 1200,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 400,
+                        total: 1600,
+                    },
+                    ..Session::default()
+                },
+            ],
+            ..Usage::default()
+        };
 
-        let (by_agent, by_model, by_cli) = harness.read(|pane, _| {
-            let Some(Data::Usage(usage)) = &pane.data else {
-                panic!("expected usage data");
-            };
-            let keys = |by| {
-                summarize_usage(usage, by)
-                    .0
-                    .into_iter()
-                    .map(|r| r.key.into_owned())
-                    .collect::<Vec<_>>()
-            };
-            (
-                keys(UsageBy::Agent),
-                keys(UsageBy::Model),
-                keys(UsageBy::Cli),
-            )
-        });
-        assert_eq!(by_agent, vec!["builder", "researcher"]);
-        assert_eq!(by_model, vec!["claude-opus", "gpt-a + gpt-b"]);
-        assert_eq!(by_cli, vec!["claude", "codex"]);
+        let (by_agent, _) = summarize_usage(&usage, UsageBy::Agent);
+        assert_eq!(by_agent.len(), 2);
+        // Sorted descending by total tokens (researcher 1600 before builder 1350).
+        assert_eq!(by_agent[0].key, "researcher");
+        assert_eq!(by_agent[0].tokens.total, 1600);
+        assert_eq!(by_agent[1].key, "builder");
+        assert_eq!(by_agent[1].tokens.total, 1350);
+        assert_eq!(by_agent[1].tokens.input, 800);
+        assert_eq!(by_agent[1].coverage, "partial");
+        assert!((by_agent[1].usd - 1.0).abs() < 1e-9);
 
-        for (by, cost) in [
-            (UsageBy::Model, true),
-            (UsageBy::Cli, false),
-            (UsageBy::Agent, true),
-        ] {
-            harness.update(|pane, _, cx| {
-                pane.usage_by = by;
-                pane.cost = cost;
-                cx.notify();
-            });
-            harness.draw();
-        }
-        assert!(harness.read(|pane, _| pane.cost));
-        harness.finish();
+        let (by_model, _) = summarize_usage(&usage, UsageBy::Model);
+        assert_eq!(
+            by_model.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            vec!["gpt-a + gpt-b", "claude-opus"]
+        );
+
+        let (by_cli, _) = summarize_usage(&usage, UsageBy::Cli);
+        assert_eq!(
+            by_cli.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            vec!["codex", "claude"]
+        );
     }
 
     #[gpui::test]
@@ -620,8 +622,13 @@ mod tests {
             .path
             .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
             .expect("week request includes since=");
-        assert!(day_since.ends_with('Z') && week_since.ends_with('Z'));
-        assert!(week_since < day_since, "{week_since} < {day_since}");
+        let day_secs = epoch_seconds(day_since).expect("valid RFC3339 day since");
+        let week_secs = epoch_seconds(week_since).expect("valid RFC3339 week since");
+        let delta = day_secs - week_secs;
+        assert!(
+            (6.0 * 86_400.0 - 120.0..=6.0 * 86_400.0 + 120.0).contains(&delta),
+            "expected ~6 day delta between Day and Week ranges, got {delta}s ({week_since} vs {day_since})"
+        );
         assert_eq!(harness.read(|pane, _| pane.range), Range::Week);
         harness.finish();
     }

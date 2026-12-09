@@ -521,10 +521,7 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
-                c.field.update(cx, |f, cx| {
-                    f.set_value("Looks solid", cx);
-                    cx.emit(NameEvent::Save);
-                });
+                c.submit_draft("Looks solid", cx);
             })
             .unwrap();
         let req = drive_until_request(
@@ -590,10 +587,7 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
-                c.field.update(cx, |f, cx| {
-                    f.set_value("Oversized note", cx);
-                    cx.emit(NameEvent::Save);
-                });
+                c.submit_draft("Oversized note", cx);
             })
             .unwrap();
         drive_until_request(
@@ -659,10 +653,7 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
-                c.field.update(cx, |f, cx| {
-                    f.set_value("Retry me", cx);
-                    cx.emit(NameEvent::Save);
-                });
+                c.submit_draft("Retry me", cx);
             })
             .unwrap();
         let req1 = drive_until_request(
@@ -692,10 +683,13 @@ mod view_tests {
             &expected_msg_path,
             TEST_TIMEOUT,
         );
-        assert_eq!(
-            req1.header("x-backbone-request-id"),
-            req2.header("x-backbone-request-id")
-        );
+        let id1 = req1
+            .header("x-backbone-request-id")
+            .expect("first X-Backbone-Request-ID");
+        let id2 = req2
+            .header("x-backbone-request-id")
+            .expect("retry X-Backbone-Request-ID");
+        assert_eq!(id1, id2);
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.messages
                 .first()
@@ -809,16 +803,28 @@ mod view_tests {
         );
         assert!(req.header("x-backbone-request-id").is_some());
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
-            c.stored
-                .as_ref()
-                .is_some_and(|s| matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_))))
+            c.stored.as_ref().is_some_and(|s| {
+                matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
+                    && s.page.as_ref().is_some_and(|p| {
+                        p.entries.iter().any(|e| {
+                            e.id == 42
+                                && matches!(
+                                    e.body,
+                                    stored::Body::Message {
+                                        delivery: Some(stored::Delivery::Pending),
+                                        ..
+                                    }
+                                )
+                        })
+                    })
+            })
         });
         draw_window(&mut harness.visual);
         harness.finish();
     }
 
     #[gpui::test]
-    fn attaching_valid_png_file_adds_removable_draft_image(cx: &mut gpui::TestAppContext) {
+    fn attaching_valid_png_file_adds_draft_image(cx: &mut gpui::TestAppContext) {
         use std::io::Write;
         let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
@@ -854,24 +860,6 @@ mod view_tests {
                 ))
                 .unwrap(),
             ("image/png", None)
-        );
-
-        // Removing the draft image clears it cleanly.
-        harness
-            .window
-            .update(&mut harness.visual, |c, window, cx| {
-                let removed = c.draft_images.remove(0);
-                let _ = window.drop_image(removed.thumbnail);
-                c.image_note = None;
-                cx.notify();
-            })
-            .unwrap();
-        draw_window(&mut harness.visual);
-        assert!(
-            harness
-                .window
-                .read_with(&harness.visual, |c, _| c.draft_images.is_empty())
-                .unwrap()
         );
         harness.finish();
     }

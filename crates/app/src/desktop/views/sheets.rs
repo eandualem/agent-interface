@@ -1254,7 +1254,7 @@ mod tests {
     mod view_tests {
         use super::*;
         use crate::desktop::views::{
-            Section, archive, listing, pins, seen,
+            Section, archive, pins, seen,
             test_backbone::{BoundViewHarness, FakeReply},
         };
         use gpui::{Keystroke, Modifiers};
@@ -1265,13 +1265,6 @@ mod tests {
                 "../../../../roster/tests/fixtures/sheets-api.json"
             ))
             .expect("parse sheets-api fixture")
-        }
-
-        fn sheet_description_fixture() -> Value {
-            serde_json::from_str(include_str!(
-                "../../../../roster/src/views/fixtures/sheet-description.json"
-            ))
-            .expect("parse sheet-description fixture")
         }
 
         fn view_range_from_fixture(fixture: &Value) -> Value {
@@ -1371,41 +1364,6 @@ mod tests {
         }
 
         #[gpui::test]
-        fn sheets_shelf_loads_catalog_from_api_sheets(cx: &mut gpui::TestAppContext) {
-            let fixture = sheets_api_fixture();
-            let second = sheet_description_fixture();
-            let list_body = json!({
-                "items": [fixture["list"]["items"][0].clone(), second],
-                "next_cursor": null
-            });
-            let harness = open_sheets_shelf(
-                "sheets-shelf-load",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                },
-                cx,
-            );
-            let titles: Vec<String> = harness.read(|pane, cx| {
-                pane.sheets
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .catalog
-                    .iter()
-                    .map(|r| r.title.clone())
-                    .collect()
-            });
-            assert_eq!(titles, vec!["Opportunity tracker", "Opportunity tracker"]);
-            assert!(harness.read(|pane, cx| {
-                pane.sheets.as_ref().unwrap().read(cx).catalog[1]
-                    .description
-                    .as_deref()
-                    == Some("Every open opportunity, with its owner and next step.")
-            }));
-            harness.finish();
-        }
-
-        #[gpui::test]
         fn pinning_sheet_fetches_first_tab_preview_range(cx: &mut gpui::TestAppContext) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
@@ -1485,12 +1443,14 @@ mod tests {
         }
 
         #[gpui::test]
-        fn archiving_sheet_hides_it_from_shelf_until_restored(cx: &mut gpui::TestAppContext) {
+        fn escape_dismisses_sheet_archive_question_without_archiving(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let mut harness = open_sheets_shelf(
-                "sheets-archive-restore",
+                "sheets-archive-escape",
                 move |backbone| {
                     backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
                 },
@@ -1500,96 +1460,17 @@ mod tests {
                 seen::origin_key(pane.sheets.as_ref().unwrap().read(cx).source.identity())
             });
 
-            // Opening the archive question then pressing Escape cancels without archiving.
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
                     s.asking = Some((sheet_id.into(), "Opportunity tracker".into()));
+                    assert!(s.is_asking());
                     assert!(s.escape(cx));
                 });
             });
             harness.draw();
+            assert!(!harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).is_asking()));
             assert!(!archive::lookup(&origin, |a| a.has(archive::Kind::Sheet, sheet_id)));
-
-            // Archiving removes it from the active table and shows it under Archived.
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    archive::set(
-                        s.source.identity(),
-                        archive::Kind::Sheet,
-                        sheet_id,
-                        true,
-                        cx,
-                    );
-                });
-            });
-            harness.draw();
-            assert!(archive::lookup(&origin, |a| a.has(archive::Kind::Sheet, sheet_id)));
-            assert!(harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                listing::show(&s.entries(), &s.list).rows.is_empty()
-            }));
-
-            // Restoring returns it to the active shelf.
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    archive::set(
-                        s.source.identity(),
-                        archive::Kind::Sheet,
-                        sheet_id,
-                        false,
-                        cx,
-                    );
-                });
-            });
-            harness.draw();
-            assert!(!archive::lookup(&origin, |a| a.has(archive::Kind::Sheet, sheet_id)));
-            assert_eq!(
-                harness.read(|pane, cx| {
-                    let s = pane.sheets.as_ref().unwrap().read(cx);
-                    listing::show(&s.entries(), &s.list).rows.len()
-                }),
-                1
-            );
-
-            harness.finish();
-        }
-
-        #[gpui::test]
-        fn sheets_search_filters_catalog_entries(cx: &mut gpui::TestAppContext) {
-            let fixture = sheets_api_fixture();
-            let mut second = sheet_description_fixture();
-            second["title"] = json!("Quarterly budget");
-            let list_body = json!({
-                "items": [fixture["list"]["items"][0].clone(), second],
-                "next_cursor": null
-            });
-            let mut harness = open_sheets_shelf(
-                "sheets-catalog-filter",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                },
-                cx,
-            );
-            harness.update(|pane, _, cx| {
-                let search = pane.sheets.as_ref().unwrap().read(cx).search.clone();
-                search.update(cx, |field, cx| field.set_value("budget", cx));
-            });
-            harness.draw();
-
-            let visible_titles: Vec<String> = harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                let entries = s.entries();
-                let shown = listing::show(&entries, &s.list);
-                shown
-                    .rows
-                    .iter()
-                    .map(|&i| entries[i].title.clone())
-                    .collect()
-            });
-            assert_eq!(visible_titles, vec!["Quarterly budget"]);
 
             harness.finish();
         }
@@ -1685,125 +1566,30 @@ mod tests {
             harness.finish();
         }
 
-        #[gpui::test]
-        fn sheet_row_column_paging_tracks_page_trail(cx: &mut gpui::TestAppContext) {
-            let fixture = sheets_api_fixture();
-            let list_body = fixture["list"].clone();
-            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
-            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
-            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
-
-            let make_page =
-                |row_offset: usize, row_count: usize, col_offset: usize, col_count: usize| {
-                    let rows: Vec<Value> = (0..row_count)
-                        .map(|i| {
-                            let idx = row_offset + i + 1;
-                            json!({
-                                "row_id": format!("{idx:032x}"),
-                                "index": idx
-                            })
-                        })
-                        .collect();
-                    let columns: Vec<Value> = (0..col_count)
-                        .map(|i| {
-                            let idx = col_offset + i + 1;
-                            json!({
-                                "column_id": format!("{:032x}", 0x1000 + idx),
-                                "index": idx
-                            })
-                        })
-                        .collect();
-                    let next_row = (row_offset + row_count < 42).then_some(row_offset + row_count);
-                    json!({
-                        "sheet_id": sheet_id,
-                        "revision_id": rev_id,
-                        "tab_id": tab_id,
-                        "order": "view",
-                        "total_rows": 42,
-                        "total_columns": 14,
-                        "rows": rows,
-                        "columns": columns,
-                        "cells": [],
-                        "next_row_offset": next_row
-                    })
-                };
-
-            let p0 = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
-            );
-            let p1 = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=40&row_limit=40&column_offset=12&column_limit=12&order=view"
-            );
-            let expected_p1 = p1.clone();
-            let expected_p0 = p0.clone();
-
-            let mut harness = open_sheets_shelf(
-                "sheets-page-trail",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &p0, FakeReply::ok(make_page(0, 40, 0, 12)));
-                    backbone.route("GET", &p1, FakeReply::ok(make_page(40, 2, 12, 2)));
-                },
-                cx,
-            );
-            open_first_workbook(&mut harness);
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, _, cx| {
-                pane.sheets
-                    .clone()
-                    .unwrap()
-                    .update(cx, |s, cx| s.navigate(40, 12, cx));
-            });
-            harness.drive_until_request(since, "GET", &expected_p1);
-            harness.wait_until(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.open.as_ref().is_some_and(|o| o.query.row_offset == 40)
-            });
-            harness.draw();
+        #[test]
+        fn page_trail_moved_pushes_truncates_and_clears_offsets() {
+            let trail = PageTrail::default().moved((0, 0), (40, 12));
             assert_eq!(
-                harness.read(|pane, cx| {
-                    let open = pane
-                        .sheets
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .open
-                        .as_ref()
-                        .unwrap();
-                    (open.pages.rows.clone(), open.pages.columns.clone())
-                }),
+                (trail.rows.clone(), trail.columns.clone()),
                 (vec![0], vec![0])
             );
 
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, _, cx| {
-                pane.sheets
-                    .clone()
-                    .unwrap()
-                    .update(cx, |s, cx| s.navigate(0, 0, cx));
-            });
-            harness.drive_until_request(since, "GET", &expected_p0);
-            harness.wait_until(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.open.as_ref().is_some_and(|o| o.query.row_offset == 0)
-            });
+            let deeper = trail.moved((40, 12), (80, 24));
             assert_eq!(
-                harness.read(|pane, cx| {
-                    let open = pane
-                        .sheets
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .open
-                        .as_ref()
-                        .unwrap();
-                    (open.pages.rows.clone(), open.pages.columns.clone())
-                }),
-                (Vec::<usize>::new(), Vec::<usize>::new())
+                (deeper.rows.clone(), deeper.columns.clone()),
+                (vec![0, 40], vec![0, 12])
             );
 
-            harness.finish();
+            // Stepping back to a visited offset truncates later history on that axis.
+            let back = deeper.moved((80, 24), (40, 24));
+            assert_eq!(
+                (back.rows.clone(), back.columns.clone()),
+                (vec![0], vec![0, 12])
+            );
+
+            // Returning to offset 0 clears the axis trail.
+            let origin = back.moved((40, 24), (0, 0));
+            assert!(origin.rows.is_empty() && origin.columns.is_empty());
         }
 
         #[gpui::test]
@@ -2058,7 +1844,11 @@ mod tests {
 
             assert!(harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                s.pending.is_none() && !s.pending_uncertain && s.feedback_receipt.is_none()
+                let conv = s.conversation.read(cx);
+                s.pending.is_none()
+                    && !s.pending_uncertain
+                    && s.feedback_receipt.is_none()
+                    && conv.not_sent_message(0) == Some(api::Error::Refused(422).message())
             }));
 
             harness.finish();

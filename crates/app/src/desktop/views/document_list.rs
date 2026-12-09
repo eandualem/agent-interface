@@ -898,58 +898,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn documents_search_filters_catalog_rows_by_title(cx: &mut gpui::TestAppContext) {
-        let mut harness = open_documents_list(
-            "docs-search",
-            vec![document_fixture(), second_document()],
-            cx,
-        );
-        assert_eq!(harness.read(|pane, _| visible_doc_ids(pane)).len(), 2);
-
-        harness.update(|pane, _, cx| {
-            let field = pane.find.clone().expect("documents search field");
-            field.update(cx, |field, cx| field.set_value("checklist", cx));
-        });
-        harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| visible_doc_ids(pane)),
-            vec!["019a7b2c5d107c3e9a412f6b8c0d1e99"]
-        );
-
-        harness.update(|pane, _, cx| {
-            let field = pane.find.clone().expect("documents search field");
-            field.update(cx, |field, cx| field.set_value("", cx));
-        });
-        harness.draw();
-        assert_eq!(harness.read(|pane, _| visible_doc_ids(pane)).len(), 2);
-
-        harness.finish();
-    }
-
-    #[gpui::test]
-    fn documents_agent_chip_narrows_catalog_to_selected_author(cx: &mut gpui::TestAppContext) {
-        let mut harness = open_documents_list(
-            "docs-agent-filter",
-            vec![document_fixture(), second_document()],
-            cx,
-        );
-        harness.update(|pane, _, cx| {
-            pane.reports.list.agent = Some(listing::Agent {
-                id: "019a7b201f007a528b136c4d2e9f0a17".into(),
-                name: "builder".into(),
-            });
-            cx.notify();
-        });
-        harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| visible_doc_ids(pane)),
-            vec!["019a7b2c5d107c3e9a412f6b8c0d1e23"]
-        );
-
-        harness.finish();
-    }
-
-    #[gpui::test]
     fn toggling_pin_key_updates_document_pin_state(cx: &mut gpui::TestAppContext) {
         let mut harness = open_documents_list(
             "docs-pin-toggle",

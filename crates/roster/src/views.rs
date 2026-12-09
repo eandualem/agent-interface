@@ -1415,7 +1415,36 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Serve `replies` in sequence on `listener` with a bounded per-request
+    /// deadline, returning `(request_line, raw_headers, body)` for each request.
+    pub(crate) fn serve_requests(
+        listener: std::os::unix::net::UnixListener,
+        replies: Vec<(u16, String)>,
+    ) -> std::thread::JoinHandle<Vec<(String, String, Vec<u8>)>> {
+        use agent_interface_test_support::unix_http;
+        use std::time::{Duration, Instant};
+
+        std::thread::spawn(move || {
+            let mut recorded = Vec::with_capacity(replies.len());
+            for (status, body) in replies {
+                let mut stream = unix_http::accept_until(
+                    &listener,
+                    Instant::now() + Duration::from_secs(5),
+                    "roster test request",
+                )
+                .unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
+                let request_line = headers.lines().next().unwrap_or_default().to_owned();
+                let req_body =
+                    unix_http::read_body(&mut stream, &headers.to_ascii_lowercase(), 1024 * 1024)
+                        .unwrap();
+                unix_http::write_response(&mut stream, status, &body).unwrap();
+                recorded.push((request_line, headers, req_body));
+            }
+            recorded
+        })
+    }
     #[test]
     fn policy_decoding_bounds_rows_and_expanded_content_for_every_view() {
         let rows = std::iter::repeat_n("{}", 4096)
@@ -1501,7 +1530,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_of_filters_agent_with_weakest_session_coverage() {
+    fn usage_of_recomputes_single_agent_totals_cost_with_weakest_coverage() {
         let usage = Usage {
             totals: Tokens {
                 input: 999,

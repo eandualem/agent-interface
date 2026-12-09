@@ -884,6 +884,14 @@ impl Conversation {
         });
     }
 
+    #[cfg(test)]
+    pub(super) fn not_sent_message(&self, index: usize) -> Option<&str> {
+        match &self.messages.get(index)?.delivery {
+            Delivery::NotSent(message) => Some(message.as_str()),
+            _ => None,
+        }
+    }
+
     /// The text of message `index`.
     pub fn text(&self, index: usize) -> &str {
         &self.messages[index].text

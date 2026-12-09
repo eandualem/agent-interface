@@ -111,26 +111,6 @@ fn binding_refusals_stop_pages_and_mutations_without_retry_or_fallback() {
     worker.join().unwrap();
 }
 
-fn next_blocking(listener: &UnixListener, label: &str, path: &str) -> (UnixStream, Vec<u8>) {
-    listener.set_nonblocking(false).unwrap();
-    let (mut stream, _) = listener.accept().unwrap();
-    stream.set_nonblocking(false).unwrap();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let (headers, body) = request(&mut stream);
-    assert!(
-        headers.starts_with(&format!("{path} HTTP/1.1\r\n")),
-        "{headers}"
-    );
-    let headers = headers.to_ascii_lowercase();
-    assert!(
-        headers.contains(&format!("x-backbone-profile-id: {label}\r\n")),
-        "{headers}"
-    );
-    (stream, body)
-}
-
 #[test]
 fn range_shrinks_row_limit_on_range_too_large_refusal() {
     let (_directory, _, connection, worker) = connection("a", |listener, _| {
@@ -140,7 +120,7 @@ fn range_shrinks_row_limit_on_range_too_large_refusal() {
             id(4),
             id(8)
         );
-        let (mut stream, _) = next_blocking(&listener, "a", &first);
+        let (mut stream, _) = next(&listener, "a", &first);
         reply(
             &mut stream,
             413,
@@ -153,7 +133,7 @@ fn range_shrinks_row_limit_on_range_too_large_refusal() {
             id(4),
             id(8)
         );
-        let (mut stream, _) = next_blocking(&listener, "a", &shrunk);
+        let (mut stream, _) = next(&listener, "a", &shrunk);
         reply(
             &mut stream,
             200,
@@ -198,13 +178,13 @@ fn range_shrinks_row_limit_on_range_too_large_refusal() {
 #[test]
 fn list_all_rejects_cyclic_pagination_cursor() {
     let (_directory, _, connection, worker) = connection("a", |listener, _| {
-        let (mut stream, _) = next_blocking(&listener, "a", "GET /api/sheets?limit=50");
+        let (mut stream, _) = next(&listener, "a", "GET /api/sheets?limit=50");
         reply(
             &mut stream,
             200,
             json!({"items":[record(8)],"next_cursor":"loop"}),
         );
-        let (mut stream, _) = next_blocking(&listener, "a", "GET /api/sheets?limit=50&cursor=loop");
+        let (mut stream, _) = next(&listener, "a", "GET /api/sheets?limit=50&cursor=loop");
         reply(
             &mut stream,
             200,

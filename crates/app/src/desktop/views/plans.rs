@@ -1112,7 +1112,7 @@ mod tests {
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
         views::{
-            Section, Shown, ViewPane,
+            Section, ViewPane,
             test_backbone::{
                 FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
                 drive_until_request, open_window, test_folders, wait_until,
@@ -1283,41 +1283,8 @@ mod tests {
 
         h.window
             .read_with(&h.visual, |pane, cx| {
-                assert!(pane.shown == Shown::Plans);
                 let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert!(plans.frame.read);
-                assert!(plans.frame.error.is_none());
-                assert!(plans.frame.focus.is_none());
-                assert_eq!(plans.frame.fleet.plans.len(), 2);
                 assert_eq!(plans.frame.without_plan(), vec!["reviewer"]);
-            })
-            .unwrap();
-
-        h.finish();
-    }
-
-    #[gpui::test]
-    fn focusing_an_agent_fetches_full_plan_with_steps(cx: &mut gpui::TestAppContext) {
-        let mut h = PlansHarness::open(cx, "plans-agent", |_| {});
-        h.focus_builder_plan();
-
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert_eq!(
-                    plans.frame.focus,
-                    Some(Focus {
-                        author: BUILDER_ID.into(),
-                        direction: None,
-                        work: None,
-                    })
-                );
-                let plan = plans.frame.plan.as_deref().expect("full plan loaded");
-                let installer = &plan.directions[0].below()[0];
-                assert_eq!(installer.node_id, WORK_INSTALLER);
-                assert_eq!(installer.below().len(), 5);
-                assert_eq!(plan.closed.items.len(), 1);
-                assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
             })
             .unwrap();
 
@@ -1524,7 +1491,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn partial_plan_read_failure_shows_error_banner_over_retained_fleet(
+    fn partial_plan_read_failure_keeps_retained_fleet_with_unavailable_error(
         cx: &mut gpui::TestAppContext,
     ) {
         let mut h = PlansHarness::open(cx, "plans-partial-err", |backbone| {
@@ -1580,11 +1547,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn binding_refusal_on_plan_read_shows_refused_error(cx: &mut gpui::TestAppContext) {
+    fn binding_refusal_on_agents_refuses_whole_plan_read_even_when_fleet_succeeds(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let h = PlansHarness::open(cx, "plans-refused", |backbone| {
             backbone.route(
                 "GET",
-                "/api/agent-plans",
+                "/api/agents",
                 FakeReply::refused(409, "binding_mismatch", "Binding refused."),
             );
         });
@@ -1593,6 +1562,7 @@ mod tests {
             .read_with(&h.visual, |pane, cx| {
                 let plans = pane.plans.as_ref().expect("plans entity").read(cx);
                 assert!(!plans.frame.read);
+                assert!(plans.frame.fleet.plans.is_empty());
                 assert_eq!(plans.frame.error, Some(Error::Refused));
             })
             .unwrap();

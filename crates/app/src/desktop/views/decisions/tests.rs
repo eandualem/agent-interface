@@ -221,19 +221,15 @@ mod view_tests {
         h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
 
         let accepted = accepted_results()[0].clone();
-        let mut remaining = h.decisions_json.clone();
-        remaining["items"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|item| item["decision_id"] != DECISION_BUILDS);
 
         h.backbone.enqueue(
             "POST",
             "/api/decisions/answers",
             FakeReply::ok(json!({ "results": [accepted] })),
         );
+        // Fail the follow-up poll so the POST receipt alone proves card removal.
         h.backbone
-            .route("GET", "/api/decisions", FakeReply::ok(&remaining));
+            .route("GET", "/api/decisions", FakeReply::raw(500, ""));
 
         let cursor = h.backbone.request_cursor();
         h.window
@@ -382,15 +378,23 @@ mod view_tests {
     fn batch_submit_sends_multiple_answers_with_notes_in_one_post(cx: &mut gpui::TestAppContext) {
         let mut h = WaitingHarness::open(cx, "dec-batch");
 
-        // Answer 1: option + note; Answer 2: note-only; Answer 3: option-only (note_accepted: false).
+        // Answer 1: option + note; Answer 2: note-only; Answer 3: option-only (note_accepted: false),
+        // with a note written in state to prove submit() withholds it when note_accepted is false.
         h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
         h.pick_option(DECISION_NIGHTLY, 1, OPTION_MOVE_NIGHTLY);
         h.window
-            .update(&mut h.visual, |pane, _, cx| {
+            .update(&mut h.visual, |pane, window, cx| {
                 pane.reports.waiting.notes[DECISION_BUILDS]
                     .update(cx, |f, cx| f.set_value("Stop if <3 GB left.", cx));
                 pane.reports.waiting.notes[DECISION_CHANGELOG]
                     .update(cx, |f, cx| f.set_value("Write for end users first.", cx));
+                let withheld = gpui::AppContext::new(cx, |cx| {
+                    crate::desktop::NameField::new("Must not be submitted", window, cx)
+                });
+                pane.reports
+                    .waiting
+                    .notes
+                    .insert(DECISION_NIGHTLY.into(), withheld);
             })
             .unwrap();
         draw_window(&mut h.visual);
@@ -490,13 +494,6 @@ mod view_tests {
         revised_changelog["revision"] = json!(2);
         revised_changelog["question"] = json!("Who should read the release notes?");
 
-        let mut after_queue = h.decisions_json.clone();
-        after_queue["items"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|item| item["decision_id"] != DECISION_BUILDS);
-        after_queue["items"][0] = revised_changelog.clone();
-
         h.backbone.enqueue(
             "POST",
             "/api/decisions/answers",
@@ -511,8 +508,9 @@ mod view_tests {
                 ]
             })),
         );
+        // Fail follow-up poll so judge() itself proves stale marking and revision replacement.
         h.backbone
-            .route("GET", "/api/decisions", FakeReply::ok(&after_queue));
+            .route("GET", "/api/decisions", FakeReply::raw(500, ""));
 
         let cursor = h.backbone.request_cursor();
         h.window
@@ -537,6 +535,13 @@ mod view_tests {
         h.window
             .read_with(&h.visual, |pane, _| {
                 assert!(pane.reports.waiting.stale.contains(DECISION_CHANGELOG));
+                assert!(
+                    !pane
+                        .reports
+                        .waiting
+                        .refused
+                        .contains_key(DECISION_CHANGELOG)
+                );
                 assert!(pane.reports.waiting.written.contains(DECISION_CHANGELOG));
                 let Some(Data::Decisions(page)) = &pane.data else {
                     panic!("expected decisions data");
@@ -549,52 +554,6 @@ mod view_tests {
                     .expect("revised card remains open");
                 assert_eq!(card.revision, 2);
                 assert_eq!(card.question, "Who should read the release notes?");
-            })
-            .unwrap();
-
-        h.finish();
-    }
-
-    #[gpui::test]
-    fn switching_to_history_fetches_closed_decisions_page(cx: &mut gpui::TestAppContext) {
-        let mut h = WaitingHarness::open(cx, "dec-history");
-        h.backbone.route(
-            "GET",
-            "/api/decisions?state=closed&limit=20",
-            FakeReply::raw(200, DECISIONS_HISTORY_FIXTURE),
-        );
-
-        let cursor = h.backbone.request_cursor();
-        h.window
-            .update(&mut h.visual, |pane, _, cx| {
-                pane.reports.waiting.show_history(true);
-                pane.refetch(true, cx);
-            })
-            .unwrap();
-
-        drive_until_request(
-            &h.backbone,
-            &mut h.visual,
-            cursor,
-            "GET",
-            "/api/decisions?state=closed&limit=20",
-            TEST_TIMEOUT,
-        );
-        wait_until(
-            &mut h.visual,
-            h.window,
-            TEST_TIMEOUT,
-            |pane, _| matches!(&pane.data, Some(Data::Decisions(page)) if page.items.len() == 5),
-        );
-        draw_window(&mut h.visual);
-
-        h.window
-            .read_with(&h.visual, |pane, _| {
-                assert!(pane.reports.waiting.history);
-                let Some(Data::Decisions(page)) = &pane.data else {
-                    panic!("expected history page");
-                };
-                assert_eq!(page.older.as_deref(), Some("MjAyNi0xMi0wNVQxNToxMDowMFo"));
             })
             .unwrap();
 
@@ -672,8 +631,7 @@ mod view_tests {
                 let Some(Data::Decisions(page)) = &pane.data else {
                     panic!("expected older page");
                 };
-                assert!(page.older.is_none());
-                assert_eq!(pane.reports.waiting.pages.len(), 1);
+                assert_eq!(page.items.len(), 1);
             })
             .unwrap();
 

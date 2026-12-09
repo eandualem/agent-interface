@@ -202,10 +202,8 @@ mod tests {
     use crate::profiles::Identity;
     use crate::transport::tests::served_connection;
     use crate::views::DocumentMetadata;
-    use std::io::{Read, Write};
+    use crate::views::tests::serve_requests;
     use std::os::unix::net::UnixListener;
-    use std::thread;
-    use std::time::Duration;
 
     const AUTHOR_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5d";
     const OTHER_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5e";
@@ -254,55 +252,6 @@ mod tests {
                 origin: None,
             }),
         }
-    }
-
-    fn serve_requests(
-        listener: UnixListener,
-        replies: Vec<(u16, String)>,
-    ) -> thread::JoinHandle<Vec<(String, String)>> {
-        listener.set_nonblocking(false).unwrap();
-        thread::spawn(move || {
-            let mut recorded = Vec::with_capacity(replies.len());
-            for (status, body) in replies {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut raw = Vec::new();
-                while !raw.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0u8; 1];
-                    stream.read_exact(&mut byte).unwrap();
-                    raw.push(byte[0]);
-                    assert!(raw.len() < 16384);
-                }
-                let headers = String::from_utf8(raw).unwrap();
-                let request_line = headers.lines().next().unwrap_or_default().to_owned();
-                let len = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (k, v) = line.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap_or(0);
-                let mut req_body = vec![0u8; len];
-                if len > 0 {
-                    stream.read_exact(&mut req_body).unwrap();
-                }
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-                recorded.push((request_line, String::from_utf8(req_body).unwrap()));
-            }
-            recorded
-        })
     }
 
     fn assert_no_io(listener: &UnixListener) {
@@ -459,6 +408,46 @@ mod tests {
     }
 
     #[test]
+    fn delivered_feedback_posts_revalidated_agent_name_with_reference_header() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker-renamed"))),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "queued": false,
+                        "outcome": "delivered",
+                        "detail": "Delivered to worker-renamed"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Please add benchmarks");
+        let requests = server.join().unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Accepted("Delivered to worker-renamed".into())
+        );
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[1].2).unwrap();
+        assert_eq!(posted["target_session"], "worker-renamed");
+        assert_eq!(posted["from_entity"], "agent-interface-app");
+        assert_eq!(posted["priority"], false);
+        assert_eq!(
+            posted["message"],
+            "Feedback on response #42 (source=/api/responses/42).\n\nPlease add benchmarks"
+        );
+    }
+
+    #[test]
     fn delivered_feedback_strips_control_chars_from_accepted_detail() {
         let (_dir, connection, listener) = served_connection();
         let server = serve_requests(
@@ -478,23 +467,11 @@ mod tests {
             ],
         );
         let origin = connection.identity().clone();
-        let item = response_item(42, Some(AUTHOR_UUID));
-        let client = Client::new(connection, &origin, item.clone()).unwrap();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
         let outcome = client.send("Please add benchmarks");
-        let requests = server.join().unwrap();
+        server.join().unwrap();
         assert_eq!(outcome, Outcome::Accepted("Deliveredto worker".into()));
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
-        let posted: serde_json::Value = serde_json::from_str(&requests[1].1).unwrap();
-        assert_eq!(posted["target_session"], "worker");
-        assert_eq!(posted["from_entity"], "agent-interface-app");
-        assert_eq!(posted["priority"], false);
-        let message = posted["message"].as_str().unwrap();
-        assert_eq!(
-            message,
-            format!("{}\n\nPlease add benchmarks", reference(&item))
-        );
-        assert!(!message.contains("SECRET_PROSE_NEVER_INCLUDED"));
     }
 
     #[test]

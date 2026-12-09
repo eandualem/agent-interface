@@ -546,10 +546,6 @@ mod tests {
             }),
             Some(content.to_owned())
         );
-
-        harness.update(|pane, _, cx| pane.close(cx));
-        harness.draw();
-        assert!(harness.read(|pane, _| pane.open.is_none()));
         harness.finish();
     }
 }

@@ -1037,7 +1037,29 @@ mod tests {
         Section,
         test_backbone::{BoundViewHarness, FakeBackbone, FakeReply},
     };
+    use agent_interface_roster::views::epoch_seconds;
     use serde_json::Value;
+
+    fn query_span_seconds(path: &str) -> f64 {
+        let query = path.split_once('?').expect("query string").1;
+        let mut since = None;
+        let mut until = None;
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = v
+                    .replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%2B", "+")
+                    .replace("%2b", "+");
+                match k {
+                    "since" => since = Some(epoch_seconds(&decoded).expect("valid since")),
+                    "until" => until = Some(epoch_seconds(&decoded).expect("valid until")),
+                    _ => {}
+                }
+            }
+        }
+        until.expect("until param") - since.expect("since param")
+    }
 
     fn summary_fixture() -> Value {
         serde_json::from_str(include_str!(
@@ -1054,10 +1076,13 @@ mod tests {
     }
 
     fn detail_fixture() -> Value {
-        serde_json::from_str(include_str!(
+        let mut detail: Value = serde_json::from_str(include_str!(
             "../../../../roster/tests/fixtures/interactions/detail.json"
         ))
-        .expect("interactions detail fixture")
+        .expect("interactions detail fixture");
+        detail["body"]["text"] =
+            Value::String("Detail-only full body from /api/interactions/{id}.".into());
+        detail
     }
 
     fn state_spans_fixture() -> Value {
@@ -1121,6 +1146,9 @@ mod tests {
     #[gpui::test]
     fn interactions_view_loads_summary_for_current_window(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-summary", |_| {}, cx);
+        let summary_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert_eq!(query_span_seconds(&summary_req.path), 25_200.0);
         let spans_req =
             harness.drive_until_request_prefix(0, "GET", "/api/interactions/state-spans?");
         assert!(
@@ -1150,6 +1178,7 @@ mod tests {
     #[gpui::test]
     fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
+        let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
         let since = harness.backbone.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
@@ -1164,6 +1193,11 @@ mod tests {
                 .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
         assert!(req.path.contains("&direction=both&limit=200"));
+        assert!(
+            req.path.contains(&format!("&snapshot={expected_snapshot}")),
+            "expected summary snapshot in ledger query: {}",
+            req.path
+        );
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
@@ -1175,24 +1209,6 @@ mod tests {
             })
         });
         harness.draw();
-        assert_eq!(
-            harness.read(|pane, cx| {
-                pane.interactions
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .history
-                    .as_ref()
-                    .unwrap()
-                    .items[0]
-                    .id
-                    .clone()
-            }),
-            "11111111111111111111111111111111"
-        );
         harness.finish();
     }
 
@@ -1248,10 +1264,11 @@ mod tests {
                     .selected
                     .as_ref()
                     .unwrap()
-                    .preview
+                    .body
+                    .text
                     .clone()
             }),
-            "Illustrative fixture: inspect the test change."
+            Some("Detail-only full body from /api/interactions/{id}.".into())
         );
         harness.finish();
     }
@@ -1280,6 +1297,7 @@ mod tests {
         );
         assert!(wider_req.path.contains("&until="));
         assert_ne!(wider_req.path, initial_req.path);
+        assert_eq!(query_span_seconds(&wider_req.path), 86_400.0);
         harness.wait_until(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
             !v.reading && v.snapshot.is_some()

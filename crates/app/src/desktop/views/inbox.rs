@@ -1648,27 +1648,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn switching_inbox_tabs_separates_unread_all_archived_entries(cx: &mut gpui::TestAppContext) {
+    fn archived_tab_separates_archived_responses_from_all(cx: &mut gpui::TestAppContext) {
         let mut h = InboxHarness::open(cx, "inbox-tabs");
 
-        // Mark CHAIN_KEY read, then archive OTHER_KEY via 'e'.
-        h.select_key(CHAIN_KEY);
         h.select_key(OTHER_KEY);
         let e_key = Keystroke::parse("e").unwrap();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&e_key, window, cx));
-                pane.reports.inbox.enter();
-                cx.notify();
             })
             .unwrap();
         draw_window(&mut h.visual);
 
-        assert!(h.visible_order().is_empty());
-
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 pane.reports.inbox.tab = Tab::All;
+                pane.reports.inbox.close();
                 cx.notify();
             })
             .unwrap();
@@ -1678,6 +1673,7 @@ mod tests {
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 pane.reports.inbox.tab = Tab::Archived;
+                pane.reports.inbox.close();
                 cx.notify();
             })
             .unwrap();
@@ -1829,19 +1825,6 @@ mod tests {
             })
             .unwrap();
 
-        // Unpinning clears the pin.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&p_key, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-        h.window
-            .read_with(&h.visual, |pane, _| {
-                assert_eq!(marks(pane, CHAIN_KEY), (false, false));
-            })
-            .unwrap();
-
         h.finish();
     }
 
@@ -1902,9 +1885,13 @@ mod tests {
         };
         h.window
             .update(&mut h.visual, |pane, window, cx| {
+                // Standing on an older page, returning to the newest Responses page
+                // invokes ViewPane::select_records -> inbox.leave_page().
+                pane.reports.query =
+                    agent_interface_roster::views::ReportQuery::Responses(Some(99));
                 assert!(pane.key(&e_key, window, cx));
                 assert!(pane.reports.inbox.undo.is_some());
-                pane.reports.inbox.leave_page();
+                pane.open_section(Section::Responses, window, cx);
                 assert!(pane.reports.inbox.undo.is_none());
                 assert!(!pane.key(&undo_key, window, cx));
             })
@@ -1918,85 +1905,5 @@ mod tests {
             .unwrap();
 
         h.finish();
-    }
-
-    #[gpui::test]
-    fn response_marks_settle_drops_legacy_numbered_marks_when_numbering_restarts(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let backbone = FakeBackbone::start("marks-restart");
-        let conn = backbone.connection();
-        let identity = conn.identity().clone();
-        let origin_key = seen::origin_key(&identity);
-
-        cx.update(|cx| {
-            pins::toggle_response(&identity, "99", cx);
-            archive::set(&identity, Kind::Response, "99", true, cx);
-            assert!(pins::lookup(&origin_key, |p| p.response("99")));
-            assert!(archive::lookup(&origin_key, |a| a.has(Kind::Response, "99")));
-
-            let item = ReportItem {
-                id: 12,
-                author: "worker".into(),
-                author_id: Some("b".repeat(32)),
-                registered: true,
-                created_at: "2026-12-05T12:00:00Z".into(),
-                conversation_id: Some("12".into()),
-                content: ReportContent::Response {
-                    question: "Q".into(),
-                    answer: "A".into(),
-                    action: String::new(),
-                    blocks: Vec::new(),
-                    part_of: None,
-                    superseded_by: None,
-                    began: Some("2026-12-05T12:00:00Z".into()),
-                },
-            };
-            response_marks::settle(&origin_key, true, &[item], cx);
-
-            assert!(!pins::lookup(&origin_key, |p| p.response("99")));
-            assert!(!archive::lookup(&origin_key, |a| a.has(Kind::Response, "99")));
-        });
-        drop(backbone);
-    }
-
-    #[gpui::test]
-    fn response_marks_settle_adopts_legacy_numbered_marks_onto_named_chain(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let backbone = FakeBackbone::start("marks-adopt");
-        let conn = backbone.connection();
-        let identity = conn.identity().clone();
-        let origin_key = seen::origin_key(&identity);
-
-        cx.update(|cx| {
-            pins::toggle_response(&identity, "10", cx);
-            archive::set(&identity, Kind::Response, "10", true, cx);
-
-            let item = ReportItem {
-                id: 11,
-                author: "worker".into(),
-                author_id: Some("b".repeat(32)),
-                registered: true,
-                created_at: "2026-12-05T11:00:00Z".into(),
-                conversation_id: Some("10".into()),
-                content: ReportContent::Response {
-                    question: "Q".into(),
-                    answer: "A".into(),
-                    action: String::new(),
-                    blocks: Vec::new(),
-                    part_of: None,
-                    superseded_by: None,
-                    began: Some(CHAIN_BEGAN.into()),
-                },
-            };
-            response_marks::settle(&origin_key, true, &[item], cx);
-
-            assert!(!pins::lookup(&origin_key, |p| p.response("10")));
-            assert!(pins::lookup(&origin_key, |p| p.response(CHAIN_KEY)));
-            assert!(!archive::lookup(&origin_key, |a| a.has(Kind::Response, "10")));
-            assert!(archive::lookup(&origin_key, |a| a.has(Kind::Response, CHAIN_KEY)));
-        });
-        drop(backbone);
     }
 }

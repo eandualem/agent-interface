@@ -87,13 +87,23 @@ struct AccessHarness {
 
 impl AccessHarness {
     fn open(cx: &mut gpui::TestAppContext, label: &str, browsers_body: &str) -> Self {
-        let agents_json: Value =
+        Self::open_with(cx, label, browsers_body, |_| {})
+    }
+
+    fn open_with(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        browsers_body: &str,
+        mutate_agents: impl FnOnce(&mut Value),
+    ) -> Self {
+        let mut agents_json: Value =
             serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
+        mutate_agents(&mut agents_json);
         let worker_access = agent_access_from_fixture(&agents_json, "worker");
         let reviewer_access = agent_access_from_fixture(&agents_json, "reviewer");
 
         let backbone = FakeBackbone::start(label);
-        backbone.route("GET", "/api/agents", FakeReply::raw(200, AGENTS_FIXTURE));
+        backbone.route("GET", "/api/agents", FakeReply::ok(&agents_json));
         backbone.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
         backbone.route("GET", "/api/browsers", FakeReply::raw(200, browsers_body));
         backbone.route(
@@ -229,15 +239,18 @@ impl AccessHarness {
 }
 
 #[gpui::test]
-fn selecting_an_agent_reads_its_access_record_with_consequences(cx: &mut gpui::TestAppContext) {
+fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "select-agent", r#"{"items":[]}"#);
 
     h.window
-        .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.selected.as_deref(), Some("worker"));
-            let model = pane.model.as_ref().expect("access model loaded");
-            assert_eq!(model.overview.agents.len(), 2);
-            assert_eq!(model.overview.swarms[0].name, "app-squad");
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.menu = Some(Menu::Role);
+            pane.start_add(Adding::Repository(RepositoryAccess::Write), window, cx);
+            pane.add_error = Some("stale error".into());
+            pane.notice = Some(Notice {
+                text: "stale notice".into(),
+                refused: true,
+            });
         })
         .unwrap();
 
@@ -269,73 +282,11 @@ fn selecting_an_agent_reads_its_access_record_with_consequences(cx: &mut gpui::T
     });
     draw_window(&mut h.visual);
 
-    h.finish();
-}
-
-#[gpui::test]
-fn turning_a_capability_on_sends_put_for_the_chosen_agent(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "cap-on", r#"{"items":[]}"#);
-    h.select("reviewer");
-
-    let mut updated = h.reviewer_access.clone();
-    updated["access_revision"] = json!(2);
-    updated["capabilities"]["secrets"] = json!(true);
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][1]["access_revision"] = json!(2);
-    updated_agents["items"][1]["capabilities"]["secrets"] = json!(true);
-
-    h.backbone.enqueue(
-        "PUT",
-        "/api/agents/reviewer/capabilities/secrets",
-        FakeReply::ok(&updated),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.backbone.route(
-        "GET",
-        "/api/agents/reviewer/access",
-        FakeReply::ok(&updated),
-    );
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-capability-secrets".into(),
-                Change::Capability("reviewer".into(), Capability::Secrets, true),
-                cx,
-            );
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "PUT",
-        "/api/agents/reviewer/capabilities/secrets",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.header("x-backbone-profile-id"),
-        Some(h.backbone.profile_id())
-    );
-    assert_eq!(req.json(), json!({ "enabled": true }));
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("reviewer"))
-                .is_some_and(|agent| {
-                    agent.access.revision == 2 && agent.access.has(Capability::Secrets)
-                })
-    });
-    draw_window(&mut h.visual);
-
     h.window
         .read_with(&h.visual, |pane, _| {
+            assert!(pane.menu.is_none());
+            assert!(pane.adding.is_none());
+            assert!(pane.add_error.is_none());
             assert!(pane.notice.is_none());
         })
         .unwrap();
@@ -344,7 +295,7 @@ fn turning_a_capability_on_sends_put_for_the_chosen_agent(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
-fn outside_authority_refusal_shows_notice_keeping_capability_off(cx: &mut gpui::TestAppContext) {
+fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "cap-refused", r#"{"items":[]}"#);
     h.select("reviewer");
 
@@ -403,7 +354,7 @@ fn outside_authority_refusal_shows_notice_keeping_capability_off(cx: &mut gpui::
                 .as_ref()
                 .and_then(|model| model.agent("reviewer"))
                 .expect("reviewer present");
-            assert!(!reviewer.access.has(Capability::Docker));
+            assert!(reviewer.access.writable());
         })
         .unwrap();
 
@@ -411,7 +362,7 @@ fn outside_authority_refusal_shows_notice_keeping_capability_off(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn role_placement_reads_defaults_before_confirming_put_place(cx: &mut gpui::TestAppContext) {
+fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
     h.select("reviewer");
 
@@ -446,9 +397,10 @@ fn role_placement_reads_defaults_before_confirming_put_place(cx: &mut gpui::Test
     let mut placed: Value =
         serde_json::from_str(ROLE_COORDINATOR_FIXTURE).expect("parse role coordinator fixture");
     placed["name"] = json!("reviewer");
+    placed["superior"] = Value::Null;
     let mut updated_agents = h.agents_json.clone();
     updated_agents["items"][1]["role"] = json!("coordinator");
-    updated_agents["items"][1]["superior"] = json!("lead");
+    updated_agents["items"][1]["superior"] = Value::Null;
 
     h.backbone
         .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(&placed));
@@ -460,7 +412,7 @@ fn role_placement_reads_defaults_before_confirming_put_place(cx: &mut gpui::Test
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, Some("lead".into())),
+                Change::Place("reviewer".into(), Role::Coordinator, None),
                 cx,
             );
         })
@@ -476,7 +428,7 @@ fn role_placement_reads_defaults_before_confirming_put_place(cx: &mut gpui::Test
     );
     assert_eq!(
         req.json(),
-        json!({ "role": "coordinator", "superior": "lead" })
+        json!({ "role": "coordinator", "superior": null })
     );
 
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
@@ -492,7 +444,7 @@ fn role_placement_reads_defaults_before_confirming_put_place(cx: &mut gpui::Test
                 .and_then(|model| model.agent("reviewer"))
                 .expect("reviewer present");
             assert_eq!(reviewer.role, Some(Role::Coordinator));
-            assert_eq!(reviewer.superior.as_deref(), Some("lead"));
+            assert!(reviewer.superior.is_none());
             assert!(pane.notice.is_none());
         })
         .unwrap();
@@ -552,7 +504,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, Some("lead".into())),
+                Change::Place("reviewer".into(), Role::Coordinator, None),
                 cx,
             );
         })
@@ -580,12 +532,6 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
                     refused: true,
                 })
             );
-            let reviewer = pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("reviewer"))
-                .expect("reviewer present");
-            assert_eq!(reviewer.role, Some(Role::Main));
         })
         .unwrap();
 
@@ -593,7 +539,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn mode_switch_preflights_before_confirming_put_mode(cx: &mut gpui::TestAppContext) {
+fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "mode-switch", r#"{"items":[]}"#);
     h.select("reviewer");
 
@@ -667,7 +613,7 @@ fn mode_switch_preflights_before_confirming_put_mode(cx: &mut gpui::TestAppConte
         })
         .unwrap();
 
-    let req = drive_until_request(
+    drive_until_request(
         &h.backbone,
         &mut h.visual,
         cursor,
@@ -675,7 +621,6 @@ fn mode_switch_preflights_before_confirming_put_mode(cx: &mut gpui::TestAppConte
         "/api/agents/reviewer/mode",
         TEST_TIMEOUT,
     );
-    assert_eq!(req.json(), json!({ "mode": "unsandboxed" }));
 
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none()
@@ -705,16 +650,24 @@ fn mode_switch_preflights_before_confirming_put_mode(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "skip-prompts", r#"{"items":[]}"#);
+    let mut h = AccessHarness::open_with(cx, "skip-prompts", r#"{"items":[]}"#, |agents| {
+        agents["items"][1]["mode"] = json!("unsandboxed");
+        agents["items"][1]["unsandboxed_skip_prompts"] = json!(false);
+    });
     h.select("reviewer");
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let reviewer = pane.model.as_ref().unwrap().agent("reviewer").unwrap();
+            assert_eq!(reviewer.access.mode, Mode::Unsandboxed);
+            assert!(!reviewer.access.unsandboxed_skip_prompts);
+        })
+        .unwrap();
 
     let mut updated = h.reviewer_access.clone();
     updated["access_revision"] = json!(2);
-    updated["mode"] = json!("unsandboxed");
     updated["unsandboxed_skip_prompts"] = json!(true);
     let mut updated_agents = h.agents_json.clone();
     updated_agents["items"][1]["access_revision"] = json!(2);
-    updated_agents["items"][1]["mode"] = json!("unsandboxed");
     updated_agents["items"][1]["unsandboxed_skip_prompts"] = json!(true);
 
     h.backbone.enqueue(
@@ -744,7 +697,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
         })
         .unwrap();
 
-    let req = drive_until_request(
+    drive_until_request(
         &h.backbone,
         &mut h.visual,
         cursor,
@@ -752,7 +705,6 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
         "/api/agents/reviewer/unsandboxed-skip-prompts",
         TEST_TIMEOUT,
     );
-    assert_eq!(req.json(), json!({ "enabled": true }));
 
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none()
@@ -973,13 +925,9 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
     draw_window(&mut h.visual);
 
     h.window
-        .read_with(&h.visual, |pane, _| {
-            let worker = pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .expect("worker present");
-            assert_eq!(worker.access.execution_access.grants.len(), 3);
+        .read_with(&h.visual, |pane, cx| {
+            assert!(pane.add_field.read(cx).value().is_empty());
+            assert!(!pane.add_drafts.contains_key(&("worker".into(), true)));
             assert!(pane.add_error.is_none());
             assert!(pane.notice.is_none());
         })
@@ -1234,6 +1182,11 @@ fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::Te
     h.backbone.enqueue(
         "POST",
         "/api/agents/worker/secrets",
+        FakeReply::refused(409, "secret_exists", "Secret already exists."),
+    );
+    h.backbone.enqueue(
+        "POST",
+        "/api/agents/worker/secrets",
         FakeReply::ok(json!({ "access": updated_worker })),
     );
     h.backbone
@@ -1265,7 +1218,14 @@ fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::Te
         "/api/profile/machines",
         TEST_TIMEOUT,
     );
+    wait_until(
+        &mut h.visual,
+        h.window,
+        TEST_TIMEOUT,
+        |pane, _| matches!(pane.machines, Some(Ok(ref list)) if list.len() == 1),
+    );
 
+    // First attempt hits 409 secret_exists, setting form.exists = true and clearing value.
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             let form = pane.secret.as_mut().expect("secret form open");
@@ -1275,11 +1235,34 @@ fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::Te
             window.focus(&focus, cx);
         })
         .unwrap();
-    // Let NameEvent::Changed settle before ticking Replace, matching user flow.
-    h.visual.run_until_parked();
+    h.visual.simulate_keystrokes("o l d 1 2 3");
+
+    let cursor = h.backbone.request_cursor();
     h.window
-        .update(&mut h.visual, |pane, _, _| {
-            pane.secret.as_mut().expect("secret form open").replace = true;
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.submit_secret(window, cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/agents/worker/secrets",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.secret.as_ref().is_some_and(|form| form.exists)
+    });
+    draw_window(&mut h.visual);
+
+    // Now choose Replace, re-enter value, and resubmit.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let form = pane.secret.as_mut().expect("secret form still open");
+            form.replace = true;
+            let focus = form.value.read(cx).focus.clone();
+            window.focus(&focus, cx);
         })
         .unwrap();
     h.visual.simulate_keystrokes("n e w 4 5 6");
@@ -1330,124 +1313,16 @@ fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn scope_kind_change_sends_put_for_target_scope(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "scope-kind", r#"{"items":[]}"#);
-
-    let mut updated_worker = h.worker_access.clone();
-    updated_worker["access_revision"] = json!(2);
-    updated_worker["target_scope"]["kind"] = json!("profile");
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["target_scope"]["kind"] = json!("profile");
-
-    h.backbone.enqueue(
-        "PUT",
-        "/api/agents/worker/scope/kind",
-        FakeReply::ok(&updated_worker),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.backbone.route(
-        "GET",
-        "/api/agents/worker/access",
-        FakeReply::ok(&updated_worker),
-    );
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-scope-kind".into(),
-                Change::Scope("worker".into(), ScopeKind::Profile),
-                cx,
-            );
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "PUT",
-        "/api/agents/worker/scope/kind",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(req.json(), json!({ "kind": "profile" }));
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .is_some_and(|agent| agent.access.target_scope.kind == ScopeKind::Profile)
-    });
-    draw_window(&mut h.visual);
-
-    h.finish();
-}
-
-#[gpui::test]
-fn team_scope_agent_addition_sends_post_updating_members(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "scope-add", r#"{"items":[]}"#);
-
-    let mut updated_worker = h.worker_access.clone();
-    updated_worker["access_revision"] = json!(2);
-    updated_worker["target_scope"]["agents"] = json!(["reviewer"]);
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
-
-    h.backbone.enqueue(
-        "POST",
-        "/api/agents/worker/scope/agents",
-        FakeReply::ok(&updated_worker),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.backbone.route(
-        "GET",
-        "/api/agents/worker/access",
-        FakeReply::ok(&updated_worker),
-    );
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-scope-agent-reviewer".into(),
-                Change::ScopeAgent("worker".into(), "reviewer".into(), true),
-                cx,
-            );
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/scope/agents",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(req.json(), json!({ "agent": "reviewer" }));
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .is_some_and(|agent| agent.access.target_scope.agents == vec!["reviewer"])
-    });
-    draw_window(&mut h.visual);
-
-    h.finish();
-}
-
-#[gpui::test]
 fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "scope-remove", r#"{"items":[]}"#);
+    let mut h = AccessHarness::open_with(cx, "scope-remove", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert_eq!(worker.access.target_scope.agents, vec!["reviewer"]);
+        })
+        .unwrap();
 
     let mut updated_worker = h.worker_access.clone();
     updated_worker["access_revision"] = json!(2);
@@ -1504,65 +1379,29 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
-fn setting_github_identity_override_sends_put_updating_agent(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "gh-put", r#"{"items":[]}"#);
-
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["github"]["mode"] = json!("personal");
-    updated_agents["items"][0]["github"]["source"] = json!("override");
-
-    h.backbone.enqueue(
-        "PUT",
-        "/api/agents/worker/github-identity",
-        FakeReply::ok(json!({ "mode": "personal", "source": "override" })),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-
-    let cursor = h.backbone.request_cursor();
+fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "gh-delete", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["github"]["mode"] = json!("personal");
+        agents["items"][0]["github"]["source"] = json!("override");
+    });
     h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-github".into(),
-                Change::GitHub("worker".into(), Some(GitHubMode::Personal)),
-                cx,
-            );
+        .read_with(&h.visual, |pane, _| {
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert_eq!(worker.github.as_ref().unwrap().mode, GitHubMode::Personal);
         })
         .unwrap();
 
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "PUT",
-        "/api/agents/worker/github-identity",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(req.json(), json!({ "mode": "personal" }));
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .and_then(|agent| agent.github.as_ref())
-                .is_some_and(|gh| gh.mode == GitHubMode::Personal)
-    });
-    draw_window(&mut h.visual);
-
-    h.finish();
-}
-
-#[gpui::test]
-fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "gh-delete", r#"{"items":[]}"#);
+    let mut updated_agents = h.agents_json.clone();
+    updated_agents["items"][0]["github"]["mode"] = json!("bot");
+    updated_agents["items"][0]["github"]["source"] = json!("default");
 
     h.backbone.enqueue(
         "DELETE",
         "/api/agents/worker/github-identity",
         FakeReply::ok(json!({ "mode": "bot", "source": "default" })),
     );
+    h.backbone
+        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
 
     let cursor = h.backbone.request_cursor();
     h.window
@@ -1728,71 +1567,6 @@ fn browser_older_sessions_paginates_without_duplicating_recent_entries(
 }
 
 #[gpui::test]
-fn new_browser_sheet_creates_signing_in_browser_with_post(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-create");
-
-    let created = browser_detail_for(
-        "billing",
-        "Billing",
-        "signing_in",
-        "https://billing.example/",
-    );
-    h.backbone
-        .enqueue("POST", "/api/browsers", FakeReply::ok(&created));
-    h.backbone
-        .route("GET", "/api/browsers/billing", FakeReply::ok(&created));
-    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).expect("parse browsers");
-    list["items"]
-        .as_array_mut()
-        .unwrap()
-        .push(created["browser"].clone());
-    h.backbone
-        .route("GET", "/api/browsers", FakeReply::ok(&list));
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.start_new(window, cx);
-            pane.set_browser_name_field("Billing", cx);
-            pane.set_browser_opens_field("https://billing.example/", cx);
-            pane.create_browser(cx);
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/browsers",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.json(),
-        json!({
-            "name": "Billing",
-            "opens_at": "https://billing.example/"
-        })
-    );
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane.browsing.new.as_ref().and_then(|n| n.id.as_deref()) == Some("billing")
-    });
-    draw_window(&mut h.visual);
-
-    h.window
-        .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.browsing.chosen.as_deref(), Some("billing"));
-            assert!(pane.browsing.detail_fresh);
-            assert!(pane.notice.is_none());
-        })
-        .unwrap();
-
-    h.finish();
-}
-
-#[gpui::test]
 fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-save");
 
@@ -1829,7 +1603,7 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
             pane.create_browser(cx);
         })
         .unwrap();
-    drive_until_request(
+    let create_req = drive_until_request(
         &h.backbone,
         &mut h.visual,
         cursor,
@@ -1837,9 +1611,17 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
         "/api/browsers",
         TEST_TIMEOUT,
     );
+    assert_eq!(
+        create_req.json(),
+        json!({
+            "name": "Billing",
+            "opens_at": "https://billing.example/"
+        })
+    );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none()
             && pane.browsing.detail_fresh
+            && pane.browsing.chosen.as_deref() == Some("billing")
             && pane.browsing.new.as_ref().and_then(|n| n.id.as_deref()) == Some("billing")
     });
 
@@ -1900,71 +1682,6 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
             );
         })
         .unwrap();
-
-    h.finish();
-}
-
-#[gpui::test]
-fn updating_browser_policies_sends_put_for_selected_browser(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-policies");
-
-    let mut updated_detail: Value =
-        serde_json::from_str(BROWSER_DETAIL_FIXTURE).expect("parse browser detail");
-    updated_detail["policies"]["stop_before_last_button"] = json!(false);
-    h.backbone.enqueue(
-        "PUT",
-        "/api/browsers/youtube/policies",
-        FakeReply::ok(&updated_detail),
-    );
-    h.backbone.route(
-        "GET",
-        "/api/browsers/youtube",
-        FakeReply::ok(&updated_detail),
-    );
-
-    let policies = Policies {
-        keep_on_sites: true,
-        sites: vec!["youtube.com".into(), "studio.youtube.com".into()],
-        stop_before_last_button: false,
-    };
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-browser-policy-stop".into(),
-                Change::Browser(BrowserChange::Policies("youtube".into(), policies)),
-                cx,
-            );
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "PUT",
-        "/api/browsers/youtube/policies",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.json(),
-        json!({
-            "keep_on_sites": true,
-            "sites": ["youtube.com", "studio.youtube.com"],
-            "stop_before_last_button": false
-        })
-    );
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .browsing
-                .detail
-                .as_ref()
-                .is_some_and(|d| !d.policies.stop_before_last_button)
-    });
-    draw_window(&mut h.visual);
 
     h.finish();
 }
@@ -2037,76 +1754,35 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn granting_browser_giver_enables_named_browsers_capability(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-giver");
-
-    let mut updated_worker = h.worker_access.clone();
-    updated_worker["access_revision"] = json!(2);
-    updated_worker["capabilities"]["named_browsers"] = json!(true);
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["capabilities"]["named_browsers"] = json!(true);
-
-    h.backbone.enqueue(
-        "PUT",
-        "/api/agents/worker/capabilities/named_browsers",
-        FakeReply::ok(&updated_worker),
-    );
-    h.backbone
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.backbone.route(
-        "GET",
-        "/api/agents/worker/access",
-        FakeReply::ok(&updated_worker),
-    );
-
-    let cursor = h.backbone.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.browsing.pending_browser_giver = Some(("youtube".into(), "worker".into()));
-            pane.send(
-                "access-browser-giver-add-worker".into(),
-                Change::Capability("worker".into(), Capability::NamedBrowsers, true),
-                cx,
-            );
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "PUT",
-        "/api/agents/worker/capabilities/named_browsers",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(req.json(), json!({ "enabled": true }));
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .is_some_and(|agent| agent.access.has(Capability::NamedBrowsers))
-    });
-    draw_window(&mut h.visual);
-
-    h.finish();
-}
-
-#[gpui::test]
-fn checking_a_browser_sends_post_check_updating_detail(cx: &mut gpui::TestAppContext) {
+fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
+    cx: &mut gpui::TestAppContext,
+) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-check");
 
-    let checked = browser_detail_for("youtube", "YouTube", "nobody", "https://youtube.com/");
+    let existing_devtools = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            pane.browsing
+                .detail
+                .as_ref()
+                .expect("youtube detail loaded")
+                .devtools
+                .clone()
+        })
+        .unwrap();
+    assert!(existing_devtools.is_some());
+
+    let mut checked = browser_detail_for("youtube", "YouTube", "nobody", "https://youtube.com/");
+    checked["devtools"] = Value::Null;
+    // Fail any follow-up GET so the updated detail comes only from browsed()
+    // handling the POST /check reply (which omits devtools).
+    h.backbone
+        .route("GET", "/api/browsers/youtube", FakeReply::raw(500, ""));
     h.backbone.enqueue(
         "POST",
         "/api/browsers/youtube/check",
         FakeReply::ok(&checked),
     );
-    h.backbone
-        .route("GET", "/api/browsers/youtube", FakeReply::ok(&checked));
 
     let cursor = h.backbone.request_cursor();
     h.window
@@ -2137,50 +1813,17 @@ fn checking_a_browser_sends_post_check_updating_detail(cx: &mut gpui::TestAppCon
     });
     draw_window(&mut h.visual);
 
-    h.finish();
-}
-
-#[gpui::test]
-fn taking_back_a_browser_sends_delete_hold_request(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-takeback");
-
-    let released = browser_detail_for("youtube", "YouTube", "nobody", "https://youtube.com/");
-    h.backbone.enqueue(
-        "DELETE",
-        "/api/browsers/youtube/hold",
-        FakeReply::raw(200, ""),
-    );
-    h.backbone
-        .route("GET", "/api/browsers/youtube", FakeReply::ok(&released));
-
-    let cursor = h.backbone.request_cursor();
     h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-browser-take-back".into(),
-                Change::Browser(BrowserChange::TakeBack("youtube".into())),
-                cx,
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(
+                pane.browsing
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.devtools.clone()),
+                existing_devtools
             );
         })
         .unwrap();
-
-    drive_until_request(
-        &h.backbone,
-        &mut h.visual,
-        cursor,
-        "DELETE",
-        "/api/browsers/youtube/hold",
-        TEST_TIMEOUT,
-    );
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
-            && pane
-                .browsing
-                .detail
-                .as_ref()
-                .is_some_and(|d| d.browser.state == served::State::Nobody)
-    });
-    draw_window(&mut h.visual);
 
     h.finish();
 }

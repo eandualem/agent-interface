@@ -42,16 +42,14 @@ pub(super) fn draw_window(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
-/// Pump GPUI's `VisualTestContext` (which drives `TestDispatcher` tasks
-/// spawned via `cx.background_executor()`) while waiting for a matching request
-/// recorded by `backbone` from either GPUI tasks or OS worker threads.
-pub(super) fn drive_until_request(
+fn drive_until_matching(
     backbone: &FakeBackbone,
     visual: &mut VisualTestContext,
     since: usize,
     method: &str,
-    path: &str,
+    description: &str,
     timeout: Duration,
+    mut matches_path: impl FnMut(&str) -> bool,
 ) -> RecordedRequest {
     let expected_method = method.to_ascii_uppercase();
     let deadline = Instant::now() + timeout;
@@ -61,7 +59,7 @@ pub(super) fn drive_until_request(
         if let Some(found) = recorded.get(since..).and_then(|slice| {
             slice
                 .iter()
-                .find(|req| req.method == expected_method && req.path == path)
+                .find(|req| req.method == expected_method && matches_path(&req.path))
                 .cloned()
         }) {
             return found;
@@ -73,11 +71,27 @@ pub(super) fn drive_until_request(
                 .map(|(i, req)| format!("#{i} {} {}", req.method, req.path))
                 .collect();
             panic!(
-                "timed out after {timeout:?} waiting for {expected_method} {path} (since #{since}); recorded: {seen:?}"
+                "timed out after {timeout:?} waiting for {expected_method} {description} (since #{since}); recorded: {seen:?}"
             );
         }
         thread::yield_now();
     }
+}
+
+/// Pump GPUI's `VisualTestContext` (which drives `TestDispatcher` tasks
+/// spawned via `cx.background_executor()`) while waiting for a matching request
+/// recorded by `backbone` from either GPUI tasks or OS worker threads.
+pub(super) fn drive_until_request(
+    backbone: &FakeBackbone,
+    visual: &mut VisualTestContext,
+    since: usize,
+    method: &str,
+    path: &str,
+    timeout: Duration,
+) -> RecordedRequest {
+    drive_until_matching(backbone, visual, since, method, path, timeout, |actual| {
+        actual == path
+    })
 }
 
 /// Pump GPUI's test executors until `ready` returns true, with a bounded timeout
@@ -257,31 +271,8 @@ impl BoundViewHarness {
             .expect("test window open")
     }
 
-    pub fn wait_until(&mut self, mut ready: impl FnMut(&super::ViewPane, &gpui::App) -> bool) {
-        let deadline = Instant::now() + TEST_TIMEOUT;
-        loop {
-            self.visual.run_until_parked();
-            let done = self
-                .window
-                .read_with(&self.visual, |view, cx| ready(view, cx))
-                .expect("test window still open");
-            if done {
-                return;
-            }
-            if Instant::now() >= deadline {
-                let error = self.read(|pane, _| pane.error);
-                let seen: Vec<String> = self
-                    .backbone
-                    .requests()
-                    .into_iter()
-                    .map(|req| format!("{} {}", req.method, req.path))
-                    .collect();
-                panic!(
-                    "timed out after {TEST_TIMEOUT:?} waiting for ViewPane condition; pane.error={error:?}; recorded={seen:?}"
-                );
-            }
-            thread::yield_now();
-        }
+    pub fn wait_until(&mut self, ready: impl FnMut(&super::ViewPane, &gpui::App) -> bool) {
+        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, ready);
     }
 
     pub fn drive_until_request(
@@ -339,29 +330,13 @@ pub(super) fn drive_until_request_prefix(
     prefix: &str,
     timeout: Duration,
 ) -> RecordedRequest {
-    let expected_method = method.to_ascii_uppercase();
-    let deadline = Instant::now() + timeout;
-    loop {
-        visual.run_until_parked();
-        let recorded = backbone.requests();
-        if let Some(found) = recorded.get(since..).and_then(|slice| {
-            slice
-                .iter()
-                .find(|req| req.method == expected_method && req.path.starts_with(prefix))
-                .cloned()
-        }) {
-            return found;
-        }
-        if Instant::now() >= deadline {
-            let seen: Vec<String> = recorded
-                .iter()
-                .enumerate()
-                .map(|(i, req)| format!("#{i} {} {}", req.method, req.path))
-                .collect();
-            panic!(
-                "timed out after {timeout:?} waiting for {expected_method} {prefix}* (since #{since}); recorded: {seen:?}"
-            );
-        }
-        thread::yield_now();
-    }
+    drive_until_matching(
+        backbone,
+        visual,
+        since,
+        method,
+        &format!("{prefix}*"),
+        timeout,
+        |actual| actual.starts_with(prefix),
+    )
 }
