@@ -862,8 +862,11 @@ impl EntityInputHandler for BrowserView {
     }
 
     /// The input method accepts what it composed as it stands.
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(marked) = self.marked.take() {
+    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        let Some(marked) = self.marked.take() else {
+            return;
+        };
+        if window.is_window_active() {
             self.send(Input::Text(marked));
         }
     }
@@ -2585,5 +2588,179 @@ mod tests {
             assert!(!bv.composing());
             assert!(bv.typed.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn unmark_text_drops_composition_without_sending_when_window_is_inactive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use base64::Engine;
+        use std::{io::Write, net::TcpListener, sync::mpsc};
+        use tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake cdp listener");
+        let port = listener.local_addr().unwrap().port();
+        let (text_tx, text_rx) = mpsc::channel::<String>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+
+        let server = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let Ok(mut socket) = tungstenite::accept(stream) else {
+                return;
+            };
+            let mut jpeg = Vec::new();
+            image::RgbImage::new(4, 2)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut jpeg),
+                    image::ImageFormat::Jpeg,
+                )
+                .unwrap();
+            let frame_data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+
+            while !server_stop.load(Ordering::Relaxed) {
+                match socket.read() {
+                    Ok(Message::Text(text)) => {
+                        let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let id = msg.get("id").and_then(serde_json::Value::as_u64);
+                        match msg["method"].as_str() {
+                            Some("Target.getTargets") => {
+                                let reply = serde_json::json!({
+                                    "id": id,
+                                    "result": {
+                                        "targetInfos": [{
+                                            "targetId": "PAGE",
+                                            "type": "page",
+                                            "url": "https://example.com/",
+                                            "title": "Example",
+                                        }]
+                                    }
+                                });
+                                let _ = socket.send(Message::text(reply.to_string()));
+                            }
+                            Some("Target.attachToTarget") => {
+                                let reply = serde_json::json!({
+                                    "id": id,
+                                    "result": { "sessionId": "S1" }
+                                });
+                                let _ = socket.send(Message::text(reply.to_string()));
+                            }
+                            Some("Page.startScreencast") => {
+                                let frame = serde_json::json!({
+                                    "method": "Page.screencastFrame",
+                                    "sessionId": "S1",
+                                    "params": {
+                                        "data": frame_data,
+                                        "sessionId": 1,
+                                        "metadata": {
+                                            "deviceWidth": 2.0,
+                                            "deviceHeight": 1.0,
+                                            "pageScaleFactor": 1,
+                                        }
+                                    }
+                                });
+                                let _ = socket.send(Message::text(frame.to_string()));
+                            }
+                            Some("Input.insertText") => {
+                                if let Some(inserted) = msg["params"]["text"].as_str() {
+                                    let _ = text_tx.send(inserted.to_owned());
+                                }
+                                let reply = serde_json::json!({
+                                    "id": id,
+                                    "sessionId": "S1",
+                                    "result": {}
+                                });
+                                let _ = socket.send(Message::text(reply.to_string()));
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(Message::Close(_)) => break,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(err))
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+
+        cx.executor().allow_parking();
+        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        let window = cx.add_window(|_, cx| {
+            BrowserView::watching(
+                "coder".into(),
+                "Chrome".into(),
+                endpoint,
+                Some("PAGE".into()),
+                Shapes::default(),
+                cx,
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.refresh().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let showing = window.read_with(&vcx, |bv, _| bv.showing()).unwrap();
+            if showing {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "browser view never became showing"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // A freshly created GPUI test window starts inactive; unmark_text must
+        // clear marked composition without sending Input.insertText.
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(
+                    !window.is_window_active(),
+                    "test requires an inactive window"
+                );
+                bv.replace_and_mark_text_in_range(None, "stale", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+                assert!(!bv.composing());
+            })
+            .unwrap();
+
+        // Active window: unmark_text sends Input.insertText; because the stream is FIFO,
+        // receiving "live" first proves "stale" was never sent.
+        window
+            .update(&mut vcx, |_, window, _| window.activate_window())
+            .unwrap();
+        vcx.run_until_parked();
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(window.is_window_active());
+                bv.replace_and_mark_text_in_range(None, "live", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+            })
+            .unwrap();
+
+        let first = text_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected active unmark_text to send Input.insertText");
+        assert_eq!(
+            first, "live",
+            "inactive window unmark_text must not send composed text"
+        );
+
+        let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
+        vcx.run_until_parked();
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port)).map(|mut s| s.write_all(b""));
+        let _ = server.join();
     }
 }
