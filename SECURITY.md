@@ -35,9 +35,11 @@ execution mode:
 - **Sandboxed:** Agent Backbone enforces OS-level confinement to the agent's
   workspace and grants, and handles credential custody (see
   `assets/docs/security.md` and `contributing/security.md` in the Agent
-  Backbone repository). Folder grants
-  outside the profile's Dedicated Workspace Root are limited to owner-approved
-  **External, read-only** folders.
+  Backbone repository). No agent—regardless of role or access level—has
+  authority outside the profile's Dedicated Workspace Root; widening it or
+  granting read access to any external host folder (including owner-approved
+  **External, read-only** folders and `agents.toolchains`) is strictly
+  root-owner-only.
 - **Unsandboxed:** The native CLI harness (such as Claude Code, Codex, OpenCode
   or Antigravity) mediates local actions under your OS account through its own
   permission prompts—answered by you, or by a managing agent granted the
@@ -132,9 +134,10 @@ capabilities. It opens no network listener and runs no daemon of its own.
     manager you gave **Unsandbox agents**), allowing a manager you gave
     **Unsandboxed prompts** to answer an unsandboxed agent's prompts, setting
     an agent or profile to act on GitHub as **You** (using your `GITHUB_TOKEN`
-    with its documented API scope caveats), and granting an owner-approved
-    **External, read-only** folder outside the Dedicated Workspace Root are
-    explicitly authorized behaviors, not Interface defects. See Agent
+    with its documented API scope caveats), and root-owner-only grants of
+    owner-approved **External, read-only** folders outside the Dedicated
+    Workspace Root (or `agents.toolchains`) are explicitly authorized
+    behaviors, not Interface defects. See Agent
     Backbone's security documentation for Backbone-owned defaults (such as
     role defaults, delegation separated from personal access, and network
     reach).

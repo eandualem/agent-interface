@@ -467,19 +467,22 @@ pub fn font_size() -> f32 {
 /// Unit tests use a folder of their own under the temporary directory, so a
 /// test that saves the current settings never replaces the person's file.
 pub fn path() -> Option<PathBuf> {
-    if cfg!(test) {
+    #[cfg(test)]
+    {
         // A new private folder per test process, so no run reads another's files.
-        static TESTS: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
-            tempfile::Builder::new()
-                .prefix("agent-interface-tests-")
-                .tempdir()
+        static TESTS: std::sync::LazyLock<Option<agent_interface_test_support::ProcessDir>> =
+            std::sync::LazyLock::new(|| {
+                agent_interface_test_support::process_dir(
+                    &std::env::temp_dir(),
+                    "agent-interface-tests-",
+                )
                 .ok()
-                .map(tempfile::TempDir::keep)
-        });
-        return TESTS
+            });
+        TESTS
             .as_ref()
-            .map(|tests| tests.join("agent-interface/settings.toml"));
+            .map(|tests| tests.path().join("agent-interface/settings.toml"))
     }
+    #[cfg(not(test))]
     path_from(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),

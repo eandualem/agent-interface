@@ -862,8 +862,11 @@ impl EntityInputHandler for BrowserView {
     }
 
     /// The input method accepts what it composed as it stands.
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(marked) = self.marked.take() {
+    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        let Some(marked) = self.marked.take() else {
+            return;
+        };
+        if window.is_window_active() {
             self.send(Input::Text(marked));
         }
     }
@@ -2585,5 +2588,110 @@ mod tests {
             assert!(!bv.composing());
             assert!(bv.typed.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn unmark_text_drops_composition_without_sending_when_window_is_inactive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use base64::Engine;
+        use std::{io::Cursor, net::TcpListener, sync::mpsc};
+        use tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake cdp listener");
+        let port = listener.local_addr().unwrap().port();
+        let (text_tx, text_rx) = mpsc::channel();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut jpeg = Cursor::new(Vec::new());
+            image::RgbImage::new(1, 1)
+                .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+                .unwrap();
+            let frame = base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner());
+
+            while let Ok(msg) = socket.read() {
+                if msg.is_close() {
+                    break;
+                }
+                let Message::Text(text) = msg else { continue };
+                let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let id = msg["id"].as_u64().unwrap_or(0);
+                let reply = match msg["method"].as_str() {
+                    Some("Target.getTargets") => format!(
+                        r#"{{"id":{id},"result":{{"targetInfos":[{{"targetId":"PAGE","type":"page"}}]}}}}"#
+                    ),
+                    Some("Target.attachToTarget") => {
+                        format!(r#"{{"id":{id},"result":{{"sessionId":"S1"}}}}"#)
+                    }
+                    Some("Page.startScreencast") => format!(
+                        r#"{{"method":"Page.screencastFrame","sessionId":"S1","params":{{"data":"{frame}","sessionId":1,"metadata":{{}}}}}}"#
+                    ),
+                    Some("Input.insertText") => {
+                        if let Some(s) = msg["params"]["text"].as_str() {
+                            let _ = text_tx.send(s.to_owned());
+                        }
+                        format!(r#"{{"id":{id},"sessionId":"S1","result":{{}}}}"#)
+                    }
+                    _ => continue,
+                };
+                let _ = socket.send(Message::text(reply));
+            }
+        });
+
+        cx.executor().allow_parking();
+        let url = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        let window = cx.add_window(|_, cx| {
+            let page = Some("PAGE".into());
+            BrowserView::watching(
+                "coder".into(),
+                "Chrome".into(),
+                url,
+                page,
+                Shapes::default(),
+                cx,
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.refresh().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !window.read_with(&vcx, |bv, _| bv.showing()).unwrap() {
+            assert!(Instant::now() < deadline, "frame timed out");
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Fresh GPUI test windows start inactive: unmark_text clears composition without sending.
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(!window.is_window_active());
+                bv.replace_and_mark_text_in_range(None, "stale", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+                assert!(!bv.composing());
+                window.activate_window();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        // Active window: FIFO ordering proves "stale" was never sent before "live".
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(window.is_window_active());
+                bv.replace_and_mark_text_in_range(None, "live", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+            })
+            .unwrap();
+
+        let first = text_rx.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(first.as_deref(), Some("live"));
+
+        let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
+        vcx.run_until_parked();
+        let _ = server.join();
     }
 }

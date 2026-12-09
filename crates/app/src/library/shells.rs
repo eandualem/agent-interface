@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// Locate the server owning an exact ordinary session in a resolved library.
@@ -100,18 +100,17 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
 /// tests use a folder of their own, so a test never records a temporary
 /// library in the person's registry. It starts absent, as on a new account.
 fn socket_directory(uid: u32) -> io::Result<PathBuf> {
-    if cfg!(test) {
+    #[cfg(test)]
+    {
         // A new private folder per test process, so no run reads another's registry.
-        static TESTS: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
-            tempfile::Builder::new()
-                .prefix("ai-tests-")
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir_in("/tmp")
-                .expect("test registry folder")
-                .keep()
-        });
-        return Ok(TESTS.join(format!("agent-interface-{uid}")));
+        static TESTS: std::sync::LazyLock<agent_interface_test_support::ProcessDir> =
+            std::sync::LazyLock::new(|| {
+                agent_interface_test_support::process_dir(Path::new("/tmp"), "ai-tests-")
+                    .expect("test registry folder")
+            });
+        Ok(TESTS.path().join(format!("agent-interface-{uid}")))
     }
+    #[cfg(not(test))]
     registry_in(std::env::var_os("TMUX_TMPDIR"), uid)
 }
 

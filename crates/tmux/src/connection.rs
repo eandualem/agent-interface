@@ -388,7 +388,8 @@ pub(crate) fn command(socket: &Path) -> io::Result<Command> {
                 .parent()
                 .ok_or_else(|| io::Error::other("socket has no parent"))?,
         )
-        .args(["-N", "-S"])
+        // These machine-readable replies are UTF-8, even in a POSIX locale.
+        .args(["-u", "-N", "-S"])
         .arg(socket);
     Ok(command)
 }
@@ -435,5 +436,39 @@ mod tests {
         assert_eq!(windows[1].index, 5);
         assert!(parse_windows(bytes, "43/200/$0").is_err());
         assert!(parse_windows(b"42/100/$0 @1 2 incomplete\\", "42/100/$0").is_err());
+    }
+
+    #[test]
+    fn window_list_query_preserves_utf8_names_in_a_posix_locale() {
+        let server = agent_interface_test_support::TmuxServer::start().unwrap();
+        server
+            .run(&[
+                "rename-window",
+                "-t",
+                agent_interface_test_support::TmuxServer::SESSION,
+                "café",
+            ])
+            .unwrap();
+        let socket = server.socket().unwrap();
+        let source = server
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                agent_interface_test_support::TmuxServer::SESSION,
+                "#{pid}/#{session_created}/#{session_id}",
+            ])
+            .unwrap();
+        let source = source.trim();
+        let identity = source.rsplit('/').next().unwrap();
+        let mut query = command(&socket).unwrap();
+        query
+            .env("LC_ALL", "C")
+            .args(["list-windows", "-t", identity, "-F", WINDOW_FORMAT]);
+        let result = crate::discovery::capture(query, Duration::from_secs(3)).unwrap();
+        assert!(result.status.success());
+        let windows = parse_windows(&result.stdout, source).unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].name, "café");
     }
 }
