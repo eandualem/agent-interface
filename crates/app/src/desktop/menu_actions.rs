@@ -340,6 +340,7 @@ impl Browser {
 
     pub(super) fn web_content_occluded(&self) -> bool {
         if self.profile_picker.is_some()
+            || self.settings.is_some()
             || self.onboarding.is_some()
             || self.profile_picker_requested
             || self.profile_content_unavailable()

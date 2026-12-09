@@ -100,7 +100,12 @@ impl Render for Browser {
             self.reset_focus = true;
         }
         if std::mem::take(&mut self.reset_focus) {
-            if let Some((picker, _)) = &self.profile_picker {
+            if let Some((settings, _)) = &self.settings {
+                let focus = settings.read(cx).focus_handle();
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            } else if let Some((picker, _)) = &self.profile_picker {
                 let focus = picker.read(cx).focus_handle(cx);
                 // Preserve a focused input inside the active overlay while
                 // restoring only a missing/outside focus after layout updates.
@@ -1138,7 +1143,8 @@ impl Render for Browser {
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
-                    if browser.profile_picker.is_some() {
+                    // Settings and the profile picker have the keyboard.
+                    if browser.profile_picker.is_some() || browser.settings.is_some() {
                         return;
                     }
                     // First run has the keyboard until it fades.
@@ -1422,6 +1428,11 @@ impl Render for Browser {
                 self.onboarding
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
+            )
+            .children(
+                self.settings
+                    .as_ref()
+                    .map(|(view, _)| settings_window::layer(view.clone(), cx)),
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.

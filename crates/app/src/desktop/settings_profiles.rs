@@ -183,6 +183,7 @@ impl Profiles {
                         .find(|w| w.read(cx).is_ok_and(|b| b.directory == directory))
                     {
                         let _ = w.update(cx, |b, window, cx| {
+                            b.dismiss_settings(cx);
                             b.open_profile_connections(&profile, &name, window, cx)
                         });
                     }
@@ -234,6 +235,8 @@ fn show_in_browser(
             if let Some(client) = client {
                 browser.use_profile_client(client);
             }
+            // What opens is in the window, under Settings.
+            browser.dismiss_settings(cx);
             browser.open_from_setup(open, None, window, cx);
         });
     }
@@ -246,6 +249,7 @@ fn new_profile(origin: &Origin, client: Option<Client>, cx: &mut App) {
                 browser.use_profile_client(client);
             }
             window.activate_window();
+            browser.dismiss_settings(cx);
             browser.open_profile_flow(String::new(), window, cx);
         });
     }

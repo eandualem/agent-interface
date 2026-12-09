@@ -328,7 +328,7 @@ background runs, connections, skills, next-start policies and usage.
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
-workspace window can be seen (a Settings window does not count). Team, Activity
+workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three

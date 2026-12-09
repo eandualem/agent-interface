@@ -35,6 +35,10 @@ impl Browser {
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Over the panes, Settings is what Close closes.
+        if self.settings.is_some() {
+            return self.dismiss_settings(cx);
+        }
         if self.saving || self.save_failed || self.close_pending {
             return;
         }
@@ -144,7 +148,7 @@ impl Browser {
     }
 
     pub(super) fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        if self.saving || self.save_failed || self.settings.is_some() {
             return;
         }
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
@@ -214,6 +218,9 @@ impl Browser {
     }
 
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
         self.close_tab_id(None, window, cx);
     }
 

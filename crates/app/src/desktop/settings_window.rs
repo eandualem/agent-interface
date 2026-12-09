@@ -1,7 +1,11 @@
-//! The native Settings window: appearance applies to every open window at
-//! once and is saved in the settings file. Built from the design components.
+//! Settings, a layer over the main window it was opened from: appearance
+//! applies to every open window at once and is saved in the settings file.
+//! Built from the design components.
 
-use gpui::{App, Context, Global, SharedString, Window, WindowHandle, div, prelude::*, px, size};
+use gpui::{
+    AnyElement, App, BoxShadow, Context, Entity, EventEmitter, Global, MouseButton, SharedString,
+    WeakEntity, Window, WindowHandle, div, point, prelude::*, px,
+};
 
 use super::{
     Browser, components as ui,
@@ -97,50 +101,58 @@ fn theme_list() -> Vec<(themes::Entry, Option<design::Colors>)> {
         .collect()
 }
 
-struct Open(WindowHandle<SettingsWindow>);
+/// Settings asks the window it is over to close it: Escape, the close
+/// button or a click outside.
+pub struct Dismiss;
+impl EventEmitter<Dismiss> for SettingsWindow {}
+
+/// The open Settings and the main window it is over. Weak, so a closed
+/// window takes its Settings with it.
+struct Open {
+    host: WindowHandle<Browser>,
+    view: WeakEntity<SettingsWindow>,
+}
 impl Global for Open {}
+
+fn open(cx: &App) -> Option<(WindowHandle<Browser>, Entity<SettingsWindow>)> {
+    let open = cx.try_global::<Open>()?;
+    Some((open.host, open.view.upgrade()?))
+}
 
 /// Tell an open Settings › Profiles page that a profile's sign-in pane closed.
 pub fn sign_in_ended(profile_id: &str, runtime: &str, cx: &mut App) {
-    let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) else {
+    let Some((_, view)) = open(cx) else {
         return;
     };
-    let _ = handle.update(cx, |view, _, cx| {
+    view.update(cx, |view, cx| {
         if let Some(profiles) = &view.profiles {
             profiles.update(cx, |page, cx| page.sign_in_ended(profile_id, runtime, cx));
         }
     });
 }
 
-/// Whether `window` may close now: always, unless it is Settings holding
-/// unsaved theme edits, which asks on the first request.
+/// Whether `window` may close now: always, unless Settings is over it
+/// holding unsaved theme edits, which it asks about on the first request.
 pub fn may_close_window(window: gpui::AnyWindowHandle, cx: &mut App) -> bool {
-    let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) else {
-        return true;
-    };
-    if handle.window_id() != window.window_id() {
-        return true;
+    match open(cx) {
+        Some((host, view)) if host.window_id() == window.window_id() => {
+            view.update(cx, |view, cx| view.may_close(cx))
+        }
+        _ => true,
     }
-    handle
-        .update(cx, |view, _, cx| view.may_close(cx))
-        .unwrap_or(true)
 }
 
 /// Whether the app may quit now. With unsaved theme edits, the first
 /// request brings Settings forward and asks; a second quits.
 pub fn may_quit(cx: &mut App) -> bool {
-    let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) else {
+    let Some((host, view)) = open(cx) else {
         return true;
     };
-    handle
-        .update(cx, |view, window, cx| {
-            let may = view.may_close(cx);
-            if !may {
-                window.activate_window();
-            }
-            may
-        })
-        .unwrap_or(true)
+    let may = view.update(cx, |view, cx| view.may_close(cx));
+    if !may {
+        let _ = host.update(cx, |_, window, _| window.activate_window());
+    }
+    may
 }
 
 /// Bring Settings forward on its Pro page, where sign-up is.
@@ -148,8 +160,8 @@ pub fn show_pro(cx: &mut App) {
     // After the click that asked, so the workspace it came from can be read.
     cx.defer(|cx| {
         show(cx);
-        if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
-            let _ = handle.update(cx, |view, _, cx| {
+        if let Some((_, view)) = open(cx) {
+            view.update(cx, |view, cx| {
                 view.select_page(Page::Pro, cx);
                 // As choosing a page does: a shortcut being recorded stops.
                 view.recording = None;
@@ -160,46 +172,132 @@ pub fn show_pro(cx: &mut App) {
     });
 }
 
-/// Bring the Settings window forward, opening it if it is not open.
+/// Bring Settings forward over the active main window, opening it there if
+/// it is not open. Opened from another window, it moves to that one.
 pub fn show(cx: &mut App) {
     let origin = super::settings_profiles::Origin::capture(cx);
-    let active_browser = cx
-        .active_window()
-        .and_then(|w| w.downcast::<Browser>())
-        .is_some();
-    let open = cx.try_global::<Open>().map(|Open(handle)| *handle);
-    if let Some(handle) = open
-        && handle
-            .update(cx, |settings, window, cx| {
+    let active = cx.active_window().and_then(|w| w.downcast::<Browser>());
+    let Some(host) = active.or_else(|| super::browser_window(cx)) else {
+        return;
+    };
+    if let Some((open_host, view)) = open(cx) {
+        if open_host.window_id() == host.window_id() {
+            view.update(cx, |settings, cx| {
                 if settings
                     .origin
-                    .retarget(active_browser.then(|| origin.clone()))
+                    .retarget(active.is_some().then(|| origin.clone()))
                 {
                     settings.profiles = None;
                     cx.notify();
                 }
+            });
+            let _ = host.update(cx, |_, window, cx| {
                 window.activate_window();
-            })
-            .is_ok()
-    {
-        return;
+                let focus = view.read(cx).focus_handle();
+                window.focus(&focus, cx);
+            });
+            return;
+        }
+        // Unsaved theme edits keep it where it is, asking about them.
+        if !view.update(cx, |view, cx| view.may_close(cx)) {
+            let _ = open_host.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        let _ = open_host.update(cx, |browser, _, cx| browser.close_settings(cx));
     }
-    let t = tokens();
-    let options = super::window_options(
-        "Settings",
-        size(px(t.size.settings_width), px(t.size.settings_height)),
-        size(
-            px(t.size.settings_width - t.size.panel_width / 2.0),
-            px(t.size.settings_height - t.size.panel_width / 2.0),
-        ),
-        t.size.window_controls_y,
-        cx,
-    );
-    if let Ok(handle) = cx.open_window(options, |window, cx| {
-        cx.new(|cx| SettingsWindow::build(origin, themes::vscode::chosen(), window, cx))
-    }) {
-        cx.set_global(Open(handle));
+    let vscode = themes::vscode::chosen();
+    let _ = host.update(cx, |browser, window, cx| {
+        window.activate_window();
+        browser.open_settings(origin, vscode, window, cx);
+    });
+}
+
+impl Browser {
+    fn open_settings(
+        &mut self,
+        origin: super::settings_profiles::Origin,
+        vscode: Option<themes::vscode::Chosen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| SettingsWindow::build(origin, vscode, window, cx));
+        let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
+            browser.dismiss_settings(cx)
+        });
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        if let Some(host) = window.window_handle().downcast::<Browser>() {
+            cx.set_global(Open {
+                host,
+                view: view.downgrade(),
+            });
+        }
+        self.settings = Some((view, dismiss));
+        cx.notify();
     }
+
+    /// Close Settings, unless it holds unsaved theme edits: then it shows
+    /// them and asks, and the next request closes it.
+    pub(super) fn dismiss_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.settings
+            && view.update(cx, |view, cx| view.may_close(cx))
+        {
+            self.close_settings(cx);
+        }
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            if cx.has_global::<Open>() {
+                cx.remove_global::<Open>();
+            }
+            self.reset_focus = true;
+            cx.notify();
+        }
+    }
+}
+
+/// Settings over its main window: a dimmed window, Settings in the middle.
+/// A press on the dimmed part closes it.
+pub(super) fn layer(view: Entity<SettingsWindow>, cx: &mut Context<Browser>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id("settings-layer")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        // Clear of the title bar, where macOS draws the window buttons.
+        .pt(px(t.size.titlebar))
+        .pb(px(t.space.s24))
+        .px(px(t.space.s24))
+        .bg(c.shadow)
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|browser, _, _, cx| browser.dismiss_settings(cx)),
+        )
+        .child(
+            div()
+                .size_full()
+                .max_w(px(t.size.settings_width))
+                .max_h(px(t.size.settings_height))
+                .rounded(px(t.radius.popover))
+                .overflow_hidden()
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .shadow(vec![BoxShadow {
+                    color: c.shadow.into(),
+                    offset: point(px(0.0), px(t.size.popover_shadow_offset)),
+                    blur_radius: px(t.size.popover_shadow_blur),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(view),
+        )
+        .into_any_element()
 }
 
 impl SettingsWindow {
@@ -210,6 +308,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = window.window_handle().window_id();
+        // Closing the window under Settings asks about unsaved theme edits.
         let closing = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             closing
@@ -247,6 +346,10 @@ impl SettingsWindow {
             editing: None,
             _keys: keys,
         }
+    }
+
+    pub(super) fn focus_handle(&self) -> gpui::FocusHandle {
+        self.focus.clone()
     }
 
     #[cfg(test)]
@@ -1415,9 +1518,13 @@ impl SettingsWindow {
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 // One requested value for every window, so
                                 // their libraries agree with the switch.
-                                for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
-                                    let _ = window.update(cx, |browser, _, cx| browser.set_show_agents(!shown, cx));
-                                }
+                                // Deferred: the window Settings is over is
+                                // busy with this click until it returns.
+                                cx.defer(move |cx| {
+                                    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
+                                        let _ = window.update(cx, |browser, _, cx| browser.set_show_agents(!shown, cx));
+                                    }
+                                });
                                 cx.notify();
                             })),
                     ),
@@ -1458,15 +1565,7 @@ impl Render for SettingsWindow {
             .bg(c.panel)
             .border_r(px(t.size.hairline))
             .border_color(c.line)
-            .child(
-                div()
-                    .id("settings-titlebar")
-                    .h(px(t.size.titlebar))
-                    .flex_shrink_0()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                        window.start_window_move()
-                    }),
-            );
+            .child(div().h(px(t.space.s12)).flex_shrink_0());
         for (page, name, icon) in pages {
             let chosen = self.page == page;
             nav = nav.child(
@@ -1515,11 +1614,18 @@ impl Render for SettingsWindow {
                 div().flex().flex_col().pt(px(t.space.s12)).child(pro)
             }
         };
-        let body = ui::text(
+        ui::text(
             div()
+                .relative()
                 .size_full()
                 .flex()
                 .track_focus(&self.focus)
+                .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                        cx.emit(Dismiss);
+                        cx.stop_propagation();
+                    }
+                }))
                 .bg(c.surface)
                 .text_color(c.text)
                 .font_family(t.font.ui.clone()),
@@ -1532,7 +1638,7 @@ impl Render for SettingsWindow {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .pt(px(t.size.titlebar - t.space.s24))
+                .pt(px(t.space.s20))
                 .px(px(t.space.s24))
                 // The editor scrolls itself and fills the page.
                 .when(editing, |el| el.flex().flex_col())
@@ -1547,8 +1653,17 @@ impl Render for SettingsWindow {
                         .child(error),
                     )
                 }),
-        );
-        super::window_controls::frame(body, "Settings", window, cx)
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(t.space.s8))
+                .right(px(t.space.s8))
+                .child(
+                    ui::icon_button("settings-close", "x")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                ),
+        )
     }
 }
 
