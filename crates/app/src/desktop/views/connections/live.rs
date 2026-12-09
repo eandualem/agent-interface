@@ -1038,20 +1038,17 @@ impl Pane {
         }
     }
 
+    /// The records shown: the preview's, or the service's last snapshot.
+    pub(super) fn overview(&self) -> Option<&api::Overview> {
+        match &self.preview {
+            Some(sample) => Some(&sample.overview),
+            None => Some(&self.live.snapshot.as_ref()?.summary.overview),
+        }
+    }
+
     /// This profile's connection ID, from the records shown.
     fn local_id(&self) -> Option<String> {
-        match &self.preview {
-            Some(sample) => Some(sample.overview.local_id.clone()),
-            None => Some(
-                self.live
-                    .snapshot
-                    .as_ref()?
-                    .summary
-                    .overview
-                    .local_id
-                    .clone(),
-            ),
-        }
+        Some(self.overview()?.local_id.clone())
     }
 
     /// Send a decision whose control goes away once it is made, first moving
@@ -1075,11 +1072,15 @@ impl Pane {
         }
         match &self.live.form {
             // Only an ID Agent Backbone would take is sent.
+            // A profile already asked or connected is shown, not asked again.
             Some(Form::Connect) => {
                 if let Some(local) = self.local_id()
                     && let rules::IdCheck::Valid { id, .. } = rules::check_id(&value, &local)
                 {
-                    self.change(Change::Invite(id), cx)
+                    match self.overview().and_then(|o| existing(o, &id)) {
+                        Some(found) => self.pick(Some(found), cx),
+                        None => self.change(Change::Invite(id), cx),
+                    }
                 }
             }
             Some(Form::Revise(m)) => {
@@ -1093,6 +1094,24 @@ impl Pane {
             _ => {}
         }
     }
+}
+
+/// What already stands between this profile and `peer_id`: a request either
+/// way that waits for its answer, or a connection. Agent Backbone refuses a
+/// new request to such a profile.
+pub(super) fn existing(overview: &api::Overview, peer_id: &str) -> Option<Selection> {
+    overview
+        .connections
+        .iter()
+        .find(|p| p.connection.peer_id == peer_id && p.state == "connected")
+        .map(|p| Selection::Peer(p.connection.clone()))
+        .or_else(|| {
+            overview
+                .invitations
+                .iter()
+                .find(|r| r.peer_id == peer_id && r.state == "pending")
+                .map(|r| Selection::Request(r.request_id.clone()))
+        })
 }
 
 /// A change's repeat key: Agent Backbone takes only a UUIDv7 in 32 hex digits
@@ -1424,6 +1443,61 @@ mod tests {
                 notice.contains("Already connected to this peer."),
                 "unexpected notice: {notice}"
             );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_shows_a_request_already_waiting_instead_of_sending(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let waiting = "0190c3a2c1107a3b8c9d0e1f2a3b4c03";
+            let mut overview = peer_overview();
+            overview["invitations"].as_array_mut().unwrap().push(json!({
+                "request_id": waiting,
+                "peer_id": target_id,
+                "display_name": null,
+                "direction": "outgoing",
+                "expires_at": "2026-12-17T00:00:00Z",
+                "state": "pending",
+                "generation": null,
+            }));
+            let mut harness = open_connections(
+                "conn-invite-waiting",
+                move |backbone| {
+                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.live.form.is_none() && c.live.selected == Some(Selection::Request(waiting.into()))
+            });
+            harness.draw();
+            let sent = harness.backbone.requests()[since..]
+                .iter()
+                .any(|r| r.method == "POST");
+            let notice = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .notice
+                    .clone()
+            });
+            assert!(!sent, "a second request was sent");
+            assert_eq!(notice, None);
             harness.finish();
         }
 

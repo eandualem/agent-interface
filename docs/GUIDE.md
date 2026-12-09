@@ -710,7 +710,9 @@ Connections takes an empty pane in the current tab, else opens beside the
 pane you are in, and Option-click opens it in a new tab instead. It shows
 this profile's connection ID with **Copy ID**, **Connect a profile** to send a
 request, incoming and outgoing requests to accept or decline, and a review gate
-for each direction of a connection.
+for each direction of a connection. Pasting the ID of a profile you are
+connected with, or one whose request waits for its answer either way, offers
+**Show connection** or **Show request** in place of sending another.
 
 A connection the relay stopped knowing, because it went unused too long or the
 relay changed, ends by itself: its thread says **The relay forgot this
