@@ -185,3 +185,222 @@ fn reads_backbones_result_fixtures() {
         }
     );
 }
+
+#[test]
+fn request_constructors_validate_inputs_and_expose_cancel_only_for_join() {
+    assert!(Request::discover("").is_err());
+    assert!(Request::discover("bad id with spaces").is_err());
+
+    let discover = Request::discover(JOIN).unwrap();
+    assert_eq!(discover.request_id(), JOIN);
+    assert!(discover.bytes(Action::Discover).is_some());
+    assert!(discover.bytes(Action::Join).is_none());
+    assert!(discover.bytes(Action::Cancel).is_none());
+
+    // Invalid headless home (not 64 hex), invalid address, and oversized/invalid code are refused.
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Headless {
+                profile_id: "1a2b3c4d5e6f".into(),
+                home: "short".into(),
+                addresses: vec!["203.0.113.5:7480".into()],
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Code {
+                code: "x".repeat(257),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Code {
+                code: "bad code".into(),
+            },
+        )
+        .is_err()
+    );
+
+    // Join exposes both Join and Cancel bytes with the identical request_id.
+    let join = Request::join(
+        JOIN,
+        &Start::Code {
+            code: "JOIN-1234".into(),
+        },
+    )
+    .unwrap();
+    assert!(join.bytes(Action::Discover).is_none());
+    let join_body = value(join.bytes(Action::Join).unwrap());
+    let cancel_body = value(join.bytes(Action::Cancel).unwrap());
+    assert_eq!(join_body["action"], "join_profile");
+    assert_eq!(cancel_body["action"], "cancel_join_profile");
+    assert_eq!(join_body["request_id"], JOIN);
+    assert_eq!(cancel_body["request_id"], JOIN);
+}
+
+#[test]
+fn stream_rejects_out_of_sequence_foreign_request_and_trailing_lines_after_result() {
+    let request = from_discovery();
+
+    // Non-increasing sequence number poisons the stream.
+    let mut seq_stream = request.stream(Action::Join);
+    let step2 = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 2,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert_eq!(seq_stream.push(step2.as_bytes()).unwrap().len(), 1);
+    assert!(seq_stream.push(step2.as_bytes()).is_err());
+
+    // Foreign request_id poisons the stream.
+    let mut foreign = request.stream(Action::Join);
+    let other_req = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f99", "seq": 1,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert!(foreign.push(other_req.as_bytes()).is_err());
+
+    // Trailing line after a terminal result poisons the stream.
+    let mut trailing = request.stream(Action::Join);
+    let denied = result(
+        "join_profile",
+        "failed",
+        "join_denied",
+        "new_request",
+        json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"}),
+    );
+    assert_eq!(trailing.push(&denied).unwrap().len(), 1);
+    let after = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 8,
+            "type": "step", "action": "join_profile", "step": "extra", "status": "done",
+        })
+    );
+    assert!(trailing.push(after.as_bytes()).is_err());
+
+    // Finishing without any result line returns Err(Error::Invalid).
+    let empty = request.stream(Action::Join);
+    assert!(empty.finish().is_err());
+}
+
+#[test]
+fn stream_decodes_discovered_profiles_and_rejects_invalid_home() {
+    let discover = Request::discover(JOIN).unwrap();
+    let valid = result(
+        "discover_profiles",
+        "completed",
+        "discovered",
+        "same_request",
+        json!({
+            "profiles": [{
+                "profile_id": "1a2b3c4d5e6f",
+                "profile_name": "Team\nLine",
+                "home": HOME,
+                "addresses": ["203.0.113.5:7480"],
+            }]
+        }),
+    );
+    assert_eq!(
+        outcome(&discover, Action::Discover, &valid).unwrap(),
+        Outcome::Discovered(vec![Announced {
+            profile_id: "1a2b3c4d5e6f".into(),
+            profile_name: "Team Line".into(),
+            home: HOME.into(),
+            addresses: vec!["203.0.113.5:7480".into()],
+        }])
+    );
+
+    let bad_home = result(
+        "discover_profiles",
+        "completed",
+        "discovered",
+        "same_request",
+        json!({
+            "profiles": [{
+                "profile_id": "1a2b3c4d5e6f",
+                "profile_name": "Team",
+                "home": "not-64-hex",
+                "addresses": [],
+            }]
+        }),
+    );
+    assert!(outcome(&discover, Action::Discover, &bad_home).is_err());
+}
+
+#[test]
+fn stream_decodes_approval_required_and_rejects_foreign_profile_or_bad_fingerprint() {
+    let request = from_discovery();
+    let exchange = "0123456789abcdef0123456789abcdef";
+    let valid = result(
+        "join_profile",
+        "action_required",
+        "approval_required",
+        "same_request",
+        json!({
+            "join_id": JOIN,
+            "profile_id": "1a2b3c4d5e6f",
+            "profile_name": "Team",
+            "fingerprint": "SHA256:aa:bb:cc:dd",
+            "exchange": exchange,
+            "expires_at": "2026-12-09T12:00:00Z",
+        }),
+    );
+    assert_eq!(
+        outcome(&request, Action::Join, &valid).unwrap(),
+        Outcome::AwaitApproval(Pending {
+            join_id: JOIN.into(),
+            profile_id: "1a2b3c4d5e6f".into(),
+            profile_name: "Team".into(),
+            fingerprint: "SHA256:aa:bb:cc:dd".into(),
+            exchange: exchange.into(),
+            expires_at: "2026-12-09T12:00:00Z".into(),
+        })
+    );
+
+    // Mismatched profile_id for a headless join is refused.
+    let foreign_profile = result(
+        "join_profile",
+        "action_required",
+        "approval_required",
+        "same_request",
+        json!({
+            "join_id": JOIN,
+            "profile_id": "0a0b0c0d0e0f",
+            "profile_name": "Other",
+            "fingerprint": "SHA256:aa:bb:cc:dd",
+            "exchange": exchange,
+            "expires_at": "2026-12-09T12:00:00Z",
+        }),
+    );
+    assert!(outcome(&request, Action::Join, &foreign_profile).is_err());
+
+    // Malformed fingerprint prefix is refused.
+    let bad_fp = result(
+        "join_profile",
+        "action_required",
+        "approval_required",
+        "same_request",
+        json!({
+            "join_id": JOIN,
+            "profile_id": "1a2b3c4d5e6f",
+            "profile_name": "Team",
+            "fingerprint": "MD5:aa:bb",
+            "exchange": exchange,
+            "expires_at": "2026-12-09T12:00:00Z",
+        }),
+    );
+    assert!(outcome(&request, Action::Join, &bad_fp).is_err());
+}

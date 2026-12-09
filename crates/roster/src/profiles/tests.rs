@@ -277,3 +277,129 @@ mod access;
 mod browsers;
 mod peer_shares;
 mod peers;
+
+#[test]
+fn connection_start_agent_posts_resume_flag_and_rejects_invalid_agent_or_binding_mismatch() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let accepted = json!({
+        "ok": true,
+        "session": "coder",
+        "already_existed": false,
+        "ready": "not_waited",
+        "reason": null,
+    });
+    let mismatch = json!({"detail": {"code": "binding_mismatch", "message": "Profile binding does not match."}});
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, accepted), (409, mismatch)],
+    );
+
+    let connection = profile.connect().unwrap();
+    // Invalid agent name is refused locally without hitting the socket.
+    assert!(matches!(
+        connection.start_agent("../bad", false),
+        crate::lifecycle::Outcome::Refused(_)
+    ));
+
+    assert!(matches!(
+        connection.start_agent("coder", true),
+        crate::lifecycle::Outcome::Accepted(_)
+    ));
+    assert!(matches!(
+        connection.start_agent("coder", false),
+        crate::lifecycle::Outcome::Refused(msg) if msg.contains("profile binding was refused")
+    ));
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].starts_with("post /api/agents/coder/start "));
+    assert!(requests[1].contains("\"resume\":true"));
+    assert!(requests[1].contains("\"wait\":false"));
+}
+
+#[test]
+fn connection_stop_agent_includes_registration_query_and_rejects_bad_registration_locally() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let server = serve(listener, vec![(200, identity), (200, json!({}))]);
+
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.stop_agent("coder", Some("bad reg!")),
+        crate::lifecycle::ActionOutcome::Refused(
+            "This agent's registration could not be verified.".into()
+        )
+    );
+
+    let reg = "019a7b201f007a528b136c4d2e9f0a17";
+    assert_eq!(
+        connection.stop_agent("coder", Some(reg)),
+        crate::lifecycle::ActionOutcome::Done("Stopped coder.".into())
+    );
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with(&format!(
+        "post /api/agents/coder/stop?expected_registration_id={reg} "
+    )));
+}
+
+#[test]
+fn connection_restart_agent_posts_resume_and_start_flags() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, json!({})), (409, json!({}))],
+    );
+
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.restart_agent("coder", false),
+        crate::lifecycle::ActionOutcome::Done("Restarting coder…".into())
+    );
+    assert!(matches!(
+        connection.restart_agent("coder", true),
+        crate::lifecycle::ActionOutcome::Refused(msg) if msg.contains("restart in progress")
+    ));
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].starts_with("post /api/agents/coder/restart "));
+    assert!(requests[1].contains("\"resume\":false"));
+    assert!(requests[1].contains("\"start\":true"));
+}
+
+#[test]
+fn connection_remove_agent_stops_then_deletes_and_treats_404_stop_as_removed() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, json!({})),
+            (200, json!({})),
+            (404, json!({})),
+        ],
+    );
+
+    let connection = profile.connect().unwrap();
+    let reg = "019a7b201f007a528b136c4d2e9f0a17";
+    assert_eq!(connection.remove_agent("coder", reg), Ok(()));
+    // A 404 on stop counts as already removed without sending DELETE.
+    assert_eq!(connection.remove_agent("coder", reg), Ok(()));
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[1].starts_with(&format!(
+        "post /api/agents/coder/stop?expected_registration_id={reg} "
+    )));
+    assert!(requests[2].starts_with(&format!(
+        "delete /api/agents/coder?expected_registration_id={reg} "
+    )));
+    assert!(requests[3].starts_with(&format!(
+        "post /api/agents/coder/stop?expected_registration_id={reg} "
+    )));
+}
