@@ -800,3 +800,159 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
         second
     );
 }
+
+/// Enable cross-thread wakes from real OS threads (e.g. background saves,
+/// `input_queue`, or FakeBackbone-backed workers).
+///
+/// Calling `allow_parking()` sets `gpui-pre-scheduler`'s `parking_allowed_once`
+/// flag, which disables cross-thread `assert_correct_thread`, while immediately
+/// calling `forbid_parking()` keeps `run_until_parked()` draining runnable work
+/// without advancing simulated time.
+pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    cx.executor().forbid_parking();
+}
+
+/// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
+/// [`Store`] tempdir and optional [`FakeBackbone`] + [`LiveAgents`].
+pub(super) struct BrowserHarness {
+    pub dir: tempfile::TempDir,
+    pub server: Option<FakeBackbone>,
+    pub agents: Option<super::agent_status::LiveAgents>,
+    pub window: gpui::WindowHandle<Browser>,
+}
+
+impl BrowserHarness {
+    pub fn start(
+        bound_label: Option<&str>,
+        empty_pane: bool,
+        snapshot: agent_interface_roster::Snapshot,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Self, gpui::VisualTestContext) {
+        // Browser saves on a background executor and starts a Library watcher
+        // OS thread on completion; keeping parking allowed permits cross-thread
+        // wakes without advancing repeating view timers during teardown.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open_or_create(dir.path()).unwrap());
+
+        let server = bound_label.map(|label| {
+            let server = FakeBackbone::start(label);
+            server.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(serde_json::json!({ "items": [] })),
+            );
+            server.route(
+                "GET",
+                "/api/policies",
+                FakeReply::ok(serde_json::json!({ "items": [] })),
+            );
+            server.route(
+                "GET",
+                "/api/documents?limit=100",
+                FakeReply::ok(serde_json::json!({
+                    "items": [],
+                    "has_more": false,
+                    "next_before_id": null,
+                })),
+            );
+            server.route(
+                "GET",
+                "/api/sheets?limit=50",
+                FakeReply::ok(serde_json::json!({
+                    "items": [],
+                    "next_cursor": null,
+                })),
+            );
+            server
+        });
+
+        let mut store = Store::open_existing_writable(dir.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(Some("First".into()), "/work".into(), empty_pane);
+        if let Some(server) = &server {
+            model.workspaces[0].profile_id = Some(server.profile_id().to_owned());
+        }
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+        let mut browser = Browser {
+            layout: Some(WindowLayout::new(store.load().unwrap())),
+            directory: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let mut agents_out = None;
+        if let Some(server) = &server {
+            let conn = server.connection();
+            let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+            assert!(browser.workspace_profiles.bind(&space, conn.clone()));
+            let agents =
+                super::agent_status::LiveAgents::for_identity(conn.identity().clone(), snapshot);
+            browser
+                .workspace_rosters
+                .insert(space.id.clone(), (conn.connection_key(), agents.clone()));
+            agents_out = Some(agents);
+        }
+
+        let window = cx.add_window(move |_, cx| {
+            browser.navigation = Some(cx.focus_handle());
+            browser
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        (
+            Self {
+                dir,
+                server,
+                agents: agents_out,
+                window,
+            },
+            vcx,
+        )
+    }
+
+    pub fn wait_until(&self, vcx: &mut gpui::VisualTestContext, check: impl Fn(&Browser) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            vcx.refresh().expect("Browser window refresh failed");
+            if self.window.read_with(vcx, |b, _| check(b)).unwrap() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Browser"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    pub fn wait_for_save(&self, vcx: &mut gpui::VisualTestContext) {
+        self.wait_until(vcx, |b| !b.saving);
+    }
+
+    pub fn reload_model(&self) -> Layout {
+        let store = Store::open_existing_writable(self.dir.path()).unwrap();
+        store.load().unwrap().model().clone()
+    }
+
+    pub fn close(self, vcx: &mut gpui::VisualTestContext) {
+        self.window
+            .update(vcx, |browser, window, cx| {
+                browser.stop_reader(cx);
+                for (chooser, _) in browser.new_panes.values() {
+                    chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+                }
+                browser.new_panes.clear();
+                browser.views.clear();
+                window.remove_window();
+            })
+            .expect("Browser window close update failed");
+        vcx.run_until_parked();
+        drop(self.server);
+        drop(self.dir);
+    }
+}

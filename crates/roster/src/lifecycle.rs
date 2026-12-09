@@ -246,4 +246,165 @@ mod tests {
             Outcome::Refused(reason) if reason.contains("could not resume")
         ));
     }
+
+    #[test]
+    fn start_response_decodes_accepted_already_running_inbox_only_and_session_mismatch() {
+        let accepted = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": false,
+                    "ready": "not_waited",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert!(matches!(accepted, Outcome::Accepted(_)));
+
+        let running = start_response(
+            "coder",
+            true,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": true,
+                    "ready": "ready",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(running, Outcome::AlreadyRunning);
+
+        let inbox_only = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": false,
+                    "ready": "inbox_only",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert!(matches!(inbox_only, Outcome::Refused(_)));
+
+        let wrong_session = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "other",
+                    "already_existed": false,
+                    "ready": "ready",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(wrong_session, Outcome::Unknown);
+    }
+
+    #[test]
+    fn start_response_extracts_refusal_reasons_and_marks_ambiguous_5xx_unknown() {
+        for (body, expected) in [
+            (
+                r#"{"detail":{"message":"Line one\nLine two"}}"#,
+                "Line one Line two",
+            ),
+            (r#"{"detail":"Profile locked"}"#, "Profile locked"),
+            (r#"{"reason":"Folder missing"}"#, "Folder missing"),
+        ] {
+            assert_eq!(
+                start_response("coder", false, Ok((503, body.as_bytes().to_vec()))),
+                Outcome::Refused(expected.into())
+            );
+        }
+
+        // Empty refusal bodies fall back to Outcome::Refused rather than Unknown.
+        assert!(matches!(
+            start_response("coder", false, Ok((422, Vec::new()))),
+            Outcome::Refused(_)
+        ));
+        assert!(matches!(
+            start_response("coder", false, Ok((503, Vec::new()))),
+            Outcome::Refused(_)
+        ));
+
+        // Ambiguous 5xx and transport failures never look like refusals.
+        for reply in [
+            Ok((500, b"{\"detail\":\"boom\"}".to_vec())),
+            Ok((502, Vec::new())),
+            Ok((504, Vec::new())),
+            Err(()),
+        ] {
+            assert_eq!(start_response("coder", false, reply), Outcome::Unknown);
+        }
+    }
+
+    #[test]
+    fn stop_and_restart_responses_distinguish_done_refusals_and_ambiguous_5xx() {
+        assert!(matches!(
+            stop_response("coder", Ok((200, b"{}".to_vec()))),
+            ActionOutcome::Done(_)
+        ));
+        assert!(matches!(
+            restart_response("coder", Ok((202, b"{}".to_vec()))),
+            ActionOutcome::Done(_)
+        ));
+
+        assert_eq!(
+            stop_response(
+                "coder",
+                Ok((
+                    409,
+                    b"{\"detail\":{\"message\":\"Registration changed\"}}".to_vec()
+                ))
+            ),
+            ActionOutcome::Refused("Registration changed".into())
+        );
+        assert!(matches!(
+            stop_response("coder", Ok((404, Vec::new()))),
+            ActionOutcome::Refused(_)
+        ));
+        assert!(matches!(
+            restart_response("coder", Ok((409, Vec::new()))),
+            ActionOutcome::Refused(_)
+        ));
+
+        for reply in [
+            Ok((500, Vec::new())),
+            Ok((502, Vec::new())),
+            Ok((504, Vec::new())),
+            Err(()),
+        ] {
+            assert_eq!(
+                stop_response("coder", reply.clone()),
+                ActionOutcome::Unknown
+            );
+            assert_eq!(restart_response("coder", reply), ActionOutcome::Unknown);
+        }
+    }
+
+    #[test]
+    fn service_reason_rejects_body_exceeding_response_limit() {
+        let oversized = format!(
+            "{{\"detail\":\"{}\"}}",
+            "x".repeat(crate::RESPONSE_LIMIT + 1)
+        );
+        assert_eq!(service_reason(oversized.as_bytes()), None);
+    }
 }

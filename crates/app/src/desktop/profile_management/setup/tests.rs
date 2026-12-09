@@ -392,3 +392,297 @@ fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
         &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 99)
     ));
 }
+
+fn started_reply(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "session": name,
+        "name": name,
+        "working_directory": "/tmp",
+        "runtime": "claude",
+        "model": null,
+        "repo": "",
+        "already_existed": false,
+        "ready": "not_waited",
+        "evidence": []
+    })
+}
+
+#[gpui::test]
+fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("fresh-agent");
+    let server = crate::desktop::tests::FakeBackbone::start("setup-start");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request_id = "019a7c105c407a108b203c40d5e6f701";
+    let request = Request {
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::new("worker", &folder, "claude", None, None).unwrap(),
+        create: Some(folder.clone()),
+        request_id: request_id.into(),
+        elsewhere: None,
+    };
+
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None::<(String, String)>));
+    let opened_ref = opened.clone();
+    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let backed_ref = backed.clone();
+
+    let window = cx.add_window(|_, cx| Pane::served(request, "Back", cx));
+    let pane = window.root(cx).unwrap();
+    let _open_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, event: &Open, _| {
+            if let Open::Agent { profile_id, name } = event {
+                *opened_ref.borrow_mut() = Some((profile_id.clone(), name.clone()));
+            }
+        })
+    });
+    let _back_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Back, _| {
+            backed_ref.set(true);
+        })
+    });
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(folder.is_dir());
+    let post = server.wait_for_request(0, "POST", "/api/agents/start");
+    assert_eq!(post.header("X-Backbone-Request-ID"), Some(request_id));
+    assert_eq!(
+        *opened.borrow(),
+        Some((server.profile_id().to_owned(), "worker".into()))
+    );
+    assert!(backed.get());
+}
+
+#[gpui::test]
+fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = crate::desktop::tests::FakeBackbone::start("setup-elsewhere");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request = Request {
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::on_machine(
+            "worker",
+            "buildbox01",
+            "acme/app",
+            Some("claude"),
+            None,
+            None,
+        )
+        .unwrap(),
+        create: None,
+        request_id: "019a7c105c407a108b203c40d5e6f702".into(),
+        elsewhere: Some("build-box".into()),
+    };
+
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let opened_ref = opened.clone();
+    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let backed_ref = backed.clone();
+
+    let window = cx.add_window(|_, cx| Pane::served(request, "Back", cx));
+    let pane = window.root(cx).unwrap();
+    let _open_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Open, _| {
+            opened_ref.set(true);
+        })
+    });
+    let _back_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Back, _| {
+            backed_ref.set(true);
+        })
+    });
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(view.running());
+        assert!(!view.finished);
+    });
+    assert!(!opened.get());
+    assert!(!backed.get());
+
+    pane.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
+    cx.simulate_keystrokes("escape");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(backed.get());
+}
+
+#[gpui::test]
+fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("setup-retry");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::refused(
+            504,
+            "outcome_unknown",
+            "what came of it is not known",
+        ),
+    );
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request_id = "019a7c105c407a108b203c40d5e6f703";
+    let request = Request {
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::new("worker", dir.path(), "claude", None, None).unwrap(),
+        create: None,
+        request_id: request_id.into(),
+        elsewhere: None,
+    };
+
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane::served(request, "Back", cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(!view.running());
+    });
+
+    assert!(pane.update(cx, |view, cx| view.retry(cx)));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].header("X-Backbone-Request-ID"),
+        Some(request_id)
+    );
+    assert_eq!(
+        requests[1].header("X-Backbone-Request-ID"),
+        Some(request_id)
+    );
+}
+
+fn setup_prepared_fixture(dir: &std::path::Path, profile_id: &str, request_id: &str) -> Prepared {
+    let entry = serde_json::json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "backbone_version": "0.3.0",
+        "profile_id": profile_id,
+        "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+        "home": true,
+        "socket": dir.join("api.sock"),
+        "tmux_socket": dir.join("tmux.sock"),
+        "credential_reference": {"type": "socket"}
+    });
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    Prepared::first_agent(
+        request_id,
+        &profile,
+        agent_interface_roster::profiles::setup::Agent {
+            name: "worker".into(),
+            directory: dir.to_path_buf(),
+            create_directory: false,
+            runtime: "codex".into(),
+            model: None,
+            brief: agent_interface_roster::profiles::setup::Brief::Template {
+                template: "orchestrator-v1".into(),
+            },
+            orchestrator: false,
+        },
+        false,
+    )
+    .unwrap()
+}
+
+#[gpui::test]
+fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let profile_id = "0a1b2c3d4e5f";
+    let request_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e12";
+    let executable =
+        crate::desktop::tests::write_test_script(&root, "backbone", "#!/bin/sh\nexit 1\n");
+    let client = Client::for_test(
+        executable,
+        root.clone(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+    );
+    let journal = journal::Journal::open(&root.join("profile-setup")).unwrap();
+    let controller = Controller::new(journal, &client);
+    let saved = controller
+        .enqueue(setup_prepared_fixture(&root, profile_id, request_id))
+        .unwrap();
+
+    let pane_client = client.clone();
+    let (pane, cx) = cx
+        .add_window_view(|_, cx| Pane::new(pane_client, root.clone(), Some(profile_id.into()), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, saved.key);
+        }
+        _ => panic!("expected Page::History"),
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.open(&saved.key, &ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::Operation {
+            key,
+            snapshot: Some(snapshot),
+            ..
+        } => {
+            assert_eq!(key, &saved.key);
+            assert_eq!(snapshot.phase, Phase::Prepared);
+        }
+        _ => panic!("expected loaded Page::Operation"),
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.forget(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => assert!(rows.is_empty()),
+        _ => panic!("expected empty Page::History after forget"),
+    });
+
+    // Reopen the journal from disk to prove the forgotten record is persisted as removed.
+    let reopened = journal::Journal::open(&root.join("profile-setup")).unwrap();
+    let reopened_controller = Controller::new(reopened, &client);
+    assert!(matches!(
+        reopened_controller.read(&saved.key),
+        Err(crate::profiles::setup_controller::Error::Missing)
+    ));
+}

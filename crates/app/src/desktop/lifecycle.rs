@@ -1479,4 +1479,684 @@ mod tests {
             .unwrap();
         let _ = dir;
     }
+
+    mod gpui_tests {
+        use agent_interface_core::Direction;
+        use agent_interface_roster::{AgentDetails, Snapshot, Swarm};
+        use gpui::{TestAppContext, point, px};
+
+        use super::*;
+        use crate::desktop::{
+            AgentAction, TabAction,
+            tests::{BrowserHarness, FakeReply},
+        };
+
+        fn select_all_chord() -> &'static str {
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            }
+        }
+
+        fn coder_snapshot(state: &str, registration_id: Option<&str>) -> Snapshot {
+            let mut snapshot = Snapshot::default();
+            snapshot.states.insert("coder".into(), state.into());
+            snapshot.details.insert(
+                "coder".into(),
+                AgentDetails {
+                    registration_id: registration_id.map(str::to_owned),
+                    ..AgentDetails::default()
+                },
+            );
+            snapshot
+        }
+
+        #[gpui::test]
+        fn agent_start_sends_post_and_surfaces_accepted_notice(cx: &mut TestAppContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-start"), true, coder_snapshot("offline", None), cx);
+            let server = harness.server.as_ref().unwrap();
+            server.route(
+                "POST",
+                "/api/agents/coder/start",
+                FakeReply::ok(serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": false,
+                    "ready": "not_waited",
+                    "reason": null,
+                })),
+            );
+            let cursor = server.request_cursor();
+
+            let ticket = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.agent_menu.as_ref().unwrap().ticket.clone()
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.agent_action(&ticket, AgentAction::Start { resume: true }, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+
+            let req = server.wait_for_request(cursor, "POST", "/api/agents/coder/start");
+            assert_eq!(
+                req.json(),
+                serde_json::json!({ "resume": true, "wait": false })
+            );
+            assert_eq!(
+                req.header("x-backbone-profile-id"),
+                Some(server.profile_id())
+            );
+
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let notice = harness
+                .window
+                .read_with(&vcx, |b, _| b.save_notice.clone())
+                .unwrap();
+            assert_eq!(notice.as_deref(), Some("Starting…"));
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn agent_stop_sends_registration_query_and_surfaces_done_notice(cx: &mut TestAppContext) {
+            let reg = "019a7b201f007a528b136c4d2e9f0a17";
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-stop"), true, coder_snapshot("busy", Some(reg)), cx);
+            let server = harness.server.as_ref().unwrap();
+            let expected_path = format!("/api/agents/coder/stop?expected_registration_id={reg}");
+            server.route("POST", &expected_path, FakeReply::ok(serde_json::json!({})));
+            let cursor = server.request_cursor();
+
+            let ticket = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.agent_menu.as_ref().unwrap().ticket.clone()
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.agent_action(&ticket, AgentAction::Stop, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+
+            server.wait_for_request(cursor, "POST", &expected_path);
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let notice = harness
+                .window
+                .read_with(&vcx, |b, _| b.save_notice.clone())
+                .unwrap();
+            assert_eq!(notice.as_deref(), Some("Stopped coder."));
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn close_finished_swarm_tabs_closes_tab_when_swarm_vanishes_from_full_read(
+            cx: &mut TestAppContext,
+        ) {
+            let mut running = Snapshot {
+                swarms_read: true,
+                swarms: vec![Swarm {
+                    name: "sw-1".into(),
+                    initiator: "lead".into(),
+                    members: vec!["coder".into()],
+                    integration: None,
+                }],
+                ..Snapshot::default()
+            };
+            running.states.insert("lead".into(), "busy".into());
+            running.states.insert("coder".into(), "busy".into());
+
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-swarm"), true, running, cx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser.creation_target();
+                    browser.open_swarm_tab(
+                        ("lead", "sw-1", &["coder".into()]),
+                        target.as_ref(),
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            assert!(
+                harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-1")
+            );
+
+            // A full roster read with no active swarms triggers closing the swarm tab.
+            harness.agents.as_ref().unwrap().update(Snapshot {
+                swarms_read: true,
+                swarms: Vec::new(),
+                ..Snapshot::default()
+            });
+            let closed = harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.close_finished_swarm_tabs(cx)
+                })
+                .unwrap();
+            assert!(closed);
+            harness.wait_for_save(&mut vcx);
+
+            assert!(
+                !harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-1")
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn close_finished_swarm_tabs_keeps_tab_when_roster_is_unavailable(cx: &mut TestAppContext) {
+            let running = Snapshot {
+                swarms_read: true,
+                swarms: vec![Swarm {
+                    name: "sw-unavail".into(),
+                    initiator: "lead".into(),
+                    members: vec!["coder".into()],
+                    integration: None,
+                }],
+                ..Snapshot::default()
+            };
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-sw-unavail"), true, running, cx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser.creation_target();
+                    browser.open_swarm_tab(
+                        ("lead", "sw-unavail", &["coder".into()]),
+                        target.as_ref(),
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+
+            // Unavailable roster read (error set, swarms_read false) keeps the tab.
+            harness.agents.as_ref().unwrap().update(Snapshot {
+                error: Some("offline"),
+                swarms_read: false,
+                swarms: Vec::new(),
+                ..Snapshot::default()
+            });
+            let changed = harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.close_finished_swarm_tabs(cx)
+                })
+                .unwrap();
+            assert!(!changed);
+            assert!(
+                harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-unavail")
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn close_finished_swarm_tabs_defers_while_inline_editing_is_active(
+            cx: &mut TestAppContext,
+        ) {
+            let running = Snapshot {
+                swarms_read: true,
+                swarms: vec![Swarm {
+                    name: "sw-edit".into(),
+                    initiator: "lead".into(),
+                    members: vec!["coder".into()],
+                    integration: None,
+                }],
+                ..Snapshot::default()
+            };
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-sw-edit"), true, running, cx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser.creation_target();
+                    browser.open_swarm_tab(
+                        ("lead", "sw-edit", &["coder".into()]),
+                        target.as_ref(),
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+
+            // Full empty read while inline name editing is active defers closing
+            // without starting or queueing a save.
+            harness.agents.as_ref().unwrap().update(Snapshot {
+                swarms_read: true,
+                swarms: Vec::new(),
+                ..Snapshot::default()
+            });
+            let changed = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                    let changed = browser.close_finished_swarm_tabs(cx);
+                    assert!(!browser.saving);
+                    assert!(browser.pending_save.is_none());
+                    changed
+                })
+                .unwrap();
+            assert!(!changed);
+            assert!(
+                harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-edit")
+            );
+
+            // Once editing ends, the next check closes the finished swarm tab.
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            let closed = harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    assert!(browser.editing.is_none());
+                    browser.close_finished_swarm_tabs(cx)
+                })
+                .unwrap();
+            assert!(closed);
+            harness.wait_for_save(&mut vcx);
+            assert!(
+                !harness
+                    .reload_model()
+                    .workspace()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.name == "sw-edit")
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn escape_exits_focus_mode_on_split_tab(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.create(Create::Split(Direction::Right), window, cx);
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser
+                        .layout
+                        .as_mut()
+                        .unwrap()
+                        .model_mut()
+                        .set_focus_mode(true);
+                    if let Some(focus) = &browser.navigation {
+                        window.focus(focus, cx);
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+            assert!(
+                harness
+                    .window
+                    .read_with(&vcx, |b, _| b.layout.as_ref().unwrap().model().focus_mode())
+                    .unwrap()
+            );
+
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            assert!(
+                !harness
+                    .window
+                    .read_with(&vcx, |b, _| b.layout.as_ref().unwrap().model().focus_mode())
+                    .unwrap()
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn close_pane_removes_focused_pane_from_split_tab_and_persists(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let surviving_id = harness.reload_model().pane().unwrap().id.clone();
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.create(Create::Split(Direction::Below), window, cx);
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            let after_split = harness.reload_model();
+            let closed_id = after_split.pane().unwrap().id.clone();
+            assert_ne!(closed_id, surviving_id);
+            assert_eq!(after_split.tab().unwrap().tree.leaf_count(), 2);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.close_pane(window, cx);
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+
+            let remaining: Vec<String> = harness
+                .reload_model()
+                .tab()
+                .unwrap()
+                .tree
+                .leaves()
+                .into_iter()
+                .map(|leaf| leaf.id.clone())
+                .collect();
+            assert_eq!(remaining, vec![surviving_id]);
+            assert!(!remaining.contains(&closed_id));
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn pinning_tab_persists_and_blocks_close_tab(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.create(Create::Tab, window, cx);
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            assert_eq!(harness.reload_model().workspace().unwrap().tabs.len(), 2);
+
+            let ticket = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let origin = browser.selected_navigation_origin();
+                    let tab_id = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .tab()
+                        .unwrap()
+                        .id
+                        .clone();
+                    browser.open_tab_menu(
+                        origin.as_ref(),
+                        &tab_id,
+                        point(px(80.0), px(120.0)),
+                        window,
+                        cx,
+                    );
+                    browser.tab_menu.as_ref().unwrap().ticket.clone()
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.tab_action(&ticket, TabAction::Pin(true), window, cx);
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            assert!(harness.reload_model().tab().unwrap().pinned);
+
+            // Closing a pinned tab is ignored without saving.
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.close_tab(window, cx);
+                    assert!(!browser.saving);
+                })
+                .unwrap();
+            assert_eq!(harness.reload_model().workspace().unwrap().tabs.len(), 2);
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn window_shown_hides_and_reveals_empty_pane_choosers(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let chooser = harness
+                .window
+                .read_with(&vcx, |b, _| {
+                    b.new_panes
+                        .values()
+                        .next()
+                        .expect("empty pane mounts a chooser")
+                        .0
+                        .clone()
+                })
+                .unwrap();
+            assert!(chooser.read_with(&vcx, |c, _| c.is_visible()));
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.window_shown(gpui::WindowVisibility::Hidden, window, cx);
+                })
+                .unwrap();
+            assert!(!chooser.read_with(&vcx, |c, _| c.is_visible()));
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.window_shown(gpui::WindowVisibility::Visible, window, cx);
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+            assert!(chooser.read_with(&vcx, |c, _| c.is_visible()));
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_workspace_rename_commits_new_name_to_store(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Backend");
+            vcx.simulate_keystrokes("enter");
+            harness.wait_for_save(&mut vcx);
+
+            assert!(
+                harness
+                    .window
+                    .read_with(&vcx, |browser, _| browser.editing.is_none())
+                    .unwrap()
+            );
+            let saved = harness.reload_model();
+            assert_eq!(saved.workspace().unwrap().name, "Backend");
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_rename_keeps_editor_open_on_empty_input(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let original = harness.reload_model().workspace().unwrap().name.clone();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_keystrokes("backspace");
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+
+            harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    assert!(browser.editing.is_some());
+                    assert!(!browser.saving);
+                })
+                .unwrap();
+            assert_eq!(harness.reload_model().workspace().unwrap().name, original);
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_rename_escape_cancels_without_saving(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let original = harness.reload_model().workspace().unwrap().name.clone();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Unsaved");
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+
+            harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    assert!(browser.editing.is_none());
+                    assert!(!browser.saving);
+                })
+                .unwrap();
+            assert_eq!(harness.reload_model().workspace().unwrap().name, original);
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_rename_cancels_with_notice_on_peer_conflict(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            // A peer saves a competing rename directly in the shared Store while
+            // the inline editor is open.
+            let mut peer_store = Store::open_existing_writable(harness.dir.path()).unwrap();
+            let mut peer_base = peer_store.load().unwrap();
+            let mut peer_model = peer_base.model().clone();
+            peer_model.rename_workspace("Peer Name");
+            assert!(
+                !peer_store
+                    .save(&mut peer_base, &peer_model)
+                    .unwrap()
+                    .conflict
+            );
+
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Local Name");
+            vcx.simulate_keystrokes("enter");
+            harness.wait_for_save(&mut vcx);
+
+            harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    assert!(browser.editing.is_none());
+                    assert!(
+                        browser
+                            .save_notice
+                            .as_deref()
+                            .is_some_and(|m| m.contains("The library changed"))
+                    );
+                })
+                .unwrap();
+            assert_eq!(
+                harness.reload_model().workspace().unwrap().name,
+                "Peer Name"
+            );
+            harness.close(&mut vcx);
+        }
+    }
 }
