@@ -776,7 +776,8 @@ pub(super) fn body(
             cx,
         ))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
-        .child(
+        // A quick view stays light: its keys work without the key row.
+        .children((!pane.quick).then(|| {
             ui::column_footer(
                 &[
                     ("↑↓", "move"),
@@ -801,8 +802,8 @@ pub(super) fn body(
                 ],
                 "The list and the open response scroll separately",
             )
-            .min_h(px(t.size.chip)),
-        )
+            .min_h(px(t.size.chip))
+        }))
         .into_any_element()
 }
 

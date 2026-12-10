@@ -565,6 +565,6 @@ pub(super) fn body(
         .flex_col()
         .child(header)
         .child(rows)
-        .child(ui::view_footer(&[], "recent records, newest first"))
+        .children((!pane.quick).then(|| ui::view_footer(&[], "recent records, newest first")))
         .into_any_element()
 }

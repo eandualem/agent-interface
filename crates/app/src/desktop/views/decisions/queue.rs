@@ -36,7 +36,8 @@ pub(super) fn queue(
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
-        .child(
+        // A quick view's header already counts them, oldest first.
+        .children((!pane.quick).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -55,8 +56,8 @@ pub(super) fn queue(
                 .child(
                     ui::text(div().flex_1().text_color(c.muted), &t.text.row)
                         .child("Oldest first. Answer any, in any order, then submit once."),
-                ),
-        );
+                )
+        }));
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
