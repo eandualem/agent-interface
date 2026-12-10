@@ -91,7 +91,13 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         );
     }
     let header = super::header("bot", "Team", cx)
-        .child(format!("{} agents · {online} online", team.members.len()))
+        .child(format!(
+            "{} · {online} online",
+            match team.members.len() {
+                1 => "1 agent".to_string(),
+                n => format!("{n} agents"),
+            }
+        ))
         .child(div().flex_1())
         .child(grouping);
 

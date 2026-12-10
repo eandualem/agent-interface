@@ -686,3 +686,22 @@ fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
         Err(crate::profiles::setup_controller::Error::Missing)
     ));
 }
+#[test]
+fn a_cli_that_did_not_start_points_at_the_agent_kept() {
+    let mut s = snapshot();
+    let mut failed = event(&s);
+    failed.status = "failed".into();
+    failed.code = Some("launch_failed".into());
+    failed.retry = Some("none".into());
+    failed.message = Some("the agent's CLI did not start".into());
+    s.first_result = Some(failed);
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
+    assert!(said.contains("listed under Agents"), "{said}");
+    s.first_result.as_mut().unwrap().code = Some("something_new".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(
+        said.starts_with("The agent's CLI did not start. "),
+        "{said}"
+    );
+}

@@ -317,3 +317,13 @@ fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
         Some("Pro is back. 2 profiles are unlocked. Machines and Connections are running again.")
     );
 }
+
+#[test]
+fn a_founding_trial_in_force_offers_to_keep_pro() {
+    let trial = TRIAL.replace(
+        r#""founding_member":true"#,
+        r#""founding_member":true,"offer":{"kind":"founding","closes_on":"2026-12-31","days_left":31,"trial_days":30}"#,
+    );
+    let status: Status = serde_json::from_str(&trial).unwrap();
+    assert_eq!(start_label(Some(&status)), "Keep Pro");
+}
