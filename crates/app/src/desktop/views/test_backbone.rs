@@ -175,15 +175,8 @@ impl BoundViewHarness {
         let (window, mut visual) = open_window(cx, move |window, cx| {
             let agents = start_bound(connection.clone(), cx).expect("bound agents");
             *agents_out.borrow_mut() = Some(agents.clone());
-            let mut pane = super::ViewPane::new_bound(
-                view,
-                connection,
-                None,
-                agents,
-                test_folders(),
-                window,
-                cx,
-            );
+            let mut pane =
+                super::ViewPane::new_bound(view, connection, agents, test_folders(), window, cx);
             let entity = cx.entity();
             cx.subscribe(&entity, move |_, _, event: &super::ViewEvent, _| {
                 sink.borrow_mut().push(match event {

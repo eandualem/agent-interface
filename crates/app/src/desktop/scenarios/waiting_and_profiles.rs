@@ -489,7 +489,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
 }
 
 /// Scenario 15:
-/// Open the real Settings window (`Settings -> Profiles`), click `Join a profile`,
+/// Open Settings in a standalone test window (`Settings -> Profiles`), click `Join a profile`,
 /// wait for initial discovery to settle, open the join-code field, type a valid
 /// join code via `simulate_input` against a fake `backbone` CLI script serving the
 /// `setup-event-joined.json` fixture, verify join completes as `Joined`, and
@@ -568,7 +568,7 @@ exit 2
     let client = crate::profiles::Client::new(executable, "/usr/bin:/bin".into())
         .expect("fake backbone CLI client");
 
-    // Open the real Settings window and switch to Settings -> Profiles.
+    // Open Settings in a standalone test window and switch to Settings -> Profiles.
     let window: WindowHandle<SettingsWindow> = cx.add_window(SettingsWindow::for_test);
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     let _ = window.update(&mut vcx, |_, window, _| window.activate_window());

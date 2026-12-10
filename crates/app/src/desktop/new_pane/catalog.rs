@@ -406,7 +406,7 @@ pub(super) enum Opens {
     View(ViewKind),
     /// A section of the workspace pane that is not one of its tabs.
     Section(Section),
-    /// The settings window.
+    /// Settings.
     Settings,
 }
 

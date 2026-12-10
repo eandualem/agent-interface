@@ -141,11 +141,6 @@ impl SessionChoices {
         }
     }
 
-    /// No choice is visible, for example because the chooser has been hidden.
-    pub fn hide(&mut self) {
-        self.displayed = None;
-    }
-
     /// The shown selection if it is still offered; otherwise nothing. A newly
     /// arriving row cannot become a choice until it has been presented.
     pub fn choice(&self) -> Option<&str> {
@@ -183,7 +178,5 @@ mod tests {
         choices.move_by(isize::MAX);
         choices.presented();
         assert_eq!(choices.choice(), Some("beta"));
-        choices.hide();
-        assert_eq!(choices.choice(), None);
     }
 }

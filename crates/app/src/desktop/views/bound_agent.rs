@@ -603,12 +603,11 @@ impl Card {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
         } else if let Some(message) = self.error {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));
-        } else if let Some(agent) = self.snapshot.as_ref().filter(|_| {
-            !matches!(
-                self.section,
-                AgentSection::Overview | AgentSection::Permissions
-            )
-        }) {
+        } else if let Some(agent) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.section != AgentSection::Overview)
+        {
             let section = match self.section {
                 AgentSection::Connections => agent::connections(agent),
                 AgentSection::Skills => agent::skills_section(agent, cx, Self::open_row),
@@ -658,12 +657,6 @@ impl Card {
                 cx,
                 here.then_some(Self::open_view),
             ));
-        } else if self.snapshot.is_some() {
-            // The service reports no permissions of an agent's runtime.
-            body = body.child(
-                ui::text(div().text_color(c.muted), &t.text.row)
-                    .child("Runtime permission inspection is unsupported."),
-            );
         } else {
             body = body
                 .child(ui::text(div().text_color(c.muted), &t.text.row).child("Reading agent…"));

@@ -18,7 +18,7 @@ use gpui::{
 use super::{
     ViewPane,
     archive::{self, Kind},
-    listing, markdown, pins, response_marks, seen,
+    listing, markdown, pins, seen,
 };
 use crate::desktop::{
     components as ui,
@@ -466,20 +466,10 @@ fn follow_chain(pane: &mut ViewPane) {
     inbox.opened = Some(now);
 }
 
-/// After each read, `read` when it brought the page: a correction to the
-/// open response, read while it is shown, is kept as the one open and
-/// marked read; one the list no longer shows, as archived or unpinned in
-/// another pane, is no longer open.
-pub(super) fn refreshed(pane: &mut ViewPane, read: bool, cx: &mut Context<ViewPane>) {
-    // Marks kept by number alone go to the responses this read names.
-    if read
-        && let Some(super::Data::Reports(page)) = &pane.data
-        && let Some(origin) = origin(pane)
-    {
-        let newest = pane.reports.agent.is_none()
-            && pane.reports.query == agent_interface_roster::views::ReportQuery::Responses(None);
-        response_marks::settle(&origin, newest, &page.items, cx);
-    }
+/// After each read: a correction to the open response, read while it is
+/// shown, is kept as the one open and marked read; one the list no longer
+/// shows, as archived or unpinned in another pane, is no longer open.
+pub(super) fn refreshed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     follow_chain(pane);
     // The search keeps folded text only for the answers the pane holds.
     if let Some(super::Data::Reports(page)) = &pane.data {
@@ -1571,7 +1561,6 @@ mod tests {
                 ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
-                    None,
                     pane_agents,
                     test_folders(),
                     window,

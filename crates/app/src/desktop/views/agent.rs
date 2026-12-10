@@ -1,7 +1,6 @@
 //! Agent: everything about one agent, in sections drawn inside this pane.
-//! Its state and work, what its CLI lets it do, its connections, the skills it
-//! loads and why each reaches it, what it receives at its next start, and its
-//! usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
+//! Its state and work, its connections, the skills it loads and why each
+//! reaches it, what it receives at its next start, and its usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
 use std::collections::HashMap;
 
@@ -50,7 +49,6 @@ pub(super) fn body(pane: &ViewPane, agent: &Agent, cx: &mut Context<ViewPane>) -
 pub(super) fn label(section: AgentSection) -> &'static str {
     match section {
         AgentSection::Overview => "Overview",
-        AgentSection::Permissions => "Permissions",
         AgentSection::Connections => "Connections",
         AgentSection::Skills => "Skills",
         AgentSection::Policies => "Policies",

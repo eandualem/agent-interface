@@ -23,7 +23,6 @@ hover = "#1c1e22"           # row and button hover
 selected = "#222429"        # selected row, menu highlight
 line = "#222428"            # hairlines and rules
 line_strong = "#2d3036"     # field and keycap borders
-edge = "#232529"            # not drawn: panes stand on the window without an outline
 text = "#e7e8eb"            # body and selected text
 text_2 = "#c4c7cd"          # unselected rows, pane titles
 muted = "#8c9099"           # labels, meta, inactive icons
@@ -58,7 +57,7 @@ wash_strong = 0.09          # the same for selected rows, keycaps and hover insi
 [color.light]
 outgoing_surface = "#efede8"
 outgoing_border = "#dcd9d2"
-ground = "#deddd9"          # recessed gaps separate the lighter reading surfaces
+ground = "#deddd9"
 chrome = "#deddd9"
 panel = "#f3f2ef"
 surface = "#f8f7f4"         # shared off-white for panes, readers and Settings pages
@@ -67,7 +66,6 @@ hover = "#eae9e5"
 selected = "#e4e2dd"
 line = "#e2e0db"
 line_strong = "#d3d0ca"
-edge = "#c0bdb6"
 text = "#1b1c1e"
 text_2 = "#3d3f44"
 muted = "#676a71"
@@ -150,7 +148,7 @@ weight = 400
 [text.meta]
 size = 11.5
 weight = 400
-[text.label]                # uppercase section labels (TABS, AGENTS)
+[text.label]                # uppercase section labels (AGENTS, CONNECTIONS)
 size = 11.0
 weight = 500
 [text.key]                  # keycaps and tab numbers, in the mono font
@@ -165,7 +163,7 @@ weight = 400
 [text.figure]               # the headline number in a view
 size = 26.0
 weight = 600
-[text.group_title]          # a major section of a grouped list
+[text.group_title]          # a major section of a grouped list; an agent's direction on its Plans card
 size = 15.0
 weight = 600
 [text.doc_title]            # a document's title in a reading view
@@ -181,12 +179,8 @@ weight = 400
 size = 15.0
 weight = 500
 
-[text.card_title]           # what a plan undertakes, on its card
+[text.card_title]           # an agent's name on its card in Plans
 size = 14.0
-weight = 600
-
-[text.step_key]             # a small uppercase status label
-size = 10.5
 weight = 600
 
 [text.step_mark]            # the "!" in a waiting step's dot
@@ -265,7 +259,7 @@ browser_when = 92.0         # the time column of its recent use
 browser_sheet = 500.0       # the new browser sheet
 browser_name = 112.0        # the least its name field takes
 glance_icon = 12.0          # icons in an agent's glance counts
-titlebar = 44.0             # top of the panel, beside the window controls
+titlebar = 44.0             # Linux window captions; top clearance for Settings and first-run screens
 window_controls_x = 16.0    # where macOS draws the window controls
 window_controls_y = 16.0
 controls_row = 28.0         # the main window panel's top row, for its window controls
@@ -318,7 +312,7 @@ keycap = 16.0               # keycap line height
 hairline = 1.0              # rules, borders and separators
 minimap_stroke = 1.0        # thin strokes in state symbols
 workspace_block_padding = 8.0
-pane_number_width = 8.0     # tab and pane numbers
+pane_number_width = 8.0     # tab numbers in the panel
 view_toolbar = 36.0         # a view's control row
 toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares
@@ -327,8 +321,8 @@ chip = 22.0                 # filter chips and segmented controls
 meter = 6.0                 # a bar in a table cell
 meter_large = 10.0          # the stacked bar under a view's headline
 fact_label = 110.0          # the label column of an agent card
-view_choice = 46.0          # a two-line row with a tile
-view_tile = 28.0            # the icon tile in that row
+view_choice = 46.0          # the label column of a tag card's lines
+view_tile = 28.0            # with s8, the agent's icon tile on Add agent's card; half of a Usage value column
 prompt = 44.0               # the new-pane chooser's prompt
 prompt_column = 660.0       # the widest the chooser's prompt and list grow
 prompt_field = 120.0        # the narrowest the prompt's text gets before its Enter hint gives way

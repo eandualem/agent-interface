@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: agent-interface [--data-dir PATH]\n       agent-interface [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface [--data-dir PATH] artifact publish FILE.html --title TITLE [--author NAME]\n       agent-interface backbone-install COMMAND ...\n\nOpen saved workspaces, or publish a self-contained HTML artifact to the\nlibrary without opening a window. The installer runs backbone-install to\ninstall Agent Backbone.\n";
+const USAGE: &str = "Usage: agent-interface [--data-dir PATH]\n       agent-interface [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface backbone-install COMMAND ...\n\nOpen saved workspaces. The installer runs backbone-install to install\nAgent Backbone.\n";
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1).peekable();
@@ -40,28 +40,6 @@ fn main() -> ExitCode {
             }
         }
         Ok(Options::Help) => print!("{USAGE}"),
-        Ok(Options::Artifact {
-            directory,
-            file,
-            title,
-            author,
-        }) => {
-            match agent_interface_app::artifacts::publish(
-                directory.as_deref(),
-                &file,
-                &title,
-                &author,
-            ) {
-                Ok(entry) => println!(
-                    "{}",
-                    serde_json::to_string(&entry).expect("artifact metadata")
-                ),
-                Err(error) => {
-                    eprintln!("agent-interface: {}", error.to_string().escape_debug());
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
         Ok(Options::Version) => println!("agent-interface {}", env!("CARGO_PKG_VERSION")),
         Err(error) => {
             eprintln!("agent-interface: {}\n{USAGE}", error.escape_debug());
@@ -149,12 +127,6 @@ fn reopen_as_person(environment: Vec<(OsString, OsString)>) -> ExitCode {
 enum Options {
     Open(Option<PathBuf>),
     Reconnect(Option<PathBuf>, PathBuf),
-    Artifact {
-        directory: Option<PathBuf>,
-        file: PathBuf,
-        title: String,
-        author: String,
-    },
     Help,
     Version,
 }
@@ -163,7 +135,6 @@ fn options(mut arguments: impl Iterator<Item = OsString>) -> Result<Options, Str
     use std::os::unix::ffi::OsStrExt;
     let mut directory = None;
     let mut former = None;
-    let (mut artifact, mut title, mut author) = (None, None, None);
     while let Some(argument) = arguments.next() {
         if argument == "--help" || argument == "-h" {
             return Ok(Options::Help);
@@ -171,24 +142,7 @@ fn options(mut arguments: impl Iterator<Item = OsString>) -> Result<Options, Str
         if argument == "--version" || argument == "-V" {
             return Ok(Options::Version);
         }
-        if argument == "artifact" && artifact.is_none() {
-            if arguments.next().as_deref() != Some(std::ffi::OsStr::new("publish")) {
-                return Err("artifact requires publish FILE.html --title TITLE".into());
-            }
-            artifact = Some(PathBuf::from(
-                arguments.next().ok_or("artifact publish requires a file")?,
-            ));
-        } else if argument == "--title" || argument == "--author" {
-            let value = arguments
-                .next()
-                .and_then(|value| value.into_string().ok())
-                .ok_or("--title and --author require UTF-8 text")?;
-            if argument == "--title" {
-                title = Some(value);
-            } else {
-                author = Some(value);
-            }
-        } else if argument == "--reconnect-shells-from" && former.is_none() {
+        if argument == "--reconnect-shells-from" && former.is_none() {
             former =
                 Some(PathBuf::from(arguments.next().ok_or(
                     "--reconnect-shells-from needs the former library folder",
@@ -204,23 +158,7 @@ fn options(mut arguments: impl Iterator<Item = OsString>) -> Result<Options, Str
         }
     }
     if let Some(path) = former {
-        if artifact.is_some() || title.is_some() || author.is_some() {
-            return Err("Choose either shell recovery or artifact publication".into());
-        }
         return Ok(Options::Reconnect(directory, path));
-    }
-    if let Some(file) = artifact {
-        return Ok(Options::Artifact {
-            directory,
-            file,
-            title: title.ok_or("artifact publish requires --title")?,
-            author: author
-                .or_else(|| std::env::var("BACKBONE_AGENT").ok())
-                .unwrap_or_else(|| "local".into()),
-        });
-    }
-    if title.is_some() || author.is_some() {
-        return Err("--title and --author require artifact publish".into());
     }
     Ok(Options::Open(directory))
 }

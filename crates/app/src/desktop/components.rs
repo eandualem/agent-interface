@@ -95,7 +95,7 @@ fn icon_button_on(
         .child(icon(name, t.size.icon, color))
 }
 
-/// A list row in the panel: rounded, filled when selected or hovered.
+/// A list row on a surface: rounded, filled when selected or hovered.
 pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     let c = colors();
     row_filled(id, selected, c.selected, c.hover)

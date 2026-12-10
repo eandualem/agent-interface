@@ -72,58 +72,6 @@ impl Seen {
         }
         true
     }
-
-    /// The numbers of the responses `origin` has marks for by number alone,
-    /// as they were kept before a response was named by its number and the
-    /// time it was published.
-    fn numbered(&self, origin: &str) -> Vec<u64> {
-        let prefix = format!("{origin}|response|");
-        self.counts
-            .keys()
-            .filter_map(|key| key.strip_prefix(&prefix)?.parse().ok())
-            .collect()
-    }
-
-    /// Give each mark kept by number alone to the answer of that number
-    /// among `answers`, each with the time it was published, in the mark's
-    /// own place among the oldest. Whether any mark changed.
-    fn adopt(&mut self, origin: &str, answers: &[(u64, &str)]) -> bool {
-        let named: HashMap<String, String> = answers
-            .iter()
-            .map(|(id, at)| (format!("{origin}|response|{id}"), *at))
-            .filter(|(key, _)| self.counts.contains_key(key))
-            .map(|(key, at)| {
-                let named = format!("{key}@{at}");
-                (key, named)
-            })
-            .collect();
-        if named.is_empty() {
-            return false;
-        }
-        for key in &mut self.keys {
-            if let Some(named) = named.get(key) {
-                key.clone_from(named);
-            }
-        }
-        self.rebuild_counts();
-        true
-    }
-
-    /// Drop every mark `origin` keeps for a response by number alone.
-    /// Whether there was one.
-    fn forget_numbered(&mut self, origin: &str) -> bool {
-        let prefix = format!("{origin}|response|");
-        let before = self.keys.len();
-        self.keys.retain(|key| {
-            key.strip_prefix(&prefix)
-                .is_none_or(|number| number.parse::<u64>().is_err())
-        });
-        if self.keys.len() == before {
-            return false;
-        }
-        self.rebuild_counts();
-        true
-    }
 }
 
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(load()));
@@ -296,28 +244,6 @@ pub(super) fn mark_keys(keys: &[String], cx: &mut gpui::App) {
     }
     cx.default_global::<Opened>();
     save();
-}
-
-/// The numbers of the responses `origin_key` has marks for by number alone.
-pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
-    lock().numbered(origin_key)
-}
-
-/// Give each mark `origin_key` keeps by number alone to the answer of that
-/// number among `answers`, each with the time it was published.
-pub(super) fn adopt_responses(origin_key: &str, answers: &[(u64, &str)], cx: &mut gpui::App) {
-    if lock().adopt(origin_key, answers) {
-        cx.default_global::<Opened>();
-        save();
-    }
-}
-
-/// Drop every mark `origin_key` keeps for a response by number alone.
-pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
-    if lock().forget_numbered(origin_key) {
-        cx.default_global::<Opened>();
-        save();
-    }
 }
 
 /// Remember that the person opened `item`.

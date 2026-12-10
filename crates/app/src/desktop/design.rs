@@ -149,7 +149,7 @@ group!(
         outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
         ground: Rgba = color, chrome: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
-        line: Rgba = color, line_strong: Rgba = color, edge: Rgba = color,
+        line: Rgba = color, line_strong: Rgba = color,
         text: Rgba = color, text_2: Rgba = color, muted: Rgba = color,
         faint: Rgba = color, accent: Rgba = color, accent_text: Rgba = color,
         on_accent: Rgba = color, accent_soft: Rgba = color, focus: Rgba = color,
@@ -191,7 +191,7 @@ group!(
         key: TextStyle = style, empty_title: TextStyle = style, body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
-        card_title: TextStyle = style, step_key: TextStyle = style, step_mark: TextStyle = style,
+        card_title: TextStyle = style, step_mark: TextStyle = style,
         scene_title: TextStyle = style, scene_line: TextStyle = style,
     }
 );

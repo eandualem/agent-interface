@@ -15,7 +15,7 @@ is built, where each part lives, and how to change it.
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal}.rs` | change how a component is built |
 | The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,rail,sections}.rs` | rearrange the panel |
-| Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
+| Pane cards and headers; the empty pane's chooser | `crates/app/src/desktop/pane_cards.rs`; `crates/app/src/desktop/new_pane.rs`, `crates/app/src/desktop/new_pane/{catalog,render}.rs` | change the panes or what an empty pane offers |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
 | Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
@@ -60,8 +60,8 @@ extending an existing component to drawing a similar one in a view.
     2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
                               ● Active  1 running   ⌘D split  ⌘⇧D below   shown ● Saved  status 26
     AGENTS      2 need you
-    ! reviewer      roster          the status row sits under the panes only;
-    ◔ builder   native-app          the panel runs the full height of the window
+    ! reviewer         ▤ 2          the status row sits under the panes only;
+    ◔ builder     mini ▸ 1          the panel runs the full height of the window
     [◆][★][⌂][+]        [≡]   switcher strip 40
    panel 232 (drag 140–600), rail 68 when collapsed
 ```
@@ -128,9 +128,8 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | Component | Anatomy and states |
 | --- | --- |
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
-| `nav_row`, `nav_icon_button` | A row and a square button standing on the window: `wash` on hover, `wash_strong` when selected |
+| `nav_row`, `nav_icon_button` | A row standing on the window, `wash` on hover and `wash_strong` when selected; a square button washed on hover, `wash_strong` inside the workspace block, which is itself washed on hover |
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
-| `section` | Uppercase label with an optional trailing control |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
 | `button` | `Primary` (accent fill), `Secondary` (field with border), `Danger` (attention text) |
@@ -219,9 +218,10 @@ Views follow five rules:
   document's place in that list, **Copy Markdown**, a summary `info_card` and
   the rendered text. Esc goes back; `[` and `]` move through the list.
 - **One agent's things live in the agent view.** Its Skills, Policies and
-  Usage are sections of the Agent view. The team-wide Skills, Policies and
-  Tags views never name agents in their rows; they say how a thing is
-  delivered (layer, tag, `all`) and how many agents that reaches.
+  Usage are sections of the Agent view. The team-wide Skills and Policies
+  views never name agents in their rows; they say how a thing is delivered
+  (layer, tag, `all`) and how many agents that reaches. A tag's card in Tags
+  lists the agents that carry it, except `all`, which every agent carries.
 - **Read only, except where acting is the view's job.** Views only read unless
   acting is their job: Waiting on You submits answers; reader conversations and
   Sheets feedback send messages; Team, Tags carrier rows and the Agent card
@@ -300,8 +300,8 @@ the first screen's title and line appear in their place, its body following.
 `desktop/onboarding/scene.rs` holds the face's keyframes, which are the
 website's (five seconds, `cubic-bezier(.45, 0, .2, 1)`, the bob in
 `ease-in-out`), and the scene around them, both pure functions of time. The
-tile is a gradient div; the closing eye and the mouth are stroked paths on a
-canvas, with round ends drawn as dots; the open eye is a quad with a glow.
+tile is a gradient div; the closing eye and the mouth are strokes drawn on a
+canvas as rows of round dots; the open eye is a quad with a glow.
 `[motion]` places it (`scene_ms`, `scene_face_ms`, `scene_words_ms`,
 `scene_handoff_ms`, `scene_settle_ms`), and its last frame matches
 `packaging/icon/agent-interface.svg`.
@@ -338,7 +338,10 @@ two fields. The orchestrator shows its Name, "Runs in" with `tool_card`s two to 
 is `meta`, with a trailing Install or Update), then Start, and More options
 opens one `panel` group with folder, instructions, model, hooks, greeting and orchestrator.
 Errors are `meta` in `attention_text` under the button. When something needs
-the person, the same shape holds one button: "Install tmux to continue", or
+the person, the same shape holds the screen for it: under "Install tmux to
+continue" (or Git, or both) one button, Install tmux (Try again after a
+failed install), with Check again and, where terminals still work, Continue
+with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
 whose reason is `meta` in the mono font on `field`. Without Agent Backbone,
 "Agent Backbone isn't installed" has Continue with terminals as its button and
@@ -365,7 +368,7 @@ shows the same screens across the content area.
 
 A curated subset of [Lucide](https://lucide.dev) 0.460.0 (ISC licence,
 `crates/app/assets/icons/LICENSE-lucide`), plus this project's `agent-arc`,
-`agent-play`, `step-check` and `arrow-head` shapes. To add one, copy its SVG from the same Lucide release into
+`agent-play` and `step-check` shapes. To add one, copy its SVG from the same Lucide release into
 `crates/app/assets/icons/` and add its name to `icons!` in `desktop/icons.rs`
 (and to `WORKSPACE` if workspaces may choose it).
 

@@ -365,9 +365,6 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
         .map(|colour| over(colour, surface))
         .filter(|colour| contrast(*colour, surface) > 1.1)
         .unwrap_or(made(c.line_strong, mix(surface, text, 0.16)));
-    c.edge = solid(&["editorGroup.border", "panel.border"])
-        .map(|colour| over(colour, c.ground))
-        .unwrap_or(made(c.edge, mix(surface, text, 0.11)));
     if restyled || c.ground != base.ground {
         c.chrome = chrome(light, c.ground, surface, text);
     }

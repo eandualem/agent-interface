@@ -46,7 +46,7 @@ pub(super) enum NewPaneEvent {
     OpenView(View),
     /// The workspace pane, opening on one section.
     OpenSection(Section),
-    /// The settings window; the pane stays as it is.
+    /// Settings; the pane stays as it is.
     Settings,
     /// The Browser view of this agent's browser.
     Browser(String),

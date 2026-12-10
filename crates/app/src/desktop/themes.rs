@@ -396,30 +396,6 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
 
 type MergeError = (Vec<String>, String);
 
-/// Size tokens since removed. A theme written for an earlier version may
-/// still set them; they change nothing.
-const RETIRED_SIZES: [&str; 19] = [
-    "choice_button",
-    "minimap_height",
-    "minimap_width",
-    "panel_shadow_blur",
-    "panel_shadow_offset",
-    "plan_arrow",
-    "plan_column",
-    "plan_edge",
-    "plan_node_height",
-    "plan_node_width",
-    "plan_step",
-    "plan_tag",
-    "question_row",
-    "reader_label",
-    "record_age",
-    "record_who",
-    "reference_row",
-    "section_label",
-    "shelf_card",
-];
-
 /// Put `value` at `key` in `table`, which must already hold that token.
 fn merge(
     table: &mut Table,
@@ -440,12 +416,9 @@ fn merge(
             "is not a theme setting: font.mono applies on every system",
         );
     }
-    // Tokens since removed, which themes written for earlier versions may
-    // still set ([`RETIRED_SIZES`]); they change nothing.
-    if matches!(
-        path.as_slice(),
-        [size, token] if size == "size" && RETIRED_SIZES.contains(&token.as_str())
-    ) {
+    // Themes saved before 0.5.0 carry the pane outline colour, which nothing
+    // draws now.
+    if path.as_slice() == ["color", "edge"] {
         return Ok(());
     }
     let Some(existing) = table.get_mut(key) else {
@@ -592,13 +565,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_size_token_removed_since_0_4_2_still_loads() {
-        // A theme written for 0.4.2 keeps working: its retired sizes change
-        // nothing.
-        for token in RETIRED_SIZES {
-            let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
-            assert!(resolve_text("mine", &theme).is_ok(), "{token}");
-        }
+    fn a_theme_saved_with_the_pane_outline_colour_still_loads() {
+        assert!(resolve_text("mine", r##"{ "color": { "edge": "#232529" } }"##).is_ok());
     }
 
     #[test]

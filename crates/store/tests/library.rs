@@ -1,6 +1,6 @@
 //! Schema-v2 and read-only SQLite compatibility.
 
-use agent_interface_core::{Direction, Node, View, ViewKind};
+use agent_interface_core::{AgentSection, Direction, Node, View, ViewKind};
 use agent_interface_store::{Document, MAX_RECORD_BYTES, Store};
 use rusqlite::Connection;
 use std::path::Path;
@@ -271,6 +271,29 @@ fn schema_v2_keeps_order_attachments_navigation_and_original_json() {
     };
     assert!(second.empty);
     assert!(second.cwd.is_none());
+}
+
+#[test]
+fn retired_views_and_sections_still_open() {
+    let second = |record: String| match &parse(&record).unwrap().model().workspaces[0].tabs[0].tree
+    {
+        Node::Split { second, .. } => match second.as_ref() {
+            Node::Leaf(pane) => pane.clone(),
+            Node::Split { .. } => panic!(),
+        },
+        Node::Leaf(_) => panic!(),
+    };
+    let pane = second(RECORD.replacen("\"empty\": true", "\"view\": \"artifacts\"", 1));
+    assert!(pane.empty && pane.view.is_none());
+    let pane = second(RECORD.replacen(
+        "\"empty\": true",
+        "\"view\": \"agent\", \"view_agent\": \"builder\", \"view_section\": \"permissions\"",
+        1,
+    ));
+    assert_eq!(
+        pane.view.and_then(|view| view.section),
+        Some(AgentSection::Overview)
+    );
 }
 
 #[test]

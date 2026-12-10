@@ -87,9 +87,9 @@ actions!(
         NewWindow,
         /// Choose another library folder for the active window.
         OpenLibrary,
-        /// Show the Settings window.
+        /// Show Settings over the active window.
         OpenSettings,
-        /// Open first-run setup again.
+        /// Open New profile's screens in the active window.
         NewProfile,
         /// Close the focused pane; the last pane closes its tab.
         ClosePane,
@@ -656,7 +656,7 @@ struct Browser {
     browser_chosen: Option<String>,
     /// The viewport last set for each agent's page, shared by the views.
     browser_shapes: browser_view::Shapes,
-    /// What each pane opening Reports & updates shows once its view appears
+    /// What each pane opening the Workspace view shows once its view appears
     /// (a section, or a document or sheet in its own), and the pane whose
     /// save is still deciding its choice.
     openings: HashMap<String, Owed>,

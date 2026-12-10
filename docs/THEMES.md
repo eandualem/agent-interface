@@ -18,8 +18,8 @@ asks you to confirm with **Discard changes** (or a second close or quit);
 switching to another Settings page keeps the open editor as it is. The import
 buttons make a theme from a VS Code colour theme: **Import "…" from VS Code**
 for the theme you use there, or **Import VS Code theme file…** for any theme
-file. You can also write a file yourself. Settings reads the folder when its
-window opens, so close and reopen Settings to see a file you added there
+file. You can also write a file yourself. Settings reads the folder when you
+open it, so close and reopen Settings to see a file you added there
 yourself.
 
 ## The theme file
@@ -111,7 +111,7 @@ built-in settings that a theme file cannot override.
 
 | Token | Role |
 | --- | --- |
-| `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one: `ground` for a light theme, `surface` a step toward `text` for a dark one |
+| `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one made from its own colours: `ground` for a light theme whose ground stands apart from `surface` (a contrast of at least 1.1), otherwise `surface` mixed 9% toward `text`. A window colour a parent theme sets itself is kept |
 | `ground` | The setup screens' window, veils over the window and recessed wells inside views |
 | `panel` | Settings navigation, bars and cards inside views |
 | `surface` | Panes and Settings pages |
@@ -120,7 +120,6 @@ built-in settings that a theme file cannot override.
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
-| `edge` | Not drawn since panes stand on the window without an outline; themes may still set it |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
 | `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
@@ -163,10 +162,10 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `group_title` | A major section of a grouped list |
+| `group_title` | A major section of a grouped list; an agent's current direction on its card in Plans |
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
-| `card_title`, `step_key`, `step_mark` | An agent's name and current direction on its card in Plans; a small uppercase status label; the `!` in a waiting mark |
+| `card_title`, `step_mark` | An agent's name on its card in Plans; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 
 ### Spacing, radii and sizes (`space`, `radius`, `size`)

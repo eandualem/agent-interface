@@ -133,18 +133,6 @@ impl Target {
             && layout.detach_pane()
     }
 
-    /// A hidden tab still owns its connection until the saved target changes.
-    #[cfg(test)]
-    pub fn exists_in(&self, layout: &agent_interface_core::Layout) -> bool {
-        layout.workspaces.iter().any(|workspace| {
-            self.profile_matches(workspace)
-                && workspace
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
-        })
-    }
-
     /// Whether `self` matches a pre-indexed `(workspace, leaf)` pair.
     pub fn matches_entry(&self, workspace: &agent_interface_core::Workspace, leaf: &Leaf) -> bool {
         self.profile_matches(workspace) && self.matches_leaf(leaf)
@@ -1474,7 +1462,7 @@ mod tests {
             directory: None,
             source: Ok(other.clone()),
         };
-        assert!(target.exists_in(&model));
+        assert!(crate::desktop::LeafIndex::from_layout(&model).contains_target(&target));
         let ready = connect(target.clone()).unwrap();
         assert_eq!(ready.socket, socket);
         assert!(b.run(&["list-clients"]).unwrap().is_empty());

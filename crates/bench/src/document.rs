@@ -3,10 +3,8 @@
 //! prose and inline PNG images as `data:` URIs, filled to an exact size.
 //!
 //! The HTML is a function of the seed and the size. Its default size is just
-//! under the 4 MiB of UTF-8 HTML, inline assets included, that the app
-//! accepts for a local artifact (`HTML_LIMIT` in the app's artifacts; served
-//! Documents accept up to 32 MiB via `DOCUMENT_HTML_LIMIT` in the roster
-//! crate).
+//! under 4 MiB of UTF-8 HTML, inline assets included; served Documents accept
+//! up to 32 MiB via `DOCUMENT_HTML_LIMIT` in the roster crate.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -16,8 +14,7 @@ use base64::Engine as _;
 use crate::options::Options;
 use crate::payload::{self, Rng};
 
-/// The stress fixture's 4 MiB ceiling per local artifact Document (matching
-/// `HTML_LIMIT` for local artifacts).
+/// The stress fixture's default 4 MiB ceiling per Document.
 pub const LIMIT: usize = 4 * 1024 * 1024;
 /// The 32 MiB ceiling for served Documents (matching `DOCUMENT_HTML_LIMIT`
 /// in the roster crate).
