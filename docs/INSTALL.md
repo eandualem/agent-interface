@@ -256,7 +256,10 @@ finishes installing the app.
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
-is missing, then asks you to name your first profile, with your Git name and
+is missing (on macOS, Git counts as missing until the command line tools are
+installed, and **Install Git** opens Apple's installer for them); after you
+install one yourself in a terminal, choose **Check again**. It then
+asks you to name your first profile, with your Git name and
 email if you want to add them, and sets Agent Backbone up with that profile.
 On a computer that already has a profile, onboarding goes on with that one,
 whatever name you type. Then it starts your orchestrator in Claude Code, Codex
@@ -266,7 +269,9 @@ Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
 Backbone is installed but can't be set up, the profile step says why, with
-**Try again** and **Continue with terminals**. If first run was interrupted
+**Try again** and **Continue with terminals**. **Continue with terminals** is
+also there while setup is still working, which then finishes in the
+background. If first run was interrupted
 and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
 

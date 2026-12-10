@@ -92,18 +92,50 @@ fn runs_git() -> bool {
         static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *RUNS.get_or_init(|| {
             let git = found_git(&std::env::var_os("PATH").unwrap_or_default());
-            let tools = [
-                std::env::var_os("DEVELOPER_DIR").map(std::path::PathBuf::from),
-                std::fs::read_link("/var/db/xcode_select_link").ok(),
-                Some("/Library/Developer/CommandLineTools".into()),
-            ];
-            shim_runs(git.as_deref(), &tools)
+            shim_runs(git.as_deref(), &developer_tools())
         })
     }
     #[cfg(not(target_os = "macos"))]
     {
         true
     }
+}
+
+/// Whether the `git` found at `git` runs Git rather than only offering to
+/// install the developer tools, as Apple's `/usr/bin/git` does without them.
+pub(crate) fn is_git(git: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        shim_runs(Some(git), &developer_tools())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = git;
+        true
+    }
+}
+
+/// Whether `git`, started with `path` as its PATH, runs Git.
+pub(crate) fn runs_on(path: &std::ffi::OsStr) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        found_git(path).is_some_and(|git| is_git(&git))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// Where the developer tools that hold Apple's Git may be.
+#[cfg(target_os = "macos")]
+fn developer_tools() -> [Option<std::path::PathBuf>; 3] {
+    [
+        std::env::var_os("DEVELOPER_DIR").map(std::path::PathBuf::from),
+        std::fs::read_link("/var/db/xcode_select_link").ok(),
+        Some("/Library/Developer/CommandLineTools".into()),
+    ]
 }
 
 /// The `git` a command started with `path` runs: the first executable file

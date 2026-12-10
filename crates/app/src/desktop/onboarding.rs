@@ -215,6 +215,7 @@ enum NeedsChoice {
     RetryOpen(Open),
     OpenFailedTerminals,
     InstallMissing,
+    CheckMissingAgain,
     ContinueWithTerminals,
     CheckBackboneAgain,
     RetryService,
@@ -506,6 +507,7 @@ impl Onboarding {
                 self.leave(cx);
             }
             NeedsChoice::InstallMissing => self.install(cx),
+            NeedsChoice::CheckMissingAgain => self.check(cx),
             NeedsChoice::ContinueWithTerminals => {
                 cx.emit(Event::Terminal);
                 self.leave(cx);
@@ -862,15 +864,34 @@ impl Onboarding {
                         Some(Installing::Failed(reason)) => Some(note(reason.clone().into(), true)),
                         _ => None,
                     })
-                    .when(allows_terminals, |body| {
-                        body.child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                            ui::text_action("terminals-only", "Continue with terminals").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                                }),
-                            ),
-                        ))
-                    })
+                    .child(
+                        div()
+                            .pt(px(t.space.s12))
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap(px(t.space.s16))
+                            // Installed from a terminal meanwhile: found
+                            // without running the installer again.
+                            .when(!busy, |row| {
+                                row.child(ui::text_action("missing-again", "Check again").on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                    }),
+                                ))
+                            })
+                            .when(allows_terminals, |row| {
+                                row.child(
+                                    ui::text_action("terminals-only", "Continue with terminals")
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.apply_choice(
+                                                NeedsChoice::ContinueWithTerminals,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            }),
+                    )
                     .into_any_element();
                 Some((
                     format!("Install {what} to continue").into(),
@@ -1321,7 +1342,11 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     if probe.tmux.is_none() {
         names.push("tmux");
     }
-    if probe.path("git").is_none() {
+    // Apple's /usr/bin/git without the developer tools only offers them.
+    if !probe
+        .path("git")
+        .is_some_and(|git| crate::code_figures::git::is_git(git))
+    {
         names.push("git");
     }
     names
