@@ -118,18 +118,26 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             })),
         );
     }
-    ui::view_toolbar()
+    // A narrow pane takes the grouping and the cost switch to more lines.
+    ui::wrapping_view_toolbar()
         .gap(px(t.space.s14))
         .px(px(t.space.s18))
         .child(ranges)
-        .child("by")
-        .child(by)
-        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s14))
+                .child("by")
+                .child(by),
+        )
         .child(
             div()
                 .id("usage-cost")
+                .ml_auto()
                 .flex()
                 .items_center()
+                .whitespace_nowrap()
                 .gap(px(t.space.s8))
                 .cursor_pointer()
                 .child("Estimated cost")
@@ -435,8 +443,20 @@ pub(super) fn coverage(coverage: &str) -> AnyElement {
         .items_center()
         .gap(px(tokens().space.s6))
         .text_color(color)
-        .child(div().size(px(tokens().size.dot)).rounded_full().bg(color))
-        .child(coverage.replace('_', " "))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(tokens().size.dot))
+                .rounded_full()
+                .bg(color),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(coverage.replace('_', " ")),
+        )
         .into_any_element()
 }
 

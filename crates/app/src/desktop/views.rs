@@ -337,6 +337,8 @@ pub(super) struct ViewPane {
     cost: bool,
     expanded: HashSet<String>,
     records: Records,
+    /// The width the Activity timeline's axis was last drawn at.
+    axis: listing::Width,
     /// The shown section of an agent's view.
     section: AgentSection,
     query: String,
@@ -1114,6 +1116,7 @@ impl ViewPane {
             cost: false,
             expanded: HashSet::new(),
             records: Records::All,
+            axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
             section: AgentSection::default(),
             query: String::new(),
