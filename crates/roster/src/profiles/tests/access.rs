@@ -173,7 +173,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
             ),
             (
                 200,
-                json!({"compatible": true, "reasons": [], "running": false}),
+                json!({"compatible": true, "reasons": [], "native_session_resets": false, "running": false, "unsandboxed_skip_prompts_cleared": false}),
             ),
             (
                 200,
@@ -360,4 +360,10 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
     assert!(requests[10].starts_with("get /api/roles/coordinator/defaults "));
     assert!(requests[11].starts_with("put /api/agents/worker/place "));
     assert_eq!(body(11), json!({"role": "coordinator", "superior": "lead"}));
+}
+
+#[test]
+fn preflight_missing_an_answer_fails_closed() {
+    let reply = json!({"compatible": true, "reasons": [], "running": false});
+    assert!(serde_json::from_value::<crate::profiles::access::Preflight>(reply).is_err());
 }

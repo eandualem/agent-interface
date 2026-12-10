@@ -475,7 +475,7 @@ fn run_within(command: &mut Command, path_env: &str, limit: Duration) -> Result<
     match status {
         Some(status) if status.success() => Ok(()),
         Some(_) => Err(explain(&last_line(&file))),
-        None => Err("It took too long and was stopped. Try again.".into()),
+        None => Err("It took too long. If the installer is still running, wait for it to finish, then try again.".into()),
     }
 }
 
@@ -703,7 +703,7 @@ mod tests {
         );
         assert_eq!(
             outcome,
-            Err("It took too long and was stopped. Try again.".into())
+            Err("It took too long. If the installer is still running, wait for it to finish, then try again.".into())
         );
         let pid: i32 = std::fs::read_to_string(&pid)
             .unwrap()

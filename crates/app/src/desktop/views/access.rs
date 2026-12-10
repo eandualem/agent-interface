@@ -831,6 +831,13 @@ impl Pane {
         let connection = self.connection.clone();
         let asked = name.clone();
         let writes = self.writes;
+        let registration = |pane: &Self, name: &str| {
+            pane.model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .map(|agent| agent.registration_id.clone())
+        };
+        let registered = registration(self, &name);
         let read = cx
             .background_executor()
             .spawn(async move { connection.agent_access(&asked) });
@@ -838,9 +845,13 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
-                // Read before a change settled: read again after it.
-                if pane.writes != writes {
-                    pane.read_record(name, cx);
+                // Read before a change settled, or for a registration the
+                // name no longer has: read again, while the name is listed.
+                let current = registration(pane, &name);
+                if pane.writes != writes || current != registered {
+                    if current.is_some() {
+                        pane.read_record(name, cx);
+                    }
                     return;
                 }
                 // A reply that can't be read leaves the agent shown and no
@@ -881,6 +892,8 @@ impl Pane {
         self.placing = self.placing.take().filter(|p| other(&p.agent));
         self.secret = self.secret.take().filter(|f| other(&f.agent));
         self.add_drafts.retain(|(agent, _), _| other(agent));
+        // An add still in flight for it keeps no draft when it ends.
+        self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
             bulk.agents.retain(other);
         }

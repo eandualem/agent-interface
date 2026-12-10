@@ -8,6 +8,7 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
+        pro,
     },
     profiles::{
         Client,
@@ -168,6 +169,10 @@ pub(in crate::desktop) struct Flow {
     arrived: Option<(&'static str, std::time::Instant)>,
     /// Another profile is part of Pro: the profile held while signing in.
     pro: pro_gate::Gate,
+    /// The catalog read as the flow opened has a profile, so this one is
+    /// another and may wait for Pro. Unread or unreadable, it doesn't:
+    /// Agent Backbone's refusal still holds it.
+    has_profiles: bool,
 }
 impl EventEmitter<Event> for Flow {}
 
@@ -230,6 +235,27 @@ impl Flow {
             })
             .detach();
         }
+        // Read once the flow is set up, which first run does after this:
+        // only a Free person's flow past first run waits for Pro on it.
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(listing)) = this.update(cx, |flow, cx| {
+                let pro = pro::read(cx).is_some_and(pro::Session::is_pro);
+                (!flow.first && !pro).then(|| flow.client.clone())
+            }) else {
+                return;
+            };
+            let some = cx
+                .background_executor()
+                .spawn(async move { listing.list(&|| true).is_ok_and(|items| !items.is_empty()) })
+                .await;
+            if some {
+                let _ = this.update(cx, |flow, cx| {
+                    flow.has_profiles = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         window.focus(&name.read(cx).focus.clone(), cx);
         let pro = pro_gate::Gate::new(window, cx);
         let flow = Self {
@@ -264,6 +290,7 @@ impl Flow {
             chosen: None,
             arrived: None,
             pro,
+            has_profiles: false,
         };
         if let Some(computer) = computer {
             cx.spawn(async move |this, cx| {
@@ -1972,6 +1999,10 @@ if [ "$1" = "profiles" ] && [ "$2" = "show" ]; then
     /bin/cat "$SHOW_FILE"
     exit 0
 fi
+if [ "$1" = "profiles" ] && [ "$2" = "list" ] && [ -f "$ROOT/list.json" ]; then
+    /bin/cat "$ROOT/list.json"
+    exit 0
+fi
 if [ "$1" = "runtimes" ]; then
     /bin/cat "$RUNTIMES_FILE"
     exit 0
@@ -2224,6 +2255,19 @@ exit 2
     fn without_pro_the_name_is_held_and_the_profile_made_once_signed_in(
         cx: &mut gpui::TestAppContext,
     ) {
+        free_plan_new_profile(cx, true);
+    }
+
+    #[gpui::test]
+    fn without_pro_a_first_profile_is_made_at_once_while_none_is_listed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        free_plan_new_profile(cx, false);
+    }
+
+    /// New profile on the Free plan, with one profile `listed` or with a
+    /// list that can't be read, which says of none.
+    fn free_plan_new_profile(cx: &mut gpui::TestAppContext, listed: bool) {
         use crate::desktop::pro;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -2243,6 +2287,10 @@ exit 2
             "credential_reference": {"type": "socket"},
             "accounts": "own"
         });
+        if listed {
+            let list = serde_json::json!({ "profiles": [entry] });
+            std::fs::write(root.join("list.json"), list.to_string()).unwrap();
+        }
         let client = flow_cli(&root, &entry, Some(&entry));
         let (flow, cx) = cx.add_window_view(|window, cx| {
             pro::use_session(client.clone(), cx);
@@ -2266,10 +2314,17 @@ exit 2
                 .count()
         };
 
-        // The plan allows one profile: Enter holds the name and signs in.
         cx.simulate_input("Work");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        if !listed {
+            // No profile known: this is the first, made without Pro.
+            assert_eq!(creates(), 1);
+            flow.read_with(cx, |view, _| assert!(view.screen == Screen::Guide));
+            return;
+        }
+        // The plan allows one profile and one is listed: Enter holds the
+        // name and signs in.
         flow.update_in(cx, |view, window, cx| {
             assert_eq!(view.parts(window, cx).key, "pro-waiting");
         });

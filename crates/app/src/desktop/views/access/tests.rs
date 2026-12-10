@@ -1524,6 +1524,50 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn bulk_docker_add_waits_while_the_agents_docker_row_is_read_only(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::access::{GrantEntry, GrantStatus};
+    let mut h = AccessHarness::open(cx, "bulk-docker-held", r#"{"items":[]}"#);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let worker = pane
+                .model
+                .as_mut()
+                .and_then(|model| {
+                    model
+                        .overview
+                        .agents
+                        .iter_mut()
+                        .find(|a| a.name == "worker")
+                })
+                .expect("worker listed");
+            worker.access.execution_access.grants.push(GrantEntry {
+                id: "g-docker".into(),
+                grant: Grant::Docker {
+                    machine: None,
+                    machine_name: None,
+                },
+                status: GrantStatus::RevocationPending,
+                ..GrantEntry::default()
+            });
+            pane.open_bulk(window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            let bulk = pane.bulk.as_mut().expect("bulk form open");
+            bulk.edit = bulk::Edit::Add;
+            bulk.kind = bulk::Kind::Docker;
+            pane.apply_bulk(cx);
+            let bulk = pane.bulk.as_ref().unwrap();
+            assert_eq!(
+                bulk.skipped,
+                vec![("worker".to_owned(), "Waiting for its revocation to finish.")]
+            );
+            assert!(pane.sending.is_none(), "nothing is sent");
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.finish();
+}
+
+#[gpui::test]
 fn browser_older_sessions_paginates_without_duplicating_recent_entries(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -598,13 +598,14 @@ pub struct RoleDefaults {
 }
 
 /// What switching an agent's mode would do: the reply to
-/// `GET /api/agents/{name}/mode/preflight`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+/// `GET /api/agents/{name}/mode/preflight`. A reply missing any yes-or-no
+/// answer can't be read, so the switch stays closed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Preflight {
     /// Whether the switch can be made.
     pub compatible: bool,
     /// Why it cannot, each written for the person.
+    #[serde(default)]
     pub reasons: Vec<String>,
     /// Whether it starts the agent's CLI session afresh.
     pub native_session_resets: bool,
@@ -972,7 +973,13 @@ impl Connection {
         let path = format!("/api/roles/{role}/defaults");
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
+        let defaults: RoleDefaults =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        // Another role's defaults are no answer to this one.
+        if serde_json::to_value(defaults.role).ok() != Some(Value::String(role)) {
+            return Err(Error::Invalid);
+        }
+        Ok(defaults)
     }
 
     /// Give the agent `name` a role and the agent directly above it, none

@@ -123,25 +123,25 @@ impl Pane {
         pro::session(cx).update(cx, |s, cx| s.release(cx));
     }
 
-    /// Pro is on: the held request goes. If it can't go now, it waits one
-    /// click away.
+    /// Pro is on: the held request goes while its popover is open. Closed
+    /// meanwhile, or unable to go now, it waits one click away.
     fn resume_held(&mut self, id: String, session: &Entity<pro::Session>, cx: &mut Context<Self>) {
         // Held from a card before any ID was typed: nothing to send.
         if id.is_empty() {
             session.update(cx, |s, cx| s.release(cx));
             return;
         }
-        let open = self.connecting();
         let name = self.gate.name.clone().or_else(|| self.typed_name(cx));
         self.gate.name.clone_from(&name);
+        if !self.connecting() {
+            return;
+        }
         self.gate.resuming = Some(id.clone());
         self.change(Change::Invite(id.clone(), name), cx);
         if self.preview.is_some() {
             // The preview's records change at once.
             self.resumed(&id, Ok(()), cx);
-            if open {
-                self.live.form = Some(Form::Connect);
-            }
+            self.live.form = Some(Form::Connect);
         } else if self.sending_request() {
             session.update(cx, |s, cx| s.resuming(cx));
         } else {
