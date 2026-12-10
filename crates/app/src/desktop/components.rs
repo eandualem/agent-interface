@@ -352,7 +352,12 @@ pub fn agent_status(status: &super::agent_status::Status) -> Div {
 
 /// A status label for rows that place the symbol beside the agent's name.
 pub fn agent_status_text(status: &super::agent_status::Status) -> Div {
+    // Squeezed, it ends in an ellipsis rather than running past its row.
     div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .text_color(if status.stale {
             colors().attention_text
         } else {

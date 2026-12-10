@@ -180,9 +180,9 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
     } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
-        // Agent Backbone kept the agent it could not start, so a new
-        // request of the same name would be refused.
-        "If it's listed under Agents, open it there to see why and start it again; a new request needs another name."
+        // Agent Backbone forgets the agent it could not start; where that
+        // failed too, its message says how to forget it.
+        "If it's still listed under Agents, open it there to see why."
     } else {
         "Not known what came of it: look at the workspace first."
     }

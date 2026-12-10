@@ -358,12 +358,13 @@ fn timeline(
             .child(swatch(c.accent, "busy"))
             .child(swatch(c.attention, "waiting or blocked"))
             .child(swatch(c.line_strong, "idle"))
-            .child(if *complete {
+            // Its own block, so in a narrow pane it wraps under the swatches.
+            .child(div().min_w_0().whitespace_normal().child(if *complete {
                 "states as Agent Backbone observed them; brief changes between looks can be missed"
             } else {
                 "states as Agent Backbone observed them; the oldest observations were not read, so \
                  states early in the hour may be missing"
-            }),
+            })),
         History::Failed(error) => legend.child(
             div()
                 .text_color(c.attention_text)

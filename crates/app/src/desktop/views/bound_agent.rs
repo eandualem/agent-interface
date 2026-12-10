@@ -703,6 +703,12 @@ impl Card {
                     "user",
                     self.name.clone(),
                 )
+                // In a narrow pane its actions go to a second line, not out of sight.
+                .h_auto()
+                .min_h(px(t.size.pane_header))
+                .flex_wrap()
+                .gap_y(px(t.space.s4))
+                .py(px(t.space.s4))
                 .children(
                     self.snapshot
                         .as_ref()

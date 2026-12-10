@@ -694,7 +694,7 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
     failed.code = Some("launch_failed".into());
     failed.retry = Some("none".into());
     s.first_result = Some(failed);
-    // An Agent Backbone that keeps the agent: open it, or use another name.
+    // Where Agent Backbone could not forget the agent: look at it.
     let (said, _) = outcome(&s).unwrap();
     assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
     assert!(said.contains("listed under Agents"), "{said}");

@@ -225,6 +225,8 @@ pub(super) struct Pane {
     selected: Option<String>,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
+    /// The width the agents and their detail were last drawn at.
+    width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
     all_main: bool,
     /// This profile's name, for the header.
@@ -539,6 +541,7 @@ impl Pane {
             query,
             selected: None,
             open_swarms: HashSet::new(),
+            width: Default::default(),
             all_main: false,
             profile_name: None,
             menu: None,

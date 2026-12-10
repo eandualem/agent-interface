@@ -451,6 +451,8 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
             title = title.child(ui::text(
                 div()
                     .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
                     .child(empty_agent(item)),
@@ -578,6 +580,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .id("interaction-agents")
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .track_scroll(&view.scroll)
         .child(column)

@@ -671,13 +671,26 @@ pub(super) fn overview<V: 'static>(
             .gap(px(t.space.s6))
             .child(ui::fact(
                 "CLI and model",
+                // The CLI keeps its width; a long model gives way to it.
                 div()
                     .flex()
-                    .child(mono(agent.runtime.clone()).text_color(c.text))
-                    .child(div().text_color(c.muted).child(format!(
-                        " · {}",
-                        model_label(agent.model.as_deref(), agent.model_source.as_deref())
-                    ))),
+                    .child(
+                        mono(agent.runtime.clone())
+                            .flex_shrink_0()
+                            .text_color(c.text),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c.muted)
+                            .child(format!(
+                                " · {}",
+                                model_label(agent.model.as_deref(), agent.model_source.as_deref())
+                            )),
+                    ),
             ))
             .children(machine_label.map(|machine| ui::fact("Machine", div().child(machine))))
             .child(ui::fact("Directory", mono(agent.dir.clone())))

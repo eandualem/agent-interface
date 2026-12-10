@@ -212,8 +212,19 @@ impl Browser {
         } else if !self.loading {
             left = left.child("No library open");
         }
-        // Keys give way when the window is too narrow for them.
-        let room = window.viewport_size().width > px(t.size.panel_width * 4.0);
+        let message = self
+            .save_notice
+            .clone()
+            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
+            .or_else(|| {
+                self.presence_notice
+                    .as_ref()
+                    .filter(|notice| self.presence_notice_shown(notice))
+                    .map(|notice| notice.text.clone())
+            });
+        // Keys give way when the window is too narrow for them, and to a
+        // message, which they would be drawn over.
+        let room = message.is_none() && window.viewport_size().width > px(t.size.panel_width * 4.0);
         let mut centre = div().flex().items_center().gap(px(t.space.s18));
         if room {
             for (key, word) in keys {
@@ -228,7 +239,7 @@ impl Browser {
             }
         }
         // Right: the agents toggle and the saved state or a message.
-        let mut right = div().flex().items_center().gap(px(t.space.s18));
+        let mut right = div().flex().items_center().gap(px(t.space.s18)).min_w_0();
         if self.active_agents().is_some() {
             let shown = self
                 .layout
@@ -247,16 +258,6 @@ impl Browser {
                     .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx))),
             );
         }
-        let message = self
-            .save_notice
-            .clone()
-            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
-            .or_else(|| {
-                self.presence_notice
-                    .as_ref()
-                    .filter(|notice| self.presence_notice_shown(notice))
-                    .map(|notice| notice.text.clone())
-            });
         right = if self.save_failed {
             right
                 .child(
@@ -279,7 +280,15 @@ impl Browser {
                     .child("Saving changes…"),
             )
         } else if let Some(message) = message {
-            right.child(div().text_color(c.attention_text).child(message))
+            right.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c.attention_text)
+                    .child(message),
+            )
         } else if self.loading {
             // Opening is routine, not a problem: say it quietly.
             right.child(div().text_color(c.muted).child("Opening library…"))

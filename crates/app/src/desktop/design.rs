@@ -259,6 +259,7 @@ group!(
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
         fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number,
+        prompt_field: f32 = number, access_stacked: f32 = number,
         filter: f32 = number,
         choice_row: f32 = number, hint_bar: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,

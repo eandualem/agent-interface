@@ -333,17 +333,34 @@ impl Render for NewPane {
                 self.scope
                     .map(|scope| ui::tag(scope.label(), ui::Tone::Tag)),
             )
-            .child(peer_rows::hinted(&self.field, placeholder, cx).font_family(t.font.mono.clone()))
-            // Enter does nothing while no row is chosen.
+            .child(
+                peer_rows::hinted(&self.field, placeholder, cx)
+                    .flex_basis(px(t.size.prompt_field))
+                    .font_family(t.font.mono.clone()),
+            )
+            // Enter does nothing while no row is chosen. In a narrow pane
+            // its words give way to the text.
             .when(!enter.is_empty(), |prompt| {
                 prompt.child(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(t.space.s6))
                         .child(ui::keycap("↵"))
-                        .child(meta(enter, c.muted)),
+                        .child(
+                            ui::text(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(c.muted),
+                                &t.text.meta,
+                            )
+                            .child(enter),
+                        ),
                 )
             });
         let mut hints: Vec<(&'static str, SharedString, bool)> = vec![

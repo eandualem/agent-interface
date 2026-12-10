@@ -279,7 +279,7 @@ fn index(
         .child(ui::grouped_page("policy-rows", column))
         .child(ui::grouped_strip(ui::view_footer(
             &[("click", "read the policy")],
-            "given with backbone templates give POLICY SCOPE",
+            "give one to agents with backbone templates give",
         )))
         .into_any_element()
 }

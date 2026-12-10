@@ -454,7 +454,12 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
         &t.text.status,
     );
     for (cell, width) in cells.into_iter().zip(widths) {
-        let frame = div().min_w_0().overflow_hidden();
+        // A narrow column cuts its text rather than breaking a word.
+        let frame = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis();
         row = row.child(if width == 0.0 {
             frame.flex_1().child(cell)
         } else {

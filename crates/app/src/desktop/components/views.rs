@@ -411,7 +411,6 @@ pub fn group_row(
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .justify_end()
                 .items_center()
                 .gap(px(t.space.s6))
                 .overflow_hidden()
@@ -419,6 +418,9 @@ pub fn group_row(
                 .text_color(c.muted),
             &t.text.meta,
         )
+        // Pushed right by a spacer that closes up when the row is too
+        // narrow, so what doesn't fit is cut at its end, not its start.
+        .child(div().flex_1())
         .child(trailing),
     )
     .child(icon("chevron-right", t.size.icon - 2.0, c.faint))
@@ -689,10 +691,12 @@ pub fn choice_pill(
         div()
             .id(id.into())
             .flex()
+            .flex_shrink_0()
             .items_center()
             .h(px(t.size.chip))
             .px(px(t.space.s10))
             .rounded(px(t.radius.pill))
+            .whitespace_nowrap()
             .cursor_pointer(),
         &t.text.status,
     )
@@ -1098,7 +1102,6 @@ pub fn hint_bar(
             .flex()
             .flex_shrink_0()
             .items_center()
-            .justify_center()
             .gap(px(t.space.s16))
             .px(px(t.space.s10))
             .h(px(t.size.hint_bar))
@@ -1108,7 +1111,10 @@ pub fn hint_bar(
             .overflow_hidden()
             .whitespace_nowrap(),
         &t.text.meta,
-    );
+    )
+    // Centred by two spacers that close up in a narrow pane, so the keys
+    // then start at its left edge instead of running off both.
+    .child(div().flex_1());
     for (key, action, accent) in hints {
         bar = bar.child(
             div()
@@ -1129,6 +1135,7 @@ pub fn hint_bar(
             .text_ellipsis()
             .child(note.into()),
     )
+    .child(div().flex_1())
 }
 
 /// A label and its value, one line of an agent's facts.

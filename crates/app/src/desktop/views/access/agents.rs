@@ -42,17 +42,32 @@ impl Pane {
                 cx,
             ))
             .child(self.toolbar(model, cx))
-            .child(
+            .child({
+                // Too narrow for both side by side, the list goes above
+                // the detail, which then has the pane's whole width.
+                let width = self.width.get();
+                let stacked = width > 0.0 && width < tokens().size.access_stacked;
+                let list = self.list(model, cx);
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.list(model, cx))
+                    .when(stacked, |el| el.flex_col())
+                    .child(super::super::listing::measure(&self.width, &cx.entity()))
+                    .child(if stacked {
+                        list.w_full()
+                            .max_h(gpui::relative(0.4))
+                            .border_r(px(0.0))
+                            .border_b(px(tokens().size.hairline))
+                    } else {
+                        list
+                    })
                     .child(match &self.bulk {
                         Some(bulk) => self.bulk_view(bulk, cx),
                         None => self.detail(model, cx),
-                    }),
-            )
+                    })
+            })
     }
 
     /// A header of the pane's views: its icon and title, what it shows of
@@ -138,7 +153,12 @@ impl Pane {
                 cx.notify();
             }))
         });
+        // In a narrow pane its chips go to more lines, not out of sight.
         ui::view_toolbar()
+            .h_auto()
+            .min_h(px(t.size.view_toolbar))
+            .flex_wrap()
+            .py(px(t.space.s6))
             .child(
                 ui::field_frame(false)
                     .w(px(t.size.access_filter))
@@ -2414,13 +2434,14 @@ fn attention(text: String) -> Div {
 fn end_meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
+        // Right-aligned text, so a narrow row cuts its end with an ellipsis.
         div()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
+            .whitespace_nowrap()
             .text_ellipsis()
-            .flex()
-            .justify_end()
+            .text_right()
             .text_color(c.muted),
         &t.text.meta,
     )
