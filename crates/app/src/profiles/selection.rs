@@ -106,10 +106,7 @@ impl Attempt {
                 reason.clone_from(&profile.item().reason);
                 // Agent Backbone serves no profile locked without Pro: say so.
                 if profile.item().state == State::Locked {
-                    reason = Some(format!(
-                        "{} Sign up in Settings › Pro to use it again.",
-                        Feature::InactiveProfile.needs_pro()
-                    ));
+                    reason = Some(Feature::InactiveProfile.needs_pro().to_owned());
                 }
                 if !live() {
                     return Err(Error::Cancelled);

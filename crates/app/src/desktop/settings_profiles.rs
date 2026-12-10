@@ -3,11 +3,18 @@
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
+    name::NameField,
+    pro,
     profile_management::{Back, Management, Open},
 };
 use crate::profiles::Client;
-use agent_interface_roster::profiles::{Item, State};
-use gpui::{App, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use agent_interface_roster::{
+    pro::Feature,
+    profiles::{Item, State},
+};
+use gpui::{
+    AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+};
 
 enum List {
     Loading,
@@ -62,6 +69,9 @@ pub(super) struct Profiles {
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
     join: Option<(Entity<super::profile_join::Pane>, Subscription)>,
+    /// The Renew Pro card's code field and its word that Pro is back, made
+    /// the first time the card shows.
+    renew: Option<(Entity<NameField>, Subscription)>,
 }
 
 impl Profiles {
@@ -73,6 +83,7 @@ impl Profiles {
             list: List::Loading,
             detail: None,
             join: None,
+            renew: None,
         };
         cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
             .detach();
@@ -94,6 +105,7 @@ impl Profiles {
             list: List::Loading,
             detail: None,
             join: None,
+            renew: None,
         };
         cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
             .detach();
@@ -147,6 +159,48 @@ impl Profiles {
         })
         .detach();
         cx.notify();
+    }
+
+    /// After Pro ended, the one card at the top with Renew Pro; while its
+    /// sign-in runs, the same card. Once Pro is back the list is read again,
+    /// and the locked profiles ask to be signed in again.
+    fn renew_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // This page's held action in the app's Pro session: Renew Pro.
+        let key: SharedString = format!("profiles:{}", cx.entity_id()).into();
+        let ended = pro::without(cx).is_some_and(|(phase, _)| phase == pro::Phase::Ended);
+        let held = pro::read(cx).is_some_and(|s| s.holds(&key));
+        if !ended && !held {
+            return None;
+        }
+        if self.renew.is_none() {
+            let field = pro::code_field(window, cx);
+            let (mine, session) = (key.clone(), pro::session(cx));
+            let back = cx.subscribe(&session, move |page, session, pro::Resume(held), cx| {
+                if *held == mine {
+                    session.update(cx, |s, cx| s.release(cx));
+                    page.refresh(cx);
+                }
+            });
+            self.renew = Some((field, back));
+        }
+        let gate = pro::Gate::new(key, Feature::SecondProfile).holding(
+            "Your locked profiles come back as soon as you are signed in.",
+            "Reading your profiles again\u{2026}",
+            "Your locked profiles are kept, and nothing in them was deleted.",
+            ("Your locked profiles are back.", "Show profiles"),
+        );
+        // One click away, as after a sign-in cancelled here and finished in
+        // the browser: Show profiles reads the list again.
+        let page = cx.entity().downgrade();
+        let actions = pro::Actions {
+            resume: Some(std::rc::Rc::new(move |_, cx| {
+                pro::session(cx).update(cx, |s, cx| s.release(cx));
+                let _ = page.update(cx, |page, cx| page.refresh(cx));
+            })),
+            ..Default::default()
+        };
+        let (field, _) = self.renew.as_ref()?;
+        pro::card(&gate, field, &actions, window, cx)
     }
 
     /// Join a profile another machine is home to.
@@ -283,7 +337,7 @@ fn new_profile(origin: &Origin, client: Option<Client>, cx: &mut App) {
 }
 
 impl Render for Profiles {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((pane, _)) = &self.detail {
             return div().size_full().child(pane.clone()).into_any_element();
         }
@@ -291,6 +345,9 @@ impl Render for Profiles {
             return div().size_full().child(pane.clone()).into_any_element();
         }
         let (t, c) = (tokens(), colors());
+        let renew = matches!(self.list, List::Ready(_))
+            .then(|| self.renew_card(window, cx))
+            .flatten();
         let mut page = div()
             .flex()
             .flex_col()
@@ -298,7 +355,8 @@ impl Render for Profiles {
             .child(ui::group_title(
                 "Profiles",
                 "Each one keeps its own agents, skills and policies.",
-            ));
+            ))
+            .children(renew.map(|card| div().pb(px(t.space.s8)).child(card)));
         match &self.list {
             List::Loading => page = page.child(ui::group_note("Loading profiles…")),
             List::Absent => {
@@ -332,9 +390,8 @@ impl Render for Profiles {
                 for (index, item) in items.iter().enumerate() {
                     let id = item.profile_id.clone();
                     let state: SharedString = match item.state {
-                        State::Ready => "".into(),
+                        State::Ready | State::Locked => "".into(),
                         State::Failed => "Didn't finish".into(),
-                        State::Locked => "Locked · Pro".into(),
                     };
                     card = card.child(
                         ui::group_row(
@@ -357,6 +414,21 @@ impl Render for Profiles {
                                     .text_color(c.attention_text)
                                     .child(ui::dot(c.attention))
                                     .child(label),
+                                // Its state, not the instruction again:
+                                // the card at the top says what to do.
+                                None if item.state == State::Locked => div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(t.space.s8))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child("Signed out"),
+                                    )
+                                    .child(ui::pill("Locked")),
                                 None => div().text_color(c.muted).child(state),
                             },
                         )
@@ -378,6 +450,13 @@ impl Render for Profiles {
                                 "settings-new-profile",
                                 "New profile",
                                 ui::Button::Secondary,
+                            )
+                            // One more profile needs Pro: said on the
+                            // button, which works as ever.
+                            .children(
+                                (!items.is_empty() && pro::one_profile(cx))
+                                    .then(|| pro::tag(cx))
+                                    .flatten(),
                             )
                             .on_click(cx.listener(|page, _, _, cx| {
                                 let client = page.client.clone();

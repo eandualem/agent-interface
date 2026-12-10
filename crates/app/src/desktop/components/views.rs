@@ -229,6 +229,7 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         .id(id.into())
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .px(px(t.space.s20))
         .pt(px(t.space.s8))
@@ -240,6 +241,8 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         .child(
             column
                 .w_full()
+                // A line that doesn't wrap ellipsizes; it never widens the page.
+                .min_w_0()
                 .max_w(px(t.size.grouped_width))
                 .flex()
                 .flex_col(),

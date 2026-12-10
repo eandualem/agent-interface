@@ -199,6 +199,7 @@ impl BoundViewHarness {
                         super::ViewEvent::WatchBrowser(watch.clone())
                     }
                     super::ViewEvent::Leave => super::ViewEvent::Leave,
+                    super::ViewEvent::Connect => super::ViewEvent::Connect,
                 });
             })
             .detach();

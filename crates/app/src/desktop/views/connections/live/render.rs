@@ -171,8 +171,12 @@ impl Pane {
             .track_focus(&self.connect_focus)
             .track_scroll(&scroll)
             .w(px(t.size.connect_popover))
-            .max_w(gpui::relative(0.92))
-            .max_h(px(t.size.connect_popover * 1.6))
+            // Definite, so a wrapping row is measured at the width it gets.
+            .max_w(window.viewport_size().width - px(t.space.s16))
+            .max_h(
+                px(t.size.connect_popover * 1.6)
+                    .min(window.viewport_size().height - px(t.space.s16)),
+            )
             .overflow_y_scroll()
             .p(px(t.space.s14))
             .gap(px(t.space.s12))
@@ -197,18 +201,22 @@ impl Pane {
                 }
                 pane.dismissed = Some((Menu::Connect, std::time::Instant::now()));
                 pane.close_connect(cx)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::text(div().flex_1().text_color(c.text), &t.text.workspace)
-                            .child("Connect a profile"),
-                    )
-                    .when(!sending, |el| el.child(ui::keycap("esc"))),
-            );
+            }));
+        // A request held for Pro went: to whom, and the plan now.
+        if let Some(sent) = self.sent_note(cx) {
+            return panel.child(sent);
+        }
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(
+                    ui::text(div().flex_1().text_color(c.text), &t.text.workspace)
+                        .child("Connect a profile"),
+                )
+                .when(!sending, |el| el.child(ui::keycap("esc"))),
+        );
         if sending && let Some(id) = &entered {
             return panel
                 .child(profile_row(named.as_deref(), fingerprint(id)))
@@ -217,6 +225,19 @@ impl Pane {
                         .flex()
                         .child(ui::busy_button("live-submit", "Sending request")),
                 );
+        }
+        // Held for a Pro sign-in: the form folds to one row, and the Pro
+        // card says where the sign-in stands.
+        if let Some(id) = self.held(cx)
+            && let Some(card) = self.held_card(&id, window, cx)
+        {
+            let name = self.held_name().map(str::to_owned);
+            return panel
+                .child(
+                    profile_row(name.as_deref(), fingerprint(&id))
+                        .child(meta("Held".into()).flex_shrink_0()),
+                )
+                .child(card);
         }
         if let (Some(reason), Some(id)) = (failure, &entered) {
             let edit = ring(ui::text_action("connect-edit", "Edit"))
@@ -348,6 +369,18 @@ impl Pane {
         };
         let valid = matches!(check, rules::IdCheck::Valid { .. });
         let known = found.is_some();
+        // Without Pro, a new request starts Pro, or waits for it.
+        let new_id = match &check {
+            rules::IdCheck::Valid { id, .. } if !known => Some(id.clone()),
+            _ => None,
+        };
+        let offer = (!known)
+            .then(|| self.free_offer(new_id.clone(), cx))
+            .flatten();
+        let plan = (!known && offer.is_none())
+            .then(|| self.plan_card(new_id.as_deref(), window, cx))
+            .flatten();
+        let gated = offer.is_some() || plan.is_some();
         // Opening what is already there needs no Agent Backbone.
         let send = if valid && (actions || found.is_some()) {
             let send = self.live_button(
@@ -406,6 +439,10 @@ impl Pane {
                             .border_color(c.line),
                     ),
             ),
+            None if gated => panel
+                .child(self.name_box(&scroll, window, cx))
+                .children(offer)
+                .children(plan),
             None => panel
                 .child(self.name_box(&scroll, window, cx))
                 .child(meta(
@@ -417,18 +454,20 @@ impl Pane {
                 }),
         };
         panel
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(send)
-                    .child(cancel)
-                    // Enter sends from the field.
-                    .when(valid && !known, |el| {
-                        el.child(div().flex_1()).child(ui::keycap("\u{21b5}"))
-                    }),
-            )
+            .when(!gated, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(send)
+                        .child(cancel)
+                        // Enter sends from the field.
+                        .when(valid && !known, |el| {
+                            el.child(div().flex_1()).child(ui::keycap("\u{21b5}"))
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex()

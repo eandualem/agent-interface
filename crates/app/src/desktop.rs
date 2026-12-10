@@ -35,7 +35,7 @@ mod pane_cards;
 mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
-mod pro_banner;
+mod pro;
 mod profile_join;
 mod profile_management;
 mod profile_picker;
@@ -663,4 +663,6 @@ struct Browser {
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
+    /// The one-time code field of the Pro banner, once a sign-in waits.
+    pro_code: Option<gpui::Entity<name::NameField>>,
 }

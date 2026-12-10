@@ -1,0 +1,28 @@
+{
+  "plan": "pro_trial",
+  "state": "expired",
+  "expires_at": "2026-11-29T10:00:00Z",
+  "days_left": 0,
+  "email": "someone@example.com",
+  "account_id": "acct_01",
+  "limits": {
+    "profiles": 1,
+    "machines": 1,
+    "connections": false
+  },
+  "main_profile": "0a1b2c3d4e5f",
+  "checked_at": "2026-11-30T10:00:00Z",
+  "signup": "open",
+  "offer": {
+    "kind": "standard",
+    "closes_on": null,
+    "days_left": null,
+    "trial_days": 7
+  },
+  "founding_member": true,
+  "lapsed": {
+    "locked_profiles": 2,
+    "stopped_machines": 1,
+    "paused_connections": 3
+  }
+}

@@ -12,8 +12,8 @@ use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design,
-    earlier_folders, icons, layout_edit, onboarding, pro_banner, profile_join, settings,
-    settings_window, shortcuts, terms, workspace_profiles, zoom,
+    earlier_folders, icons, layout_edit, onboarding, pro, profile_join, settings, settings_window,
+    shortcuts, terms, workspace_profiles, zoom,
 };
 
 /// Open the native workspace window and connect its saved, existing sessions.
@@ -212,7 +212,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
                     return;
                 }
-                pro_banner::start(cx);
+                pro::start(cx);
                 cx.activate(true);
             };
             // Nothing opens or starts until the terms in force are accepted:

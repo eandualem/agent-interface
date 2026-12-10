@@ -157,8 +157,17 @@ pub fn may_quit(cx: &mut App) -> bool {
 
 /// Bring Settings forward on its Pro page, where sign-up is.
 pub fn show_pro(cx: &mut App) {
+    show_page(Page::Pro, cx);
+}
+
+/// Bring Settings forward on its Profiles page, where locked profiles are.
+pub fn show_profiles(cx: &mut App) {
+    show_page(Page::Profiles, cx);
+}
+
+fn show_page(page: Page, cx: &mut App) {
     // After the click that asked, so the workspace it came from can be read.
-    cx.defer(|cx| {
+    cx.defer(move |cx| {
         show(cx);
         if let Some((_, view)) = open(cx) {
             view.update(cx, |view, cx| {
@@ -167,7 +176,7 @@ pub fn show_pro(cx: &mut App) {
                 if view.holds_page(cx) {
                     return;
                 }
-                view.select_page(Page::Pro, cx);
+                view.select_page(page, cx);
                 // As choosing a page does: a shortcut being recorded stops.
                 view.recording = None;
                 view.refusal = None;
@@ -286,10 +295,30 @@ impl Browser {
     }
 }
 
+/// Under this window width Settings sits closer to the window's edges, and
+/// its pages are a rail of icons.
+const COMPACT: f32 = 720.0;
+/// The rail's width.
+const RAIL: f32 = 44.0;
+
+fn compact(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < COMPACT
+}
+
 /// Settings over its main window: a dimmed window, Settings in the middle.
 /// A press on the dimmed part closes it.
-pub(super) fn layer(view: Entity<SettingsWindow>, cx: &mut Context<Browser>) -> AnyElement {
+pub(super) fn layer(
+    view: Entity<SettingsWindow>,
+    window: &Window,
+    cx: &mut Context<Browser>,
+) -> AnyElement {
     let (t, c) = (tokens(), colors());
+    // A narrow window keeps more of itself for Settings.
+    let inset = if compact(window) {
+        t.space.s8
+    } else {
+        t.space.s24
+    };
     div()
         .id("settings-layer")
         .absolute()
@@ -302,10 +331,10 @@ pub(super) fn layer(view: Entity<SettingsWindow>, cx: &mut Context<Browser>) -> 
         .pt(px(if cfg!(target_os = "macos") {
             t.size.titlebar
         } else {
-            t.space.s24
+            inset
         }))
-        .pb(px(t.space.s24))
-        .px(px(t.space.s24))
+        .pb(px(inset))
+        .px(px(inset))
         .bg(c.shadow)
         .occlude()
         .on_mouse_down(
@@ -525,16 +554,12 @@ impl SettingsWindow {
         self.page = page;
     }
 
-    /// Whether closing now would give up something under way: a join, a
-    /// profile's form or setup, or a Pro sign-in.
+    /// Whether closing now would give up something under way: a join, or a
+    /// profile's form or setup. A Pro sign-in goes on after Settings closes.
     fn under_way(&self, cx: &App) -> bool {
         self.profiles
             .as_ref()
             .is_some_and(|profiles| profiles.read(cx).under_way(cx))
-            || self
-                .pro
-                .as_ref()
-                .is_some_and(|pro| pro.read(cx).signing_in())
     }
 
     /// Whether the page shown must stay: Profiles with work under way, or
@@ -549,17 +574,9 @@ impl SettingsWindow {
                 .is_some_and(|editing| editing.discarding)
     }
 
-    /// Whether something under way keeps Settings open, showing the page it
-    /// is on: a Pro sign-in brings its page forward.
+    /// Whether something under way keeps Settings open.
     fn keeps_open(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.under_way(cx) {
-            return false;
-        }
-        if self.page != Page::Pro && !self.holds_page(cx) {
-            self.select_page(Page::Pro, cx);
-            cx.notify();
-        }
-        true
+        self.under_way(cx)
     }
 
     /// Whether Esc, a press outside, Close or a move to another window may
@@ -1632,14 +1649,15 @@ impl Render for SettingsWindow {
             (Page::Profiles, "Profiles", "layers"),
             (Page::Pro, "Pro", "sparkles"),
         ];
+        let rail = compact(window);
         let mut nav = div()
-            .w(px(t.size.settings_nav))
+            .w(px(if rail { RAIL } else { t.size.settings_nav }))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
             .gap(px(t.size.hairline))
-            .px(px(t.space.s8))
+            .px(px(if rail { t.space.s4 } else { t.space.s8 }))
             .bg(c.panel)
             .border_r(px(t.size.hairline))
             .border_color(c.line)
@@ -1650,12 +1668,16 @@ impl Render for SettingsWindow {
                 ui::row(SharedString::from(name), chosen)
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
+                    .when(rail, |row| row.justify_center().px_0())
                     .child(ui::icon(
                         icon,
                         t.size.icon,
                         if chosen { c.accent } else { c.muted },
                     ))
-                    .child(name)
+                    .when(!rail, |row| row.child(name))
+                    .when(rail, |row| {
+                        row.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name)).into())
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.select_page(page, cx);
                         view.recording = None;

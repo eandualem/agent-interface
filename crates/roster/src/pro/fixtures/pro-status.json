@@ -1,0 +1,24 @@
+{
+  "plan": "pro_trial",
+  "state": "active",
+  "expires_at": "2026-12-30T10:00:00Z",
+  "days_left": 30,
+  "email": "someone@example.com",
+  "account_id": "acct_01",
+  "limits": {
+    "profiles": null,
+    "machines": null,
+    "connections": true
+  },
+  "main_profile": null,
+  "checked_at": "2026-11-30T10:00:00Z",
+  "signup": "open",
+  "offer": {
+    "kind": "founding",
+    "closes_on": "2026-12-31",
+    "days_left": 31,
+    "trial_days": 30
+  },
+  "founding_member": true,
+  "lapsed": null
+}

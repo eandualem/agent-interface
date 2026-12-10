@@ -103,6 +103,8 @@ pub(super) struct Pane {
     copied: Option<SharedString>,
     /// Messages whose whole body is open.
     expanded: HashSet<String>,
+    /// A request held for after a Pro sign-in, Connections being part of Pro.
+    gate: live::ProGate,
     _subscriptions: [Subscription; 6],
 }
 
@@ -227,6 +229,7 @@ impl Pane {
                 pane.redraw_next_frame(window, cx);
             }
         });
+        let gate = live::ProGate::new(window, cx);
         Self {
             live: live::Live::new(connection, visible, cx),
             preview: None,
@@ -270,6 +273,7 @@ impl Pane {
             menu: Menu::None,
             copied: None,
             expanded: HashSet::new(),
+            gate,
             _subscriptions: [
                 search,
                 editor_keys,
@@ -765,6 +769,8 @@ impl Render for Pane {
                     "link-2",
                     "Connections",
                 )
+                // Connections are part of Pro: said once, on the title.
+                .children(crate::desktop::pro::tag(cx))
                 .child(div().flex_1())
                 .children(self.header_note()),
             );

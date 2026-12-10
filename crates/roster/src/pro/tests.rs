@@ -97,3 +97,55 @@ fn an_expired_login_has_no_plan() {
     assert_eq!(login.state, LoginState::Expired);
     assert_eq!(login.status, None);
 }
+
+#[test]
+fn the_offer_founding_flag_and_what_lapsed_are_read_and_a_bad_one_reads_as_none() {
+    let trial = Status::parse(include_bytes!("fixtures/pro-status.json")).unwrap();
+    assert_eq!(trial.founding_member, Some(true));
+    assert_eq!(
+        trial.offer,
+        Some(Offer {
+            kind: OfferKind::Founding,
+            closes_on: Some("2026-12-31".into()),
+            days_left: Some(31),
+            trial_days: Some(30),
+        })
+    );
+    let free = Status::parse(include_bytes!("fixtures/pro-status-free.json")).unwrap();
+    assert!(!free.is_pro());
+    assert_eq!(free.founding_member, None);
+    assert_eq!(free.offer.unwrap().kind, OfferKind::Founding);
+    let open = Status::parse(include_bytes!("fixtures/pro-status-open.json")).unwrap();
+    let standard = open.offer.unwrap();
+    assert_eq!(
+        (standard.kind, standard.closes_on),
+        (OfferKind::Standard, None)
+    );
+    let expired = Status::parse(include_bytes!("fixtures/pro-status-expired.json")).unwrap();
+    assert!(!expired.is_pro());
+    assert_eq!(
+        expired.lapsed,
+        Some(Lapsed {
+            locked_profiles: 2,
+            stopped_machines: 1,
+            paused_connections: 3
+        })
+    );
+    let closed = Status::parse(include_bytes!("fixtures/pro-status-signup-closed.json")).unwrap();
+    assert!(closed.signup_closed());
+    assert_eq!((closed.offer, closed.lapsed), (None, None));
+    let bad = Status::parse(
+        br#"{"plan": "free", "state": "active", "founding_member": "yes", "offer": 7, "lapsed": []}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (bad.founding_member, bad.offer, bad.lapsed),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn a_pro_required_refusal_names_its_feature() {
+    let refusal = Refusal::parse(include_bytes!("fixtures/error-pro-required.json")).unwrap();
+    assert_eq!(refusal.pro_required(), Some(Feature::SecondProfile));
+}

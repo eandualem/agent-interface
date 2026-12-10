@@ -398,6 +398,10 @@ impl Decoder {
             }
             (Action::Join, "join_cancelled") => Some(("failed", "new_request")),
             (Action::Cancel, "join_cancelled") => Some(("completed", "new_request")),
+            // `machines` takes a new request, `second_profile` none.
+            (Action::Join, "pro_required") if retry == "new_request" => {
+                Some(("failed", "new_request"))
+            }
             (Action::Join, "pro_required") => Some(("failed", "none")),
             _ => None,
         };

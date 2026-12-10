@@ -564,6 +564,8 @@ pub fn setup_stage(
         .id(id.into())
         .size_full()
         .overflow_y_scroll()
+        // A stage narrower than the column keeps a margin at each side.
+        .px(px(t.space.s16))
         .flex()
         .flex_col()
         .items_center()

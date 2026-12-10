@@ -7,19 +7,26 @@ use super::{
     components as ui,
     design::{colors, tokens},
     name::NameField,
+    pro,
 };
 use crate::profiles::{
     Client, Error,
     selection::{Selected, Selection},
 };
-use agent_interface_roster::profiles::{Accounts, Item, State};
-use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
-    div, prelude::*, px,
+use agent_interface_roster::{
+    pro::Feature,
+    profiles::{Accounts, Item, State},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(super) enum Choice {
@@ -37,6 +44,12 @@ pub(super) enum Choice {
         name: String,
     },
     Cancel,
+}
+
+/// Whether a row can be chosen: a locked profile can, and says why it is
+/// locked instead of failing.
+fn choosable(item: &Item) -> bool {
+    matches!(item.state, State::Ready | State::Locked)
 }
 
 #[derive(Default)]
@@ -77,11 +90,7 @@ impl Catalog {
         true
     }
     fn navigate(&mut self, by: isize) {
-        let ready: Vec<_> = self
-            .items
-            .iter()
-            .filter(|item| item.state == State::Ready)
-            .collect();
+        let ready: Vec<_> = self.items.iter().filter(|item| choosable(item)).collect();
         if ready.is_empty() {
             self.focused = None;
             return;
@@ -96,11 +105,7 @@ impl Catalog {
     }
     /// Whether moving down leaves the profiles for the New profile row.
     fn at_end(&self) -> bool {
-        let ready: Vec<_> = self
-            .items
-            .iter()
-            .filter(|item| item.state == State::Ready)
-            .collect();
+        let ready: Vec<_> = self.items.iter().filter(|item| choosable(item)).collect();
         self.focused
             .as_ref()
             .and_then(|id| ready.iter().position(|item| &item.profile_id == id))
@@ -110,8 +115,11 @@ impl Catalog {
         self.focused = self
             .items
             .iter()
-            .rfind(|item| item.state == State::Ready)
+            .rfind(|item| choosable(item))
             .map(|item| item.profile_id.clone());
+    }
+    fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|item| item.profile_id == id)
     }
     fn focused_index(&self) -> Option<usize> {
         let id = self.focused.as_ref()?;
@@ -123,7 +131,7 @@ impl Catalog {
             && self
                 .items
                 .iter()
-                .any(|item| item.profile_id == id && item.state == State::Ready)
+                .any(|item| item.profile_id == id && choosable(item))
     }
 }
 impl Drop for Catalog {
@@ -147,6 +155,15 @@ pub(super) struct ProfilePicker {
     /// The name of the workspace whose profile this chooses, instead of
     /// making a new workspace.
     change: Option<String>,
+    /// The locked profile chosen: the popover becomes its Pro card.
+    locked: Option<String>,
+    /// The one-time code, for a sign-in the browser can't hand back.
+    code: Entity<NameField>,
+    /// The session's word that Pro is back, heard from the first locked
+    /// choice: a picker that holds nothing makes no session.
+    resume: Option<Subscription>,
+    /// The locked profile to open once the list is read again with Pro on.
+    resuming: Option<String>,
 }
 impl EventEmitter<Choice> for ProfilePicker {}
 impl ProfilePicker {
@@ -180,6 +197,10 @@ impl ProfilePicker {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             change,
+            locked: None,
+            code: pro::code_field(window, cx),
+            resume: None,
+            resuming: None,
         };
         picker.refresh(cx);
         picker
@@ -207,6 +228,9 @@ impl ProfilePicker {
                 if !picker.closed && picker.catalog.complete(&ticket, result) {
                     picker.on_new = picker.catalog.focused.is_none() && picker.change.is_none();
                     picker.reveal_focus();
+                    if let Some(id) = picker.resuming.take() {
+                        picker.reopened(&id, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -258,9 +282,155 @@ impl ProfilePicker {
         .detach();
         cx.notify();
     }
+    /// A click or Enter on a profile row: a locked profile shows its card.
+    fn pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let locked = !self.closed
+            && self.catalog.can_choose(id)
+            && self
+                .catalog
+                .item(id)
+                .is_some_and(|item| item.state == State::Locked);
+        // A plan read before Pro ended still says it is on, so no card would
+        // show: the profile says why it is locked, and the plan is read again.
+        if locked && pro::read(cx).is_some_and(pro::Session::is_pro) {
+            pro::session(cx).update(cx, |s, cx| s.refresh(cx));
+        } else if locked {
+            self.on_new = false;
+            self.catalog.focused = Some(id.to_owned());
+            self.selection_error = None;
+            self.locked = Some(id.to_owned());
+            self.listen(cx);
+            // The card takes the keys: Escape goes back to the list.
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        self.choose(id, cx);
+    }
+
+    /// This picker's held action in the app's Pro session.
+    fn key(&self, cx: &Context<Self>) -> SharedString {
+        format!("picker:{}", cx.entity_id()).into()
+    }
+
+    fn held(&self, cx: &Context<Self>) -> bool {
+        pro::read(cx).is_some_and(|s| s.holds(&self.key(cx)))
+    }
+
+    /// Listens for the session's word that the locked profile may open.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        if self.resume.is_some() {
+            return;
+        }
+        let (key, session) = (self.key(cx), pro::session(cx));
+        self.resume = Some(cx.subscribe(
+            &session,
+            move |picker, session, pro::Resume(held), cx| {
+                if *held == key {
+                    picker.resume_held(&session, cx);
+                }
+            },
+        ));
+    }
+
+    /// Pro is back: the list is read again, and the locked profile opens
+    /// once it is served.
+    fn resume_held(&mut self, session: &Entity<pro::Session>, cx: &mut Context<Self>) {
+        let Some(id) = self.locked.clone() else {
+            return;
+        };
+        session.update(cx, |s, cx| s.resuming(cx));
+        self.resuming = Some(id);
+        self.refresh(cx);
+    }
+
+    /// The list read again after sign-in: the profile opens, or, still not
+    /// served, the list shows it as it is.
+    fn reopened(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        if self
+            .catalog
+            .item(id)
+            .is_some_and(|item| item.state == State::Ready)
+        {
+            self.choose(id, cx);
+        }
+    }
+
+    /// Back to the list, the sign-in for the locked profile stopped.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.locked = None;
+        if self.held(cx) {
+            pro::session(cx).update(cx, |s, cx| {
+                s.cancel(cx);
+                s.release(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The profile that stays usable without Pro, as Agent Backbone names it,
+    /// else the first one served.
+    fn main_profile(&self, cx: &Context<Self>) -> Option<&Item> {
+        let main = pro::read(cx)
+            .and_then(pro::Session::status)
+            .and_then(|s| s.main_profile.as_deref());
+        let ready = |item: &&Item| item.state == State::Ready;
+        main.and_then(|id| self.catalog.item(id).filter(ready))
+            .or_else(|| self.catalog.items.iter().find(ready))
+    }
+
+    /// The popover as the locked profile's card: Renew Pro, or the main
+    /// profile instead; `None` once Pro is on and nothing is under way.
+    fn locked_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.locked.clone()?;
+        let name = self.catalog.item(&id)?.display_name.clone();
+        let mut gate = pro::Gate::new(self.key(cx), Feature::InactiveProfile).holding(
+            format!("The workspace opens in {name} as soon as you are signed in."),
+            format!("Opening the workspace in {name}\u{2026}"),
+            format!("{name} is kept, and nothing in it was deleted."),
+            (
+                format!("The workspace can open in {name}."),
+                "Open workspace",
+            ),
+        );
+        gate.title = format!("{name} is locked").into();
+        let this = cx.entity().downgrade();
+        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
+            let this = this.clone();
+            Rc::new(move |_, cx| {
+                let _ = this.update(cx, act);
+            })
+        };
+        let instead = self.main_profile(cx).map(|main| {
+            let label: SharedString = format!("Use {} instead", main.display_name).into();
+            let (main, this) = (main.profile_id.clone(), this.clone());
+            let hook: pro::Hook = Rc::new(move |_, cx| {
+                let _ = this.update(cx, |picker, cx| {
+                    picker.let_go(cx);
+                    picker.choose(&main, cx);
+                });
+            });
+            (label, hook)
+        });
+        let actions = pro::Actions {
+            not_now: Some(hook(Self::let_go)),
+            resume: Some(hook(|picker, cx| {
+                let session = pro::session(cx);
+                picker.resume_held(&session, cx);
+            })),
+            inline: true,
+            instead,
+        };
+        pro::card(&gate, &self.code, &actions, window, cx)
+    }
+
     fn finish(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if self.closed {
             return;
+        }
+        if self.held(cx) {
+            self.let_go(cx);
         }
         self.closed = true;
         self.selection.cancel();
@@ -273,7 +443,7 @@ impl ProfilePicker {
         self.finish(Choice::NewProfile { name }, cx);
     }
     /// Enter: the chosen row, or a terminals-only workspace without profiles.
-    fn confirm(&mut self, cx: &mut Context<Self>) {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.catalog.error.is_some() && self.change.is_none() {
             let name = self.typed(cx);
             if !name.is_empty() {
@@ -282,7 +452,7 @@ impl ProfilePicker {
         } else if self.on_new {
             self.new_profile(cx);
         } else if let Some(id) = self.catalog.focused.clone() {
-            self.choose(&id, cx);
+            self.pick(&id, window, cx);
         }
     }
     fn step(&mut self, by: isize) {
@@ -326,7 +496,8 @@ impl ProfilePicker {
                 false,
             ),
             State::Failed => ("Didn't finish".into(), true),
-            State::Locked => ("Locked · Pro".into(), false),
+            // The pill says it.
+            State::Locked => ("".into(), false),
         }
     }
 }
@@ -385,8 +556,23 @@ pub(super) fn message(error: &Error) -> SharedString {
 }
 
 impl Render for ProfilePicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        if let Some(card) = self.locked_card(window, cx) {
+            return ui::menu()
+                .w(px(t.size.profile_popover))
+                .track_focus(&self.focus)
+                .on_key_down(
+                    cx.listener(|picker, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            picker.let_go(cx);
+                            window.focus(&picker.focus_handle(cx), cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .child(div().p(px(t.space.s10)).child(card));
+        }
         let empty = self.name.read(cx).value().is_empty();
         let field = div()
             .relative()
@@ -412,26 +598,28 @@ impl Render for ProfilePicker {
         let mut menu = ui::menu()
             .w(px(t.size.profile_popover))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|picker, event: &gpui::KeyDownEvent, _, cx| {
-                let keys = &event.keystroke;
-                if keys.modifiers.platform
-                    || keys.modifiers.control
-                    || keys.modifiers.alt
-                    || picker.name.read(cx).composing()
-                {
-                    return;
-                }
-                match keys.key.as_str() {
-                    "escape" => picker.cancel(cx),
-                    "up" => picker.step(-1),
-                    "down" => picker.step(1),
-                    "enter" => picker.confirm(cx),
-                    _ => return,
-                }
-                picker.reveal_focus();
-                cx.stop_propagation();
-                cx.notify();
-            }))
+            .capture_key_down(
+                cx.listener(|picker, event: &gpui::KeyDownEvent, window, cx| {
+                    let keys = &event.keystroke;
+                    if keys.modifiers.platform
+                        || keys.modifiers.control
+                        || keys.modifiers.alt
+                        || picker.name.read(cx).composing()
+                    {
+                        return;
+                    }
+                    match keys.key.as_str() {
+                        "escape" => picker.cancel(cx),
+                        "up" => picker.step(-1),
+                        "down" => picker.step(1),
+                        "enter" => picker.confirm(window, cx),
+                        _ => return,
+                    }
+                    picker.reveal_focus();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .child(
                 ui::text(
                     div()
@@ -496,12 +684,14 @@ impl Render for ProfilePicker {
         }
         for item in &self.catalog.items {
             let id = item.profile_id.clone();
-            let ready = item.state == State::Ready;
+            let locked = item.state == State::Locked;
             let (meta, attention) = self.row_meta(item);
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             rows = rows.child(
                 ui::row(SharedString::from(format!("profile-{id}")), selected)
-                    .when(!ready, |row| row.cursor_default().opacity(0.65))
+                    .when(item.state == State::Failed, |row| {
+                        row.cursor_default().opacity(0.65)
+                    })
                     .child(ui::profile_mark(&item.display_name, t.size.profile_mark))
                     .child(
                         div()
@@ -513,6 +703,7 @@ impl Render for ProfilePicker {
                             .child(item.display_name.clone()),
                     )
                     .when(attention, |row| row.child(ui::step_dot(ui::Step::Waits)))
+                    .when(locked, |row| row.child(ui::pill("Locked")))
                     .child(
                         ui::text(
                             div().flex_shrink_0().text_color(if attention {
@@ -524,7 +715,9 @@ impl Render for ProfilePicker {
                         )
                         .child(meta),
                     )
-                    .on_click(cx.listener(move |picker, _, _, cx| picker.choose(&id, cx))),
+                    .on_click(
+                        cx.listener(move |picker, _, window, cx| picker.pick(&id, window, cx)),
+                    ),
             );
         }
         menu = menu
@@ -565,7 +758,14 @@ impl Render for ProfilePicker {
                         .justify_center()
                         .child(ui::icon("plus", t.size.icon, c.muted)),
                 )
-                .child("New profile")
+                .child(div().flex_1().child("New profile"))
+                // One more profile needs Pro: said on the row, which works
+                // as ever.
+                .children(
+                    (!self.catalog.items.is_empty() && pro::one_profile(cx))
+                        .then(|| pro::tag(cx))
+                        .flatten(),
+                )
                 .on_click(cx.listener(|picker, _, _, cx| picker.new_profile(cx))),
         )
     }
@@ -797,6 +997,133 @@ exit 2
 
         picker.read_with(cx, |view, _| assert!(view.closed));
         assert_eq!(*picked.borrow(), Some((expected_identity, "Ship".into())));
+    }
+
+    #[gpui::test]
+    fn a_locked_profile_shows_its_card_and_opens_once_pro_is_back(cx: &mut gpui::TestAppContext) {
+        let server = crate::desktop::tests::FakeBackbone::start("picker");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let main = serving_entry("main", &dir_sock(&tmux), &tmux);
+        let served = serving_entry("picker", &api_sock, &tmux);
+        let locked = serde_json::json!({"state": "inactive", "profile_id": "profile-picker",
+            "display_name": "Client work", "code": "pro_required", "reason": "Needs Pro"});
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Pro ended until the browser sign-in completes on its first poll;
+        // then the locked profile is served again.
+        let ended = r#"{"plan":"pro","state":"expired","expires_at":"2026-12-03T00:00:00Z","limits":{"profiles":1,"machines":1,"connections":false},"main_profile":"profile-main","lapsed":{"locked_profiles":1}}"#;
+        let pro = r#"{"plan":"pro","state":"active","limits":{"profiles":null,"machines":null,"connections":true}}"#;
+        std::fs::write(root.join("pro-ended.json"), ended).unwrap();
+        std::fs::write(
+            root.join("pro-done.json"),
+            format!(r#"{{"login_id":"l1","state":"completed","status":{pro},"error":null}}"#),
+        )
+        .unwrap();
+        std::fs::write(root.join("pro-on.json"), pro).unwrap();
+        // The first read was made before Pro ended.
+        std::fs::write(root.join("stale"), "").unwrap();
+        let list = |entries: &[&serde_json::Value]| serde_json::json!({ "profiles": entries });
+        std::fs::write(
+            root.join("before.json"),
+            list(&[&main, &locked]).to_string(),
+        )
+        .unwrap();
+        std::fs::write(root.join("after.json"), list(&[&main, &served]).to_string()).unwrap();
+        std::fs::write(root.join("show.json"), served.to_string()).unwrap();
+        let script = r#"#!/bin/sh
+case "$1 $2 $3" in
+    "pro status --json")
+        if [ -f "$ROOT/stale" ]; then /bin/rm "$ROOT/stale"; /bin/cat "$ROOT/pro-on.json"; exit 0; fi
+        if [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/pro-on.json"; else /bin/cat "$ROOT/pro-ended.json"; fi
+        exit 0 ;;
+    "pro login start") printf '{"login_id":"l1","authorize_url":"https://example.com/in"}\n'; exit 0 ;;
+    "pro login status") : > "$ROOT/signed-in"; /bin/cat "$ROOT/pro-done.json"; exit 0 ;;
+esac
+if [ "$1" = "profiles" ] && [ "$2" = "list" ]; then
+    if [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/after.json"; else /bin/cat "$ROOT/before.json"; fi
+    exit 0
+fi
+if [ "$1" = "profiles" ] && [ "$2" = "show" ] && [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/show.json"; exit 0; fi
+exit 2
+"#;
+        let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+        let client = Client::for_test(
+            executable,
+            root.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("ROOT".into(), root.as_os_str().to_owned()),
+            ],
+        );
+
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            pro::use_session(client.clone(), cx);
+            ProfilePicker::new(client, None, window, cx)
+        });
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+        let recorded = picked.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, choice: &Choice, _| {
+                if let Choice::Selected { selected, .. } = choice {
+                    *recorded.borrow_mut() =
+                        Some(selected.connection().identity().profile_id.clone());
+                }
+            })
+        });
+        picker.update_in(cx, |view, window, cx| {
+            let handle = view.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // A plan read before Pro ended draws no card: the row says why it
+        // is locked, and the plan is read again.
+        cx.simulate_keystrokes("down enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, cx| {
+            assert!(!view.closed);
+            assert!(view.locked.is_none());
+            assert!(view.selection_error.is_some());
+            assert!(!pro::read(cx).unwrap().is_pro());
+        });
+
+        // The locked row can be chosen: the popover becomes its card.
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.update_in(cx, |view, window, cx| {
+            assert!(!view.closed);
+            assert_eq!(view.locked.as_deref(), Some("profile-picker"));
+            assert!(view.locked_card(window, cx).is_some());
+        });
+
+        // Renew Pro holds the profile and signs in; once Pro is back the
+        // list is read again and the workspace opens in it.
+        picker.update(cx, |view, cx| {
+            let gate = pro::Gate::new(view.key(cx), Feature::InactiveProfile);
+            pro::session(cx).update(cx, |s, cx| {
+                s.hold(gate, cx);
+                s.start(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        picker.read_with(cx, |view, cx| {
+            assert!(view.closed);
+            assert!(pro::read(cx).unwrap().pending.is_none());
+        });
+        assert_eq!(picked.borrow().as_deref(), Some("profile-picker"));
+    }
+
+    fn dir_sock(tmux: &std::path::Path) -> std::path::PathBuf {
+        tmux.parent().unwrap().join("main.sock")
     }
 
     #[gpui::test]

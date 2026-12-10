@@ -298,6 +298,7 @@ fn listed(list: Result<Vec<Secret>, AddError>) -> List {
 fn unread(error: AddError) -> String {
     match error {
         AddError::Refused(message) => message,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
         AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => CHANGED.into(),
         AddError::Connection(_) => "Couldn't read the profile's secrets.".into(),
     }
@@ -346,6 +347,7 @@ fn outcome(changed: Result<Change, AddError>) -> String {
             (false, false) => format!("{name} had no value."),
         },
         Err(AddError::Refused(message)) => message,
+        Err(AddError::NeedsPro(feature)) => feature.needs_pro().into(),
         Err(AddError::Connection(Error::Refused(status))) => {
             format!("The service refused it ({status}).")
         }

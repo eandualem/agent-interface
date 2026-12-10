@@ -9,10 +9,12 @@ use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
+mod gate;
 mod page;
 mod rename;
 mod render;
 
+pub(super) use gate::ProGate;
 pub(super) use rename::{Rename, RenameState, Renaming};
 pub(in crate::desktop) use render::peer_mark;
 pub(super) use render::tip;
@@ -820,6 +822,7 @@ impl Pane {
             self.live.retry = None;
         }
         self.connect_failure = None;
+        self.close_gate();
         if self.connecting() {
             self.live.form = None;
         }
@@ -1202,8 +1205,11 @@ impl Pane {
                         pane.live.status = None;
                         if let Some(id) = invite {
                             // Sent: the popover closes, and the new row
-                            // takes the keyboard once it is listed.
-                            pane.live.form = None;
+                            // takes the keyboard once it is listed. One
+                            // held for a Pro sign-in says so in it instead.
+                            if !pane.resumed(&id, Ok(()), cx) {
+                                pane.live.form = None;
+                            }
                             pane.focus_new = Some(id);
                             pane.needs_you = false;
                             pane.filter.update(cx, |field, cx| field.clear(cx));
@@ -1220,7 +1226,8 @@ impl Pane {
                     // A request says so in its popover.
                     Err(AddError::Refused(reason)) => {
                         pane.live.retry = None;
-                        if invite.is_some() {
+                        if let Some(id) = &invite {
+                            pane.resumed(id, Err(None), cx);
                             pane.connect_failure = Some(reason);
                         } else {
                             pane.live.notice =
@@ -1228,7 +1235,29 @@ impl Pane {
                         }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
+                    // A request is held, and the popover offers Pro.
+                    Err(AddError::NeedsPro(feature)) => {
+                        pane.live.retry = None;
+                        match &invite {
+                            Some(id) => {
+                                let still = feature.needs_pro().to_owned();
+                                if !pane.resumed(id, Err(Some(still)), cx) {
+                                    pane.refused_for_pro(id, cx);
+                                }
+                            }
+                            None => {
+                                pane.live.notice = Some(Notice::refused(format!(
+                                    "{description}: {}",
+                                    feature.needs_pro()
+                                )))
+                            }
+                        }
+                        pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
                     Err(AddError::Connection(error)) => {
+                        if let Some(id) = &invite {
+                            pane.resumed(id, Err(None), cx);
+                        }
                         // A lost reply may already have committed. Retry the same bytes and key.
                         if matches!(
                             error,
@@ -1332,6 +1361,15 @@ impl Pane {
                 {
                     match self.overview().and_then(|o| existing(o, &id)) {
                         Some(found) => self.open_row(found, window, cx),
+                        // On Free, Enter is the popover's one button.
+                        None if self.held(cx).is_some() => {}
+                        None if crate::desktop::pro::without(cx).is_some_and(|(phase, _)| {
+                            phase == crate::desktop::pro::Phase::Free
+                        }) =>
+                        {
+                            self.claim(id, cx)
+                        }
+                        None if crate::desktop::pro::without(cx).is_some() => {}
                         None => self.change(Change::Invite(id, self.typed_name(cx)), cx),
                     }
                 }
@@ -1718,6 +1756,96 @@ mod tests {
             );
             harness
                 .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_request_refused_for_want_of_pro_is_held_and_goes_once_signed_in(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::desktop::{pro, tests::write_test_script};
+            const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+            const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().display();
+            // Free until the browser sign-in completes on its first poll.
+            let script = format!(
+                "#!/bin/sh\ncase \"$2 $3\" in\n\
+                 \x20 'status --json') if [ -f '{d}/done' ]; then printf '%s\\n' '{TRIAL}'; else printf '%s\\n' '{FREE}'; fi ;;\n\
+                 \x20 'login start') printf '{{\"login_id\":\"l1\",\"authorize_url\":\"https://example.com/in\"}}\\n' ;;\n\
+                 \x20 'login status') touch '{d}/done'; printf '{{\"login_id\":\"l1\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' '{TRIAL}' ;;\n\
+                 \x20 *) exit 1 ;;\nesac\n"
+            );
+            let client = crate::profiles::Client::for_test(
+                write_test_script(dir.path(), "backbone", &script),
+                dir.path().to_path_buf(),
+                vec![("PATH".into(), "/usr/bin:/bin".into())],
+            );
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-pro",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::json(
+                            403,
+                            json!({"detail":{"code":"pro_required","feature":"connections"}}),
+                        ),
+                    );
+                },
+                cx,
+            );
+            harness.update(|_, _, cx| {
+                pro::use_session(client, cx);
+            });
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.name_input.update(cx, |f, cx| f.set_value("Mira", cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.held(cx).as_deref() == Some(target_id)
+                    && pro::read(cx).is_some_and(|s| s.status().is_some())
+            });
+            harness.draw();
+            // Signed in with Pro on: the same request goes, with no second press.
+            let reply = peer_actions()["invite"]["response"].clone();
+            harness.backbone.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::ok(reply),
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|_, _, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
+            harness.visual.run_until_parked();
+            harness
+                .visual
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                req.json(),
+                json!({ "peer_id": target_id, "local_name": "Mira" })
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.gate.sent.is_some()
+            });
+            harness.draw();
+            let (open, held) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (c.connecting(), pro::read(cx).unwrap().pending.is_some())
+            });
+            assert!(open, "the popover says the request went");
+            assert!(!held, "the request is no longer held");
             harness.finish();
         }
 

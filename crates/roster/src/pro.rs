@@ -92,6 +92,60 @@ pub struct Status {
     /// Whether sign-up is open; `None` from an Agent Backbone that doesn't say.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub signup: Option<Signup>,
+    /// The offer sign-up starts now; `None` when Agent Backbone names none.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub offer: Option<Offer>,
+    /// Whether the account joined while the Founding Member offer ran;
+    /// `None` when Agent Backbone does not say. For display only.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub founding_member: Option<bool>,
+    /// What stopped when Pro ended; `None` unless it has.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub lapsed: Option<Lapsed>,
+}
+
+/// What waits for Pro to come back, as Agent Backbone counts it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Lapsed {
+    /// Profiles locked and signed out.
+    #[serde(default)]
+    pub locked_profiles: u32,
+    /// Machines stopped, still joined.
+    #[serde(default)]
+    pub stopped_machines: u32,
+    /// Connections paused.
+    #[serde(default)]
+    pub paused_connections: u32,
+}
+
+/// Which offer sign-up starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferKind {
+    /// The Founding Member offer: the first month free, until it closes.
+    Founding,
+    /// The standard free trial.
+    Standard,
+    /// An offer this app does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The offer Agent Backbone reports. The app shows its dates and counts
+/// and never works one out.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Offer {
+    /// Which offer it is.
+    pub kind: OfferKind,
+    /// The last day to join, such as `2026-12-31`, for an offer that closes.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub closes_on: Option<String>,
+    /// Whole days left to join; 0 on the last day.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub days_left: Option<u32>,
+    /// How many days the free trial lasts.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub trial_days: Option<u32>,
 }
 
 impl Status {

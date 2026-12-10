@@ -172,7 +172,7 @@ to restore the split layout. Expansion belongs to that tab: switching tabs leave
 their own layouts unchanged, and returning restores the tab's previous view.
 
 Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
-and Pro pages. It offers a theme, the interface size,
+and Pro pages; in a narrow window its pages are a rail of icons. It offers a theme, the interface size,
 the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **On hover** or **Off**) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
@@ -599,8 +599,10 @@ cancelled, or why it couldn't join. **Cancel**, or leaving the page with
 **Back**, gives a join in progress up, as closing Settings with its close
 button or closing the window does. Esc or a click outside Settings leaves a
 join in progress alone. Adding a machine needs Pro on the
-profile's home, and a machine that serves a profile already needs Pro to join
-another.
+profile's home: when the home has none, the page lists the steps to take there
+and offers **Check again**, keeping a join code you used. A machine that serves
+a profile already needs Pro to join another, and the page shows the Pro card;
+the join goes on once you are signed in.
 
 ### Approve a machine that asks to join
 
@@ -792,8 +794,10 @@ review, or why it wasn't, in Agent Backbone's words: too large, its title
 can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
-and never makes a second share. **Share** shows only where the profile has
-Connections; with no profile connected its menu says so. Escape closes the menu.
+and never makes a second share. **Share** shows where the profile has
+Connections; with no profile connected its menu says so. Without Pro it shows
+too: its menu offers **Share with a profile**, which opens the Pro card beside
+it, and once you are signed in, **Connect a profile** if none is connected yet. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
@@ -937,30 +941,46 @@ month. No credit card is needed.
 Agent Backbone keeps the licence and decides what is allowed; Agent Interface
 shows the plan and asks Agent Backbone to sign in.
 
-**Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
-allows, when it ends and the account's email. To sign up or sign back in,
-choose **Upgrade / Sign in**: the website opens in your browser, and the page
-waits while you finish there, then shows your plan. **Open browser again**
-reopens the website, and **Cancel** stops signing in. If the browser can't
-hand the sign-in back, the website shows a one-time code: choose **Paste a
-one-time code**, paste it and choose **Verify**. If signing in fails or times
-out, the page says why and offers **Try again**. Until Pro sign-up opens,
-Agent Backbone answers that it isn't open yet, and the page says so. **Forget
-this account**, chosen twice, deletes the account and removes Pro from this
-machine.
+**Settings → Pro** shows the plan (Free, Pro Trial, Pro or Owner), what it
+allows next to what Pro adds, when it ends and the account's email. On Free it
+offers **Start free trial**, or **Claim your free month** while the Founding
+Member offer is open, and **Sign in** for an account that already has Pro; in
+Pro's last days and after it ends the button reads **Keep Pro** or **Renew
+Pro**. The website opens in your browser, and the app waits while you finish
+there, then shows your plan. **Open browser again** reopens the website, and
+**Cancel** stops signing in. If the browser can't hand the sign-in back, the
+website shows a one-time code: choose **Paste a one-time code**, paste it and
+choose **Verify**. If signing in fails or times out, the app says why and
+offers **Try again**. Until Pro sign-up opens, the page says so and offers
+**Check again**. **Forget this account**, confirmed with **Forget account**,
+takes the account off this machine, which goes back to Free; Pro stays with
+your account, and nothing is deleted.
 
-When Agent Backbone refuses a new profile for want of Pro, **New profile** says
-so and its button becomes **Sign up for Pro**, which opens Settings → Pro;
-afterwards, **Continue** asks again. Other actions Agent Backbone refuses for
-want of Pro, such as a Connections request, say which feature needs Pro and to
-sign up in Settings → Pro. In Pro's last 7 days a quiet banner in
-each workspace window says when it ends; **×** hides it.
+A **Pro** tag marks the places Pro adds to: the Connections header, **New
+profile** in the profile picker and Settings → Profiles, a profile's
+**Machines**, and **Share with a profile** in a Document's or Sheet's
+**Share** menu. Reaching one without Pro opens a Pro card in that place, not a
+refusal: it says what Pro adds, with the same start button, **Sign in** and
+**Not now**. What you were doing is held while you sign in, such as a
+connection request, a new profile's name, a join code or the Document to
+share, and goes on by itself once Pro is on. Signing in carries on if you
+close the card; the place you left then waits for one click to go on.
+
+In Pro's last 7 days a banner in each workspace window says when it ends, with
+**Keep Pro** and **Plan details**. **Keep Pro** signs in right in the banner,
+which says "Pro continues" for a few seconds once it's done; **×** hides the
+banner until the days left change. When Pro ends while the app is open, or on
+the day it ends, the banner says so, with **Renew Pro** and **See what's
+locked**, which opens Settings → Profiles. When Pro comes back, it says how
+many profiles are unlocked. In a narrow window the banner keeps a shorter
+sentence and its button.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
-**Locked · Pro** in Settings → Profiles and in the profile picker. Machine links
-stop, and Connections stop. Nothing is deleted, and signing up again unlocks
-them.
+**Locked** in Settings → Profiles, under a **Renew Pro** card, and in the
+profile picker, where choosing one opens its card with **Renew Pro** and an
+action that uses your main profile instead. Machine links stop, and Connections
+stop. Nothing is deleted, and renewing unlocks them.
 
 ## Rename and save changes
 

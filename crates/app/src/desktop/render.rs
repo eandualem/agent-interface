@@ -8,7 +8,7 @@ use gpui::{Context, Window, div, point, prelude::*, px};
 use super::{
     Beside, Browser, Copy, Create, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
     SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
-    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro_banner, recent_agents,
+    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
     settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
 };
 
@@ -19,6 +19,7 @@ impl Render for Browser {
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
         self.retire_profile_panes();
+        let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
@@ -744,6 +745,31 @@ impl Render for Browser {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)
                                 }
+                                views::ViewEvent::Connect => {
+                                    // As the panel's Connect a profile: Connections
+                                    // opens on its connect popover.
+                                    let connect =
+                                        browser.connections_workspace().and_then(|space| {
+                                            let (key, _, _) =
+                                                browser.peer_inboxes.get(&space.id)?;
+                                            Some((
+                                                space.id.clone(),
+                                                key.clone(),
+                                                peer_inbox::Opening::Connect,
+                                            ))
+                                        });
+                                    let target = browser.creation_target();
+                                    if browser.open_connections(
+                                        target.as_ref(),
+                                        None,
+                                        false,
+                                        window,
+                                        cx,
+                                    ) && connect.is_some()
+                                    {
+                                        browser.peer_to_open = connect;
+                                    }
+                                }
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -1434,7 +1460,7 @@ impl Render for Browser {
                     }
                 }),
             )
-            .children(pro_banner::band(cx))
+            .children(band)
             .child(
                 div()
                     .flex()
@@ -1453,7 +1479,7 @@ impl Render for Browser {
             .children(
                 self.settings
                     .as_ref()
-                    .map(|(view, _)| settings_window::layer(view.clone(), cx)),
+                    .map(|(view, _)| settings_window::layer(view.clone(), window, cx)),
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.

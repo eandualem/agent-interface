@@ -361,6 +361,9 @@ impl Form {
                     }
                     Ok(Tools::NotListed(reason)) => Elsewhere::NotListed(reason),
                     Err(AddError::Refused(why)) => Elsewhere::Refused(why),
+                    Err(AddError::NeedsPro(feature)) => {
+                        Elsewhere::Refused(feature.needs_pro().into())
+                    }
                     Err(AddError::Connection(_)) => {
                         Elsewhere::Refused(format!("{name}'s tools could not be read."))
                     }
