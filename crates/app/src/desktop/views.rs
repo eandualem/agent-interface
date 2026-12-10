@@ -139,6 +139,8 @@ pub(super) enum ViewEvent {
     /// Open Connections on its connect popover, as the panel's Connect a
     /// profile does.
     Connect,
+    /// A Workspace pane now shows another feed, kept in its view to save.
+    Feed,
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -222,17 +224,9 @@ pub(super) enum Shown {
     Sheets,
 }
 
-/// A section of the workspace pane a new pane opens on: the bar's five
-/// views in its order, then Interactions, which the bar does not list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Section {
-    Waiting,
-    Responses,
-    Plans,
-    Documents,
-    Sheets,
-    Interactions,
-}
+/// A section of the workspace pane a new pane opens on, which the pane saves
+/// as its feed.
+pub(super) use agent_interface_core::Feed as Section;
 
 /// What a workspace pane a new pane opens shows first: one of its sections,
 /// or a document or sheet open in its own.
@@ -1394,8 +1388,7 @@ impl ViewPane {
         }
     }
 
-    /// Open on `section`, as the new-pane chooser asks; the pane does not
-    /// remember it.
+    /// Open on `section`, as the new-pane chooser or a saved feed asks.
     pub(super) fn open_section(
         &mut self,
         section: Section,
@@ -1413,8 +1406,8 @@ impl ViewPane {
         self.show_records(query, cx);
     }
 
-    /// Open on what a new pane chose; the pane does not remember it. A
-    /// document or sheet opens as a link to it would from Waiting on You.
+    /// Open on what a new pane chose. A document or sheet opens as a link to
+    /// it would from Waiting on You.
     pub(super) fn open_on(
         &mut self,
         opening: Opening,
@@ -1467,6 +1460,29 @@ impl ViewPane {
             source.set_active(false);
         }
         self.leave_reader(cx);
+        self.keep_feed(cx);
+    }
+
+    /// Keep the feed shown in the pane's view, so it reopens there, and say
+    /// so to the window, which saves it. Waiting on You is kept as none.
+    fn keep_feed(&mut self, cx: &mut Context<Self>) {
+        if self.view.kind != ViewKind::Reports {
+            return;
+        }
+        let feed = match self.shown {
+            Shown::Records => match self.reports.query {
+                views::ReportQuery::Waiting => None,
+                views::ReportQuery::Responses(_) => Some(Section::Responses),
+                views::ReportQuery::Documents(..) => Some(Section::Documents),
+            },
+            Shown::Plans => Some(Section::Plans),
+            Shown::Interactions => Some(Section::Interactions),
+            Shown::Sheets => Some(Section::Sheets),
+        };
+        if self.view.feed != feed {
+            self.view.feed = feed;
+            cx.emit(ViewEvent::Feed);
+        }
     }
 
     /// Show a section other than a record feed, leaving any open record and
@@ -1480,6 +1496,7 @@ impl ViewPane {
         }
         self.leave_reader(cx);
         self.pace();
+        self.keep_feed(cx);
     }
 
     /// Whether the pane draws its view source's read.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 
-use agent_interface_core::{AgentSection, Direction, Layout, Node};
+use agent_interface_core::{AgentSection, Direction, Feed, Layout, Node};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, value::RawValue};
 
@@ -151,6 +151,11 @@ impl<'a> Projection<'a> {
                     "view_registration_id",
                     view.and_then(|view| view.registration_id.as_deref()),
                 );
+                optional(
+                    &mut item,
+                    "view_feed",
+                    view.and_then(|view| view.feed).map(Feed::as_str),
+                );
                 item
             }
             Node::Split {
@@ -173,6 +178,7 @@ impl<'a> Projection<'a> {
                         "view_agent",
                         "view_section",
                         "view_registration_id",
+                        "view_feed",
                     ],
                 )?;
                 item.insert(

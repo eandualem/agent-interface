@@ -904,7 +904,11 @@ fn submit_bar(
     } else if ready.is_empty() {
         row = row
             .child(
-                ui::text(div().flex_1().min_w_0().text_color(c.muted), &t.text.row).child(
+                ui::text(
+                    div().flex_1().min_w_0().text_color(c.muted).line_clamp(2),
+                    &t.text.row,
+                )
+                .child(
                     "Nothing is sent until you submit. Pick an option or write a note on any card.",
                 ),
             )

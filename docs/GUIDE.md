@@ -347,7 +347,8 @@ When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads its record lists only while one of them shows, not under Sheets, Plans
-or Interactions, and reads again at once when you return to them.
+or Interactions, and reads again at once when you return to them. It reopens
+on the section it last showed, such as Sheets, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs

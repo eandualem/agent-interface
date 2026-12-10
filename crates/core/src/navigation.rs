@@ -1,4 +1,4 @@
-use crate::{Layout, Leaf, Node};
+use crate::{Layout, Leaf, Node, View};
 use std::collections::HashMap;
 
 struct NodeStack<'a> {
@@ -185,11 +185,15 @@ impl Layout {
     }
 }
 
-// Saved cwd is metadata for an ordinary shell, not its input destination.
+// Saved cwd is metadata for an ordinary shell, not its input destination, and
+// a Workspace view's feed is where it was left, not which view it is.
 fn same_input_tree(current: &Node, previous: &Node) -> bool {
     match (current, previous) {
         (Node::Leaf(a), Node::Leaf(b)) => {
-            a.id == b.id && a.attachment == b.attachment && a.empty == b.empty && a.view == b.view
+            a.id == b.id
+                && a.attachment == b.attachment
+                && a.empty == b.empty
+                && View::same_or_none(a.view.as_ref(), b.view.as_ref())
         }
         (
             Node::Split {
@@ -260,5 +264,25 @@ mod tests {
             l.id == "leaf-300"
         }));
         assert_eq!(checks, 301);
+    }
+
+    #[test]
+    fn a_saved_feed_leaves_the_input_tree_as_it_was() {
+        let pane = |feed| {
+            let mut view = View::of(crate::ViewKind::Reports);
+            view.feed = feed;
+            Node::Leaf(Leaf {
+                id: "pane".into(),
+                attachment: None,
+                cwd: None,
+                empty: false,
+                view: Some(view),
+            })
+        };
+        assert!(same_input_tree(
+            &pane(Some(crate::Feed::Sheets)),
+            &pane(None)
+        ));
+        assert!(!same_input_tree(&pane(None), &leaf("pane")));
     }
 }

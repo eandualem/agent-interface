@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use agent_interface_core::Node;
-use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, Window, div, prelude::*, px};
 
 use super::{
     Browser, components as ui,
@@ -186,6 +186,27 @@ impl Browser {
         area.child(element).into_any_element()
     }
 
+    /// Whether New profile's screens cover the selected workspace's content.
+    /// They belong to one workspace: the one bound to its profile, or before
+    /// that exists, the one it was opened from. Others show as they are.
+    pub(super) fn profile_flow_here(&self, cx: &App) -> bool {
+        let Some((flow, _)) = &self.profile_flow else {
+            return false;
+        };
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return false;
+        };
+        let flow = flow.read(cx);
+        match flow.profile_id() {
+            Some(profile) => space.profile_id.as_deref() == Some(profile),
+            None => flow.home.as_deref() == Some(space.id.as_str()),
+        }
+    }
+
     /// New profile's two screens, across the content area of the workspace
     /// it belongs to.
     pub(super) fn beside_profile_flow(
@@ -196,22 +217,7 @@ impl Browser {
         let Some((flow, _)) = &self.profile_flow else {
             return content;
         };
-        let flow_state = flow.read(cx);
-        let profile = flow_state.profile_id();
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return content;
-        };
-        // It belongs to one workspace: the one bound to its profile, or before
-        // that exists, the one it was opened from. Others show as they are.
-        let here = match profile {
-            Some(profile) => space.profile_id.as_deref() == Some(profile),
-            None => flow_state.home.as_deref() == Some(space.id.as_str()),
-        };
-        if !here {
+        if !self.profile_flow_here(cx) {
             return content;
         }
         div()

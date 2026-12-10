@@ -658,8 +658,27 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         })
         .expect("check retained Interactions ViewPane");
 
-    // --- Leave back to the empty-pane chooser ---
+    // --- Each Workspace pane saves the feed it shows, so it reopens there ---
+    let saved_feed = |vcx: &mut gpui::VisualTestContext| {
+        wait_for_save(window, vcx);
+        reload_layout(dir.path())
+            .workspaces
+            .iter()
+            .flat_map(|space| &space.tabs)
+            .flat_map(|tab| tab.tree.leaves())
+            .find(|leaf| leaf.id == resp_pane)
+            .and_then(|leaf| leaf.view.clone())
+            .expect("saved Workspace pane")
+            .feed
+    };
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Responses));
     step_to_tab(&resp_tab, &mut vcx);
+    live_resp_vp.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_section(Section::Plans, window, cx)
+    });
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Plans));
+
+    // --- Leave back to the empty-pane chooser ---
     live_resp_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));
     wait_for_save(window, &mut vcx);
     window
@@ -676,6 +695,26 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
             assert!(!browser.views.contains_key(&resp_pane));
         })
         .expect("verify pane returned to chooser");
+
+    // Back on the chooser with the navigation holding the keyboard, letters
+    // search: the first moves to the prompt, the rest are typed there.
+    vcx.refresh().expect("draw chooser");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let navigation = browser.navigation.clone().expect("navigation focus");
+            window.focus(&navigation, cx);
+        })
+        .expect("focus navigation");
+    vcx.simulate_keystrokes("q u e");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |browser, cx| {
+            assert_eq!(
+                browser.new_panes[&resp_pane].0.read(cx).query_for_test(),
+                "que"
+            );
+        })
+        .expect("typed into the chooser prompt");
 
     close_browser(window, &mut vcx);
     drop(backbone);

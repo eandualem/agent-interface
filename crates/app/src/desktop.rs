@@ -294,7 +294,7 @@ fn leave_view_proposal(
     shown: &Leaf,
     view: &View,
 ) -> Option<(Document, Layout)> {
-    if shown.view.as_ref() != Some(view) {
+    if !shown.view.as_ref().is_some_and(|shown| shown.is_same(view)) {
         return None;
     }
     let (base, mut proposed) = layout.save_snapshot();
@@ -380,7 +380,7 @@ impl<'a> LeafIndex<'a> {
     fn has_view(&self, id: &str, view: &View) -> bool {
         self.by_id
             .get(id)
-            .is_some_and(|(_, leaf)| leaf.view.as_ref() == Some(view))
+            .is_some_and(|(_, leaf)| leaf.view.as_ref().is_some_and(|shown| shown.is_same(view)))
     }
 }
 
@@ -590,6 +590,10 @@ struct Browser {
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
+    /// Workspace panes whose feed changed in this window and is not saved yet.
+    unsaved_feeds: std::collections::HashSet<String>,
+    /// Whether the save under way is only `unsaved_feeds`.
+    feeds_saving: bool,
     pending_creation: Option<(Create, String)>,
     creation_from: Option<Selection>,
     /// Agents whose started work is listed under them in the navigation panel.
