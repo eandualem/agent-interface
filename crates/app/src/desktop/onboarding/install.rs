@@ -465,7 +465,9 @@ fn run_within(command: &mut Command, path_env: &str, limit: Duration) -> Result<
                 let group = rustix::process::Pid::from_child(&child);
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
                 let _ = child.kill();
-                let _ = child.wait();
+                // A command that became root, as pkexec's does, can't be
+                // stopped from here: it is reaped when it ends, not waited on.
+                std::thread::spawn(move || child.wait());
                 break None;
             }
         }
@@ -497,7 +499,11 @@ fn explain(line: &str) -> String {
     if line.is_empty() {
         return "It stopped with an error. Try again.".into();
     }
-    let line: String = line.chars().take(200).collect();
+    let cut = line.chars().count() > 200;
+    let mut line: String = line.chars().take(if cut { 199 } else { 200 }).collect();
+    if cut {
+        line.push('\u{2026}');
+    }
     format!("It stopped with an error: {line}")
 }
 

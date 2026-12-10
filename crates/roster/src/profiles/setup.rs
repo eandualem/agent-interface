@@ -307,7 +307,8 @@ const MESSAGE_LIMIT: usize = 300;
 
 /// Setup's `message` as the app keeps it: plain text on one line, with
 /// control characters, Unicode's direction controls and zero-width
-/// characters taken out, at most 300 characters.
+/// characters taken out, at most 300 characters, ending in an ellipsis
+/// when it was cut.
 pub fn one_line(message: &str) -> String {
     let plain: String = message
         .chars()
@@ -327,11 +328,13 @@ pub fn one_line(message: &str) -> String {
         })
         .collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars()
-        .take(MESSAGE_LIMIT)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    if line.chars().count() <= MESSAGE_LIMIT {
+        return line;
+    }
+    let mut cut = line.chars().take(MESSAGE_LIMIT - 1).collect::<String>();
+    cut.truncate(cut.trim_end().len());
+    cut.push('\u{2026}');
+    cut
 }
 
 /// Validated progress or terminal outcome. Of setup's own words only its

@@ -807,61 +807,62 @@ impl Form {
             .or(install_failed)
             .or(self.error.map(str::to_owned));
         let expected = ticket.clone();
-        let tail =
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .pt(px(t.space.s20))
-                .children(start.map(|start| {
-                    ui::setup_button("setup-choice-submit", start, ready, busy).on_click(
-                        cx.listener(move |form, _, _, cx| {
-                            if ready {
-                                form.submit(&expected, cx)
+        let tail = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .pt(px(t.space.s20))
+            .children(start.map(|start| {
+                ui::setup_button("setup-choice-submit", start, ready, busy).on_click(cx.listener(
+                    move |form, _, _, cx| {
+                        if ready {
+                            form.submit(&expected, cx)
+                        }
+                    },
+                ))
+            }))
+            .children(status.map(|status| {
+                div()
+                    .pt(px(t.space.s10))
+                    .child(note(status.into(), false).w_full().text_center())
+            }))
+            .children(problem.map(|problem| {
+                div()
+                    .pt(px(t.space.s10))
+                    .child(note(problem.into(), true).w_full().text_center())
+            }))
+            .child(
+                div()
+                    .pt(px(t.space.s12))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        ui::text_action("setup-more", "More options")
+                            .child(ui::icon(
+                                if self.more {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                t.size.icon - t.space.s2,
+                                c.muted,
+                            ))
+                            .on_click(cx.listener(|form, _, _, cx| {
+                                form.more = !form.more;
+                                cx.notify();
+                            })),
+                    )
+                    .child(ui::text_action("setup-choice-back", self.skip).on_click(
+                        // First run's way to the terminals stays open
+                        // while the guide starts: it goes on in Backbone.
+                        cx.listener(|form, _, _, cx| {
+                            if form.first || !form.busy(cx) {
+                                form.finish(Event::Back, cx)
                             }
                         }),
-                    )
-                }))
-                .children(status.map(|status| {
-                    div()
-                        .pt(px(t.space.s10))
-                        .child(note(status.into(), false).w_full().text_center())
-                }))
-                .children(problem.map(|problem| {
-                    div()
-                        .pt(px(t.space.s10))
-                        .child(note(problem.into(), true).w_full().text_center())
-                }))
-                .child(
-                    div()
-                        .pt(px(t.space.s12))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            ui::text_action("setup-more", "More options")
-                                .child(ui::icon(
-                                    if self.more {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    t.size.icon - t.space.s2,
-                                    c.muted,
-                                ))
-                                .on_click(cx.listener(|form, _, _, cx| {
-                                    form.more = !form.more;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(ui::text_action("setup-choice-back", self.skip).on_click(
-                            cx.listener(|form, _, _, cx| {
-                                if !form.busy(cx) {
-                                    form.finish(Event::Back, cx)
-                                }
-                            }),
-                        )),
-                );
+                    )),
+            );
         let expected = ticket.clone();
         div()
             .id("guide-choices")

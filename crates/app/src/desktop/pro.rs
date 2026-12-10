@@ -588,7 +588,10 @@ impl Session {
             let result = work.await;
             let _ = this.update(cx, |session, cx| {
                 session.busy = false;
-                field.update(cx, |field, cx| field.clear(cx));
+                // A refused code stays, to be corrected rather than copied again.
+                if result.is_ok() {
+                    field.update(cx, |field, cx| field.clear(cx));
+                }
                 match result {
                     // The poll may have completed this sign-in meanwhile;
                     // one it saw fail, the code finished after all.
