@@ -2436,7 +2436,7 @@ fn attention(text: String) -> Div {
 }
 
 /// A note at the end of a labelled line.
-fn end_meta(text: String) -> Div {
+pub(super) fn end_meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         // Right-aligned text, so a narrow row cuts its end with an ellipsis.

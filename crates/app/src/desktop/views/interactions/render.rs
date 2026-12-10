@@ -599,6 +599,7 @@ fn message_row(
     let item = &view.items()[index];
     let agent = view.agent.as_deref().unwrap_or_default();
     let sent = outgoing(item, agent);
+    let status = item.status.value.replace('_', " ");
     let peer = counterparty(item, agent);
     let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
     let (t, c) = (tokens(), colors());
@@ -618,7 +619,7 @@ fn message_row(
         if sent { "Sent to" } else { "Received from" },
         actor_name(peer),
         time(epoch(&item.accepted_at)),
-        item.status.value,
+        status,
         item.preview
     ))
     .when(linked && !selected, |el| {
@@ -700,13 +701,15 @@ fn message_row(
         div()
             .w(px(t.size.interaction_status))
             .flex_shrink_0()
+            .overflow_hidden()
+            .text_ellipsis()
             .text_right()
             .text_color(if item.status.value == "failed" {
                 c.attention_text
             } else {
                 c.muted
             })
-            .child(item.status.value.clone()),
+            .child(status),
         &t.text.meta,
     ))
     .child(ui::icon("chevron-right", t.size.icon, c.faint))

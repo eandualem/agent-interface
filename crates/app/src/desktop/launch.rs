@@ -455,6 +455,21 @@ pub(super) fn open_browser_with_status(
             browser.watch_agent_browsers(cx);
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;
+            // A clicked card or row that goes away takes the focus with it, and
+            // GPUI then sends keys to the window's root view, above every key
+            // handler. Give the keyboard back to what still holds the element.
+            cx.on_focus_lost(window, |browser, window, cx| {
+                if let Some(focus) = window
+                    .focus_lost_restore_target(cx)
+                    .or_else(|| browser.navigation.clone())
+                {
+                    window.focus(&focus, cx);
+                    // Told while the window draws, the new focus would not be
+                    // drawn, and a second loss before the next frame would go unseen.
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
+            })
+            .detach();
             // Stopping the library joins its storage worker, which can wait on
             // a locked database; keep that off the UI thread when the window closes.
             cx.on_release(|browser, cx| {

@@ -660,6 +660,9 @@ pub(super) fn overview<V: 'static>(
     for tag in &agent.tags {
         tags = tags.child(ui::pill(tag.clone()));
     }
+    if agent.tags.is_empty() {
+        tags = tags.child(mono("none"));
+    }
     let waiting = agent
         .waiting
         .as_ref()

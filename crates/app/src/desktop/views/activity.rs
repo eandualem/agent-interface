@@ -501,7 +501,13 @@ pub(super) fn body(
                     .whitespace_nowrap()
                     .text_color(outcome)
                     .child(ui::dot(outcome))
-                    .child(entry.outcome.replace('_', " ")),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(entry.outcome.replace('_', " ")),
+                    ),
             )
             .child(
                 div()
