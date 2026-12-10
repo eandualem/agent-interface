@@ -241,8 +241,8 @@ impl Change {
 
     fn send(&self, connection: &Connection, key: &str) -> Result<(), AddError> {
         match self {
-            Self::Invite(id) => connection.invite_peer(id, key).map(drop),
-            Self::Answer(id, accept) => connection.answer_peer(id, *accept, key).map(drop),
+            Self::Invite(id) => connection.invite_peer(id, None, key).map(drop),
+            Self::Answer(id, accept) => connection.answer_peer(id, *accept, None, key).map(drop),
             Self::Gates(generation, changes) => {
                 for (direction, policy, key) in changes {
                     connection.set_peer_gate(generation, *direction, *policy, key)?;
@@ -1352,6 +1352,10 @@ mod tests {
                     expires_at: "2026-11-23T00:00:00Z".into(),
                     state: "accepted".into(),
                     generation: Some("gen_1".into()),
+                    requested_at: None,
+                    answered_at: None,
+                    delivery: None,
+                    local_name: None,
                 }],
                 connections: vec![api::Peer {
                     connection: generation.clone(),
@@ -1363,7 +1367,12 @@ mod tests {
                     },
                     revocation_failure: None,
                     disconnect_reason: None,
+                    last_message_at: None,
+                    ended_at: None,
+                    ended_by: None,
+                    local_name: None,
                 }],
+                relay: None,
             })),
             selection: Some(Selection::Peer(generation)),
             history: None,

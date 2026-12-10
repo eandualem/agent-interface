@@ -82,6 +82,10 @@ impl Sample {
             gates: api::Gates { incoming, outgoing },
             revocation_failure: None,
             disconnect_reason: None,
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         };
         let invitation =
             |n: u8, peer: &str, name: Option<&str>, direction, state: &str| api::Invitation {
@@ -92,6 +96,10 @@ impl Sample {
                 expires_at: ago(-7 * 24 * 60),
                 state: state.into(),
                 generation: None,
+                requested_at: None,
+                answered_at: None,
+                delivery: None,
+                local_name: None,
             };
         use Direction::{Incoming, Outgoing};
         let mut serial = 0u32;
@@ -310,6 +318,7 @@ impl Sample {
                 ],
                 pending_reviews: 0,
                 pending_share_reviews: 0,
+                relay: None,
             },
             messages,
             events,
@@ -488,6 +497,10 @@ impl Sample {
             },
             revocation_failure: None,
             disconnect_reason: None,
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         });
     }
 
@@ -502,6 +515,10 @@ impl Sample {
             expires_at: ago(-7 * 24 * 60),
             state: "pending".into(),
             generation: None,
+            requested_at: None,
+            answered_at: None,
+            delivery: None,
+            local_name: None,
         });
     }
 }

@@ -412,6 +412,10 @@ mod tests {
                     expires_at: "2026-01-01T00:00:00Z".into(),
                     state: "pending".into(),
                     generation: None,
+                    requested_at: None,
+                    answered_at: None,
+                    delivery: None,
+                    local_name: None,
                 },
                 api::Invitation {
                     request_id: "r-dec".into(),
@@ -421,11 +425,16 @@ mod tests {
                     expires_at: "2026-01-01T00:00:00Z".into(),
                     state: "declined".into(),
                     generation: None,
+                    requested_at: None,
+                    answered_at: None,
+                    delivery: None,
+                    local_name: None,
                 },
             ],
             connections: Vec::new(),
             pending_reviews: 2,
             pending_share_reviews: 1,
+            relay: None,
         };
         let summary = Summary::from_overview(overview.clone());
         assert_eq!(summary.reviews(), 3);

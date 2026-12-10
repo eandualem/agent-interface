@@ -1006,6 +1006,10 @@ mod tests {
             expires_at: "2026-12-16T12:00:00Z".into(),
             state: state.into(),
             generation: None,
+            requested_at: None,
+            answered_at: None,
+            delivery: None,
+            local_name: None,
         }
     }
 
@@ -1023,6 +1027,10 @@ mod tests {
             },
             revocation_failure: None,
             disconnect_reason: None,
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         }
     }
 
@@ -1043,6 +1051,7 @@ mod tests {
             ],
             pending_reviews: 2,
             pending_share_reviews: 0,
+            relay: None,
         };
         let summary = Summary::with_counts(overview, HashMap::from([("b2".to_owned(), 2)]));
         let rows = rows(&summary);

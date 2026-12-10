@@ -27,6 +27,8 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
             (503, json!({})),
             (200, mutable.clone()),
             (200, peer),
+            (200, invitation.clone()),
+            (200, json!({"peer_id":"peer","local_name":null})),
             (
                 200,
                 json!({"items":[{ "connection":{"generation":"other","peer_id":"peer"}, "message_id":"foreign", "direction":"incoming", "text":"foreign","submitted_at":"t","expires_at":"t","state":"queued","receipt":{"kind":"missing"}}],"older":null}),
@@ -40,8 +42,9 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     let page = c.peer_history(&identity, Some("previous+page/=")).unwrap();
     assert_eq!(page.items[0].text, "line 1\nline 2");
     let mut review = c.peer_reviews(None).unwrap().items.remove(0).message;
-    c.invite_peer("peer", "invite-key").unwrap();
-    c.answer_peer("req", true, "accept-key").unwrap();
+    c.invite_peer("peer", Some("ops"), "invite-key").unwrap();
+    c.answer_peer("req", true, Some("ops"), "accept-key")
+        .unwrap();
     c.set_peer_gate("gen", Direction::Incoming, Policy::Auto, "gate-key")
         .unwrap();
     assert!(
@@ -56,6 +59,9 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
         Err(AddError::Connection(Error::Invalid))
     ));
     c.disconnect_peer("gen", "disconnect-key").unwrap();
+    c.withdraw_peer_request("req", "withdraw-key").unwrap();
+    let renamed = c.rename_peer("peer", None, "rename-key").unwrap();
+    assert_eq!(renamed.local_name, None);
     assert!(matches!(
         c.peer_history(&identity, None),
         Err(Error::BindingMismatch)
@@ -75,6 +81,8 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
         "post /api/peer-connections/gen/messages/draft/review ",
         "post /api/peer-connections/gen/messages/draft/review ",
         "post /api/peer-connections/gen/disconnect ",
+        "post /api/peer-connections/requests/req/withdraw ",
+        "patch /api/peer-connections/peers/peer ",
         "get /api/peer-connections/gen/history ",
     ];
     assert_eq!(requests.len(), routes.len());
@@ -82,20 +90,28 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
         assert!(wire.starts_with(route), "{route}");
     }
     assert_eq!(requests[7], requests[8]);
-    for (request, (key, body)) in requests[4..10].iter().zip([
-        ("invite-key", json!({"peer_id":"peer"})),
-        ("accept-key", json!({"action":"accept"})),
-        ("gate-key", json!({"direction":"incoming","policy":"auto"})),
-        (
-            "decision-key",
-            json!({"action":"ask_to_revise","note":"change"}),
-        ),
-        (
-            "decision-key",
-            json!({"action":"ask_to_revise","note":"change"}),
-        ),
-        ("disconnect-key", json!({})),
-    ]) {
+    // Withdraw sends no body.
+    assert!(requests[10].contains("x-backbone-request-id: withdraw-key\r\n"));
+    assert!(requests[10].ends_with("\r\n\r\n"));
+    for (request, (key, body)) in requests[4..12]
+        .iter()
+        .filter(|r| !r.contains("withdraw-key"))
+        .zip([
+            ("invite-key", json!({"peer_id":"peer","local_name":"ops"})),
+            ("accept-key", json!({"action":"accept","local_name":"ops"})),
+            ("gate-key", json!({"direction":"incoming","policy":"auto"})),
+            (
+                "decision-key",
+                json!({"action":"ask_to_revise","note":"change"}),
+            ),
+            (
+                "decision-key",
+                json!({"action":"ask_to_revise","note":"change"}),
+            ),
+            ("disconnect-key", json!({})),
+            ("rename-key", json!({"local_name":null})),
+        ])
+    {
         assert!(request.contains(&format!("x-backbone-request-id: {key}\r\n")));
         assert_eq!(
             serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(),
@@ -117,7 +133,8 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> T {
 #[test]
 fn service_fixtures_parse_into_the_client_shapes() {
     use super::super::peers::{
-        Answer, History, Invitation, Message, Overview, Peer, Receipt, Reviews,
+        Answer, DeliveryState, History, Invitation, Message, Overview, Peer, Receipt, Renamed,
+        Reviews,
     };
     let overview: Overview = parse(fixture!("peer-overview"));
     assert_eq!(overview.pending_reviews, 2);
@@ -178,9 +195,31 @@ fn service_fixtures_parse_into_the_client_shapes() {
         "requester_after_decline",
         "requester_after_expiry",
         "requester_after_accept",
+        "requester_sent",
+        "recipient_after_withdraw",
     ] {
         serde_json::from_value::<Invitation>(actions[key].clone()).unwrap();
     }
+    let withdrawn: Invitation = serde_json::from_value(actions["withdraw"].clone()).unwrap();
+    assert_eq!(withdrawn.state, "withdrawn");
+    assert!(withdrawn.answered_at.is_some() && withdrawn.delivery.is_none());
+    let retrying: Invitation =
+        serde_json::from_value(actions["requester_retrying_unreachable"].clone()).unwrap();
+    let delivery = retrying.delivery.unwrap();
+    assert_eq!(delivery.state, DeliveryState::Retrying);
+    assert_eq!(delivery.code.as_deref(), Some("unreachable"));
+    let renamed: Renamed = serde_json::from_value(actions["rename"]["response"].clone()).unwrap();
+    assert_eq!(renamed.local_name.as_deref(), Some("Second peer (work)"));
+    let accepted: Answer = serde_json::from_value(actions["accept"]["response"].clone()).unwrap();
+    assert_eq!(accepted.invitation.name(), Some("Second peer (work)"));
+    let refused: Overview = parse(fixture!("peer-overview-relay-refused"));
+    let relay = refused.relay.unwrap();
+    assert_eq!(
+        (relay.state.as_str(), relay.code.as_deref()),
+        ("refused", Some("unauthorized"))
+    );
+    let connected = &overview.connections[0];
+    assert!(connected.ended_at.is_none() && connected.ended_by.is_none());
     for key in ["disconnect_requested", "disconnect_confirmed"] {
         serde_json::from_value::<Peer>(actions[key].clone()).unwrap();
     }

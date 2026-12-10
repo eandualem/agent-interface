@@ -4,9 +4,13 @@
     "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
     "display_name": "Second peer",
     "direction": "incoming",
+    "requested_at": "2026-11-21T13:00:04Z",
     "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": "2026-11-21T14:00:00Z",
     "state": "accepted",
-    "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a"
+    "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a",
+    "delivery": null,
+    "local_name": null
   },
   "connection": {
     "connection": {
@@ -18,6 +22,10 @@
     "gates": {
       "incoming": "review",
       "outgoing": "review"
-    }
+    },
+    "last_message_at": null,
+    "ended_at": null,
+    "ended_by": null,
+    "local_name": null
   }
 }

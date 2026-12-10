@@ -15,6 +15,8 @@ implementation. The portable protocol fixtures can be consumed independently.
 | POST /api/peer-connections/requests | Invite | Invitation with its stable request ID |
 | GET /api/peer-connections/requests/{request_id} | — | Invitation and its latest answer, including declined or expired outgoing requests |
 | POST /api/peer-connections/requests/{request_id}/answer | Answer | Answered invitation and any established generation |
+| POST /api/peer-connections/requests/{request_id}/withdraw | Empty | Invitation this profile sent, now `withdrawn`, its `delivery` null |
+| PATCH /api/peer-connections/peers/{peer_id} | Rename | Renamed, `{peer_id, local_name}`: the owner's own name for that profile as it is kept, or null once cleared |
 | GET /api/peer-connections/{generation} | — | Connection with both gate settings |
 | PATCH /api/peer-connections/{generation}/gates | SetGate | Connection after applying one direction |
 | GET /api/peer-connections/{generation}/history | — | History page |
@@ -30,7 +32,7 @@ implementation. The portable protocol fixtures can be consumed independently.
 | DELETE /api/peer-connections/{generation}/shares/{share_id} | — | 204; only an incoming share kept or ended |
 | POST /api/peer-connections/{generation}/shares/{share_id}/keep-as | KeepShareAs | ShareKept, `{kind, record}`: 201 with the revision of the Document or Sheet it made, 200 with that same revision when the share was kept as one before |
 
-The overview includes retained declined and expired requests so a second client can discover their outcome by ID after a reload.
+The overview includes retained declined, expired and withdrawn requests so a second client can discover their outcome by ID after a reload.
 
 Static route segments take precedence over generation IDs. For the two
 paged reads, omit `before` for the newest page. Supply the returned opaque
@@ -41,8 +43,10 @@ generation or already decided review cannot authorize another delivery.
 
 | Operation | JSON body |
 | --- | --- |
-| Invite | `{"peer_id":"<shareable ID>"}` |
-| Answer invitation | `{"action":"accept"}` or `{"action":"decline"}` |
+| Invite | `{"peer_id":"<shareable ID>"}`, optionally with `"local_name":"<name>"` |
+| Answer invitation | `{"action":"accept"}`, optionally with `"local_name":"<name>"`, or `{"action":"decline"}` |
+| Rename a profile | `{"local_name":"<name>"}`, or `{"local_name":null}` to clear the name |
+| Withdraw a request | none |
 | Set one gate | `{"direction":"incoming","policy":"auto"}` |
 | Submit a message, as the orchestrator | `{"text":"Is the staging build ready?"}` |
 | Submit a revised draft, as the orchestrator | `{"text":"Is version 2 ready?","revises":"<message ID>"}` |
@@ -134,15 +138,82 @@ dispatch pass, up to 15 seconds after it is recorded. The shared stream carries 
 and decisions are read through the owner-authorized endpoints.
 
 - [Overview](peer-overview.json) includes a peer, an incoming request and the badge.
-  Its `relay` says whether the relay admits the profile: `{"state": "ok", "note": null}`
-  while it does, has not been asked, or no relay is set; otherwise `licence_required`
+  Its `relay` says whether the relay serves the profile:
+  `{"state": "ok", "note": null, "code": null}` while it does, has not been asked, or no
+  relay is set; otherwise `licence_required`
   ([fixture](peer-overview-relay-licence-required.json)), also while a relay is set and the
   machine has no licence to present, `licence_revoked`
-  ([fixture](peer-overview-relay-licence-revoked.json)) or `identity_limit`
-  ([fixture](peer-overview-relay-identity-limit.json)), with `note`, one plain sentence
-  for the owner saying what to do, which `backbone status` and `backbone doctor` print
-  too. The home keeps it in memory and announces a change with `peer.connections.changed`.
+  ([fixture](peer-overview-relay-licence-revoked.json)), `identity_limit`
+  ([fixture](peer-overview-relay-identity-limit.json)), `unreachable`
+  ([fixture](peer-overview-relay-unreachable.json)) while no relay answered the home's
+  last request, with no answer at all or one that is not a relay's, as a proxy's error
+  page, or `refused` ([fixture](peer-overview-relay-refused.json)) while it
+  answers and refuses the home's requests for a reason other than the licence. `note` is
+  one plain sentence for the owner saying what stands and what to do, which
+  `backbone status`, `backbone doctor` and `backbone connections list` print too. `code`
+  is the relay's refusal code the state stands on: the state's own name for the three
+  licence states, `unauthorized` or `internal` under `refused`, and null for `ok` and
+  `unreachable`. A refusal of one envelope, such as `rate_limited` or `mailbox_full`,
+  changes nothing here. The home keeps it in memory and announces a change of state, code
+  or note with `peer.connections.changed`, once however many requests fail the same way.
   A state this client does not know reads as `unknown`; show its note.
+- A pending request this profile sent carries `delivery`, how far it is on its way to
+  the relay: `{"state": "sending", "code": null, "retry_at": null}` before a first try
+  ends, `retrying` with the relay's refusal code, or `unreachable` when no relay
+  answered, in `code` and the time the next try is due in `retry_at`, and `sent` once the
+  relay holds it for the other profile ([action exchanges](peer-actions.json):
+  `requester_retrying_refused`, `requester_retrying_unreachable`, `requester_sent`).
+  `delivery` is null on a request received and on one that no longer waits for an
+  answer. A change of `state` or `code` is announced with `peer.connections.changed`; a
+  later try that fails the same way moves `retry_at` without one, so a `retry_at` in the
+  past means another try is under way or due. A state this client does not know reads
+  as `unknown`.
+- Withdrawing a request ([action exchanges](peer-actions.json): `withdraw`) ends one
+  this profile sent while it waits for its answer, and needs neither Pro nor a relay. It
+  takes no body and answers the invitation as `withdrawn`. The other profile's copy
+  becomes `withdrawn` too once its home hears (`recipient_after_withdraw`), if the
+  request had reached the relay; one that never left ends unseen there. A request
+  accepted on the other side while it was withdrawn forms no connection: the accepted
+  generation ends `disconnected` there. The same profile can be asked again at once. An
+  unknown request is 404 `not_found`; one received, answered, withdrawn already or
+  lapsed is 409 `conflict`, so a repeat changes nothing and is refused.
+- A request carries `requested_at`, when this home sent or received it, and
+  `answered_at`, when this home recorded it accepted, declined or withdrawn: on the home
+  whose owner answered or withdrew, when the owner did; on the other, when it heard.
+  `answered_at` is null while the request is pending and once it expired, and on a
+  request declined or withdrawn before a home kept the time.
+- The owner names another profile with `PATCH /api/peer-connections/peers/{peer_id}`
+  ([action exchanges](peer-actions.json): `rename`, `rename_cleared`). The name is kept
+  by that profile's connection ID, on this home alone: nothing of it is sent, and it
+  needs neither Pro nor a relay. Every request and connection with that profile then
+  carries it as `local_name`, beside the `display_name` the profile gave, which does
+  not change; a client shows `local_name` in its place when it is not null. The name
+  outlives a disconnect, so a new request or connection with the same profile shows it
+  at once, and goes once this home keeps no request or connection with that profile. `local_name` is required in the body: a string sets the name, without the
+  space around it, and null, or a string with nothing left, clears it. A name holds at
+  most 80 characters, and no control, format, private-use or unassigned character and
+  no line break, as a display name; any other is 422 `invalid_request`, as is a body
+  without the field. A connection ID this home holds no request or connection with,
+  or a path that is no connection ID, is 404 `not_found`. An Invite and an accepting
+  Answer may carry `local_name` too (`accept`): it is set the same way in the step
+  that takes the request or the acceptance, a name that cannot be kept refuses the
+  whole call with nothing sent, and absent or null leaves the name as it is. Each
+  change of a name is announced with `peer.connections.changed`. `local_name` is
+  always present on a request and a connection, as a string or null. The
+  orchestrator's read of its connections carries no `local_name`, and a message
+  handed to it still names the profile by its `display_name`.
+- A connection carries `last_message_at`, the newest `submitted_at` of its history in
+  either direction, null while it has no message; `ended_at`, when this home first
+  recorded it no longer `connected`, which stays as it goes from `revocation_pending` to
+  `disconnected`; and `ended_by`, who ended it: `local` when this profile's owner
+  disconnected, `peer` when the other profile's owner disconnected or withdrew a request
+  this profile had accepted, and `relay` exactly when `disconnect_reason` is
+  `relay_forgot`. `ended_at` and `ended_by` are null while it is `connected`. `ended_by`
+  is also null for a pair that never formed because this home's acceptance never reached
+  the other profile, which no one ended, and on a connection that was `disconnected`
+  before a home kept it, unless its history says its owner asked or the relay forgot it. A value this
+  client does not know reads as `unknown`. The four times are RFC 3339, and all five
+  fields are always present, as a value or null.
 - [Orchestrator connections](peer-orchestrator-connections.json) is what the orchestrator set reads: only the connected generations, with no gates.
 - [Accepted invitation](peer-invitation-accepted.json) includes the new generation.
 - [History with events](peer-history-events.json) shows a whole generation on one page: connected, gate changes (one at the same millisecond as a message, so after it), a revised draft and its revision, an incoming message handed to the orchestrator, and the owner's disconnect.

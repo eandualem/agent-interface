@@ -8,5 +8,9 @@
   "gates": {
     "incoming": "auto",
     "outgoing": "review"
-  }
+  },
+  "last_message_at": "2026-11-21T12:03:00Z",
+  "ended_at": "2026-11-21T12:30:00Z",
+  "ended_by": "local",
+  "local_name": null
 }

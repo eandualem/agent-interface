@@ -1,0 +1,61 @@
+{
+  "local_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+  "invitations": [
+    {
+      "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+      "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+      "display_name": "Second peer",
+      "direction": "incoming",
+      "requested_at": "2026-11-21T13:00:04Z",
+      "expires_at": "2026-11-28T12:00:00Z",
+      "answered_at": null,
+      "state": "pending",
+      "generation": null,
+      "delivery": null,
+      "local_name": null
+    },
+    {
+      "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c02",
+      "peer_id": "v1:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "display_name": null,
+      "direction": "outgoing",
+      "requested_at": "2026-11-21T13:00:00Z",
+      "expires_at": "2026-11-28T12:00:00Z",
+      "answered_at": null,
+      "state": "pending",
+      "generation": null,
+      "delivery": {
+        "state": "retrying",
+        "code": "unauthorized",
+        "retry_at": "2026-11-21T12:00:30Z"
+      },
+      "local_name": null
+    }
+  ],
+  "connections": [
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "display_name": "Example peer",
+      "state": "connected",
+      "gates": {
+        "incoming": "auto",
+        "outgoing": "review"
+      },
+      "last_message_at": "2026-11-21T12:03:00Z",
+      "ended_at": null,
+      "ended_by": null,
+      "local_name": null
+    }
+  ],
+  "pending_reviews": 2,
+  "pending_share_reviews": 1,
+  "orchestrator": "main",
+  "relay": {
+    "state": "refused",
+    "note": "The relay refused this profile's requests (unauthorized): it does not accept their signature. The relay may run another version than this Agent Backbone, or this machine's clock may be wrong.",
+    "code": "unauthorized"
+  }
+}

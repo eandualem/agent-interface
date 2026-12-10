@@ -1133,6 +1133,10 @@ mod tests {
                 code: api::DisconnectCode::RelayForgot,
                 note: "The relay no longer knows this connection.".into(),
             }),
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         };
         let (title, line) = ending(&peer, "Northwind").unwrap();
         assert_eq!(title, "This connection is no longer active");

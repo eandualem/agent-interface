@@ -27,6 +27,25 @@ pub struct Overview {
     /// absent before services shared revisions.
     #[serde(default)]
     pub pending_share_reviews: usize,
+    /// Whether the relay serves this profile; absent on services from
+    /// before it, and read as absent when out of form.
+    #[serde(default, deserialize_with = "lenient")]
+    pub relay: Option<Relay>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Whether the relay serves the profile, as the service last saw it.
+pub struct Relay {
+    /// `ok`, a licence state, `unreachable` or `refused`, verbatim.
+    pub state: String,
+    /// One plain sentence for the owner saying what stands and what to do;
+    /// null while `ok`.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The relay's refusal code the state stands on; null for `ok` and
+    /// `unreachable`.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -46,6 +65,59 @@ pub struct Invitation {
     pub state: String,
     /// The generation issued on acceptance.
     pub generation: Option<String>,
+    /// When this home sent or received it; absent on services from before
+    /// request times.
+    #[serde(default)]
+    pub requested_at: Option<String>,
+    /// When this home recorded it accepted, declined or withdrawn; null
+    /// while pending, once expired, and where no home kept the time.
+    #[serde(default)]
+    pub answered_at: Option<String>,
+    /// How far a pending request this profile sent is on its way to the
+    /// relay; null on one received and on one no longer waiting.
+    #[serde(default, deserialize_with = "lenient")]
+    pub delivery: Option<Delivery>,
+    /// The owner's own name for that profile, shown in place of
+    /// `display_name` when set.
+    #[serde(default)]
+    pub local_name: Option<String>,
+}
+
+impl Invitation {
+    /// The name to show: the owner's own, else the one the profile gave.
+    pub fn name(&self) -> Option<&str> {
+        self.local_name.as_deref().or(self.display_name.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// A sent request's way to the relay.
+pub struct Delivery {
+    /// How far it is.
+    pub state: DeliveryState,
+    /// While retrying: the relay's refusal code, or `unreachable` when no
+    /// relay answered.
+    #[serde(default)]
+    pub code: Option<String>,
+    /// While retrying: when the next try is due. One in the past means a
+    /// try is under way or due, not a failure.
+    #[serde(default)]
+    pub retry_at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// How far a sent request is on its way to the relay.
+pub enum DeliveryState {
+    /// Before a first try ends.
+    Sending,
+    /// A try failed; another is due at `retry_at`.
+    Retrying,
+    /// The relay holds it for the other profile.
+    Sent,
+    /// A state this client does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -82,8 +154,56 @@ pub struct Peer {
     pub revocation_failure: Option<RevocationFailure>,
     /// Why the connection ended, for the few endings the service explains;
     /// absent for every other ending, and on services from before it.
-    #[serde(default, deserialize_with = "lenient_reason")]
+    #[serde(default, deserialize_with = "lenient")]
     pub disconnect_reason: Option<DisconnectReason>,
+    /// The newest message in either direction; null while it has none, and
+    /// absent on services from before connection times.
+    #[serde(default)]
+    pub last_message_at: Option<String>,
+    /// When this home first recorded it no longer connected; null while
+    /// connected.
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    /// Who ended it; null while connected, and when no one did or no home
+    /// kept it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub ended_by: Option<EndedBy>,
+    /// The owner's own name for that profile, shown in place of
+    /// `display_name` when set.
+    #[serde(default)]
+    pub local_name: Option<String>,
+}
+
+impl Peer {
+    /// The name to show: the owner's own, else the one the profile gave.
+    pub fn name(&self) -> Option<&str> {
+        self.local_name.as_deref().or(self.display_name.as_deref())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// Who ended a connection.
+pub enum EndedBy {
+    /// This profile's owner disconnected.
+    Local,
+    /// The other profile's owner disconnected, or withdrew a request this
+    /// profile had accepted.
+    Peer,
+    /// The relay forgot it.
+    Relay,
+    /// A value this client does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// The owner's own name for a profile, as the service keeps it.
+pub struct Renamed {
+    /// The profile's connection ID.
+    pub peer_id: String,
+    /// The name kept, or null once cleared.
+    pub local_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -107,11 +227,11 @@ pub enum DisconnectCode {
     Unknown,
 }
 
-/// Read an optional disconnect reason so that one out of form never makes
-/// the connection unreadable: it reads as none.
-fn lenient_reason<'de, D: serde::Deserializer<'de>>(
+/// Read an optional part so that one out of form never makes the record
+/// holding it unreadable: it reads as none.
+fn lenient<'de, D: serde::Deserializer<'de>, T: DeserializeOwned>(
     deserializer: D,
-) -> Result<Option<DisconnectReason>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     let value = Option::<Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
@@ -421,19 +541,59 @@ impl Connection {
         self.read_peer(page_path(format!("{ROOT}/reviews"), before))
     }
 
-    /// Send an invitation under an idempotency key retained by the caller.
-    pub fn invite_peer(&self, id: &str, key: &str) -> Result<Invitation, AddError> {
-        self.request_peer(format!("{ROOT}/requests"), json!({"peer_id":id}), key)
+    /// Send an invitation under an idempotency key retained by the caller,
+    /// with the owner's own name for that profile when given.
+    pub fn invite_peer(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        key: &str,
+    ) -> Result<Invitation, AddError> {
+        let mut body = json!({"peer_id":id});
+        if let Some(name) = name {
+            body["local_name"] = name.into();
+        }
+        self.request_peer(format!("{ROOT}/requests"), body, key)
     }
 
-    /// Accept or decline an invitation under its request ID.
-    pub fn answer_peer(&self, id: &str, accept: bool, key: &str) -> Result<Answer, AddError> {
+    /// Accept or decline an invitation under its request ID. An acceptance
+    /// may name the profile; a decline keeps no name.
+    pub fn answer_peer(
+        &self,
+        id: &str,
+        accept: bool,
+        name: Option<&str>,
+        key: &str,
+    ) -> Result<Answer, AddError> {
         let path = format!("{ROOT}/requests/{}/answer", segment(id)?);
-        self.request_peer(
-            path,
-            json!({"action":if accept {"accept"} else {"decline"}}),
-            key,
-        )
+        let mut body = json!({"action":if accept {"accept"} else {"decline"}});
+        if let (true, Some(name)) = (accept, name) {
+            body["local_name"] = name.into();
+        }
+        self.request_peer(path, body, key)
+    }
+
+    /// Withdraw a request this profile sent while it waits for its answer.
+    /// A repeat under the same key returns the stored answer.
+    pub fn withdraw_peer_request(&self, id: &str, key: &str) -> Result<Invitation, AddError> {
+        let path = format!("{ROOT}/requests/{}/withdraw", segment(id)?);
+        let response = self.send_peer_without_body("POST", &path, key)?;
+        if (400..500).contains(&response.status) {
+            added(&response)?;
+        }
+        successful(&response)?;
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+
+    /// Set the owner's own name for a profile, or clear it with `None`.
+    pub fn rename_peer(
+        &self,
+        peer_id: &str,
+        name: Option<&str>,
+        key: &str,
+    ) -> Result<Renamed, AddError> {
+        let path = format!("{ROOT}/peers/{}", segment(peer_id)?);
+        self.change_peer("PATCH", path, json!({"local_name":name}), key)
     }
 
     /// Change one direction; messages already in review retain their original decision requirement.
