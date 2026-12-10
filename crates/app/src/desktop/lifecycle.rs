@@ -1073,6 +1073,7 @@ impl Browser {
             for (chooser, _) in self.new_panes.values() {
                 chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
             }
+            self.pause_quick(cx);
         } else {
             cx.notify();
         }

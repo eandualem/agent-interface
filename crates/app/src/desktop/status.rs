@@ -49,9 +49,23 @@ fn presence_mark(state: PresenceState) -> AnyElement {
     .into_any_element()
 }
 
-/// A quick view in the status row: its name, lifted while it is open.
-fn quick_item(kind: Quick, open: bool, cx: &mut Context<Browser>) -> AnyElement {
+/// A quick view in the status row: its name and what waits there, lifted
+/// while it is open.
+fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
     let (t, c) = (tokens(), colors());
+    let count = (count > 0).then(|| {
+        ui::text(
+            div()
+                .font_family(t.font.mono.clone())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(match kind {
+                    Quick::Decisions => c.attention_text,
+                    _ => c.muted,
+                }),
+            &t.text.key,
+        )
+        .child(count.to_string())
+    });
     div()
         .id(SharedString::from(format!("quick-{}", kind.label())))
         .flex()
@@ -67,6 +81,7 @@ fn quick_item(kind: Quick, open: bool, cx: &mut Context<Browser>) -> AnyElement 
                 .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
         })
         .child(kind.label())
+        .children(count)
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()
 }
@@ -249,7 +264,8 @@ impl Browser {
                     );
                     let open = self.quick.open();
                     for kind in Quick::ALL {
-                        left = left.child(quick_item(kind, open == Some(kind), cx));
+                        let count = self.quick_count(kind, cx);
+                        left = left.child(quick_item(kind, open == Some(kind), count, cx));
                     }
                 }
                 // What the profile's agents run in the background, when any.

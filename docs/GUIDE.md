@@ -161,7 +161,9 @@ rename or attach (those that don't fit give way, the last first), and the
 
 In a workspace with a profile, the status row also opens quick views over the
 panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**.
-Click one to open it and again, Escape, the down arrow in its corner or a click
+Beside **Decisions** is how many decisions and machine join requests wait on
+you, and beside **Responses** how many responses you have not read; both are
+read about every half minute while the window shows. Click one to open it and again, Escape, the down arrow in its corner or a click
 beside it to close it; it opens again where you left it. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
 one beside it.

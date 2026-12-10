@@ -82,6 +82,15 @@ mod team;
 mod test_backbone;
 mod usage;
 
+/// How many of the newest responses on `page`, read through `identity`'s
+/// profile, the Responses inbox shows as unread.
+pub(super) fn unread_responses(
+    identity: &agent_interface_roster::profiles::Identity,
+    page: &views::ReportPage,
+) -> usize {
+    inbox::unread(seen::origin_key(identity), page)
+}
+
 /// A kind of view's icon and name.
 pub(super) struct About {
     pub icon: &'static str,
