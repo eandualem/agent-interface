@@ -137,19 +137,13 @@ fn shell_lookup() -> Option<(Vec<(&'static str, PathBuf)>, String)> {
         .stdin(Stdio::null())
         .stdout(file.try_clone().ok()?)
         .stderr(Stdio::null())
-        // Its own group, so a timeout also stops what startup files started.
-        .process_group(0)
         .spawn()
         .ok()?;
     let deadline = Instant::now() + SHELL_LIMIT;
     while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if matches!(child.try_wait(), Ok(None)) {
-        let group = rustix::process::Pid::from_child(&child);
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        let _ = child.kill();
-    }
+    let _ = child.kill();
     let _ = child.wait();
     // Positional reads leave the shared file offset alone, so a process still
     // writing cannot overwrite our lines or skip the reader past them.

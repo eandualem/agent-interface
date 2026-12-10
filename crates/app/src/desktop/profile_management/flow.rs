@@ -1334,6 +1334,15 @@ fn set_identity(connection: Connection, name: String, email: String, cx: &mut Co
 /// logged. Blocks; runs off the UI thread.
 fn fill_computer_identity(typed: (String, String)) {
     let path = onboarding::probe::login_path();
+    // Apple's /usr/bin/git without the developer tools would open their
+    // installer instead.
+    if !crate::code_figures::git::runs_on(path.as_ref()) {
+        tracing::warn!(
+            event = "computer_git_identity_failed",
+            "Git identity not set: Git is not installed"
+        );
+        return;
+    }
     for (key, value) in missing_identity(typed, |key| global_value(git(&path), key)) {
         let written = git(&path)
             .args(["config", "--global", "--", key, &value])
