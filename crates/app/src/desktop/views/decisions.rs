@@ -631,6 +631,11 @@ pub(super) fn open_link(
         cx.open_url(&url);
         return;
     }
+    // A quick view stays on what it shows: the link opens in a pane.
+    if pane.quick {
+        cx.emit(super::ViewEvent::OpenLinkBeside(link.clone()));
+        return;
+    }
     match link.target.clone() {
         Target::PlanNode { author_id, node_id } => pane.show_plan_of(author_id, Some(node_id), cx),
         Target::Sheet { sheet_id } => {

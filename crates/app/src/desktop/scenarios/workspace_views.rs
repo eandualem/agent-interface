@@ -1129,3 +1129,59 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     drop(tmux_dir);
     drop(dir);
 }
+
+/// A quick view over an empty pane keeps the keys it does not use: typing
+/// never reaches the pane's chooser under it, and Escape closes the view.
+#[gpui::test]
+fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
+    let backbone = FakeBackbone::start("quick-keys");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .expect("empty pane id");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.new_panes.contains_key(&pane) && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx)
+        })
+        .expect("open quick Usage");
+    vcx.run_until_parked();
+
+    vcx.simulate_keystrokes("x");
+    vcx.run_until_parked();
+    let (query, open) = window
+        .read_with(&vcx, |browser, cx| {
+            (
+                browser.new_panes[&pane]
+                    .0
+                    .read(cx)
+                    .query_for_test()
+                    .to_owned(),
+                browser.quick.open(),
+            )
+        })
+        .expect("read browser");
+    assert_eq!(query, "", "the chooser under the quick view took the key");
+    assert!(open.is_some(), "the quick view closed on an ordinary key");
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Escape left the quick view open");
+    close_browser(window, &mut vcx);
+}

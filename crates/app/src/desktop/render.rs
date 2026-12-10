@@ -100,6 +100,9 @@ impl Render for Browser {
             self.chooser = None;
             self.reset_focus = true;
         }
+        // Before anything drawn below asks whether a quick view is open or
+        // what the status row counts.
+        self.sync_quick(cx);
         if std::mem::take(&mut self.reset_focus) {
             // Settings closed: what had the keyboard before gets it back,
             // unless the selection changed or a terminal that connected under
@@ -465,6 +468,7 @@ impl Render for Browser {
                         // Under Settings it waits: closing Settings focuses it.
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
+                            && browser.quick.open().is_none()
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser
@@ -1306,9 +1310,23 @@ impl Render for Browser {
                             cx.stop_propagation();
                             return;
                         }
-                        if escape {
-                            browser.close_quick(cx);
+                        // A field in the view takes its own Escape; a held
+                        // Escape's repeats never close the view.
+                        if escape && navigating {
+                            if !event.is_held {
+                                browser.close_quick(cx);
+                            }
                             cx.stop_propagation();
+                            return;
+                        }
+                        // A command acts on the panes once the view closes;
+                        // any other key stays with the view, never reaching
+                        // the panes under it.
+                        if shortcuts::command_for(key).is_some()
+                            || shortcuts::numbered(key).is_some()
+                        {
+                            browser.close_quick(cx);
+                        } else {
                             return;
                         }
                     }

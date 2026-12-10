@@ -448,8 +448,14 @@ pub(super) fn body(
             );
         }
         let header = ui::quick_header("Activity")
-            .child("states and deliveries, as Agent Backbone saw them")
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child("states and deliveries, as Agent Backbone saw them"),
+            )
             .when(pane.error.is_some(), |el| el.child(live))
             .child(segments);
         (header, None)

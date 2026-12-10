@@ -22,10 +22,16 @@ impl Browser {
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window))
             && !self.profile_flow_here(cx)
+            // A quick view open over the panes is what Copy reads.
             && self
-                .keyboard_pane()
-                .and_then(|pane| self.views.get(&pane.id))
-                .is_some_and(|(view, _)| {
+                .quick
+                .shown()
+                .or_else(|| {
+                    self.keyboard_pane()
+                        .and_then(|pane| self.views.get(&pane.id))
+                        .map(|(view, _)| view.clone())
+                })
+                .is_some_and(|view| {
                     view.update(cx, |view, cx| {
                         view.key(&edit_key(key).keystroke, window, cx)
                     })

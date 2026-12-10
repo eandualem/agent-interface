@@ -91,6 +91,18 @@ pub(super) fn unread_responses(
     inbox::unread(seen::origin_key(identity), page)
 }
 
+/// Run `changed` whenever a response is opened, archived or restored in any
+/// pane, as what is unread changes.
+pub(super) fn observe_unread<T: 'static>(
+    cx: &mut Context<T>,
+    changed: fn(&mut T, &mut Context<T>),
+) -> [Subscription; 2] {
+    [
+        cx.observe_global::<seen::Opened>(changed),
+        cx.observe_global::<archive::Archived>(changed),
+    ]
+}
+
 /// A kind of view's icon and name.
 pub(super) struct About {
     pub icon: &'static str,

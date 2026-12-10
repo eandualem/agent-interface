@@ -99,14 +99,24 @@ pub(super) struct QuickViews {
 struct Counts {
     owner: ConnectionKey,
     identity: Identity,
-    decisions: Source,
-    responses: Source,
+    /// The decisions' read and the responses', let go off the UI thread.
+    sources: Option<(Source, Source)>,
     /// The open decisions, as last read.
     open: usize,
     /// The newest responses, as last read. Which are unread is asked as the
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
     _updates: Task<()>,
+    /// A response opened or archived anywhere changes what is unread.
+    _unread: [Subscription; 2],
+}
+
+impl Drop for Counts {
+    // Stopping a read waits for its current request; never on the UI thread.
+    fn drop(&mut self) {
+        let sources = self.sources.take();
+        std::thread::spawn(move || drop(sources));
+    }
 }
 
 impl Counts {
@@ -131,20 +141,27 @@ impl Counts {
                 }
             }
         });
+        let unread = views::observe_unread(cx, |browser, cx| {
+            if !browser.window_hidden && browser.quick.counts.is_some() {
+                cx.notify();
+            }
+        });
         Some(Self {
             owner: connection.connection_key(),
             identity: connection.identity().clone(),
-            decisions,
-            responses,
+            sources: Some((decisions, responses)),
             open: 0,
             responses_page: None,
             _updates: updates,
+            _unread: unread,
         })
     }
 
     fn set_active(&self, active: bool) {
-        self.decisions.set_active(active);
-        self.responses.set_active(active);
+        if let Some((decisions, responses)) = &self.sources {
+            decisions.set_active(active);
+            responses.set_active(active);
+        }
     }
 
     fn unread(&self) -> usize {
@@ -204,8 +221,8 @@ impl Browser {
             None => {
                 let pane = self.new_quick_view(kind, connection, window, cx);
                 let events =
-                    cx.subscribe_in(&pane, window, move |browser, _, event, window, cx| {
-                        browser.quick_event(kind, event, window, cx)
+                    cx.subscribe_in(&pane, window, move |browser, pane, event, window, cx| {
+                        browser.quick_event(kind, pane, event, window, cx)
                     });
                 self.quick.kept.insert(kind, (pane.clone(), events));
                 pane
@@ -252,12 +269,16 @@ impl Browser {
         })
     }
 
-    /// Close the quick view shown, keeping it for next time.
+    /// Close the quick view shown, keeping it for next time; Access is read
+    /// afresh, as a hidden one would keep its browser stream open.
     pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, true, cx);
         }
-        if self.quick.open.take().is_some() {
+        if let Some(closed) = self.quick.open.take() {
+            if closed == Quick::Access {
+                self.quick.kept.remove(&closed);
+            }
             // What was answered or read there shows in the counts at once.
             if let Some(counts) = &self.quick.counts {
                 counts.set_active(false);
@@ -304,15 +325,19 @@ impl Browser {
         let Some(counts) = &mut self.quick.counts else {
             return;
         };
+        let Some((decisions, responses)) = &counts.sources else {
+            return;
+        };
+        let (decisions, responses) = (decisions.take_update(), responses.take_update());
         let before = (counts.open, counts.unread());
-        if let Some((_, Ok(Data::Decisions(page)))) = counts.decisions.take_update() {
+        if let Some((_, Ok(Data::Decisions(page)))) = decisions {
             counts.open = page
                 .items
                 .iter()
                 .filter(|decision| decision.state == DecisionState::Open)
                 .count();
         }
-        if let Some((_, Ok(Data::Reports(page)))) = counts.responses.take_update() {
+        if let Some((_, Ok(Data::Reports(page)))) = responses {
             counts.responses_page = Some(page);
         }
         if (counts.open, counts.unread()) != before && !self.window_hidden {
@@ -356,21 +381,20 @@ impl Browser {
     fn quick_event(
         &mut self,
         kind: Quick,
+        sender: &Entity<views::ViewPane>,
         event: &views::ViewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A view kept from another profile says nothing.
-        if !self.quick.kept.contains_key(&kind) {
+        // Only the view shown speaks: not one kept closed, nor one let go
+        // with another profile.
+        if self.quick.open != Some(kind) || self.quick.shown().as_ref() != Some(sender) {
             return;
         }
-        let selected = self.selected_pane_id();
         let beside =
             |browser: &mut Self, content: Beside, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(pane) = &selected {
-                    browser.close_quick(cx);
-                    browser.open_beside(pane, content, window, cx);
-                }
+                browser.close_quick(cx);
+                browser.open_from_quick(content, window, cx);
             };
         match event {
             views::ViewEvent::Leave => self.close_quick(cx),
@@ -406,8 +430,40 @@ impl Browser {
                 self.close_quick(cx);
                 self.connect_from_view(window, cx);
             }
+            // A field let go of the keys: they go back to the view.
+            views::ViewEvent::Focus => {
+                if let Some(focus) = &self.navigation {
+                    window.focus(focus, cx);
+                }
+            }
             // Kept by the quick view itself, never saved.
-            views::ViewEvent::Feed | views::ViewEvent::Focus => {}
+            views::ViewEvent::Feed => {}
+        }
+    }
+
+    /// Open what a quick view asked for in the selected pane when it holds
+    /// nothing, or in a new pane beside it.
+    fn open_from_quick(&mut self, content: Beside, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(leaf) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().pane())
+            .cloned()
+        else {
+            return;
+        };
+        let empty = leaf.empty
+            && leaf.attachment.is_none()
+            && leaf.view.is_none()
+            && !self.browser_panes.contains_key(&leaf.id);
+        match (content, empty) {
+            (Beside::Opening(opening), true) => {
+                self.open_workspace_on(&leaf.id, opening, window, cx)
+            }
+            (Beside::View(view), true) => {
+                self.open_view(&leaf.id, view, window, cx);
+            }
+            (content, _) => self.open_beside(&leaf.id, content, window, cx),
         }
     }
 
@@ -417,31 +473,24 @@ impl Browser {
         let Some(kind) = self.quick.open else {
             return;
         };
-        let Some(leaf) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().pane())
-            .cloned()
-        else {
-            return;
-        };
         self.close_quick(cx);
-        let empty = leaf.empty && leaf.attachment.is_none() && leaf.view.is_none();
-        match (kind.section(), empty) {
-            (Some(section), true) => {
-                self.open_workspace_on(&leaf.id, views::Opening::Section(section), window, cx)
-            }
-            (None, true) => {
-                self.open_view(&leaf.id, kind.view(), window, cx);
-            }
-            (Some(section), false) => self.open_beside(
-                &leaf.id,
-                Beside::Opening(views::Opening::Section(section)),
-                window,
-                cx,
-            ),
-            (None, false) => self.open_beside(&leaf.id, Beside::View(kind.view()), window, cx),
+        let content = match kind.section() {
+            Some(section) => Beside::Opening(views::Opening::Section(section)),
+            None => Beside::View(kind.view()),
+        };
+        self.open_from_quick(content, window, cx);
+    }
+
+    /// Follow the shown workspace: its profile's counts, and its quick views
+    /// alone, closed while its content cannot show.
+    pub(super) fn sync_quick(&mut self, cx: &mut Context<Self>) {
+        let connection = self.quick_connection();
+        self.follow_counts(connection.as_ref(), cx);
+        let owner = connection.map(|c| c.connection_key());
+        if owner.is_none() || self.profile_content_unavailable() {
+            self.close_quick(cx);
         }
+        self.forget_quick_views_of_other_profiles(owner, cx);
     }
 
     /// The quick view shown, lifted over the panes above the status row; a
@@ -451,16 +500,6 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // Another profile's views go as its workspace goes.
-        let connection = self.quick_connection();
-        self.follow_counts(connection.as_ref(), cx);
-        let owner = connection.map(|c| c.connection_key());
-        if owner.is_none() || self.profile_content_unavailable() {
-            self.close_quick(cx);
-        }
-        if owner.is_some() {
-            self.forget_quick_views_of_other_profiles(owner, cx);
-        }
         let pane = self.quick.shown()?;
         // Access says which profile it shows, which may load after it opens.
         let profile = self.layout.as_ref().and_then(|layout| {
@@ -526,6 +565,17 @@ impl Browser {
                 spread_radius: px(0.0),
                 inset: false,
             }])
+            // A click in the view gives it the keys, unless a field in it
+            // takes them.
+            .capture_any_mouse_down(cx.listener(
+                |browser, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.button == MouseButton::Left
+                        && let Some(focus) = &browser.navigation
+                    {
+                        window.focus(focus, cx);
+                    }
+                },
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(pane)
             .child(actions);
