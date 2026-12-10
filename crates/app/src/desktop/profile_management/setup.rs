@@ -135,6 +135,7 @@ fn said(event: &Event) -> Option<String> {
         _ => event
             .message
             .as_deref()
+            .filter(|m| !m.trim().is_empty())
             .map(sentence)
             .unwrap_or_else(|| "Setup said nothing more.".into()),
     })

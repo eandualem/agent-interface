@@ -708,4 +708,10 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
         "{said}"
     );
     assert!(said.contains("Only a new request can follow"), "{said}");
+    // A blank message from a code this app doesn't know says nothing more.
+    let result = s.first_result.as_mut().unwrap();
+    result.code = Some("something_new".into());
+    result.message = Some(" ".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("Setup said nothing more. "), "{said}");
 }
