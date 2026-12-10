@@ -720,6 +720,10 @@ impl Browser {
         };
         let outcome = if let Some(target) = &edit.target {
             target.apply(layout.model_mut(), edit.field.read(cx).value())
+        } else if self.saving || self.save_failed {
+            // The new workspace waits, still being named, until that save
+            // settles: its proposal must not replace the one in flight.
+            RenameOutcome::Empty
         } else if let Some(proposal) = workspace::create(layout, edit.field.read(cx).value()) {
             self.creation_from = Some(Selection::capture(layout.model()));
             self.pending_save = Some(proposal);

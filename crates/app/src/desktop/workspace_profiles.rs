@@ -653,12 +653,15 @@ impl Browser {
                 .iter()
                 .find(|space| space.id == id)
             {
-                Some(space) => {
+                Some(space)
+                    if space.profile_id.as_deref() == Some(&connection.identity().profile_id) =>
+                {
                     self.workspace_profiles.remember_name(&item);
                     self.workspace_profiles.bind(space, connection);
                 }
-                // A conflicting save dropped the new workspace: make it again.
-                None => {
+                // A conflicting save dropped the new workspace, or kept it
+                // without this profile (first run reuses a workspace): make it again.
+                _ => {
                     self.bind_workspace(item, connection, &name, cx);
                     return;
                 }

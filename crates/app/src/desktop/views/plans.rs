@@ -272,16 +272,26 @@ impl Frame {
             }
             plan.closed.older = older.next.clone();
         }
-        // A direction finished since moved the pages: they are read again,
-        // but one open from them stays in sight until then.
+        // A direction finished since moved the pages, or the pages were not
+        // read again: one open from them stays in sight, carried from the
+        // pages read before or from the plan shown until now.
         if older.is_none()
-            && let Some(taken) = taken.filter(|taken| taken.author == plan.author_id)
             && let Some(id) = self
                 .focus
                 .as_ref()
                 .and_then(|focus| focus.direction.as_ref())
             && !plan.closed.items.iter().any(|kept| &kept.node_id == id)
-            && let Some(node) = taken.items.iter().find(|node| &node.node_id == id)
+            && let Some(node) = taken
+                .iter()
+                .filter(|taken| taken.author == plan.author_id)
+                .flat_map(|taken| &taken.items)
+                .chain(
+                    self.plan
+                        .iter()
+                        .filter(|shown| shown.author_id == plan.author_id)
+                        .flat_map(|shown| &shown.closed.items),
+                )
+                .find(|node| &node.node_id == id)
         {
             plan.closed.items.push(node.clone());
         }
@@ -503,12 +513,23 @@ impl Plans {
                 1 => from.direction.clone(),
                 _ => from.work.clone(),
             });
+        let entered = focus.as_ref().and_then(|f| f.direction.as_ref())
+            != self.frame.focus.as_ref().and_then(|f| f.direction.as_ref());
         self.frame.focus = focus;
         self.moves += 1;
+        // Copies read for directions left could be older than their pages.
+        if entered {
+            self.frame.details = None;
+        }
         // Each place in the plans starts at its top.
         self.frame.sight.to_top();
-        let unread = self.frame.unread_detail().is_some();
-        if other || unread {
+        // A finished direction entered is read again: the copy kept from an
+        // earlier visit may be older than its page.
+        let read = self
+            .frame
+            .closed_in_focus()
+            .is_some_and(|(_, unread)| unread || entered);
+        if other || read {
             // Another read may be under way for the earlier focus; this one
             // is numbered after it, so it is the one kept.
             self.reading = false;
@@ -1306,6 +1327,30 @@ mod tests {
             drop(self.agents);
             self.visual.run_until_parked();
             drop(self.backbone);
+        }
+    }
+
+    #[test]
+    fn a_finished_direction_open_from_older_pages_stays_across_refreshes() {
+        let shown: Plan = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
+        let mut first_page = shown.clone();
+        first_page.closed.items.clear();
+        let mut frame = Frame {
+            plan: Some(Arc::new(shown)),
+            focus: Some(Focus {
+                author: BUILDER_ID.into(),
+                direction: Some(DIRECTION_CLOSED_FIRST_RUN.into()),
+                work: None,
+            }),
+            ..Frame::default()
+        };
+        // Each poll reads only the first page, which no longer holds it.
+        for _ in 0..2 {
+            let mut plan = first_page.clone();
+            frame.keep_read(&mut plan);
+            assert_eq!(plan.closed.items.len(), 1);
+            assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
+            frame.plan = Some(Arc::new(plan));
         }
     }
 

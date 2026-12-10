@@ -147,7 +147,7 @@ pub(in crate::desktop) fn card(
         Step::Resuming if mine => resuming(status, gate),
         Step::Ready if mine => ready(status, gate, actions),
         Step::Failed(reason) if mine || session.pending.is_none() => {
-            failed(reason.clone(), gate.kept.clone())
+            failed(reason.clone(), gate.kept.clone().filter(|_| mine))
         }
         _ => match phase(status) {
             Phase::On | Phase::Ending => return None,
@@ -361,15 +361,16 @@ pub(in crate::desktop) fn sign_in(
                 session_of(cx).update(cx, |s, cx| s.complete(&field, cx));
             })
         };
+        // While the code is checked, neither goes back nor cancels.
         let mut buttons = row();
         if !login.verifying {
-            buttons = buttons.child(
-                quiet("pro-card-back", "Back to waiting")
-                    .on_click(with_session(|s, cx| s.paste(false, cx))),
-            );
+            buttons = buttons
+                .child(
+                    quiet("pro-card-back", "Back to waiting")
+                        .on_click(with_session(|s, cx| s.paste(false, cx))),
+                )
+                .child(quiet("pro-card-cancel", "Cancel").on_click(with_session(Session::cancel)));
         }
-        buttons = buttons
-            .child(quiet("pro-card-cancel", "Cancel").on_click(with_session(Session::cancel)));
         return frame(Tone::Pro)
             .child(head("sparkles", c.accent, "Paste the one-time code"))
             .child(line(

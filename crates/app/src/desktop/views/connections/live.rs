@@ -645,7 +645,7 @@ pub(super) struct Live {
     stream_ok: bool,
     reading: bool,
     dirty: bool,
-    sending: bool,
+    pub(super) sending: bool,
     retry: Option<PendingRetry>,
     status: Option<String>,
     /// An action's result: shown atop the column until dismissed, without

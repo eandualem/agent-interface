@@ -348,11 +348,14 @@ impl Browser {
         let jump = self.jump.as_ref()?;
         let (t, c) = (tokens(), colors());
         let field = jump.field.clone();
-        let index = jump.index;
         let ticket = jump.ticket.clone();
         let scroll = jump.scroll.clone();
         let hits = self.jump_hits();
-        self.jump.as_mut()?.displayed = hits.clone();
+        // The results can shrink under the highlight: keep it on the last.
+        let jump = self.jump.as_mut()?;
+        jump.index = jump.index.min(hits.len().saturating_sub(1));
+        let index = jump.index;
+        jump.displayed = hits.clone();
         let mut list = div()
             .id("jump-results")
             .p(px(t.size.popover_padding))

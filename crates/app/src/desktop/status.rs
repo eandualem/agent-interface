@@ -86,7 +86,10 @@ impl Browser {
             .min_w_0()
             .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
-        let editing = self.editing.as_ref().map(|edit| edit.tab);
+        let editing = self
+            .editing
+            .as_ref()
+            .map(|edit| (edit.tab, edit.target.is_none()));
         if self.save_failed {
             left = left
                 .child(ui::agent_symbol(ui::AgentState::NeedsYou))
@@ -100,14 +103,15 @@ impl Browser {
                             None => "Changes not saved".to_owned(),
                         }),
                 );
-        } else if let Some(tab) = editing {
+        } else if let Some((tab, new)) = editing {
+            let (doing, hint) = match (tab, new) {
+                (true, _) => ("Rename tab", "type a new name"),
+                (false, true) => ("New workspace", "type a name"),
+                (false, false) => ("Rename workspace", "type a new name"),
+            };
             left = left
-                .child(div().text_color(c.text).child(if tab {
-                    "Rename tab"
-                } else {
-                    "Rename workspace"
-                }))
-                .child("type a new name");
+                .child(div().text_color(c.text).child(doing))
+                .child(hint);
             keys = vec![
                 ("↵".into(), "save"),
                 ("esc".into(), "cancel"),

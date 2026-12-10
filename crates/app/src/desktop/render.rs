@@ -739,7 +739,12 @@ impl Render for Browser {
                                     )
                                 }
                                 views::ViewEvent::WatchBrowser(watch) => {
-                                    browser.watch_browser(watch, window, cx)
+                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
+                                    else {
+                                        return;
+                                    };
+                                    let profile = connection.identity().profile_id.clone();
+                                    browser.watch_browser(&profile, watch, window, cx)
                                 }
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();

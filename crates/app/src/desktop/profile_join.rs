@@ -107,6 +107,7 @@ pub(super) struct Pane {
     sender: mpsc::UnboundedSender<(u64, Update)>,
     /// Gives a join in progress up when the app quits.
     _quitting: gpui::Subscription,
+    _released: gpui::Subscription,
     /// The field a join code is typed in, once asked for.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
     /// How the last join named its profile, and the profile's name: Check
@@ -167,6 +168,12 @@ impl Pane {
             started: None,
             pro: None,
             focus: cx.focus_handle(),
+            // Dropped by another Settings tab or the window closing, the held
+            // sign-in goes too.
+            _released: cx.on_release({
+                let key = format!("join:{}", cx.entity_id());
+                move |_, cx| pro::let_go(&key, cx)
+            }),
         };
         pane.look(cx);
         pane
@@ -259,13 +266,7 @@ impl Pane {
 
     /// The join held for after sign-in is let go, and its sign-in stopped.
     fn let_go(&mut self, cx: &mut Context<Self>) {
-        let key = self.key(cx);
-        if pro::read(cx).is_some_and(|s| s.holds(&key)) {
-            pro::session(cx).update(cx, |s, cx| {
-                s.cancel(cx);
-                s.release(cx);
-            });
-        }
+        pro::let_go(&self.key(cx), cx);
     }
 
     /// Pro is on: the held join starts anew.
@@ -329,6 +330,10 @@ impl Pane {
     fn begin(&mut self, request: Request, name: SharedString, cx: &mut Context<Self>) {
         self.generation += 1;
         self.code = None;
+        // A new join starts clean: a Cancel pressed during an earlier one
+        // must not turn this one's first request into a cancel.
+        self.retry = None;
+        (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -522,6 +527,7 @@ impl Pane {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
         self.retry = None;
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
@@ -1230,8 +1236,12 @@ exit $(/bin/cat "$exit_file")
             ));
         });
 
-        // Check again: the same profile, asked anew.
-        pane.update_in(cx, |view, _, cx| view.again(cx));
+        // Check again: the same profile, asked anew, even when Cancel was
+        // pressed while the refused request was in flight.
+        pane.update_in(cx, |view, _, cx| {
+            view.cancelling = true;
+            view.again(cx)
+        });
         cx.refresh().unwrap();
         cx.run_until_parked();
         pane.read_with(cx, |view, _| {

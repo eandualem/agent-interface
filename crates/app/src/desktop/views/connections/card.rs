@@ -707,19 +707,22 @@ impl Pane {
                     );
                     el.child(self.in_view(retry, None, &scroll, window, cx))
                 })
-                // As in the band, giving up on it frees the pane's actions.
-                .child({
-                    let dismiss = self.live_button(
-                        format!("dismiss-{id}"),
-                        "Dismiss",
-                        ui::Button::Secondary,
-                        cx,
-                        |p, w, cx| {
-                            p.keep_focus(&p.thread_focus.clone(), w, cx);
-                            p.dismiss_retry(cx)
-                        },
-                    );
-                    self.in_view(dismiss, None, &scroll, window, cx)
+                // As in the band, giving up on it frees the pane's actions;
+                // not while the retry is in flight, whose answer it would lose.
+                .when(!self.live.sending, |el| {
+                    el.child({
+                        let dismiss = self.live_button(
+                            format!("dismiss-{id}"),
+                            "Dismiss",
+                            ui::Button::Secondary,
+                            cx,
+                            |p, w, cx| {
+                                p.keep_focus(&p.thread_focus.clone(), w, cx);
+                                p.dismiss_retry(cx)
+                            },
+                        );
+                        self.in_view(dismiss, None, &scroll, window, cx)
+                    })
                 }),
         )
     }

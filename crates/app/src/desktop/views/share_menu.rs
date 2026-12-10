@@ -292,7 +292,12 @@ impl ShareMenu {
                 let mine = menu.last.as_ref().is_some_and(|(last, _)| *last == sending);
                 if mine && matches!(result, Err(AddError::NeedsPro(_))) {
                     menu.last = None;
-                    menu.refused_for_pro(cx);
+                    // Only over the item it was for: the reader may have
+                    // moved on meanwhile.
+                    if menu.shown.as_ref() == Some(&sending.shown) {
+                        menu.refused_for_pro(cx);
+                    }
+                    cx.notify();
                     return;
                 }
                 let outcome = outcome(result.map(|_| ()));
@@ -323,6 +328,14 @@ impl Render for ShareMenu {
         let summary = inbox.read(cx).summary.clone();
         let gated = pro::without(cx).is_some();
         if summary.is_none() && !gated && !self.gate.welcome && !self.holding(cx) {
+            // A list left open draws nothing now, but would still keep the
+            // page under it hidden.
+            if self.open {
+                self.open = false;
+                self.close_gate();
+                // Told while the window draws, the page would stay hidden.
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
             return div();
         }
         let mut row = div()

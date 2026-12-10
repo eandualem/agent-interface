@@ -312,7 +312,8 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
-            // A Share menu left open does not reopen on return.
+            // Neither menu left open reopens on return.
+            self.export_open = false;
             self.share.update(cx, |share, cx| {
                 share.dismiss(cx);
             });
@@ -469,6 +470,8 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
+        // The last feedback's receipt belongs to the workbook it was for.
+        self.feedback_receipt = None;
         self.begin(cx);
         self.shelf_reads += 1;
         let source = self.source.clone();
@@ -591,7 +594,8 @@ impl Sheets {
             return false;
         };
         self.open_linked(sheet, cx);
-        true
+        // A draft or an unsent message keeps this sheet: the caller goes on.
+        self.busy
     }
 
     fn open_linked(&mut self, sheet: Id, cx: &mut Context<Self>) {
@@ -711,6 +715,8 @@ impl Sheets {
             return;
         }
         self.asking = None;
+        self.export_open = false;
+        self.feedback_receipt = None;
         super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }
@@ -953,6 +959,10 @@ impl Sheets {
                             feedback_error(&mut s.pending, &mut s.pending_uncertain, &error);
                         conversation.update(cx, |c, cx| c.complete(index, outcome, cx));
                     }
+                }
+                // A link followed while this was sent opens now.
+                if s.follow_link(cx) {
+                    return;
                 }
                 // Kept while not shown; showing it draws it.
                 if s.shown && s.visible.get() {

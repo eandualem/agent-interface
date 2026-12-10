@@ -167,7 +167,10 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
             pane.additions.running = false;
             pane.additions.outcome = Some(outcome);
             // The new document is on the first page of all authors.
-            if kind == Kind::Document && matches!(pane.reports.query, ReportQuery::Documents(..)) {
+            if kind == Kind::Document
+                && matches!(pane.reports.query, ReportQuery::Documents(..))
+                && pane.additions.outcome.as_ref().is_some_and(Result::is_ok)
+            {
                 pane.reports.query = ReportQuery::Documents(None, None);
                 pane.reports.agent = None;
                 pane.reports.previous.clear();

@@ -292,8 +292,7 @@ fn attention_and_attachment_state_respect_profile_server_boundaries() {
     use std::collections::HashMap;
 
     let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
-    let socket = connection.tmux_socket().to_path_buf();
-    let socket_str = socket.to_string_lossy().into_owned();
+    let socket_str = connection.tmux_socket().to_string_lossy().into_owned();
 
     let directory = library(&[("Work", &["SameServer", "OtherServer", "DefaultServer"])]);
     let mut lib = store(directory.path());
@@ -329,30 +328,23 @@ fn attention_and_attachment_state_respect_profile_server_boundaries() {
     states.insert("helper".to_owned(), AgentState::NeedsYou);
     let saved = lib.load().unwrap();
     let tabs = &saved.model().workspaces[0].tabs;
-    assert!(tab_needs_you_in(&tabs[0], &states, &socket));
+    assert!(tab_needs_you_in(&tabs[0], &states, &connection));
     assert!(
-        !tab_needs_you_in(&tabs[1], &states, &socket),
+        !tab_needs_you_in(&tabs[1], &states, &connection),
         "same-name session on another tmux server must not propagate profile attention"
     );
-    assert!(tab_needs_you_in(&tabs[2], &states, &socket));
+    assert!(tab_needs_you_in(&tabs[2], &states, &connection));
 
     states.insert("helper".to_owned(), AgentState::Working);
-    assert!(!tab_needs_you_in(&tabs[0], &states, &socket));
+    assert!(!tab_needs_you_in(&tabs[0], &states, &connection));
 
-    // Browser::is_profile_server and attachment_state enforce the bound profile's server.
+    // attachment_state enforces the bound profile's server.
     let mut browser = Browser {
         layout: Some(crate::library::WindowLayout::new(saved)),
         ..Default::default()
     };
     let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
-    // Before binding, the workspace is unavailable so no socket matches.
-    assert!(!browser.is_profile_server(None));
-    assert!(!browser.is_profile_server(Some(&socket_str)));
-
     assert!(browser.workspace_profiles.bind(&space, connection));
-    assert!(browser.is_profile_server(None));
-    assert!(browser.is_profile_server(Some(&socket_str)));
-    assert!(!browser.is_profile_server(Some("/tmp/foreign-tmux.sock")));
 
     let same = Attachment {
         remote_profile: None,
@@ -369,5 +361,12 @@ fn attention_and_attachment_state_respect_profile_server_boundaries() {
         Some(AgentState::Working)
     );
     assert_eq!(browser.attachment_state(&foreign, Some(&states)), None);
+    // A remote pane shows another profile's agent, whatever its name.
+    let remote = Attachment {
+        remote_profile: Some("profile-b".into()),
+        session: "helper".into(),
+        source_socket: None,
+    };
+    assert_eq!(browser.attachment_state(&remote, Some(&states)), None);
     assert_eq!(browser.attachment_state(&same, None), None);
 }

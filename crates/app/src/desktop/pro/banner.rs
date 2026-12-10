@@ -192,10 +192,11 @@ pub fn band<V: 'static>(
                             ),
                         );
                 }
-                buttons = buttons.child(
+                // While the code is checked, Cancel would do nothing.
+                buttons = buttons.children((!login.verifying).then(|| {
                     ui::text_action("pro-banner-cancel", "Cancel")
-                        .on_click(with_session(Session::cancel)),
-                );
+                        .on_click(with_session(Session::cancel))
+                }));
             }
             // A sign-in started here, holding nothing, failed.
             Step::Failed(reason) if session.pending.is_none() => {

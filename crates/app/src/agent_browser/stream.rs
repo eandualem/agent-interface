@@ -1009,8 +1009,9 @@ fn decode(id: i64, data: &str, metadata: &Value) -> Option<Frame> {
         metadata
             .get(key)
             .and_then(Value::as_f64)
-            .filter(|size| *size > 0.0)
-            .map_or(pixels as f32, |size| size as f32)
+            .map(|size| size as f32)
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(pixels as f32)
     };
     let (width, height) = (
         css("deviceWidth", pixels.width()),

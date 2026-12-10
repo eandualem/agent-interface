@@ -660,6 +660,7 @@ impl SettingsWindow {
         }
         editing.saved = text;
         editing.problem = None;
+        editing.discarding = false;
         let id = editing.id.clone();
         self.themes = theme_list();
         self.change(|settings| settings.theme = id, cx);

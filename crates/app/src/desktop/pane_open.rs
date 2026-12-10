@@ -779,7 +779,9 @@ impl Browser {
                 .then(|| drag.proposal(layout))
                 .flatten()
         });
-        if let Some(proposal) = proposal {
+        // A save under way or failed keeps its own proposal: this one is
+        // dropped, as a drag begun then would have been.
+        if let Some(proposal) = proposal.filter(|_| !self.saving && !self.save_failed) {
             self.pending_save = Some(proposal);
             self.save(cx);
         } else {

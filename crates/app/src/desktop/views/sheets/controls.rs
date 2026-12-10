@@ -862,6 +862,9 @@ impl Sheets {
                     }
                     Err(e) => s.error = Some(e.message().into()),
                 }
+                if s.follow_link(cx) {
+                    return;
+                }
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
@@ -982,7 +985,7 @@ impl Sheets {
                 Ok(Ok(None)) => {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
-                        if s.shown && s.visible.get() {
+                        if !s.follow_link(cx) && s.shown && s.visible.get() {
                             cx.notify();
                         }
                     });
@@ -992,6 +995,7 @@ impl Sheets {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
                         s.fail("Could not open the save dialog.", cx);
+                        s.follow_link(cx);
                     });
                     return;
                 }
@@ -1024,6 +1028,9 @@ impl Sheets {
                         });
                     }
                     Err(e) => s.error = Some(e.into()),
+                }
+                if s.follow_link(cx) {
+                    return;
                 }
                 if s.shown && s.visible.get() {
                     cx.notify();
