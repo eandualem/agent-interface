@@ -10,7 +10,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use agent_interface_core::Direction;
 use agent_interface_test_support::TmuxServer;
-use gpui::{AppContext, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AppContext, TestAppContext, VisualTestContext, WindowHandle, px};
 
 use super::{
     LibraryShellGuard, SCENARIO_TIMEOUT, close_browser, focus_terminal_pane, open_browser,
@@ -572,4 +572,53 @@ fn damaged_library_preserves_file_and_recovers_via_open_library(cx: &mut TestApp
     close_browser(window, &mut vcx);
     drop(damaged_dir);
     drop(healthy_dir);
+}
+
+/// The panel collapses to its rail and back, keeping the choice in the
+/// settings file; naming a workspace shows the whole panel until it ends.
+#[gpui::test]
+fn navigation_panel_collapses_to_its_rail_and_keeps_the_choice(cx: &mut TestAppContext) {
+    let library_dir = tempfile::tempdir().expect("library tempdir");
+    seed_library(library_dir.path(), &[("Workspace", None, true)]);
+    let (window, mut vcx) = open_browser(
+        Some(library_dir.path().to_path_buf()),
+        Err("no external source".into()),
+        None,
+        cx,
+    );
+    wait_for_browser_loaded(window, &mut vcx);
+    let rail = px(crate::desktop::design::tokens().size.rail);
+    let width = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, _| browser.sidebar_width(window))
+            .unwrap()
+    };
+    assert!(width(&mut vcx) > rail);
+
+    window
+        .update(&mut vcx, |browser, _, cx| browser.toggle_sidebar(cx))
+        .unwrap();
+    vcx.refresh().expect("draw the rail");
+    assert!(settings::sidebar_collapsed());
+    assert_eq!(width(&mut vcx), rail);
+    settings::finish_saves(SCENARIO_TIMEOUT);
+    assert!(settings::load().sidebar_collapsed);
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.begin_name(false, window, cx)
+        })
+        .unwrap();
+    vcx.refresh().expect("draw the panel while naming");
+    assert!(width(&mut vcx) > rail, "naming shows the whole panel");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.editing = None;
+            browser.toggle_sidebar(cx);
+        })
+        .unwrap();
+    vcx.refresh().expect("draw the panel");
+    settings::finish_saves(SCENARIO_TIMEOUT);
+    assert!(!settings::load().sidebar_collapsed);
+    close_browser(window, &mut vcx);
 }

@@ -147,7 +147,7 @@ group!(
     /// One theme's colours.
     Colors {
         outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
-        ground: Rgba = color, panel: Rgba = color, surface: Rgba = color,
+        ground: Rgba = color, chrome: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
         line: Rgba = color, line_strong: Rgba = color, edge: Rgba = color,
         text: Rgba = color, text_2: Rgba = color, muted: Rgba = color,
@@ -159,7 +159,7 @@ group!(
         violet: Rgba = color, green: Rgba = color, code: Rgba = color, shadow: Rgba = color,
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
-        pane_dim: f32 = number,
+        pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number,
     }
 );
 
@@ -235,7 +235,7 @@ group!(
         window_controls_y: f32 = number, controls_row: f32 = number, controls_row_y: f32 = number,
         panel_width: f32 = number,
         panel_min: f32 = number,
-        panel_max: f32 = number, workspace_tile: f32 = number, row: f32 = number,
+        panel_max: f32 = number, rail: f32 = number, workspace_tile: f32 = number, row: f32 = number,
         jump_field: f32 = number, slot: f32 = number,
         slot_row: f32 = number, icon_button: f32 = number, icon: f32 = number,
         icon_large: f32 = number, pane_header: f32 = number, pane_gap: f32 = number,

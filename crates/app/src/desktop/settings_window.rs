@@ -1059,21 +1059,32 @@ impl SettingsWindow {
                         .flex()
                         .rounded(px(t.radius.row))
                         .overflow_hidden()
-                        .bg(colours.ground)
+                        .bg(colours.chrome)
                         .border(px(t.size.hairline))
-                        .border_color(colours.edge)
+                        .border_color(colours.line)
                         .child(
                             div()
                                 .w(px(t.size.empty_icon - t.space.s6))
-                                .bg(colours.panel)
                                 .flex()
                                 .flex_col()
                                 .gap(px(t.space.s4))
                                 .px(px(t.space.s4))
                                 .py(px(t.space.s8))
                                 .child(bar(colours.accent, 0.7))
-                                .child(bar(colours.line_strong, 1.0))
-                                .child(bar(colours.line_strong, 0.8)),
+                                .child(bar(
+                                    gpui::Rgba {
+                                        a: 0.12,
+                                        ..colours.text
+                                    },
+                                    1.0,
+                                ))
+                                .child(bar(
+                                    gpui::Rgba {
+                                        a: 0.12,
+                                        ..colours.text
+                                    },
+                                    0.8,
+                                )),
                         )
                         .child(
                             div()

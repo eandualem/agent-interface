@@ -321,13 +321,16 @@ impl Browser {
                             .right(px(options_right))
                             .flex()
                             .items_center()
-                            .bg(c.hover)
+                            // Opaque, to hide the row's end: the washed row on
+                            // the window midway down.
+                            .bg(ui::over(ui::wash(false), ui::window_at(0.5)))
                             .invisible()
                             .group_hover(group.clone(), |style| style.visible())
                             .child(
-                                ui::icon_button(
+                                ui::nav_icon_button(
                                     SharedString::from(format!("agent-options-{id}")),
                                     "ellipsis",
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     move |browser, event: &gpui::ClickEvent, window, cx| {
@@ -358,7 +361,7 @@ impl Browser {
                                     cx.new(|_| ui::Tip::new(label)).into()
                                 })
                             });
-                        ui::row(SharedString::from(id.clone()), false)
+                        ui::nav_row(SharedString::from(id.clone()), false)
                             .relative()
                             .group(group)
                             .when_some(held, |row, why| {
@@ -420,13 +423,14 @@ impl Browser {
                     // Only the chevron folds; a click elsewhere on its row
                     // still goes where the row goes.
                     let chevron = |id: String, open: bool| {
-                        ui::icon_button(
+                        ui::nav_icon_button(
                             SharedString::from(id),
                             if open {
                                 "chevron-down"
                             } else {
                                 "chevron-right"
                             },
+                            false,
                         )
                     };
                     // The depth of the row above: a level's line goes on from it
@@ -508,7 +512,7 @@ impl Browser {
                                 .when(view.is_some(), |el| {
                                     el.rounded(px(t.radius.row))
                                         .cursor_pointer()
-                                        .hover(|el| el.bg(colors().hover))
+                                        .hover(|el| el.bg(ui::wash(false)))
                                 })
                                 .children(symbol)
                                 .children(label)
@@ -541,7 +545,7 @@ impl Browser {
                                 }
                             }
                             agent_groups::Row::Browser { agent, swarm, .. } => {
-                                let row = ui::row(
+                                let row = ui::nav_row(
                                     SharedString::from(format!(
                                         "browser-{}/{agent}",
                                         swarm.as_deref().unwrap_or_default()
@@ -597,7 +601,7 @@ impl Browser {
                                 let stage = self
                                     .active_agents()
                                     .and_then(|agents| agents.swarm_label(&name));
-                                let row = ui::row(
+                                let row = ui::nav_row(
                                     SharedString::from(format!("swarm-{initiator}/{name}")),
                                     false,
                                 )
@@ -684,8 +688,6 @@ impl Browser {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
                 .pt(px(t.space.s4))
                 .pb(px(t.space.s8))
                 .child(heading)

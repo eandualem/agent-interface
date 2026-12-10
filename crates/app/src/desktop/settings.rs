@@ -21,6 +21,7 @@ fn conversation_widths_in(size: &super::design::Size) -> std::ops::RangeInclusiv
 }
 /// The dragged conversation width, or zero for a share of the reader.
 static CONVERSATION_WIDTH: AtomicU32 = AtomicU32::new(0);
+static SIDEBAR_COLLAPSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether panes show their header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub struct Settings {
     pub shortcuts: super::shortcuts::Bindings,
     /// The navigation panel's width in pixels, when it was dragged.
     pub sidebar_width: Option<u32>,
+    /// The navigation panel is collapsed to its rail.
+    pub sidebar_collapsed: bool,
     /// The conversation panel's width in pixels, when it was dragged.
     pub conversation_width: Option<u32>,
     pub pane_headers: PaneHeaders,
@@ -100,6 +103,7 @@ impl Default for Settings {
             interface_size: 100,
             shortcuts: super::shortcuts::Bindings::default(),
             sidebar_width: None,
+            sidebar_collapsed: false,
             conversation_width: None,
             pane_headers: PaneHeaders::Always,
             intro_seen: false,
@@ -154,6 +158,12 @@ impl Settings {
             && super::zoom::SIZES.contains(&size)
         {
             settings.interface_size = size;
+        }
+        if let Some(collapsed) = table
+            .get("sidebar_collapsed")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.sidebar_collapsed = collapsed;
         }
         // Only resolve the theme when a saved width candidate actually needs
         // range checking, avoiding filesystem/TOML theme loads on startup.
@@ -251,6 +261,9 @@ impl Settings {
         if let Some(width) = self.sidebar_width {
             text.push_str(&format!("sidebar_width = {width}\n"));
         }
+        if self.sidebar_collapsed {
+            text.push_str("sidebar_collapsed = true\n");
+        }
         if let Some(width) = self.conversation_width {
             text.push_str(&format!("conversation_width = {width}\n"));
         }
@@ -304,6 +317,7 @@ impl Settings {
         super::shortcuts::set(self.shortcuts.clone());
         SIDEBAR_WIDTH.store(self.sidebar_width.unwrap_or(0), Ordering::Relaxed);
         CONVERSATION_WIDTH.store(self.conversation_width.unwrap_or(0), Ordering::Relaxed);
+        SIDEBAR_COLLAPSED.store(self.sidebar_collapsed, Ordering::Relaxed);
         INTRO_SEEN.store(self.intro_seen, Ordering::Relaxed);
         SETUP_DONE.store(self.setup_done, Ordering::Relaxed);
         *SETUP_PROFILE
@@ -326,6 +340,7 @@ impl Settings {
             interface_size: super::zoom::percent(),
             shortcuts: super::shortcuts::current(),
             sidebar_width: sidebar_width(),
+            sidebar_collapsed: sidebar_collapsed(),
             conversation_width: conversation_width(),
             pane_headers: pane_headers(),
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
@@ -358,6 +373,16 @@ pub fn set_sidebar_width(width: u32) {
         width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
+}
+
+/// Whether the navigation panel is collapsed to its rail.
+pub fn sidebar_collapsed() -> bool {
+    SIDEBAR_COLLAPSED.load(Ordering::Relaxed)
+}
+
+/// Collapse or expand the navigation panel now, without saving it.
+pub fn set_sidebar_collapsed(collapsed: bool) {
+    SIDEBAR_COLLAPSED.store(collapsed, Ordering::Relaxed);
 }
 
 /// The dragged conversation panel width in pixels, if any.
@@ -1049,6 +1074,7 @@ mod tests {
                 "cmd-shift-t",
             )]),
             sidebar_width: Some(sidebar),
+            sidebar_collapsed: true,
             conversation_width: Some(conversation),
             pane_headers: PaneHeaders::Hover,
             intro_seen: true,

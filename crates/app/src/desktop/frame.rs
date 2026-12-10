@@ -21,12 +21,11 @@ impl Browser {
         let area = div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
             .overflow_hidden()
-            .bg(c.ground)
             .pt(px(t.size.window_inset))
             .pr(px(t.size.window_inset))
-            .pb(px(t.size.pane_gap))
+            .pb(px(t.space.s2))
             .pl(px(t.size.pane_gap));
         let Some(layout) = &self.layout else {
             if self.loading {
@@ -218,7 +217,8 @@ impl Browser {
         div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .child(flow.clone())
             .into_any_element()
     }

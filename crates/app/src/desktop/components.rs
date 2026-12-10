@@ -65,6 +65,21 @@ pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
 
 /// [`icon_button`] with its icon in `color`, as when it is on.
 pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> Stateful<Div> {
+    icon_button_on(id, name, color, colors().selected)
+}
+
+/// An [`icon_button`] in the navigation panel, washed on hover; `strong`
+/// inside the workspace block, which is itself washed on hover.
+pub fn nav_icon_button(id: impl Into<SharedString>, name: &str, strong: bool) -> Stateful<Div> {
+    icon_button_on(id, name, colors().muted, wash(strong))
+}
+
+fn icon_button_on(
+    id: impl Into<SharedString>,
+    name: &str,
+    color: Rgba,
+    hover: Rgba,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
@@ -76,13 +91,29 @@ pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> S
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
         .text_color(c.muted)
-        .hover(|el| el.bg(colors().selected).text_color(colors().text))
+        .hover(move |el| el.bg(hover).text_color(colors().text))
         .child(icon(name, t.size.icon, color))
 }
 
 /// A list row in the panel: rounded, filled when selected or hovered.
 pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let c = colors();
+    row_filled(id, selected, c.selected, c.hover)
+}
+
+/// A [`row`] in the navigation panel, which sits on the window: its fills
+/// are washes of the text colour, so they read on any theme's window.
+pub fn nav_row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    row_filled(id, selected, wash(true), wash(false))
+}
+
+fn row_filled(
+    id: impl Into<SharedString>,
+    selected: bool,
+    fill: Rgba,
+    hover: Rgba,
+) -> Stateful<Div> {
+    let t = tokens();
     text(
         div()
             .id(id.into())
@@ -98,8 +129,8 @@ pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
             .cursor_pointer(),
         &t.text.row,
     )
-    .when(selected, |el| el.bg(c.selected))
-    .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
+    .when(selected, |el| el.bg(fill))
+    .when(!selected, |el| el.hover(move |el| el.bg(hover)))
 }
 
 /// A key or shortcut in a keycap.
@@ -253,6 +284,50 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
         spread_radius: px(0.0),
         inset: false,
     }]
+}
+
+/// The window's colour `at` (0 at the top, 1 at the foot) of its height:
+/// `chrome`, fading `chrome_fade` of the way toward `accent` at the foot.
+pub fn window_at(at: f32) -> Rgba {
+    let c = colors();
+    let t = c.chrome_fade * at.clamp(0.0, 1.0);
+    let mix = |from: f32, to: f32| from + (to - from) * t;
+    Rgba {
+        r: mix(c.chrome.r, c.accent.r),
+        g: mix(c.chrome.g, c.accent.g),
+        b: mix(c.chrome.b, c.accent.b),
+        a: 1.0,
+    }
+}
+
+/// The window behind the navigation panel, the panes and the status row.
+pub fn window_fill() -> gpui::Background {
+    gpui::linear_gradient(
+        180.0,
+        gpui::linear_color_stop(window_at(0.0), 0.0),
+        gpui::linear_color_stop(window_at(1.0), 1.0),
+    )
+}
+
+/// The text colour laid over the window: `wash` for hover in the navigation
+/// panel, `wash_strong` for its selection and keycaps.
+pub fn wash(strong: bool) -> Rgba {
+    let c = colors();
+    Rgba {
+        a: if strong { c.wash_strong } else { c.wash },
+        ..c.text
+    }
+}
+
+/// `top` laid over the opaque `under`, as it is seen.
+pub fn over(top: Rgba, under: Rgba) -> Rgba {
+    let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
+    Rgba {
+        r: mix(top.r, under.r),
+        g: mix(top.g, under.g),
+        b: mix(top.b, under.b),
+        a: 1.0,
+    }
 }
 
 /// The frame of a popover menu.
@@ -770,7 +845,7 @@ pub fn nested(
     lead: f32,
     (gap, continued): (f32, usize),
 ) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     if depth == 0 {
         return row;
     }
@@ -787,7 +862,7 @@ pub fn nested(
                 .bottom_0()
                 .left(px(at + lead))
                 .w(px(t.size.hairline))
-                .bg(c.line_strong),
+                .bg(rule_strong()),
         );
         at += lead + t.space.s4 + t.size.hairline;
     }

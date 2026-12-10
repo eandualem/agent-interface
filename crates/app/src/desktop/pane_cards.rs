@@ -225,7 +225,8 @@ impl Browser {
         } else if focused {
             c.focus
         } else {
-            c.edge
+            // Unfocused, a pane stands on the window with no outline.
+            gpui::transparent_black().into()
         };
         let (inline, overlay) = match settings::pane_headers() {
             // A view draws its own header, as in the design.
@@ -424,16 +425,36 @@ impl Browser {
                             let radius = px(t.radius.pane)
                                 .min(outer.size.width / 2.0)
                                 .min(outer.size.height / 2.0);
-                            let mut transparent_ground = c.ground;
-                            transparent_ground.a = 0.0;
-                            window.paint_quad(gpui::quad(
-                                outer.dilate(radius),
-                                radius * 2.0,
-                                transparent_ground,
-                                radius,
-                                c.ground,
-                                gpui::BorderStyle::Solid,
-                            ));
+                            // The window behind is a gradient: each half's
+                            // corners take its colour where they are.
+                            let height = window.viewport_size().height;
+                            let middle = outer.center().y;
+                            for (top, y) in [(true, outer.top()), (false, outer.bottom())] {
+                                let colour = ui::window_at(y / height);
+                                let half = Bounds::from_corners(
+                                    point(
+                                        outer.left() - radius,
+                                        if top { outer.top() - radius } else { middle },
+                                    ),
+                                    point(
+                                        outer.right() + radius,
+                                        if top { middle } else { outer.bottom() + radius },
+                                    ),
+                                );
+                                window.with_content_mask(
+                                    Some(gpui::ContentMask { bounds: half }),
+                                    |window| {
+                                        window.paint_quad(gpui::quad(
+                                            outer.dilate(radius),
+                                            radius * 2.0,
+                                            gpui::transparent_black(),
+                                            radius,
+                                            colour,
+                                            gpui::BorderStyle::Solid,
+                                        ));
+                                    },
+                                );
+                            }
                         }
                     },
                 )

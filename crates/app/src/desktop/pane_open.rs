@@ -686,20 +686,7 @@ impl Browser {
             cx.refresh_windows();
             return;
         }
-        let (done, saved) = futures::channel::oneshot::channel();
-        settings::save_in_background(settings::Settings::current(), move |result| {
-            let _ = done.send(result);
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(error)) = saved.await {
-                let _ = this.update(cx, |browser, cx| {
-                    browser.save_notice = Some(format!("Panel width not saved: {error}"));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        cx.refresh_windows();
+        self.save_panel_settings("Panel width not saved", cx);
     }
 
     pub(super) fn resize_motion(
