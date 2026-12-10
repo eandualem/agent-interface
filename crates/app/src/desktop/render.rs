@@ -768,31 +768,7 @@ impl Render for Browser {
                                     browser.unsaved_feeds.insert(leaf.clone());
                                     browser.save_feeds(cx);
                                 }
-                                views::ViewEvent::Connect => {
-                                    // As the panel's Connect a profile: Connections
-                                    // opens on its connect popover.
-                                    let connect =
-                                        browser.connections_workspace().and_then(|space| {
-                                            let (key, _, _) =
-                                                browser.peer_inboxes.get(&space.id)?;
-                                            Some((
-                                                space.id.clone(),
-                                                key.clone(),
-                                                peer_inbox::Opening::Connect,
-                                            ))
-                                        });
-                                    let target = browser.creation_target();
-                                    if browser.open_connections(
-                                        target.as_ref(),
-                                        None,
-                                        false,
-                                        window,
-                                        cx,
-                                    ) && connect.is_some()
-                                    {
-                                        browser.peer_to_open = connect;
-                                    }
-                                }
+                                views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -1161,6 +1137,7 @@ impl Render for Browser {
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(cx);
+        let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1312,6 +1289,28 @@ impl Render for Browser {
                         cx.stop_propagation();
                         cx.notify();
                         return;
+                    }
+                    // A quick view has the keys before the panes under it;
+                    // Escape closes it once it has none of its own to close.
+                    if let Some(quick) = browser.quick.shown() {
+                        let navigating = browser
+                            .navigation
+                            .as_ref()
+                            .is_some_and(|focus| focus.is_focused(window));
+                        let escape = key.key == "escape" && !key.modifiers.modified();
+                        if navigating
+                            && shortcuts::command_for(key).is_none()
+                            && !(event.is_held && escape)
+                            && quick.update(cx, |view, cx| view.key(key, window, cx))
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if escape {
+                            browser.close_quick(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                     }
                     // Escape restores the pane layout before the reader or terminal
                     // handles it. Open dialogs and menus retain their own Escape above.
@@ -1496,12 +1495,14 @@ impl Render for Browser {
                     // The status row sits under the panes, beside the panel.
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
                             .child(content)
-                            .child(status),
+                            .child(status)
+                            .children(quick),
                     ),
             )
             .children(overlay)

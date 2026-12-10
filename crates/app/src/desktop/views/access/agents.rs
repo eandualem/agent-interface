@@ -94,7 +94,12 @@ impl Pane {
             ui::icon_button("access-leave", "layout-grid")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(super::super::Leave)))
         });
-        ui::view_header_led(leave, icon, title)
+        let header = if self.quick {
+            ui::quick_header(title)
+        } else {
+            ui::view_header_led(leave, icon, title)
+        };
+        header
             .child(
                 div()
                     .flex_1()

@@ -1608,7 +1608,7 @@ impl SettingsWindow {
                             .flex_col()
                             .gap(px(t.space.s2))
                             .child("Show agents in the panel")
-                            .child(Self::note("Same as \"agents shown\" in the status row. Saved with the library.")),
+                            .child(Self::note("Same as the Agents switch in the status row. Saved with the library.")),
                     )
                     .child(
                         div()

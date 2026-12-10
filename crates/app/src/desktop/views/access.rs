@@ -198,6 +198,8 @@ struct AddDraft {
 
 pub(super) struct Pane {
     connection: Connection,
+    /// Shown as a quick view: its header has no way to the new-pane chooser.
+    pub(super) quick: bool,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
@@ -544,6 +546,7 @@ impl Pane {
             width: Default::default(),
             all_main: false,
             profile_name: None,
+            quick: false,
             menu: None,
             adding: None,
             add_field,
@@ -2202,14 +2205,18 @@ impl Render for Pane {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(ui::view_header_led(
-                    Some(
-                        ui::icon_button("access-leave", "layout-grid")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
-                    ),
-                    "shield",
-                    "Access",
-                ))
+                .child(if self.quick {
+                    ui::quick_header("Access")
+                } else {
+                    ui::view_header_led(
+                        Some(
+                            ui::icon_button("access-leave", "layout-grid")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                        ),
+                        "shield",
+                        "Access",
+                    )
+                })
                 .child(match &self.error {
                     Some(error) => ui::empty_state(
                         ui::empty_tile("shield", c.selected, c.muted),

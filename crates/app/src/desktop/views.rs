@@ -365,6 +365,9 @@ pub(super) struct ViewPane {
     leave_warned: bool,
     /// Which Workspace section the pane shows.
     pub(super) shown: Shown,
+    /// Shown as a quick view over the panes, not in a pane: its header has
+    /// no way to leave for the new-pane chooser, and leaving keeps it.
+    pub(super) quick: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
 }
@@ -967,6 +970,18 @@ impl ViewPane {
         self.documents.surface.borrow().focus_parent();
     }
 
+    /// Show this view as a quick view over the panes rather than in a pane.
+    pub(super) fn make_quick(&mut self, cx: &mut Context<Self>) {
+        self.quick = true;
+        if let Some(access) = &self.access {
+            access.update(cx, |access, cx| {
+                access.quick = true;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
     /// A view in a workspace without a profile, which asks for one.
     pub fn new(view: View, folders: Folders, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_with(view, Default::default(), folders, None, window, cx)
@@ -1086,6 +1101,7 @@ impl ViewPane {
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            quick: false,
             from_interactions: false,
             leave_warned: false,
             held: false,
@@ -1976,6 +1992,11 @@ impl ViewPane {
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
     /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        // A quick view is kept when it closes: nothing is lost.
+        if self.quick {
+            cx.emit(ViewEvent::Leave);
+            return;
+        }
         // A connection action still waiting for its answer keeps the pane.
         if self
             .connections
@@ -2649,7 +2670,14 @@ impl ViewPane {
                             // The workspace's bar stands in for its header.
                             .when(
                                 self.source.is_none() || self.view.kind != ViewKind::Reports,
-                                |el| el.child(header(about.icon, ViewPane::title(&self.view), cx)),
+                                |el| {
+                                    el.child(view_header(
+                                        self,
+                                        about.icon,
+                                        ViewPane::title(&self.view),
+                                        cx,
+                                    ))
+                                },
                             )
                             // Without a worker, as with no profile, the controls
                             // would fetch nothing.
@@ -2724,6 +2752,20 @@ impl ViewPane {
 
 /// A view's header led by the button that leaves it for the new-pane
 /// chooser, as the workspace views' bar is.
+/// [`header`], or a quick view's header when `pane` is one.
+pub(super) fn view_header(
+    pane: &ViewPane,
+    icon: &str,
+    title: impl Into<SharedString>,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
+    if pane.quick {
+        ui::quick_header(title)
+    } else {
+        header(icon, title, cx)
+    }
+}
+
 pub(super) fn header(
     icon: &str,
     title: impl Into<SharedString>,

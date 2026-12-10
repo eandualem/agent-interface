@@ -155,9 +155,16 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys for the current mode
-(those that don't fit give way, the last first) and the saved state, and
-**agents shown** hides the agents section.
+are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the saved state, the keys while you
+rename or attach (those that don't fit give way, the last first), and the
+**Agents** switch, which shows or hides the agents section.
+
+In a workspace with a profile, the status row also opens quick views over the
+panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**.
+Click one to open it and again, Escape, the down arrow in its corner or a click
+beside it to close it; it opens again where you left it. The arrow beside the
+down arrow moves it into a pane: the selected pane when it is empty, or a new
+one beside it.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
@@ -243,7 +250,7 @@ at the bottom resets them all. Rows marked **Fixed** cannot be changed in this e
 Close or Detach default conflicts with a saved shortcut after an upgrade, your
 saved shortcut wins; the new command shows **Not assigned** until you choose
 keys for it. **Settings → Agents** holds the **Show agents in the panel**
-toggle (the same library setting as **agents shown** in the status row) and a
+toggle (the same library setting as the **Agents** switch in the status row) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.

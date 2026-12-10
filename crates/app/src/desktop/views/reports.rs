@@ -163,6 +163,27 @@ fn section_name(query: &ReportQuery) -> &'static str {
 /// views as tabs. Interactions is not one of them and shows its name.
 fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
+    // A quick view shows one feed: its name and what it holds.
+    if pane.quick {
+        let (title, about) = match pane.reports.query {
+            ReportQuery::Waiting => ("Decisions", "waiting on you, oldest first"),
+            _ => ("Responses", "answers to what you asked"),
+        };
+        return div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(about),
+            );
+    }
     let records = |make: fn() -> ReportQuery| {
         pane.shown == Shown::Records
             && std::mem::discriminant(&pane.reports.query) == std::mem::discriminant(&make())
@@ -236,8 +257,30 @@ pub(super) enum Reach {
 /// leave button's glyph and the last control stand on the two edges of what
 /// is under the bar: the views' centred column, or the second row's own
 /// margins when what is open fills the pane.
-fn bar_frame(row: gpui::Div, reach: Reach) -> gpui::Div {
+fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
     let (t, c) = (tokens(), colors());
+    // A quick view's bar is its header, across the whole view and clear of
+    // the buttons laid over its end.
+    if quick {
+        return div()
+            .flex()
+            .flex_shrink_0()
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
+            .child(ui::text(
+                row.flex()
+                    .items_center()
+                    .gap_x(px(t.space.s8))
+                    .w_full()
+                    .h(px(t.size.quick_header))
+                    .pl(px(t.space.s16))
+                    .pr(px(t.size.quick_actions))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(c.muted),
+                &t.text.status,
+            ));
+    }
     // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
     let (width, margin) = match reach {
@@ -270,7 +313,7 @@ fn bar_frame(row: gpui::Div, reach: Reach) -> gpui::Div {
 /// The bar alone, over something opened from a view, such as a record or a
 /// workbook; that thing's own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
-    bar_frame(div().child(bar(pane, cx)), reach)
+    bar_frame(div().child(bar(pane, cx)), reach, pane.quick)
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -686,6 +729,7 @@ pub(super) fn controls(
                 ))
             }),
         Reach::Column,
+        pane.quick,
     );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {

@@ -90,7 +90,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = super::header("bot", "Team", cx)
+    let header = super::view_header(pane, "bot", "Team", cx)
         .child(format!(
             "{} · {online} online",
             match team.members.len() {

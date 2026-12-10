@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude:
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
-    shortcuts::{self, Command},
+    quick::Quick,
     workspace_profiles::Route,
 };
 
@@ -49,7 +49,65 @@ fn presence_mark(state: PresenceState) -> AnyElement {
     .into_any_element()
 }
 
+/// A quick view in the status row: its name, lifted while it is open.
+fn quick_item(kind: Quick, open: bool, cx: &mut Context<Browser>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(SharedString::from(format!("quick-{}", kind.label())))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s4))
+        .px(px(t.space.s6))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .when(open, |el| el.bg(c.accent_soft).text_color(c.accent_text))
+        .when(!open, |el| {
+            el.text_color(c.text_2)
+                .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
+        })
+        .child(kind.label())
+        .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
+        .into_any_element()
+}
+
 impl Browser {
+    /// The Agents switch: whether this window shows the agents section.
+    fn agents_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let shown = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.model().show_agents);
+        let knob = t.space.s10;
+        div()
+            .id("toggle-agents")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .px(px(t.space.s6))
+            .rounded(px(t.radius.menu_item))
+            .text_color(c.text_2)
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
+            .child("Agents")
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .w(px(knob * 2.0 + t.space.s4))
+                    .h(px(knob + t.space.s4))
+                    .p(px(t.space.s2))
+                    .rounded_full()
+                    .when(shown, |el| el.justify_end().bg(c.accent))
+                    .when(!shown, |el| el.bg(c.line_strong))
+                    .child(div().size(px(knob)).rounded_full().bg(gpui::white())),
+            )
+            .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx)))
+            .into_any_element()
+    }
+
     /// Show or hide the agents section; saved with the library.
     pub(super) fn toggle_agents(&mut self, cx: &mut Context<Self>) {
         if let Some(shown) = self
@@ -86,6 +144,7 @@ impl Browser {
             .min_w_0()
             .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
+        let mut background = None;
         let editing = self
             .editing
             .as_ref()
@@ -175,23 +234,28 @@ impl Browser {
                             )),
                     );
                 }
+                // Whether this window shows the agents, then the quick
+                // views of the profile.
+                if self.active_agents().is_some() {
+                    left = left.child(self.agents_switch(cx));
+                }
+                if self.quick_connection().is_some() {
+                    left = left.child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(t.size.hairline))
+                            .h(px(t.size.chip - t.space.s8))
+                            .bg(ui::rule_strong()),
+                    );
+                    let open = self.quick.open();
+                    for kind in Quick::ALL {
+                        left = left.child(quick_item(kind, open == Some(kind), cx));
+                    }
+                }
                 // What the profile's agents run in the background, when any.
                 if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
-                    left = left.child(div().flex_shrink_0().child(runs));
+                    background = Some(runs);
                 }
-                keys = if model.tab().is_some() {
-                    vec![
-                        (shortcuts::label(Command::SplitRight), "split"),
-                        (shortcuts::label(Command::SplitBelow), "split below"),
-                        (shortcuts::label(Command::FocusPane), "expand"),
-                        (shortcuts::label(Command::Jump), "jump"),
-                    ]
-                } else {
-                    vec![
-                        (shortcuts::label(Command::NewTab), "new tab"),
-                        (shortcuts::label(Command::Jump), "jump"),
-                    ]
-                };
             }
         } else if !self.loading {
             left = left.child("No library open");
@@ -241,27 +305,14 @@ impl Browser {
                 );
             }
         }
-        // Right: the agents toggle and the saved state or a message.
-        let mut right = div().flex().items_center().gap(px(t.space.s18)).min_w_0();
-        if self.active_agents().is_some() {
-            let shown = self
-                .layout
-                .as_ref()
-                .is_some_and(|layout| layout.model().show_agents);
-            right = right.child(
-                div()
-                    .id("toggle-agents")
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|el| el.text_color(colors().text))
-                    .child(if shown {
-                        "agents shown"
-                    } else {
-                        "agents hidden"
-                    })
-                    .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx))),
-            );
-        }
+        // Right: what runs in the background, and the saved state or a
+        // message.
+        let mut right = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s18))
+            .min_w_0()
+            .children(background.map(|runs| div().flex_shrink_0().child(runs)));
         right = if self.save_failed {
             right
                 .child(

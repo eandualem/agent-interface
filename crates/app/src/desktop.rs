@@ -40,6 +40,7 @@ mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
+mod quick;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
@@ -669,4 +670,6 @@ struct Browser {
     reconcile: ReconcileCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
+    /// The quick views the status row opens over the panes.
+    quick: quick::QuickViews,
 }

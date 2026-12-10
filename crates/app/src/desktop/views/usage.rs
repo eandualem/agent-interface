@@ -198,7 +198,8 @@ fn dollars(usd: f64, priced: bool) -> String {
 
 pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::header("chart-line", "Usage", cx).child("tokens as each CLI recorded them");
+    let header = super::view_header(pane, "chart-line", "Usage", cx)
+        .child("tokens as each CLI recorded them");
 
     let (rows, agents) = summarize_usage(usage, pane.usage_by);
     let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
