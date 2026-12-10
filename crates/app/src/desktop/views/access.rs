@@ -831,6 +831,13 @@ impl Pane {
         let connection = self.connection.clone();
         let asked = name.clone();
         let writes = self.writes;
+        let registration = |pane: &Self, name: &str| {
+            pane.model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .map(|agent| agent.registration_id.clone())
+        };
+        let registered = registration(self, &name);
         let read = cx
             .background_executor()
             .spawn(async move { connection.agent_access(&asked) });
@@ -838,8 +845,9 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
-                // Read before a change settled: read again after it.
-                if pane.writes != writes {
+                // Read before a change settled, or for a registration the
+                // name no longer has: read again.
+                if pane.writes != writes || registration(pane, &name) != registered {
                     pane.read_record(name, cx);
                     return;
                 }

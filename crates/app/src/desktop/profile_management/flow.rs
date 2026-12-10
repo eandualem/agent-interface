@@ -168,6 +168,9 @@ pub(in crate::desktop) struct Flow {
     arrived: Option<(&'static str, std::time::Instant)>,
     /// Another profile is part of Pro: the profile held while signing in.
     pro: pro_gate::Gate,
+    /// The catalog read as the flow opened has no profile, so this one is
+    /// the first and never waits for Pro.
+    none_yet: bool,
 }
 impl EventEmitter<Event> for Flow {}
 
@@ -230,6 +233,19 @@ impl Flow {
             })
             .detach();
         }
+        let listing = client.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { listing.list(&|| true).is_ok_and(|items| items.is_empty()) });
+        cx.spawn(async move |this, cx| {
+            if work.await {
+                let _ = this.update(cx, |flow, cx| {
+                    flow.none_yet = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         window.focus(&name.read(cx).focus.clone(), cx);
         let pro = pro_gate::Gate::new(window, cx);
         let flow = Self {
@@ -264,6 +280,7 @@ impl Flow {
             chosen: None,
             arrived: None,
             pro,
+            none_yet: false,
         };
         if let Some(computer) = computer {
             cx.spawn(async move |this, cx| {

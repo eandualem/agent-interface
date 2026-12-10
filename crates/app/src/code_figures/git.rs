@@ -128,13 +128,22 @@ pub(crate) fn runs_on(path: &std::ffi::OsStr) -> bool {
     }
 }
 
-/// Where the developer tools that hold Apple's Git may be.
+/// Where the developer tools that hold Apple's Git may be, as `xcrun`
+/// looks: a `DEVELOPER_DIR` naming Xcode itself means its Developer folder,
+/// and with no choice made Xcode in Applications serves too.
 #[cfg(target_os = "macos")]
-fn developer_tools() -> [Option<std::path::PathBuf>; 3] {
+fn developer_tools() -> [Option<std::path::PathBuf>; 4] {
+    let chosen = std::env::var_os("DEVELOPER_DIR")
+        .map(std::path::PathBuf::from)
+        .map(|dir| match dir.extension() {
+            Some(app) if app == "app" => dir.join("Contents/Developer"),
+            _ => dir,
+        });
     [
-        std::env::var_os("DEVELOPER_DIR").map(std::path::PathBuf::from),
+        chosen,
         std::fs::read_link("/var/db/xcode_select_link").ok(),
         Some("/Library/Developer/CommandLineTools".into()),
+        Some("/Applications/Xcode.app/Contents/Developer".into()),
     ]
 }
 

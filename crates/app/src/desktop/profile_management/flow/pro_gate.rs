@@ -51,16 +51,16 @@ enum Shown {
 
 impl Flow {
     /// Whether making this profile waits for Pro: Agent Backbone refused it,
-    /// or its plan allows one profile and Pro isn't on. First run makes the
-    /// first profile, which never does, and a request already sent or a
-    /// profile already made goes on as it is.
+    /// or its plan allows one profile, one exists, and Pro isn't on. The
+    /// first profile, made at first run or from an empty list, never does,
+    /// and a request already sent or a profile already made goes on as it is.
     pub(super) fn needs_pro(&self, cx: &App) -> bool {
         if self.first || self.profile.is_some() || pro::read(cx).is_some_and(pro::Session::is_pro) {
             return false;
         }
         match self.stalled {
             Some(Stalled::NeedsPro) => true,
-            None | Some(Stalled::Failed) => pro::one_profile(cx),
+            None | Some(Stalled::Failed) => !self.none_yet && pro::one_profile(cx),
             Some(_) => false,
         }
     }

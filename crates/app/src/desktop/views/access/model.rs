@@ -391,10 +391,15 @@ pub(super) fn status_label(status: GrantStatus) -> &'static str {
 /// its grant and status are known. One whose revocation is pending is
 /// already on its way out.
 pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
-    agent.access.writable()
-        && !entry.id.is_empty()
-        && entry.grant.readable()
-        && !matches!(
+    agent.access.writable() && entry.grant.readable() && !unsettled(entry)
+}
+
+/// Whether a grant's row is read-only for what it is now: its outcome is
+/// not known or its revocation is still under way. A change to the same
+/// grant waits for a read that settles it.
+fn unsettled(entry: &GrantEntry) -> bool {
+    entry.id.is_empty()
+        || matches!(
             entry.status,
             GrantStatus::Unknown | GrantStatus::RevocationPending
         )
@@ -660,7 +665,14 @@ impl Model {
                 row.repo.eq_ignore_ascii_case(value)
                     && (row.access == RepositoryAccess::Unknown || row.source == Source::Unknown)
             });
-            return readonly.then_some("This version can't change this.");
+            if readonly {
+                return Some("This version can't change this.");
+            }
+            let unsettled = grants.iter().any(|entry| {
+                matches!(&entry.grant, Grant::Repository { repo, .. } if repo.eq_ignore_ascii_case(value))
+                    && unsettled(entry)
+            });
+            return unsettled.then_some("Waiting for a fresh read.");
         }
         let agent_id = agent
             .machine
@@ -669,11 +681,12 @@ impl Model {
             .filter(|s| !s.is_empty());
         let mut has_matching_unknown = false;
         let mut has_unproven_different = false;
+        let mut has_unsettled = false;
         for entry in grants {
             let Grant::Folder {
                 path,
                 machine,
-                access: Access::Unknown,
+                access,
                 ..
             } = &entry.grant
             else {
@@ -682,10 +695,14 @@ impl Model {
             if path != value {
                 continue;
             }
-            has_matching_unknown = true;
             let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let proven_different_machine =
                 self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+            if *access != Access::Unknown {
+                has_unsettled |= !proven_different_machine && unsettled(entry);
+                continue;
+            }
+            has_matching_unknown = true;
             if !proven_different_machine {
                 has_unproven_different = true;
             }
@@ -694,6 +711,8 @@ impl Model {
             Some("Waiting for a fresh read.")
         } else if has_unproven_different {
             Some("This version can't change this.")
+        } else if has_unsettled {
+            Some("Waiting for a fresh read.")
         } else {
             None
         }
@@ -743,12 +762,12 @@ impl Model {
     /// shown and no longer written.
     pub fn apply_bulk(&mut self, results: &[BulkResult]) {
         for result in results {
-            let refused = result
-                .error
-                .as_ref()
-                .is_some_and(|error| !outcome_unknown(error));
-            if result.access.is_some() || !refused {
-                self.apply_for(&result.agent, result.access.clone());
+            let unknown = result.error.as_ref().is_some_and(outcome_unknown);
+            let refused = result.error.is_some() && !unknown;
+            // An outcome not known outweighs any record it carries.
+            let record = result.access.clone().filter(|_| !unknown);
+            if record.is_some() || !refused {
+                self.apply_for(&result.agent, record);
             }
         }
     }
@@ -756,9 +775,16 @@ impl Model {
     /// Take a read of the agents list, keeping each record shown that is
     /// newer than the list's. A name now registered anew takes the list's
     /// record whole, as its revisions start again. Says whether anything
-    /// changed, and which names are registered anew.
+    /// changed, and which names are registered anew or no longer listed:
+    /// a name dropped now may come back as another registration.
     pub fn read_overview(&mut self, mut overview: Overview) -> (bool, Vec<String>) {
-        let mut anew = Vec::new();
+        let mut anew: Vec<String> = self
+            .overview
+            .agents
+            .iter()
+            .filter(|shown| !overview.agents.iter().any(|a| a.name == shown.name))
+            .map(|shown| shown.name.clone())
+            .collect();
         for agent in &mut overview.agents {
             let Some(shown) = self.agent(&agent.name) else {
                 continue;
@@ -1072,8 +1098,21 @@ mod tests {
         }]);
         assert!(!model.agent("gamma").unwrap().access.writable());
 
+        // An outcome not known outweighs a record carried with it.
+        model.apply_bulk(&[BulkResult {
+            agent: "alpha".into(),
+            ok: false,
+            access: Some(complete_access("alpha", 9, Mode::Sandboxed)),
+            revocation: None,
+            error: Some(refusal("internal")),
+        }]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(!model.agent("alpha").unwrap().access.writable());
+
         // read_overview keeps newer shown revisions for the same registration_id,
-        // but resets and reports `anew` when registration_id changes.
+        // but resets and reports `anew` when registration_id changes, and
+        // reports a name no longer listed (gamma), which may come back as
+        // another registration.
         let mut stale_alpha = agent("alpha", Some(Role::Main), None, Mode::Unsandboxed);
         stale_alpha.access.revision = 1;
         let mut fresh_beta = agent("beta", Some(Role::Main), None, Mode::Sandboxed);
@@ -1085,7 +1124,7 @@ mod tests {
             swarms: Vec::new(),
         });
         assert!(changed);
-        assert_eq!(anew, vec!["beta"]);
+        assert_eq!(anew, vec!["gamma", "beta"]);
         assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
         assert!(model.agent("beta").unwrap().access.writable());
 

@@ -393,23 +393,34 @@ impl Pane {
                     ),
             );
         }
+        // Its results scroll, as the detail does, in a short stacked pane.
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(t.space.s16))
-            .px(px(t.space.s24))
-            .pt(px(t.space.s16))
             .children(self.notice_band(cx))
-            .child(section(
-                "BULK EDIT",
-                Some("one change to every agent chosen".into()),
-                card,
-            ))
-            .when(!bulk.results.is_empty() || !bulk.skipped.is_empty(), |el| {
-                el.child(section("RESULTS", None, results))
-            })
+            .child(
+                div()
+                    .id("access-bulk")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s16))
+                    .px(px(t.space.s24))
+                    .pt(px(t.space.s16))
+                    .pb(px(t.space.s20))
+                    .child(section(
+                        "BULK EDIT",
+                        Some("one change to every agent chosen".into()),
+                        card,
+                    ))
+                    .when(!bulk.results.is_empty() || !bulk.skipped.is_empty(), |el| {
+                        el.child(section("RESULTS", None, results))
+                    }),
+            )
     }
 }
 
