@@ -2529,20 +2529,31 @@ The service's Connections fixtures are copied byte for byte into
 `peer_shares.rs`) deserialize the checked-in reply fixtures; `peers.rs` also
 uses a stand-in profile socket to check routes, request keys and JSON bodies.
 
+The pane has two levels. With nothing selected it draws the list page
+(`views/connections/list.rs`): every invitation not yet accepted and every
+connection, as `list::Row`s stable-sorted into fixed groups (Needs you,
+Connected, Waiting for them, Ended), so rows keep the service's order within a
+group. Rows are not tab stops: the list holds one focus handle and a keyboard
+cursor. Selecting a row draws its page (`views/connections/live/page.rs`): a
+request's steps and facts, an incoming request's card, or a connection's
+thread; `[` and `]` step through the list order, and Escape returns to the
+list. The connect popover anchors under the list's **Connect a profile**.
+
 The pane sends explicit owner actions on its bound connection. A retry after a
-lost response reuses the same request key and body. Incoming messages can be
-passed or declined. Outgoing drafts can also be returned to the local agent
-with a revision note. After a local disconnect the thread reads "Stopped
-here, remote confirmation pending" until the peer acknowledges the revocation.
-If the relay refuses the revocation for good, the thread says so with the
-relay's code, because the peer may then never learn of the disconnect.
-A connection the service ended with a `disconnect_reason` (today only
-`relay_forgot`, when the relay no longer knew it) shows the reason's note and
-an attention tag, and the thread shows its `relay_forgot` event. For
-`relay_forgot` the pane offers **Connect again…**, which opens the connect
-form with the peer's ID filled in; a code the app does not know shows its note
-with no action. A reason out of form reads as none, so it never makes the
-connection unreadable. The section marks the row **ended**, but the
+lost response reuses the same request key and body. A lost connection request
+is offered again in the connect popover, or, once the popover has closed, as a
+notice atop the column, since a pending retry holds back every other action.
+Incoming messages can be passed or declined. Outgoing drafts can also be
+returned to the local agent with a revision note. After a local disconnect the
+thread ends "You disconnected" until the peer acknowledges the revocation. If
+the relay refuses the revocation for good, an attention callout says so with
+its code, because the peer may then never learn of the disconnect. A
+connection the service ended with a `disconnect_reason` shows an attention
+callout, "This connection is no longer active", with **Connect again…**, which
+opens the connect popover with the peer's ID filled in. The service's note for
+`relay_forgot` names the relay, which the pane never does, so that code's note
+is not shown; any other code's note is. A reason out of form reads as none, so
+it never makes the connection unreadable. The section marks the row **ended**, but the
 CONNECTIONS heading does not count it: the connection stays listed after the
 owners pair again, and the service tells the owner once.
 History pagination uses the service cursor.
@@ -2596,10 +2607,8 @@ top of what the window asks (`occlude_web`). When reads
 fail the pane retains the last snapshot and pauses changes. The separate sample
 preview uses in-memory records and decisions which expire when the person exits.
 They are held in the service's own record shapes, so the preview is drawn by
-the same code as the live pane. Whether a workspace's peer list is minimised is
-saved in `settings.toml` under `[connections]`, keyed by profile and workspace
-ID, or by the workspace ID alone when there is no profile; only a choice made
-at the wide width is saved, so a narrow Connections pane never overwrites it.
+the same code as the live pane. The pane saves nothing in `settings.toml`; an
+older file's `[connections]` section is ignored and dropped on the next save.
 Neither path sends keystrokes to a terminal.
 
 ### Agent browsers

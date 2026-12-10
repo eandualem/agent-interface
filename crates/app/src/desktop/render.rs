@@ -361,15 +361,13 @@ impl Render for Browser {
             .as_ref()
             .and_then(|layout| layout.model().workspace())
             .map(|space| (space.id.clone(), self.workspace_owner(space)));
-        let active_profile_info = self.layout.as_ref().and_then(|layout| {
+        let active_profile_name = self.layout.as_ref().and_then(|layout| {
             let space = layout.model().workspace()?;
-            Some((
-                space.profile_id.clone(),
-                space.id.clone(),
+            Some(
                 self.workspace_profiles
                     .profile_name(space)
                     .map(str::to_owned),
-            ))
+            )
         });
         for leaf in &leaves {
             let Ok(connection) = active_connection.clone().unwrap_or(Err(())) else {
@@ -616,16 +614,10 @@ impl Render for Browser {
             // pane exists still reaches it.
             if (connections || access)
                 && let Some((pane, _)) = self.views.get(&id)
-                && let Some((profile_id, space_id, name)) = &active_profile_info
+                && let Some(name) = &active_profile_name
             {
                 pane.update(cx, |pane, cx| {
-                    pane.place_connections(
-                        profile_id.as_deref(),
-                        space_id,
-                        name.as_deref(),
-                        window,
-                        cx,
-                    )
+                    pane.place_connections(name.as_deref(), window, cx)
                 });
             }
         }

@@ -1025,13 +1025,9 @@ impl ViewPane {
             pane.update(cx, |p, cx| p.open_connect(window, cx));
         }
     }
-    /// Tell a Connections pane which workspace and profile it is in, for
-    /// its saved peer list choice and this profile's name; an Access pane,
-    /// the profile's name.
+    /// Tell a Connections or Access pane its profile's name.
     pub(super) fn place_connections(
         &self,
-        profile: Option<&str>,
-        workspace: &str,
         name: Option<&str>,
         window: &mut Window,
         cx: &mut gpui::App,
@@ -1039,7 +1035,7 @@ impl ViewPane {
         if let Some(pane) = &self.connections {
             // Placed while the window draws, where a notify brings no frame
             // of its own: a change is drawn on the next frame.
-            if pane.update(cx, |pane, _| pane.place(profile, workspace, name)) {
+            if pane.update(cx, |pane, _| pane.place(name)) {
                 let pane = pane.downgrade();
                 window.on_next_frame(move |_, cx| {
                     let _ = pane.update(cx, |_, cx| cx.notify());

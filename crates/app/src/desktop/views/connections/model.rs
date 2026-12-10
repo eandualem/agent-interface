@@ -35,6 +35,8 @@ const NEW: &str = "0444549921eeca2ff49d54a9b42bddab623b7f02833bc120da5d22f284100
 const ASKED: &str = "7c3e9a1b5d2f4e6a8c0b1d3f5e7a9c2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a";
 const STAGING: &str = "51d0e2f3a4b5c6d7e8f90a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3";
 const OLD: &str = "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1";
+const NORTHWIND: &str = "6d2f8a0c4e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f";
+const RUNNERS: &str = "93b7d1f5a2c4e6b8d0f2a4c6e8b1d3f5a7c9e2b4d6f8a0c1e3b5d7f9a2c4e6b8";
 
 const LONG_REPLY: &str = "### Relay check from this side
 Three things I checked after your message arrived:
@@ -46,6 +48,17 @@ One thing to confirm. Your message said:
 > the connection is set up
 
 but the relay address here is `http://127.0.0.1:7400`, which is a local relay. Is that intended for this test, or should both profiles point at a shared one?";
+
+const RUNNER_IMAGE: &str = "### Runner image: digest and rollout order
+The new runner image is built and pushed. Its digest is below, with the order we plan to roll it out in. Two hosts stay on the old image until Thursday because they still run the long benchmark, so expect mixed results from the fleet until then.
+#### Rollout order
+1. build-01 and build-02 today, after the nightly finishes.
+2. The four test hosts tomorrow morning.
+3. bench-01 and bench-02 on Thursday, once the benchmark is done.
+
+If a job fails with a missing toolchain, it ran on an old host. Run it again; do not pin the image.
+
+The digest is `sha256:4c1d…e09a`. Tell me if your side pins images by tag instead, and I will send the tag too.";
 
 const HELD: &str = "Intended, yes. Both profiles run on one machine today, so the relay is local and nothing leaves it.
 ### What I test next
@@ -160,6 +173,7 @@ impl Sample {
                 "revision_requested",
             ),
             message(HARBOR, 1, Outgoing, 23, HELD, "pending_review"),
+            message(HARBOR, 1, Incoming, 15, RUNNER_IMAGE, "pending_review"),
             message(
                 OPS,
                 2,
@@ -183,7 +197,7 @@ impl Sample {
                 Incoming,
                 12,
                 "Once the release is tagged, send the checksum here so we can verify the staging canary.",
-                "pending_review",
+                "passed",
             ),
             // A later message after the waiting one: a thread still opens on
             // what waits.
@@ -229,7 +243,7 @@ impl Sample {
                     4,
                     60 * 26 + 30,
                     EventKind::GateChanged {
-                        direction: Incoming,
+                        direction: Outgoing,
                         from: Policy::Review,
                         to: Policy::Auto,
                     },
@@ -249,8 +263,9 @@ impl Sample {
                 local_id: LOCAL_ID.into(),
                 invitations: vec![
                     invitation(1, NEW, None, Incoming, "pending"),
-                    invitation(2, ASKED, None, Outgoing, "pending"),
+                    invitation(2, ASKED, Some("Cool"), Outgoing, "pending"),
                     invitation(3, STAGING, Some("Staging"), Outgoing, "declined"),
+                    invitation(4, RUNNERS, Some("Runner team"), Outgoing, "expired"),
                 ],
                 connections: vec![
                     peer(
@@ -264,10 +279,10 @@ impl Sample {
                     peer(
                         OPS,
                         2,
-                        Some("Ops relay"),
+                        Some("Ops team"),
                         "connected",
-                        Policy::Auto,
                         Policy::Review,
+                        Policy::Auto,
                     ),
                     peer(
                         OLD,
@@ -277,6 +292,21 @@ impl Sample {
                         Policy::Review,
                         Policy::Review,
                     ),
+                    // Ended without the person: the service says why.
+                    api::Peer {
+                        disconnect_reason: Some(api::DisconnectReason {
+                            code: api::DisconnectCode::RelayForgot,
+                            note: String::new(),
+                        }),
+                        ..peer(
+                            NORTHWIND,
+                            4,
+                            Some("Northwind"),
+                            "disconnected",
+                            Policy::Review,
+                            Policy::Review,
+                        )
+                    },
                 ],
                 pending_reviews: 0,
                 pending_share_reviews: 0,

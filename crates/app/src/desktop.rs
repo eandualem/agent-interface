@@ -620,9 +620,6 @@ struct Browser {
     /// The profile's shells of panes being closed, ended once the close is
     /// saved and no pane holds them.
     shells_after_close: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,
-    /// A workspace being deleted, whose saved peer list choices are
-    /// forgotten once the deletion is saved.
-    forget_after_delete: Option<String>,
     /// A close waits for its shells' check, or for the person's answer.
     close_pending: bool,
     /// The pane Open terminal asked for, focused once its shell is attached.

@@ -10,8 +10,8 @@ use gpui::{Context, Window, prelude::*};
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
     agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, settings, sidebar, tab_name,
-    watch_swarm, workspace, workspace_profiles,
+    open_browser_with_status, profile_shells, recent_agents, sidebar, tab_name, watch_swarm,
+    workspace, workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -426,7 +426,6 @@ impl Browser {
         self.shell_after_save = None;
         self.shell_to_open = None;
         self.shells_after_close = None;
-        self.forget_after_delete = None;
         self.resize = None;
         self.pane_drag = None;
         self.pane_motion = None;
@@ -776,9 +775,6 @@ impl Browser {
             return;
         };
         self.pending_save = Some(proposal);
-        // Settings are shared by every library, so only this deletion, once
-        // saved, says a saved peer list choice is no longer needed.
-        self.forget_after_delete = Some(expected.to_owned());
         self.workspace_menu = false;
         self.editing = None;
         self.tab_menu = None;
@@ -1150,16 +1146,6 @@ impl Browser {
                             }
                         }
                         browser.creation_from = None;
-                        if let Some(workspace) = browser.forget_after_delete.take()
-                            && !result.conflict
-                            && settings::forget_peer_list_of(&workspace)
-                        {
-                            settings::save_in_background(settings::Settings::current(), |result| {
-                                if let Err(error) = result {
-                                    tracing::warn!(%error, "A deleted workspace's peer list not forgotten");
-                                }
-                            });
-                        }
                         if let Some((connection, ids)) = browser.shells_after_close.take()
                             && !result.conflict
                             && let Some(layout) = &browser.layout
@@ -1265,7 +1251,6 @@ impl Browser {
         self.shell_after_save = None;
         self.shell_to_open = None;
         self.shells_after_close = None;
-        self.forget_after_delete = None;
         self.resize = None;
         self.pane_drag = None;
         // A carried pane has no drag left to let it go.

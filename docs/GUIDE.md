@@ -705,22 +705,43 @@ header says **Couldn't close it**, and pointing at that gives the reason. When t
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
 by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
 section lists each connection and request by name with what waits on you.
-Clicking one shows it in the workspace's Connections pane; with none open,
+Clicking one opens it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
-pane you are in, and Option-click opens it in a new tab instead. It shows
-this profile's connection ID with **Copy ID**, **Connect a profile** to send a
-request, incoming and outgoing requests to accept or decline, and a review gate
-for each direction of a connection. Pasting the ID of a profile you are
-connected with, or one whose request waits for its answer either way, offers
-**Show connection** or **Show request** in place of sending another.
+pane you are in, and Option-click opens it in a new tab instead.
 
-A connection the relay stopped knowing, because it went unused too long or the
-relay changed, ends by itself: its thread says **The relay forgot this
-connection**, the section marks it **ended**, and the pane shows Agent
-Backbone's note on what to do. Nothing reconnects by itself. **Connect
-again…** opens **Connect a profile** with that profile's ID filled in, for you
-to send. Messages that never reached the relay say **Not sent**, and those
-that may have reached it **Delivery outcome unknown**.
+The pane opens on a list of every connection and request, grouped as **Needs
+you** (a request to answer, or messages waiting for your review), **Connected**,
+**Waiting for them** and **Ended**; a group with nothing in it is left out.
+Each row says where it stands, such as **Waiting for them · expires in 6 days**
+or how many messages wait for review. From five rows on, **All** and **Needs
+you** narrow the list and **Filter connections** searches names and connection
+IDs. Up and Down move through the rows and Enter opens one; a row's **More**
+menu copies its connection ID and offers **Open request**, **Decline**,
+**Disconnect…** or **Connect again…** as its state allows. **Copy my ID**
+copies this profile's connection ID to send to someone.
+
+**Connect a profile** opens a popover to paste another profile's ID. It is
+checked as you type, and **Send request** sends it; the popover then closes and
+the new request waits under **Waiting for them**. A profile you already asked,
+are connected with, or that already asked you is shown with **Show request**,
+**Open** and its name, or **Review their request** in place of asking again. A request that
+wasn't sent says why and keeps what you entered, with **Try again**.
+
+An opened row is a page: its bar leads back to **Connections** (or Escape)
+and says where it sits in its group, and `[` and `]` step to the previous and
+next row. A request you sent shows its steps and when it expires; one sent to
+you shows the profile's connection ID to check, with **Accept** and **Decline**.
+A connection shows its thread and a review gate for each direction, set to
+**Review** or **Auto**; **Disconnect…** in its **More** menu asks first, and
+**Stay connected** keeps it. A message longer than four lines shows its first
+four with **Show more**.
+
+A connection that ended by itself, because it went unused too long or its
+relay changed, says **This connection is no longer active**, and the list
+puts it under **Ended**. Nothing reconnects by itself. **Connect again…** opens
+**Connect a profile** with that profile's ID filled in, for you to send.
+Messages that never reached the relay say **Not sent**, and those that may
+have reached it **Delivery outcome unknown**.
 
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such
@@ -758,7 +779,9 @@ Connections; with no profile connected its menu says so. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
-records that change nothing.
+records that change nothing until **Exit preview**. While Agent Backbone isn't
+sending updates, the pane says so at its foot and sending waits until it
+answers.
 
 ## Access and named browsers
 

@@ -9,6 +9,7 @@ use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
+mod page;
 mod render;
 
 pub(in crate::desktop) use render::peer_mark;
@@ -51,8 +52,8 @@ pub(super) enum DecisionKind {
 impl Change {
     fn belongs_to(&self, selected: Option<&Selection>) -> bool {
         match (self, selected) {
-            (Self::Invite(_), _) => true,
-            (Self::Answer(request, _), Some(Selection::Request(current))) => request == current,
+            // A request names its own target, so the list answers it too.
+            (Self::Invite(_) | Self::Answer(..), _) => true,
             (Self::Disconnect(g) | Self::Gates(g, _), Some(Selection::Peer(current))) => {
                 g == &current.generation
             }
@@ -92,7 +93,10 @@ impl Change {
     fn still_pending(&self, snapshot: &Snapshot) -> bool {
         let overview = &snapshot.summary.overview;
         match self {
-            Self::Invite(_) => true,
+            // Sent once the overview lists the request to that profile.
+            Self::Invite(id) => !overview.invitations.iter().any(|r| {
+                &r.peer_id == id && r.direction == Direction::Outgoing && r.state == "pending"
+            }),
             Self::Answer(request, _) => overview.invitations.iter().any(|r| {
                 &r.request_id == request
                     && r.direction == Direction::Incoming
@@ -554,6 +558,21 @@ fn on_card(action: &Change, shown: &Snapshot, selected: Option<&Selection>) -> b
     }
 }
 
+/// An action's result atop the column.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Notice {
+    pub text: String,
+    /// What happened as asked, said quietly; otherwise a refusal or a
+    /// failure, in the attention tint.
+    pub calm: bool,
+}
+
+impl Notice {
+    fn refused(text: String) -> Self {
+        Self { text, calm: false }
+    }
+}
+
 struct PendingRetry {
     action: Change,
     key: String,
@@ -591,8 +610,9 @@ pub(super) struct Live {
     sending: bool,
     retry: Option<PendingRetry>,
     status: Option<String>,
-    /// A refused action: shown until dismissed, without pausing the pane.
-    notice: Option<String>,
+    /// An action's result: shown atop the column until dismissed, without
+    /// pausing the pane.
+    notice: Option<Notice>,
     read_at: Option<String>,
     older_loading: bool,
     oldest: Option<String>,
@@ -664,12 +684,49 @@ impl Pane {
         }
     }
 
-    /// When the shown records were read from Agent Backbone, for the view's
-    /// header; nothing in the preview or before the first read.
-    pub(super) fn read_at(&self) -> Option<&str> {
+    /// The note at the right of the view's header: Preview over sample
+    /// records, when the shown records were read while updates arrive, or
+    /// when they were last read once updates stopped.
+    pub(super) fn header_note(&self) -> Option<Div> {
+        if self.preview.is_some() {
+            return Some(ui::tag("Preview", ui::Tone::Quiet));
+        }
         let at = self.live.read_at.as_deref()?;
-        (self.preview.is_none() && self.live.stream_ok && self.live.snapshot.is_some())
-            .then_some(at)
+        self.live.snapshot.as_ref()?;
+        if self.live.stream_ok {
+            return Some(ui::live_read_note(at));
+        }
+        let (t, c) = (tokens(), colors());
+        Some(
+            ui::text(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child(
+                div()
+                    .size(px(t.size.dot))
+                    .rounded_full()
+                    .border(px(t.size.hairline))
+                    .border_color(c.muted),
+            )
+            .child(format!("Last read {at}")),
+        )
+    }
+
+    /// The records shown with their counts: the preview's, or the
+    /// service's last read.
+    pub(super) fn summary(&self) -> Option<Arc<Summary>> {
+        match &self.preview {
+            Some(sample) => Some(Arc::new(Summary::with_counts(
+                sample.overview.clone(),
+                sample.counts(),
+            ))),
+            None => Some(self.live.snapshot.as_ref()?.summary.clone()),
+        }
     }
 
     pub(in crate::desktop) fn pick_peer(&mut self, target: Selection, cx: &mut Context<Self>) {
@@ -679,21 +736,68 @@ impl Pane {
         self.pick(Some(target), cx);
     }
 
-    /// Open the connect popover, as the panel's "Connect a profile" asks.
+    /// Open the connect popover on the list, as the panel's "Connect a
+    /// profile" asks.
     pub(in crate::desktop) fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() {
             self.preview(false, cx);
         }
+        if self.live.selected.is_some() {
+            self.cursor = self.live.selected.clone();
+            self.pick(None, cx);
+        }
+        self.connect_failure = None;
         self.show_form(Form::Connect, window, cx);
     }
 
-    /// Open the connect popover with `peer_id` filled in, for a connection
-    /// that ended and can only be requested again.
-    fn connect_again(&mut self, peer_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the connect popover on the list with `peer_id` filled in, for a
+    /// request or connection that ended and can only be asked again.
+    pub(super) fn connect_again(
+        &mut self,
+        peer_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // As the pane's other Connect controls: a preview stays a preview.
+        if self.live.selected.is_some() {
+            self.cursor = self.live.selected.clone();
+            self.pick(None, cx);
+        }
+        self.connect_failure = None;
         self.show_form(Form::Connect, window, cx);
         self.input
             .update(cx, |field, cx| field.set_value(peer_id, cx));
+    }
+
+    /// Close the connect popover, giving up a request whose reply was lost
+    /// or that was refused; one still going stays.
+    pub(super) fn close_connect(&mut self, cx: &mut Context<Self>) {
+        if self.sending_request() {
+            return;
+        }
+        if self
+            .live
+            .retry
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.action, Change::Invite(_)))
+        {
+            self.live.retry = None;
+        }
+        self.connect_failure = None;
+        if self.connecting() {
+            self.live.form = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether a connection request is going now.
+    pub(super) fn sending_request(&self) -> bool {
+        self.live.sending
+            && self
+                .live
+                .retry
+                .as_ref()
+                .is_some_and(|pending| matches!(pending.action, Change::Invite(_)))
     }
 
     pub(in crate::desktop) fn needs_review(&self, cx: &gpui::App) -> bool {
@@ -764,6 +868,15 @@ impl Pane {
                                 .is_some_and(|pending| !pending.action.still_pending(&snapshot))
                             {
                                 live.retry = None;
+                            }
+                            // A request shown that is no longer listed.
+                            if matches!(live.selected, Some(Selection::Request(_)))
+                                && snapshot.selection.is_none()
+                            {
+                                live.notice = Some(Notice {
+                                    text: "That request no longer exists.".into(),
+                                    calm: true,
+                                });
                             }
                             live.selected = snapshot.selection.clone();
                             live.snapshot = Some(snapshot);
@@ -888,6 +1001,7 @@ impl Pane {
             return;
         }
         self.live.notice = None;
+        self.connect_failure = None;
         self.live.retry = Some(PendingRetry {
             action,
             key: request_key(),
@@ -905,8 +1019,21 @@ impl Pane {
             return;
         }
         match action {
-            Change::Invite(id) => sample.invite(&id),
-            Change::Answer(request, accept) => sample.answer(&request, accept),
+            Change::Invite(id) => {
+                sample.invite(&id);
+                self.focus_new = Some(id);
+                self.needs_you = false;
+                self.filter.update(cx, |field, cx| field.clear(cx));
+            }
+            Change::Answer(request, accept) => {
+                if !accept {
+                    self.live.notice = Some(declined(&sample.overview, &request));
+                }
+                sample.answer(&request, accept);
+                if !accept && self.live.selected == Some(Selection::Request(request)) {
+                    self.live.selected = None;
+                }
+            }
             Change::Gates(generation, changes) => {
                 for (direction, policy, _) in changes {
                     sample.set_gate(&generation, direction, policy);
@@ -970,9 +1097,22 @@ impl Pane {
                 .as_ref()
                 .map(|snapshot| &snapshot.summary.overview),
         );
-        let invite = matches!(change, Change::Invite(_));
+        let invite = match &change {
+            Change::Invite(id) => Some(id.clone()),
+            _ => None,
+        };
+        // A decline from the list or its page says so once it is done.
+        let declined = match &change {
+            Change::Answer(request, false) => self
+                .overview()
+                .map(|o| (request.clone(), declined(o, request))),
+            _ => None,
+        };
         self.live.sending = true;
-        self.live.form = None;
+        // The connect popover stays open to show the request going.
+        if invite.is_none() {
+            self.live.form = None;
+        }
         let service = self.live.connection.clone();
         let operation = cx
             .background_executor()
@@ -985,12 +1125,32 @@ impl Pane {
                     Ok(()) => {
                         pane.live.retry = None;
                         pane.live.status = None;
+                        if let Some(id) = invite {
+                            // Sent: the popover closes, and the new row
+                            // takes the keyboard once it is listed.
+                            pane.live.form = None;
+                            pane.focus_new = Some(id);
+                            pane.needs_you = false;
+                            pane.filter.update(cx, |field, cx| field.clear(cx));
+                        }
+                        if let Some((request, notice)) = declined {
+                            pane.live.notice = Some(notice);
+                            if pane.live.selected == Some(Selection::Request(request)) {
+                                pane.pick(None, cx);
+                            }
+                        }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     // The service said why it refused; nothing was changed.
+                    // A request says so in its popover.
                     Err(AddError::Refused(reason)) => {
                         pane.live.retry = None;
-                        pane.live.notice = Some(format!("{description}: {reason}"));
+                        if invite.is_some() {
+                            pane.connect_failure = Some(reason);
+                        } else {
+                            pane.live.notice =
+                                Some(Notice::refused(format!("{description}: {reason}")));
+                        }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     Err(AddError::Connection(error)) => {
@@ -1000,18 +1160,30 @@ impl Pane {
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
                         ) {
                             if let Some(pending) = &mut pane.live.retry {
-                                pending.error = Some(format!("{description}: {}", failure(error)));
+                                pending.error = Some(if invite.is_some() {
+                                    failure(error)
+                                } else {
+                                    format!("{description}: {}", failure(error))
+                                });
                             }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         } else {
                             pane.live.retry = None;
-                            pane.live.notice = Some(match (invite, error) {
+                            match (invite, error) {
                                 // The service has no invitation route yet.
-                                (true, Error::Refused(404)) => {
-                                    "This Agent Backbone can\u{2019}t send connection requests yet. Nothing was sent.".into()
+                                (Some(_), Error::Refused(404)) => {
+                                    pane.connect_failure = Some(
+                                        "This Agent Backbone can\u{2019}t send connection requests yet.".into(),
+                                    );
                                 }
-                                (_, error) => format!("{description}: {}", failure(error)),
-                            });
+                                (Some(_), error) => pane.connect_failure = Some(failure(error)),
+                                (None, error) => {
+                                    pane.live.notice = Some(Notice::refused(format!(
+                                        "{description}: {}",
+                                        failure(error)
+                                    )))
+                                }
+                            }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         }
                     }
@@ -1034,7 +1206,7 @@ impl Pane {
 
     pub(super) fn focus_after_connect(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.live.form, Some(Form::Connect)) {
-            self.keep_focus(&self.entry, window, cx);
+            self.keep_focus(&self.survivor(), window, cx);
         }
     }
 
@@ -1052,14 +1224,14 @@ impl Pane {
     }
 
     /// Send a decision whose control goes away once it is made, first moving
-    /// keyboard focus somewhere that stays: the thread for a message, the
-    /// pane's ＋ or chooser for a request or a disconnect.
+    /// keyboard focus somewhere that stays: the thread for a message, else
+    /// Connect a profile on the list or the pane on a page.
     pub(super) fn decide(&mut self, action: Change, window: &mut Window, cx: &mut Context<Self>) {
         let stays = match &action {
             Change::Review(..) | Change::Share(..) | Change::KeepAs(..) => {
                 self.thread_focus.clone()
             }
-            _ => self.entry.clone(),
+            _ => self.survivor(),
         };
         self.keep_focus(&stays, window, cx);
         self.change(action, cx);
@@ -1078,7 +1250,7 @@ impl Pane {
                     && let rules::IdCheck::Valid { id, .. } = rules::check_id(&value, &local)
                 {
                     match self.overview().and_then(|o| existing(o, &id)) {
-                        Some(found) => self.pick(Some(found), cx),
+                        Some(found) => self.open_row(found, window, cx),
                         None => self.change(Change::Invite(id), cx),
                     }
                 }
@@ -1120,64 +1292,41 @@ fn request_key() -> String {
     uuid::Uuid::now_v7().simple().to_string()
 }
 
-// Local revocation has stopped delivery; the peer has not yet acknowledged it,
-// and may never learn of it once the relay has refused the revocation.
-fn link_status(peer: &api::Peer) -> String {
-    match (peer.state.as_str(), &peer.revocation_failure) {
-        ("revocation_pending", Some(_)) => "Stopped here, relay refused the disconnect".into(),
-        ("revocation_pending", None) => "Stopped here, remote confirmation pending".into(),
-        ("disconnected", _) if relay_forgot(peer) => "Ended, the relay forgot it".into(),
-        // A reason this app does not know: its words match the section's.
-        ("disconnected", _) if peer.disconnect_reason.is_some() => "Ended".into(),
-        (s, _) => s.replace('_', " "),
+/// The calm notice a declined request leaves, naming who asked.
+fn declined(overview: &api::Overview, request: &str) -> Notice {
+    let name = overview
+        .invitations
+        .iter()
+        .find(|r| r.request_id == request)
+        .map_or_else(
+            || "that profile".to_owned(),
+            |r| known_as(r.display_name.as_deref(), &r.peer_id),
+        );
+    Notice {
+        text: format!("You declined the request from {name}."),
+        calm: true,
     }
 }
 
-/// Whether the connection ended because the relay no longer knew it, so
-/// only a new connection request connects again.
+/// A connection's state in a word: Stopped once this profile disconnected,
+/// Ended when the service explains why, Disconnected otherwise.
+fn link_status(peer: &api::Peer) -> String {
+    match peer.state.as_str() {
+        "revocation_pending" => "Stopped".into(),
+        "disconnected" if peer.disconnect_reason.is_some() => "Ended".into(),
+        "disconnected" => "Disconnected".into(),
+        state => rules::sentence(&state.replace('_', " ")),
+    }
+}
+
+/// Whether the connection ended because Agent Backbone no longer knew it,
+/// so only a new connection request connects again.
 pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
     peer.state == "disconnected"
         && peer
             .disconnect_reason
             .as_ref()
             .is_some_and(|reason| reason.code == api::DisconnectCode::RelayForgot)
-}
-
-/// Whether the connection ended in a way the owner should notice: the relay
-/// refused its disconnect, or the service explains why it ended.
-fn link_failed(peer: &api::Peer) -> bool {
-    match peer.state.as_str() {
-        "revocation_pending" => peer.revocation_failure.is_some(),
-        "disconnected" => peer.disconnect_reason.is_some(),
-        _ => false,
-    }
-}
-
-// The full reason, shown below the header where it can wrap: the relay's
-// refusal of a disconnect, or the service's own sentence for why the
-// connection ended, whatever its code.
-fn revocation_note(peer: &api::Peer) -> Option<String> {
-    match peer.state.as_str() {
-        "revocation_pending" => peer.revocation_failure.as_ref().map(|failure| {
-            format!(
-                "The relay refused the disconnect ({}), so the other side may not learn of it.",
-                failure.code
-            )
-        }),
-        "disconnected" => {
-            let reason = peer.disconnect_reason.as_ref()?;
-            let note = reason.note.trim();
-            if !note.is_empty() {
-                Some(note.to_owned())
-            } else {
-                relay_forgot(peer).then(|| {
-                    "The relay no longer knows this connection, so nothing more can pass on it."
-                        .to_owned()
-                })
-            }
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -1280,20 +1429,6 @@ mod tests {
                 "../../../../../roster/src/profiles/peers/fixtures/peer-disconnect.json"
             ))
             .expect("peer-disconnect fixture")
-        }
-
-        fn peer_disconnect_refused_fixture() -> Value {
-            serde_json::from_str(include_str!(
-                "../../../../../roster/src/profiles/peers/fixtures/peer-disconnect-refused.json"
-            ))
-            .expect("peer-disconnect-refused fixture")
-        }
-
-        fn peer_relay_forgot() -> Value {
-            serde_json::from_str(include_str!(
-                "../../../../../roster/src/profiles/peers/fixtures/peer-connection-relay-forgot.json"
-            ))
-            .expect("peer-connection-relay-forgot fixture")
         }
 
         fn peer_generation() -> api::Generation {
@@ -1400,7 +1535,9 @@ mod tests {
         }
 
         #[gpui::test]
-        fn connect_popover_surfaces_inline_refusal_notice(cx: &mut gpui::TestAppContext) {
+        fn connect_popover_keeps_a_refused_request_open_with_its_reason(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-refused",
@@ -1426,23 +1563,91 @@ mod tests {
             harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
-                !c.live.sending && c.live.notice.is_some()
+                !c.live.sending && c.connect_failure.is_some()
             });
             harness.draw();
-            let notice = harness.read(|pane, cx| {
-                pane.connections
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .live
-                    .notice
-                    .clone()
-                    .unwrap()
+            let (failure, open, notice) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    c.connect_failure.clone().unwrap(),
+                    c.connecting(),
+                    c.live.notice.clone(),
+                )
             });
             assert!(
-                notice.contains("Already connected to this peer."),
-                "unexpected notice: {notice}"
+                failure.contains("Already connected to this peer."),
+                "unexpected failure: {failure}"
             );
+            assert!(open, "the popover closed on a refusal");
+            assert_eq!(notice, None);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_lost_request_stays_offered_once_its_popover_closes(cx: &mut gpui::TestAppContext) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-lost",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::raw(503, ""),
+                    );
+                },
+                cx,
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let first =
+                harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.retry.as_ref().is_some_and(|r| r.error.is_some())
+            });
+            // Another menu closes the popover; the lost request must not
+            // then hold every action back unseen.
+            let shown = harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.toggle_menu(Menu::Gates, window, cx);
+                    assert!(!p.connecting());
+                    let snapshot = p.live.snapshot.as_ref().unwrap();
+                    p.notice_bar(snapshot, cx).is_some()
+                })
+            });
+            assert!(shown, "the lost request is not offered");
+
+            harness.backbone.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::ok(peer_actions()["invite"]["response"].clone()),
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.connect_again(target_id, window, cx);
+                    p.send_live(cx);
+                });
+            });
+            let again =
+                harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                again.header("x-backbone-request-id"),
+                first.header("x-backbone-request-id")
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.retry.is_none() && !c.connecting()
+            });
             harness.finish();
         }
 
@@ -1476,7 +1681,9 @@ mod tests {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
                     p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    // As its button does.
                     p.submit_live_form(window, cx);
+                    p.focus_after_connect(window, cx);
                 });
             });
             harness.wait_until(|pane, cx| {
@@ -1484,6 +1691,11 @@ mod tests {
                 c.live.form.is_none() && c.live.selected == Some(Selection::Request(waiting.into()))
             });
             harness.draw();
+            // The page draws no Connect a profile: the pane keeps the keys.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.as_ref().unwrap().read(cx);
+                assert!(conn.root_focus.is_focused(window), "focus left the page");
+            });
             let sent = harness.backbone.requests()[since..]
                 .iter()
                 .any(|r| r.method == "POST");
@@ -1776,34 +1988,6 @@ mod tests {
             harness.finish();
         }
 
-        #[test]
-        fn refused_disconnect_overview_surfaces_revocation_failure_note() {
-            let peer: api::Peer = serde_json::from_value(peer_disconnect_refused_fixture())
-                .expect("parse refused disconnect peer");
-            assert_eq!(
-                link_status(&peer),
-                "Stopped here, relay refused the disconnect"
-            );
-            assert!(
-                revocation_note(&peer)
-                    .as_deref()
-                    .is_some_and(|n| n.contains("generation_expired"))
-            );
-        }
-
-        #[test]
-        fn relay_forgot_connection_uses_fallback_note_when_reason_note_is_empty() {
-            let mut raw = peer_relay_forgot()["connection"].clone();
-            raw["disconnect_reason"]["note"] = json!("   ");
-            let peer: api::Peer = serde_json::from_value(raw).expect("parse relay-forgot peer");
-            assert!(relay_forgot(&peer));
-            assert_eq!(link_status(&peer), "Ended, the relay forgot it");
-            assert_eq!(
-                revocation_note(&peer).as_deref(),
-                Some("The relay no longer knows this connection, so nothing more can pass on it.")
-            );
-        }
-
         #[gpui::test]
         fn sample_preview_handles_changes_locally_without_backbone_requests(
             cx: &mut gpui::TestAppContext,
@@ -1814,21 +1998,24 @@ mod tests {
                 conn.update(cx, |p, cx| p.preview(true, cx));
             });
             harness.draw();
-            let generation = harness.read(|pane, cx| {
-                let p = pane.connections.as_ref().unwrap().read(cx);
-                let sample = p.preview.as_ref().expect("sample preview active");
-                let Some(Selection::Peer(key)) = &p.live.selected else {
-                    panic!("expected a selected sample peer, got {:?}", p.live.selected);
-                };
-                let peer = sample
-                    .overview
-                    .connections
-                    .iter()
-                    .find(|c| c.connection == *key)
-                    .expect("selected sample peer present");
-                assert_eq!(peer.state, "connected");
-                key.generation.clone()
+            // The preview opens on its list; open a connected sample peer.
+            let generation = harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    assert_eq!(p.live.selected, None);
+                    let sample = p.preview.as_ref().expect("sample preview active");
+                    let peer = sample
+                        .overview
+                        .connections
+                        .iter()
+                        .find(|c| c.state == "connected")
+                        .expect("a connected sample peer");
+                    let key = peer.connection.clone();
+                    p.pick(Some(Selection::Peer(key.clone())), cx);
+                    key.generation
+                })
             });
+            harness.draw();
             assert_eq!(generation.len(), 32);
             assert!(generation.bytes().all(|b| b.is_ascii_hexdigit()));
 

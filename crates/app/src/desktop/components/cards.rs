@@ -689,7 +689,7 @@ pub fn busy_button(id: impl Into<SharedString>, label: impl Into<SharedString>) 
         .child(label.into())
 }
 
-pub(super) fn spinner(id: impl Into<gpui::ElementId>, color: Rgba) -> Div {
+pub fn spinner(id: impl Into<gpui::ElementId>, color: Rgba) -> Div {
     let t = tokens();
     let size = t.size.dot + t.space.s4;
     div()

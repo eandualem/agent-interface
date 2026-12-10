@@ -51,11 +51,7 @@ static INTRO_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static SETUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_PROFILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static SETUP_IDENTITY: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-static PEER_LISTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static TERMS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-/// At most this many minimised peer lists are kept, so the file stays small.
-/// They are kept in the order they were minimised, so the oldest gives way.
-const MAX_PEER_LISTS: usize = 512;
 
 /// How panes show their header now.
 pub fn pane_headers() -> PaneHeaders {
@@ -90,9 +86,6 @@ pub struct Settings {
     pub setup_profile: Option<String>,
     /// The Git name and email typed for that profile, if any.
     pub setup_identity: Option<(String, String)>,
-    /// The workspaces whose Connections peer list was minimised, each by
-    /// its profile and workspace (see `views::connections`).
-    pub minimised_peer_lists: Vec<String>,
     /// The Terms of Service and Privacy Policy version accepted, and when,
     /// in RFC 3339 (see `terms`).
     pub terms: Option<(String, String)>,
@@ -113,7 +106,6 @@ impl Default for Settings {
             setup_done: false,
             setup_profile: None,
             setup_identity: None,
-            minimised_peer_lists: Vec::new(),
             terms: None,
         }
     }
@@ -216,28 +208,6 @@ impl Settings {
             };
             settings.setup_identity = text("git_name").zip(text("git_email"));
         }
-        if let Some(lists) = table
-            .get("connections")
-            .and_then(|connections| connections.get("minimised"))
-            .and_then(toml::Value::as_array)
-        {
-            let mut keys: Vec<String> = lists
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .filter(|key| {
-                    !key.is_empty() && key.len() <= 256 && !key.chars().any(char::is_control)
-                })
-                .map(str::to_owned)
-                .collect();
-            // The newest are last: a repeated key counts where it was last
-            // listed, and an over-long list keeps the newest.
-            let mut seen = std::collections::HashSet::new();
-            keys.reverse();
-            keys.retain(|key| seen.insert(key.clone()));
-            keys.reverse();
-            keys.drain(..keys.len().saturating_sub(MAX_PEER_LISTS));
-            settings.minimised_peer_lists = keys;
-        }
         if let Some(terms) = table.get("terms").and_then(toml::Value::as_table) {
             let text = |key| {
                 terms
@@ -307,15 +277,6 @@ impl Settings {
                 ));
             }
         }
-        if !self.minimised_peer_lists.is_empty() {
-            let keys = self
-                .minimised_peer_lists
-                .iter()
-                .map(|key| toml::Value::String(key.clone()).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            text.push_str(&format!("\n[connections]\nminimised = [{keys}]\n"));
-        }
         if let Some((version, at)) = &self.terms {
             text.push_str(&format!(
                 "\n[terms]\nversion = {}\naccepted_at = {}\n",
@@ -351,9 +312,6 @@ impl Settings {
         *SETUP_IDENTITY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_identity.clone();
-        *PEER_LISTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.minimised_peer_lists.clone();
         *TERMS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.terms.clone();
@@ -380,51 +338,12 @@ impl Settings {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
-            minimised_peer_lists: PEER_LISTS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
             terms: TERMS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
         }
     }
-}
-
-/// Whether the Connections peer list saved as `key` is minimised.
-pub fn peer_list_minimised(key: &str) -> bool {
-    PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .any(|saved| saved == key)
-}
-
-/// Remember whether the peer list `key` is minimised, without saving it.
-/// When the list is full, the one minimised longest ago gives way.
-pub fn set_peer_list_minimised(key: &str, minimised: bool) {
-    let mut keys = PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    keys.retain(|saved| saved != key);
-    if minimised {
-        if keys.len() >= MAX_PEER_LISTS {
-            keys.remove(0);
-        }
-        keys.push(key.to_owned());
-    }
-}
-
-/// Forget the minimised peer lists of the workspace `workspace`, and say
-/// whether any went. A key is `profile/workspace`, or the workspace alone.
-pub fn forget_peer_list_of(workspace: &str) -> bool {
-    let mut keys = PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let before = keys.len();
-    keys.retain(|key| key.rsplit_once('/').map_or(key.as_str(), |(_, id)| id) != workspace);
-    keys.len() != before
 }
 
 /// The dragged navigation panel width in pixels, if any.
@@ -1136,7 +1055,6 @@ mod tests {
             setup_done: true,
             setup_profile: Some("prof_1-a".into()),
             setup_identity: Some(("Ada \"L\"".into(), String::new())),
-            minimised_peer_lists: vec!["prof-a/ws-1".into(), "ws-2".into()],
             terms: Some(("2026-01".into(), "2026-01-02T03:04:05Z".into())),
         };
         let parsed = Settings::parse(&settings.to_toml());
@@ -1212,38 +1130,5 @@ mod tests {
             Some(PathBuf::from("/acct/.config/agent-interface/settings.toml"))
         );
         assert_eq!(path_from(None, None, || None), None);
-    }
-
-    #[test]
-    fn peer_lists_deduplicate_evict_oldest_and_forget_by_workspace() {
-        // Parse deduplicates to the newest occurrence, drops control/empty keys,
-        // and keeps only the newest MAX_PEER_LISTS entries.
-        let mut raw = String::from("[connections]\nminimised = [\"\", \"bad\\u0007\", \"dup\", ");
-        for i in 0..(MAX_PEER_LISTS + 3) {
-            raw.push_str(&format!("\"k-{i}\", "));
-        }
-        raw.push_str("\"dup\"]\n");
-        let parsed = Settings::parse(&raw);
-        assert_eq!(parsed.minimised_peer_lists.len(), MAX_PEER_LISTS);
-        assert_eq!(parsed.minimised_peer_lists.last().unwrap(), "dup");
-        assert_eq!(parsed.minimised_peer_lists.first().unwrap(), "k-4");
-
-        // Live per-profile peer list tracking forgets only the target workspace across profiles.
-        Settings::default().apply();
-        set_peer_list_minimised("prof-a/ws-1", true);
-        set_peer_list_minimised("prof-b/ws-1", true);
-        set_peer_list_minimised("ws-1", true);
-        set_peer_list_minimised("prof-a/ws-2", true);
-        set_peer_list_minimised("ws-10", true);
-        assert!(peer_list_minimised("prof-a/ws-1"));
-        assert!(forget_peer_list_of("ws-1"));
-        assert!(!peer_list_minimised("prof-a/ws-1"));
-        assert!(!peer_list_minimised("prof-b/ws-1"));
-        assert!(!peer_list_minimised("ws-1"));
-        assert!(peer_list_minimised("prof-a/ws-2"));
-        assert!(peer_list_minimised("ws-10"));
-        assert!(!forget_peer_list_of("ws-1"));
-        set_peer_list_minimised("prof-a/ws-2", false);
-        assert!(!peer_list_minimised("prof-a/ws-2"));
     }
 }

@@ -365,6 +365,13 @@ impl NameField {
         field
     }
 
+    /// Make the field multiline, where Enter starts a new line, or one line,
+    /// where Enter sends: for a field that serves a one-line form and a note.
+    pub fn set_multiline(&mut self, multiline: bool, cx: &mut Context<Self>) {
+        self.text.feedback = multiline;
+        cx.notify();
+    }
+
     /// The same multiline field drawn `height` tall, such as one line inside
     /// a caller's one-line frame.
     pub fn with_height(mut self, height: f32) -> Self {
