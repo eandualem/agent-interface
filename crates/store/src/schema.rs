@@ -1,5 +1,5 @@
 use agent_interface_core::{
-    AgentSection, Attachment, Direction, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
+    AgentSection, Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
 };
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -141,11 +141,19 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         kind = ViewKind::Agent;
         section = Some(AgentSection::Policies);
     }
+    // The feed a Workspace view was left on. One this version does not know,
+    // or on another kind, opens on Waiting on You rather than failing.
+    let feed = item
+        .get("view_feed")
+        .and_then(Value::as_str)
+        .and_then(Feed::parse)
+        .filter(|feed| kind == ViewKind::Reports && *feed != Feed::Waiting);
     let view = View {
         kind,
         agent,
         section,
         registration_id,
+        feed,
     };
     if !view.is_valid() {
         return Err(format!(
@@ -268,6 +276,7 @@ fn node(
             "view_agent",
             "view_section",
             "view_registration_id",
+            "view_feed",
         ]
         .iter()
         .any(|key| item.contains_key(*key))

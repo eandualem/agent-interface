@@ -147,6 +147,9 @@ pub struct View {
     pub section: Option<AgentSection>,
     /// Durable registration captured for a profile-bound agent view.
     pub registration_id: Option<String>,
+    /// The feed a Workspace view was left on; none for every other kind, and
+    /// none means Waiting on You.
+    pub feed: Option<Feed>,
 }
 
 impl View {
@@ -157,6 +160,7 @@ impl View {
             agent: None,
             section: None,
             registration_id: None,
+            feed: None,
         }
     }
 
@@ -167,15 +171,35 @@ impl View {
             agent: Some(name),
             section,
             registration_id: None,
+            feed: None,
+        }
+    }
+
+    /// Whether `other` is this view, whichever feed it shows.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.agent == other.agent
+            && self.section == other.section
+            && self.registration_id == other.registration_id
+    }
+
+    /// Whether two panes hold the same view, or both none, whichever feed
+    /// each shows.
+    pub fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.is_same(b),
+            (a, b) => a.is_none() && b.is_none(),
         }
     }
 
     /// Whether the agent and section fit the kind: only an agent view names an
-    /// agent, and it alone may open on a section.
+    /// agent, and it alone may open on a section; only a Workspace view has a
+    /// feed.
     pub fn is_valid(&self) -> bool {
         let agent = self.kind == ViewKind::Agent;
         agent == self.agent.is_some()
             && (agent || self.section.is_none())
+            && (self.kind == ViewKind::Reports || self.feed.is_none())
             && self.registration_id.as_ref().is_none_or(|id| {
                 agent
                     && id.len() == 32
@@ -246,6 +270,53 @@ impl ViewKind {
     /// The kind with this saved name.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+
+/// The feeds of the Workspace view: its bar's five in order, then
+/// Interactions, which the bar does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// Decisions waiting for the person's answer.
+    Waiting,
+    /// Answers to questions asked of an agent.
+    Responses,
+    /// Where each agent is heading.
+    Plans,
+    /// Authored documents.
+    Documents,
+    /// Tables agents keep up to date.
+    Sheets,
+    /// Conversations with each agent.
+    Interactions,
+}
+
+impl Feed {
+    /// Every feed, in order.
+    pub const ALL: [Self; 6] = [
+        Self::Waiting,
+        Self::Responses,
+        Self::Plans,
+        Self::Documents,
+        Self::Sheets,
+        Self::Interactions,
+    ];
+
+    /// The saved name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Responses => "responses",
+            Self::Plans => "plans",
+            Self::Documents => "documents",
+            Self::Sheets => "sheets",
+            Self::Interactions => "interactions",
+        }
+    }
+
+    /// The feed with this saved name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feed| feed.as_str() == name)
     }
 }
 

@@ -21,6 +21,7 @@ impl Browser {
             .navigation
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window))
+            && !self.profile_flow_here(cx)
             && self
                 .keyboard_pane()
                 .and_then(|pane| self.views.get(&pane.id))
@@ -419,6 +420,7 @@ impl Browser {
         self.watched_browsers.clear();
         // Another library's panes may share these IDs.
         self.openings.clear();
+        self.unsaved_feeds.clear();
         self.section_saving = None;
         self.watched_swarms.clear();
         self.editing = None;
@@ -1075,6 +1077,68 @@ impl Browser {
         }
     }
 
+    /// Save the feed of each Workspace pane switched in this window, so it
+    /// reopens there; a pane switched only in another window keeps its saved
+    /// feed. A switch stays unsaved until a save holding it lands, so one made
+    /// while another save ran, or whose save met another window's edit, is
+    /// saved after the next save lands.
+    pub(super) fn save_feeds(&mut self, cx: &mut Context<Self>) {
+        if self.unsaved_feeds.is_empty()
+            || self.saving
+            || self.save_failed
+            || self.pending_save.is_some()
+        {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+            // The reader's wake finds nothing left to draw.
+            if !self.window_hidden {
+                cx.notify();
+            }
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let mut saved = HashMap::new();
+        for tab in layout
+            .model()
+            .workspaces
+            .iter()
+            .flat_map(|space| &space.tabs)
+        {
+            tab.tree.for_each_leaf(&mut |leaf| {
+                if let Some(view) = leaf
+                    .view
+                    .as_ref()
+                    .filter(|view| view.kind == agent_interface_core::ViewKind::Reports)
+                {
+                    saved.insert(leaf.id.clone(), view.feed);
+                }
+            });
+        }
+        let views = &self.views;
+        let feeds: HashMap<String, Option<agent_interface_core::Feed>> = self
+            .unsaved_feeds
+            .iter()
+            .filter_map(|id| {
+                let shown = views.get(id)?.0.read(cx).view.feed;
+                (saved.get(id)? != &shown).then(|| (id.clone(), shown))
+            })
+            .collect();
+        // What is saved already, or no longer a Workspace pane here, is done.
+        self.unsaved_feeds.retain(|id| feeds.contains_key(id));
+        let (base, mut proposed) = layout.save_snapshot();
+        if proposed.set_feeds(|pane| feeds.get(pane).copied()) {
+            self.pending_save = Some((base, proposed));
+            self.feeds_saving = true;
+            // The notice of an edit that met another window's stays.
+            let notice = self.save_notice.take();
+            self.save(cx);
+            self.save_notice = notice;
+        }
+    }
+
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
@@ -1129,6 +1193,7 @@ impl Browser {
             let (base, local, result) = work.await;
             let _ = this.update(cx, |browser, cx| {
                 browser.saving = false;
+                let feeds = std::mem::take(&mut browser.feeds_saving);
                 match result {
                     Ok(result) => {
                         if let Some(layout) = &mut browser.layout {
@@ -1158,7 +1223,9 @@ impl Browser {
                         }
                         browser.shell_to_open = if result.conflict { browser.shell_after_save = None; None } else { browser.shell_after_save.take() };
                         browser.start_reader(cx);
-                        if result.conflict {
+                        // Feeds that met another window's edit are saved
+                        // again on the latest layout below.
+                        if result.conflict && !feeds {
                             // A profile's binding that did not land left no shells.
                             browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
@@ -1171,14 +1238,24 @@ impl Browser {
                             browser.bind_workspace(item, connection, &name, cx);
                         }
                         browser.first_open_saved(!result.conflict, cx);
-                        if let Some(reorder) = browser.finish_queued_reorder(Some(&result)) {
+                        // A feeds-only save that met another window's edit
+                        // left no notice, so a drop made during it still lands.
+                        let reorder = if feeds && result.conflict {
+                            browser.queued_reorder.take()
+                        } else {
+                            browser.finish_queued_reorder(Some(&result))
+                        };
+                        if let Some(reorder) = reorder {
                             browser.drop_reorder(reorder, cx);
                         }
+                        browser.save_feeds(cx);
                     }
                     Err(error) => {
                         // A drop made during the failed save is not applied,
                         // and a drag under way can no longer land.
                         browser.finish_queued_reorder(None);
+                        // Retry saving sends the same feeds-only save.
+                        browser.feeds_saving = feeds;
                         browser.reorder_target = None;
                         browser.save_failed = true;
                         browser.pending_save = Some((base, local));
@@ -1251,6 +1328,8 @@ impl Browser {
             self.openings.remove(&pane);
         }
         self.pending_creation = None;
+        self.unsaved_feeds.clear();
+        self.feeds_saving = false;
         self.creation_from = None;
         self.shell_after_save = None;
         self.shell_to_open = None;

@@ -2,7 +2,7 @@
 //! not persist records or start/stop processes. Rename operations normalize
 //! proposed names; creation methods expect caller-validated values.
 
-use crate::{Attachment, Direction, Layout, Leaf, Node, Tab, View, Workspace};
+use crate::{Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// The destination, attachment and view captured when a session chooser opens.
@@ -27,7 +27,7 @@ impl AttachmentTarget {
                 && tab.tree.leaves().iter().any(|pane| {
                     pane.id == self.pane
                         && pane.attachment == self.attachment
-                        && pane.view == self.view
+                        && View::same_or_none(pane.view.as_ref(), self.view.as_ref())
                 })
         });
         unchanged && layout.choose_pane(&self.pane) && layout.attach(attachment)
@@ -295,6 +295,33 @@ impl Layout {
         pane.empty = false;
         pane.view = Some(view);
         true
+    }
+
+    /// Set the feed of each Workspace view whose pane `feed` names, by pane
+    /// ID, in every workspace; whether one changed.
+    pub fn set_feeds(&mut self, feed: impl Fn(&str) -> Option<Option<Feed>>) -> bool {
+        fn visit(node: &mut Node, feed: &impl Fn(&str) -> Option<Option<Feed>>) -> bool {
+            match node {
+                Node::Leaf(leaf) => match (&mut leaf.view, feed(&leaf.id)) {
+                    (Some(view), Some(shown))
+                        if view.kind == ViewKind::Reports && view.feed != shown =>
+                    {
+                        view.feed = shown;
+                        true
+                    }
+                    _ => false,
+                },
+                Node::Split { first, second, .. } => {
+                    let first = visit(first, feed);
+                    visit(second, feed) || first
+                }
+            }
+        }
+        let mut changed = false;
+        for tab in self.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            changed |= visit(&mut tab.tree, &feed);
+        }
+        changed
     }
 
     /// Capture the current workspace's identity and name for a guarded inline edit.

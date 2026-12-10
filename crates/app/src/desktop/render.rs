@@ -209,7 +209,7 @@ impl Render for Browser {
                     let pane = pane.read(cx);
                     shown
                         .iter()
-                        .any(|(leaf, view)| leaf == id && &pane.view == view)
+                        .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
                         // A hidden saved pane keeps where it was, such as an open
                         // document, its scroll and its chat. Access is read afresh:
                         // a hidden one would keep its browser stream open.
@@ -285,7 +285,7 @@ impl Render for Browser {
                         pane.view.kind != agent_interface_core::ViewKind::Access
                             || shown
                                 .iter()
-                                .any(|(leaf, view)| leaf == id && &pane.view == view)
+                                .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
                     });
                     self.reconcile.selection_key = Some((selection_rev, drag_visitor));
                 }
@@ -582,6 +582,7 @@ impl Render for Browser {
                 };
                 let agents = active_roster.clone().unwrap_or_default();
                 let reports = view.kind == agent_interface_core::ViewKind::Reports;
+                let feed = view.feed;
                 let browser = cx.entity().downgrade();
                 let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
                     browser
@@ -599,12 +600,26 @@ impl Render for Browser {
                 if self.window_hidden {
                     pane.read(cx).set_visible(false, false, cx);
                 }
-                if let Some(owed) = self.openings.remove(&id)
-                    && active_place
-                        .as_ref()
-                        .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
-                {
-                    pane.update(cx, |pane, cx| pane.open_on(owed.opening, window, cx));
+                // A pane just chosen opens on what was chosen; a saved one on
+                // the feed it was left on.
+                let opening = self
+                    .openings
+                    .remove(&id)
+                    .filter(|owed| {
+                        active_place
+                            .as_ref()
+                            .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
+                    })
+                    .map(|owed| owed.opening)
+                    .or_else(|| feed.map(views::Opening::Section));
+                if let Some(opening) = opening {
+                    pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
+                    // A link can open another feed before the pane's events
+                    // are heard, so that one is saved from here.
+                    if pane.read(cx).view.feed != feed {
+                        self.unsaved_feeds.insert(id.clone());
+                        cx.defer_in(window, |browser, _, cx| browser.save_feeds(cx));
+                    }
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
@@ -748,6 +763,10 @@ impl Render for Browser {
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)
+                                }
+                                views::ViewEvent::Feed => {
+                                    browser.unsaved_feeds.insert(leaf.clone());
+                                    browser.save_feeds(cx);
                                 }
                                 views::ViewEvent::Connect => {
                                     // As the panel's Connect a profile: Connections
@@ -1398,12 +1417,15 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
+                        && !browser.profile_flow_here(cx)
                         && let Some(pane) = browser
                             .keyboard_pane()
                             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
                             .map(|leaf| leaf.id.clone())
                         && let Some((chooser, _)) = browser.new_panes.get(&pane)
-                        && chooser.update(cx, |chooser, cx| chooser.key(key, cx))
+                        && chooser.update(cx, |chooser, cx| {
+                            chooser.key(key, cx) || chooser.type_into(key, window, cx)
+                        })
                     {
                         cx.stop_propagation();
                         return;
@@ -1413,6 +1435,7 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
+                        && !browser.profile_flow_here(cx)
                         && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
                         && let Some((view, _)) = browser.views.get(&pane)
                         // A held Escape's repeats never step out of a view

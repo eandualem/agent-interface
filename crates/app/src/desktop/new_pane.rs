@@ -1036,6 +1036,11 @@ impl NewPane {
     pub(super) fn is_visible(&self) -> bool {
         self.visible
     }
+
+    #[cfg(test)]
+    pub(super) fn query_for_test(&self) -> &str {
+        &self.query
+    }
 }
 
 impl Drop for NewPane {
@@ -1084,6 +1089,34 @@ impl NewPane {
             }
             _ => return false,
         }
+        true
+    }
+
+    /// Type to search: a printable key that reached the chooser while the
+    /// navigation holds the keyboard moves it to the prompt with that
+    /// character, so the prompt never looks focused yet ignores letters.
+    pub fn type_into(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = &key.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return false;
+        }
+        let Some(text) = key
+            .key_char
+            .as_deref()
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        else {
+            return false;
+        };
+        let query = format!("{}{text}", self.query);
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.field
+            .update(cx, |field, cx| field.set_value(&query, cx));
         true
     }
 }

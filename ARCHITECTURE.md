@@ -1016,7 +1016,17 @@ saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A
 saved section the Agent view no longer has (`permissions`) opens on the
 Overview, and a saved pane of the retired local Artifacts view opens as an
-empty pane offering the chooser.
+empty pane offering the chooser. A Workspace pane records the feed it shows
+(`view_feed`: `responses`, `plans`, `documents`, `sheets` or `interactions`;
+absent for Waiting on You) and reopens on it. A window saves each switch made
+in it, and only those, so a switch in another window is kept. A switch stays
+unsaved until a save holding it lands: one made while another save runs, or
+whose save met another window's edit, is saved after the next save lands, and
+Discard drops it. Neither a saved feed nor a
+feed refreshed from another window moves the keyboard. Pane
+identity ignores the feed, so a pending save never rebuilds the pane. A feed
+this version does not know, or a feed on another kind of view, opens on
+Waiting on You rather than failing; earlier versions ignore the key.
 
 Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):

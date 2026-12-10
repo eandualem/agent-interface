@@ -51,8 +51,8 @@ sudo pacman -S --needed curl git tmux ttf-dejavu fontconfig libxkbcommon-x11 mes
 On Fedora:
 
 ```sh
-sudo dnf install curl git tmux dejavu-sans-fonts fontconfig libxkbcommon-x11 mesa-libEGL vulkan-loader \
-  webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk
+sudo dnf install curl git tmux dejavu-sans-fonts dejavu-sans-mono-fonts fontconfig libxkbcommon-x11 \
+  mesa-libEGL vulkan-loader webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
 For Chinese, Japanese or Korean text, also install a CJK font such as Noto CJK.

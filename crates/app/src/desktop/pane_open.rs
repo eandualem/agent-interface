@@ -193,12 +193,7 @@ impl Browser {
         let Some(owner) = self.pane_owner(pane) else {
             return;
         };
-        if self.open_view(
-            pane,
-            View::of(agent_interface_core::ViewKind::Reports),
-            window,
-            cx,
-        ) {
+        if self.open_view(pane, workspace_view(&opening), window, cx) {
             self.openings.insert(
                 pane.to_owned(),
                 Owed {
@@ -268,16 +263,13 @@ impl Browser {
                 else {
                     return;
                 };
+                let view = workspace_view(&opening);
                 owed = Some(Owed {
                     workspace,
                     owner,
                     opening,
                 });
-                proposed.show_view(
-                    &tab,
-                    &added,
-                    View::of(agent_interface_core::ViewKind::Reports),
-                )
+                proposed.show_view(&tab, &added, view)
             }
         };
         if !shown {
@@ -922,6 +914,16 @@ pub(super) fn setup_agent_layout(
             source_socket: None,
         }));
     added.then_some((base, proposed))
+}
+
+/// The workspace view a pane opening on `opening` saves: on the feed a
+/// section names, so it reopens there.
+fn workspace_view(opening: &views::Opening) -> View {
+    let mut view = View::of(agent_interface_core::ViewKind::Reports);
+    if let views::Opening::Section(section) = opening {
+        view.feed = Some(*section).filter(|feed| *feed != views::Section::Waiting);
+    }
+    view
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Schema-v2 and read-only SQLite compatibility.
 
-use agent_interface_core::{AgentSection, Direction, Node, View, ViewKind};
+use agent_interface_core::{AgentSection, Direction, Feed, Node, View, ViewKind};
 use agent_interface_store::{Document, MAX_RECORD_BYTES, Store};
 use rusqlite::Connection;
 use std::path::Path;
@@ -294,6 +294,44 @@ fn retired_views_and_sections_still_open() {
         pane.view.and_then(|view| view.section),
         Some(AgentSection::Overview)
     );
+}
+
+#[test]
+fn workspace_view_keeps_its_feed_and_an_unknown_one_opens_waiting() {
+    let pane = |record: &str| match &parse(record).unwrap().model().workspaces[0].tabs[0].tree {
+        Node::Split { second, .. } => match second.as_ref() {
+            Node::Leaf(pane) => pane.clone(),
+            Node::Split { .. } => panic!(),
+        },
+        Node::Leaf(_) => panic!(),
+    };
+    let feed = |keys: &str| {
+        pane(&RECORD.replacen("\"empty\": true", keys, 1))
+            .view
+            .and_then(|view| view.feed)
+    };
+    assert_eq!(
+        feed("\"view\": \"reports\", \"view_feed\": \"sheets\""),
+        Some(Feed::Sheets)
+    );
+    // From a later version, or on another kind: Waiting on You, not a failure.
+    assert_eq!(
+        feed("\"view\": \"reports\", \"view_feed\": \"later\""),
+        None
+    );
+    assert_eq!(feed("\"view\": \"team\", \"view_feed\": \"sheets\""), None);
+
+    let base = parse(&RECORD.replacen("\"empty\": true", "\"view\": \"reports\"", 1)).unwrap();
+    let mut local = base.model().clone();
+    assert!(local.set_feeds(|id| (id == "000000000005").then_some(Some(Feed::Plans))));
+    let saved = base.with_model(&local, Path::new("layouts.db")).unwrap();
+    assert_eq!(
+        pane(saved.raw_json()).view.and_then(|view| view.feed),
+        Some(Feed::Plans)
+    );
+    assert!(local.set_feeds(|_| Some(None)));
+    let saved = saved.with_model(&local, Path::new("layouts.db")).unwrap();
+    assert!(!saved.raw_json().contains("view_feed"));
 }
 
 #[test]
