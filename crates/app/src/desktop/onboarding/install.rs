@@ -499,7 +499,11 @@ fn explain(line: &str) -> String {
     if line.is_empty() {
         return "It stopped with an error. Try again.".into();
     }
-    let line: String = line.chars().take(200).collect();
+    let cut = line.chars().count() > 200;
+    let mut line: String = line.chars().take(if cut { 199 } else { 200 }).collect();
+    if cut {
+        line.push('\u{2026}');
+    }
     format!("It stopped with an error: {line}")
 }
 

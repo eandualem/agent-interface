@@ -132,5 +132,8 @@ fn a_message_is_kept_without_controls_direction_or_zero_width_characters() {
         );
     }
     assert_eq!(super::one_line("  é  ok\t\tnow "), "é ok now");
-    assert_eq!(super::one_line(&"x".repeat(400)).chars().count(), 300);
+    let cut = super::one_line(&"x".repeat(400));
+    assert_eq!(cut.chars().count(), 300);
+    assert!(cut.ends_with('\u{2026}'));
+    assert_eq!(super::one_line(&"x".repeat(300)), "x".repeat(300));
 }
