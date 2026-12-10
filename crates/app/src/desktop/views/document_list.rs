@@ -347,7 +347,7 @@ fn table(
 ) -> gpui::Div {
     let mut toolbar = listing::toolbar();
     if let Some(field) = &pane.find {
-        toolbar = toolbar.child(listing::search(
+        toolbar = toolbar.child(listing::toolbar_search(
             field,
             "Find a document",
             focused,
@@ -366,33 +366,26 @@ fn table(
         ),
         _ => None,
     };
-    let mut chips = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(tokens().space.s6))
-        .child(
-            listing::filter_chip(
-                "documents-all-agents",
-                "All agents",
-                shown.total,
-                filter.agent.is_none() && author.is_none(),
-            )
-            .on_click(cx.listener(|pane, _, _, cx| {
-                pane.reports.list.agent = None;
-                if matches!(
-                    pane.reports.query,
-                    views::ReportQuery::Documents(_, Some(_))
-                ) {
-                    pane.reports.query = views::ReportQuery::Documents(None, None);
-                    pane.reports.previous.clear();
-                    pane.refetch(true, cx);
-                }
-                cx.notify();
-            })),
-        );
+    let mut chips = listing::chips().child(
+        listing::filter_chip(
+            "documents-all-agents",
+            "All agents",
+            shown.total,
+            filter.agent.is_none() && author.is_none(),
+        )
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.reports.list.agent = None;
+            if matches!(
+                pane.reports.query,
+                views::ReportQuery::Documents(_, Some(_))
+            ) {
+                pane.reports.query = views::ReportQuery::Documents(None, None);
+                pane.reports.previous.clear();
+                pane.refetch(true, cx);
+            }
+            cx.notify();
+        })),
+    );
     if let Some(author) = &author {
         chips = chips.child(listing::filter_chip(
             "documents-author",
@@ -440,8 +433,7 @@ fn table(
             cx.notify();
         })),
     );
-    toolbar = toolbar
-        .child(chips)
+    let buttons = ui::toolbar_end()
         // Adding one is the list's own doing, so it sits with the list.
         .children(super::additions::button(
             pane,
@@ -455,8 +447,9 @@ fn table(
                     cx.notify();
                 })),
         );
-    let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
     let compact = pane.reports.width.compact();
+    let toolbar = listing::filters(toolbar, chips, buttons, compact);
+    let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
     if shown.rows.is_empty() {
         let (title, line) = listing::empty_reason(
             shown,

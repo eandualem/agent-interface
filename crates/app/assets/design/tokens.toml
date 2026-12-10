@@ -310,6 +310,7 @@ minimap_stroke = 1.0        # thin strokes in state symbols
 workspace_block_padding = 8.0
 pane_number_width = 8.0     # tab and pane numbers
 view_toolbar = 36.0         # a view's control row
+toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares
 view_footer = 30.0          # a view's key-hint row
 chip = 22.0                 # filter chips and segmented controls

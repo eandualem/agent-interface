@@ -830,7 +830,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
-    let toolbar = ui::view_toolbar()
+    let toolbar = ui::wrapping_view_toolbar()
         .child(
             ui::back_button("documents-back", "Documents").on_click(cx.listener(
                 |pane, _, _, cx| {
@@ -843,6 +843,8 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .child(
             ui::text(
                 div()
+                    .flex_grow(1.)
+                    .flex_basis(px(t.size.toolbar_title))
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -870,37 +872,39 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 cx,
             ),
         ))
-        .child(div().flex_1())
-        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
-        .children(pane.share.clone())
         .child(
-            ui::chip(
-                "document-author",
-                format!("More from {}", metadata.author()),
-                false,
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.documents.clear();
-                pane.reports.open = None;
-                pane.reports.agent = None;
-                // The list then shows one author: no agent chip narrows it.
-                pane.reports.list.agent = None;
-                pane.reports.list.cursor = None;
-                pane.reports.list.archived = false;
-                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
-                pane.reports.previous.clear();
-                pane.refetch(true, cx);
-            })),
-        )
-        .child(
-            ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
-                |pane, _, _, cx| {
-                    // Read again from Git as well: commits may have arrived.
-                    pane.documents.clear();
-                    pane.refetch(false, cx);
-                    watch_unread(pane, cx);
-                },
-            )),
+            ui::toolbar_end()
+                .children(super::share_menu::origin_line(metadata.origin.as_ref()))
+                .children(pane.share.clone())
+                .child(
+                    ui::chip(
+                        "document-author",
+                        format!("More from {}", metadata.author()),
+                        false,
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.documents.clear();
+                        pane.reports.open = None;
+                        pane.reports.agent = None;
+                        // The list then shows one author: no agent chip narrows it.
+                        pane.reports.list.agent = None;
+                        pane.reports.list.cursor = None;
+                        pane.reports.list.archived = false;
+                        pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
+                        pane.reports.previous.clear();
+                        pane.refetch(true, cx);
+                    })),
+                )
+                .child(
+                    ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
+                        |pane, _, _, cx| {
+                            // Read again from Git as well: commits may have arrived.
+                            pane.documents.clear();
+                            pane.refetch(false, cx);
+                            watch_unread(pane, cx);
+                        },
+                    )),
+                ),
         );
     let newer = next.map(|next| {
         let newer = revision_of(metadata, next);

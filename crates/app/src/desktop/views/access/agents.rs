@@ -153,12 +153,7 @@ impl Pane {
                 cx.notify();
             }))
         });
-        // In a narrow pane its chips go to more lines, not out of sight.
-        ui::view_toolbar()
-            .h_auto()
-            .min_h(px(t.size.view_toolbar))
-            .flex_wrap()
-            .py(px(t.space.s6))
+        ui::wrapping_view_toolbar()
             .child(
                 ui::field_frame(false)
                     .w(px(t.size.access_filter))

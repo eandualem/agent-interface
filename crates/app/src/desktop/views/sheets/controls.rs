@@ -61,7 +61,7 @@ impl Sheets {
                 .child(gpui::deferred(menu).with_priority(1));
         }
         Some(
-            ui::view_toolbar()
+            ui::wrapping_view_toolbar()
                 .child(
                     ui::back_button("sheets-back", "Sheets")
                         .on_click(cx.listener(|s, _, _, cx| s.back(cx))),
@@ -69,6 +69,8 @@ impl Sheets {
                 .child(
                     ui::text(
                         div()
+                            .flex_grow(1.)
+                            .flex_basis(px(t.size.toolbar_title))
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -92,24 +94,26 @@ impl Sheets {
                         }),
                     ),
                 ))
-                .child(div().flex_1())
-                .children(super::super::share_menu::origin_line(
-                    open.record.origin.as_ref(),
-                ))
                 .child(
-                    ui::action(
-                        "sheet-copy",
-                        "copy",
-                        if self.selection.is_some() {
-                            "Copy selected values"
-                        } else {
-                            "Copy displayed values"
-                        },
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
-                )
-                .child(self.share.clone())
-                .child(export),
+                    ui::toolbar_end()
+                        .children(super::super::share_menu::origin_line(
+                            open.record.origin.as_ref(),
+                        ))
+                        .child(
+                            ui::action(
+                                "sheet-copy",
+                                "copy",
+                                if self.selection.is_some() {
+                                    "Copy selected values"
+                                } else {
+                                    "Copy displayed values"
+                                },
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+                        )
+                        .child(self.share.clone())
+                        .child(export),
+                ),
         )
     }
 
@@ -329,32 +333,25 @@ impl Sheets {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::super::listing::{self, Column, Part};
-        let mut toolbar = listing::toolbar().child(listing::search(
+        let toolbar = listing::toolbar().child(listing::toolbar_search(
             &self.search,
             "Find a sheet",
             focused,
             &self.reveal,
             cx,
         ));
-        let mut chips = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(tokens().space.s6))
-            .child(
-                listing::filter_chip(
-                    "sheets-all-agents",
-                    "All agents",
-                    shown.total,
-                    self.list.agent.is_none(),
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.list.agent = None;
-                    cx.notify();
-                })),
-            );
+        let mut chips = listing::chips().child(
+            listing::filter_chip(
+                "sheets-all-agents",
+                "All agents",
+                shown.total,
+                self.list.agent.is_none(),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.list.agent = None;
+                cx.notify();
+            })),
+        );
         let (agents, folded) = shown.chips(&self.list);
         for (agent, count) in agents {
             let pick = agent.clone();
@@ -391,7 +388,7 @@ impl Sheets {
                 cx.notify();
             })),
         );
-        toolbar = toolbar.child(chips).child(
+        let buttons = ui::toolbar_end().child(
             listing::archived_button("sheets-archived", shown.archived, self.list.archived)
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.list.archived = !s.list.archived;
@@ -399,8 +396,9 @@ impl Sheets {
                     cx.notify();
                 })),
         );
-        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
         let compact = self.width.compact();
+        let toolbar = listing::filters(toolbar, chips, buttons, compact);
+        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
         if shown.rows.is_empty() {
             let (title, line) = listing::empty_reason(
                 shown,

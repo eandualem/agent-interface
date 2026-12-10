@@ -726,6 +726,47 @@ pub(super) fn search(
         .child(super::connections::hinted(field, hint, cx))
 }
 
+/// The search field first in a list's toolbar: from half its width, so the
+/// list's buttons can stay beside it in a narrow list, up to all of it
+/// where there is room.
+pub(super) fn toolbar_search(
+    field: &Entity<NameField>,
+    hint: &'static str,
+    focused: bool,
+    reveal: &Reveal,
+    cx: &gpui::App,
+) -> Div {
+    let t = tokens();
+    search(field, hint, focused, reveal, cx)
+        .flex_grow(1.)
+        .flex_basis(px(t.size.list_search / 2.0))
+        .max_w(px(t.size.list_search))
+}
+
+/// The toolbar's filter chips. Sized to their natural width, they take a
+/// line of their own when the search beside them leaves too little room,
+/// and wrap within it, instead of stacking one chip per line.
+pub(super) fn chips() -> Div {
+    div()
+        .flex_auto()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(tokens().space.s6))
+}
+
+/// The toolbar's chips and the list's own buttons, after its search. In a
+/// compact list the buttons stay beside the search and the chips take the
+/// line below, rather than leaving the buttons a line of their own.
+pub(super) fn filters(toolbar: Div, chips: Div, buttons: Div, compact: bool) -> Div {
+    if compact {
+        toolbar.child(buttons).child(chips.w_full())
+    } else {
+        toolbar.child(chips).child(buttons)
+    }
+}
+
 /// A filter in the toolbar with its count; in the accent while it is on.
 pub(super) fn filter_chip(
     id: impl Into<SharedString>,

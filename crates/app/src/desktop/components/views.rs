@@ -516,6 +516,27 @@ pub fn view_toolbar() -> Div {
     )
 }
 
+/// A view toolbar that goes to more lines in a narrow pane rather than
+/// cutting off what is at its end.
+pub fn wrapping_view_toolbar() -> Div {
+    let t = tokens();
+    view_toolbar()
+        .h_auto()
+        .min_h(px(t.size.view_toolbar))
+        .flex_wrap()
+        .py(px(t.space.s6))
+}
+
+/// A reader's controls at the toolbar's end: kept together at the right,
+/// on a line of their own when the title leaves them too little room.
+pub fn toolbar_end() -> Div {
+    div()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(tokens().space.s8))
+}
+
 /// A view's bottom row: keys with what they do, then a note on the right.
 pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
     let t = tokens();
