@@ -140,7 +140,8 @@ fn said(event: &Event) -> Option<String> {
             .unwrap_or_else(|| "Setup said nothing more.".into()),
     })
 }
-/// Setup's own message as a sentence: capitalised, ending in a stop.
+/// Setup's own message as a sentence: capitalised, ending in a stop unless
+/// setup already cut it short with an ellipsis.
 fn sentence(message: &str) -> String {
     let message = message.trim();
     let mut chars = message.chars();
@@ -149,7 +150,7 @@ fn sentence(message: &str) -> String {
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default();
     out.push_str(chars.as_str());
-    if !out.ends_with(['.', '!', '?']) {
+    if !out.ends_with(['.', '!', '?', '\u{2026}']) {
         out.push('.');
     }
     out
