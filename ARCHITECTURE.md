@@ -554,8 +554,9 @@ Subsequent settings saves include the accepted terms as usual.
   has its own home, so the GitHub CLI sign-in and SSH keys of the person's own
   account are not visible to its agents. Running `gh auth login` and `gh auth setup-git` in a
   shell in that profile is the supported way today.
-- First run's setup sets up the Default profile and its login service only,
-  and restarts no service. Under WSL it needs systemd enabled in
+- First run's setup makes the person's first profile (named on its first
+  screen, Personal unless they change it), or keeps the one this computer
+  already has, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
   `/etc/wsl.conf`; without it setup can't start the login service and first run
   offers Continue with terminals. WSL has not been verified with this flow.
 
@@ -738,8 +739,8 @@ reads nothing until it shows. A Reports pane's source also pauses while Sheets,
 Plans or Interactions draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
-that way keeps its panes' Document and artifact pages. A pane the layout hides
-keeps its open Document's page hidden and lets its artifact pages go. Revealing a
+that way keeps its panes' Document pages. A pane the layout hides keeps its
+open Document's page hidden. Revealing a
 chooser refreshes session availability and Team data, preserving its text and
 selection while those reads finish. Agent Usage refreshes every 15 seconds, like
 the team-wide Usage view. Skill previews keep their 256 KiB limit.
@@ -787,7 +788,8 @@ it showed before. The shared sidebar row for agents and swarm members shows the
 agent's nonzero running and queued counts from its roster entry. The counts are
 still current when only the foreground state is stale. An offline row or an
 unavailable roster suppresses them. Each icon and number fits or hides as a
-unit, and a fresh idle agent with runs has a dot inside its ring at any width.
+unit, and an idle or stale agent with runs of its own shows the waiting
+symbol, a ring with pause bars, at any width.
 
 After publishing each roster, the worker reads the active runs with
 `GET /api/runs`, but only while an agent reports queued or running runs or
@@ -1011,7 +1013,10 @@ each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
-Policies section and is written in the new form with the next change.
+Policies section and is written in the new form with the next change. A
+saved section the Agent view no longer has (`permissions`) opens on the
+Overview, and a saved pane of the retired local Artifacts view opens as an
+empty pane offering the chooser.
 
 Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
@@ -1089,12 +1094,7 @@ to is kept (up to 4,096 answers), and an answer never named so is keyed by
 the number alone, which holds no pin or archive: its reader offers neither
 until a read names the chain. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the
-archive are app-local sets of those keys alone. Marks kept before answers
-were named by their time hold the number alone (`response_marks`): the first
-unfiltered read of the newest answers in a run gives each such mark to the
-answer of that number, unless a mark lies past the newest number, which
-shows the numbering began again; then the numbered marks of all three
-stores are dropped once and the log says so. Unlike Documents', which
+archive are app-local sets of those keys alone. Unlike Documents', which
 keep each pinned or archived document's metadata, they list only chains among
 the answers read: a pinned or archived answer older than the newest 500 shows
 after **Older responses**. The search folds each answer's text to lower case
@@ -1121,8 +1121,8 @@ closed, a card with a thread and a message box while open.
 No authored HTML can reach it. It retains its thread and draft by provider,
 author and record identity while its saved pane exists, including hidden tabs.
 Hidden readers pause polling. One the layout hides, as on switching tabs, keeps
-an open Document's web surface hidden and releases an artifact's; a minimised or
-covered window keeps both. Delivery workers
+an open Document's web surface hidden; a minimised or covered window keeps it
+showing. Delivery workers
 can still finish and retain their result. On explicit send,
 `roster::feedback` re-reads the exact record, checks the original stable author ID
 and current registered name, then uses the existing authenticated `/api/messages`
@@ -1210,8 +1210,7 @@ so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
 Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
 Connections, Access and registration-pinned Agent views (requiring matching
-live-status ownership); the local `Artifacts` view also works without a profile
-connection (built before requiring a connection for the remaining views). Usage range changes and Activity refreshes share the
+live-status ownership). Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
@@ -1354,8 +1353,7 @@ not read, and the reader says to update the app. A revision learned to be too
 large only by reading it, such as a pinned document's newer revision, keeps
 its metadata, checked as strictly as an openable one's, and drops only its
 HTML: the reader shows its size and revision links, its pin keeps the size,
-and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog. No
-local artifact is automatically imported under an authenticated author name.
+and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog.
 
 A Document carries no code of its own. To show a change or a passage of code
 it holds a pointer to Git: `<figure data-backbone-diff="1" data-repo="owner/name"
@@ -1495,15 +1493,6 @@ it; its tagged JSON, which reads nothing here, is still shown.
   filter it: a listed path with no change is not shown, and a diff with no
   changes in its paths shows "0 files changed".
 
-The experimental Artifacts pane is independent of Backbone. `app::artifacts`
-copies a UTF-8 HTML document and small metadata record into an immutable UUID
-directory under the selected library's `artifacts/`, publishing by atomic
-rename. The CLI does this without starting a window, tmux client or daemon.
-Discovery reads metadata off the UI thread every two seconds while the list
-is visible, not while a document is open, and once when the list shows again;
-the catalog retains the newest 200 entries. HTML is read only on opening a
-document and is limited to 4 MiB, including inline assets.
-
 `desktop::views::artifact_web` is the system-webview boundary. On macOS and
 Linux it creates a Wry/WebKit child view only for an opened document, positions
 it in the pane's content rectangle, and runs the host theme script
@@ -1601,7 +1590,7 @@ WebKit's platform processes belong to the renderer; the app adds no daemon.
 Linux uses WebKitGTK on X11, with XWayland on Wayland desktops and WSLg;
 the integration and event loop are described below.
 
-Artifacts use a private in-memory URL, an ephemeral browser session and a
+Documents use a private in-memory URL, an ephemeral browser session and a
 content policy that permits inline HTML/CSS/JavaScript, SVG, canvas and data
 assets but blocks external resources, network requests, frames and form
 submission. A Document kept from a peer's share is served with
@@ -1714,8 +1703,8 @@ build-time advisory exception are described below.
   the existing process integration, and resident-memory readings in
   the terminal tests and the benchmark; `native-fs` uses its system types.
   MIT OR Apache-2.0.
-- **`wry` 0.57.1:** system WebKit child views for HTML Documents and legacy
-  artifacts on macOS and Linux, pinned exactly. MIT OR Apache-2.0.
+- **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
+  and Linux, pinned exactly. MIT OR Apache-2.0.
   The local `native/wry` patch enables the Linux process sandbox before view
   construction. It does not render terminals or supply a bundled browser engine.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
@@ -1793,8 +1782,7 @@ build-time advisory exception are described below.
   frames of agents' browsers from Base64. The benchmark encodes the inline
   images of its stress-test Documents with it.
 - **`serde` 1.0.230, `serde_json` 1.0.157, `uuid` 1.28.0 and `tempfile` 3.27.0:** existing workspace
-  dependencies also used by artifact metadata, publication IDs and atomic
-  staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
+  dependencies. `tempfile` 3.27.0 is a caret requirement, used in production by the
   app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
   image staging) for atomic writes and staging, by `test-support` and the
   benchmark for private tmux and work directories, and as a dev-dependency by
@@ -3067,9 +3055,8 @@ inspection and retains that registration, runtime and verified connection for
 refreshes. List-derived navigation supplies its observed registration
 immediately. Retained requests always include `expected_registration_id`;
 replacement or removal invalidates the target. Native Agent cards consume this
-retained context. The service reports no permissions of an agent's runtime, so
-the card's Permissions section says that runtime permission inspection is
-unsupported; no local runtime files or home directories are read.
+retained context. The service reports no permissions of an agent's runtime,
+and the card reads no local runtime files or home directories.
 
 Native pane and attachment choosers retain an explicit discovery origin. Bound
 constructors use the verified connection for both session and team observations;
@@ -3495,8 +3482,8 @@ observations only: actual admission repeats the check atomically. This local
 journal rule does not replace the provider's own request serialization.
 
 First run makes the person's first profile with New profile's steps and binds a
-workspace to it through the same handshake as any profile. The Default profile
-that setup keeps or makes remains. tmux-only use, with no Backbone, stays
+workspace to it through the same handshake as any profile. A first profile
+this computer already has is kept rather than made again. tmux-only use, with no Backbone, stays
 unbound.
 
 A profile workspace separates connecting from a failed connection (showing the

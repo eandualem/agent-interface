@@ -17,15 +17,6 @@ which one needs you, and read their answers and documents beside the work.
 
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/workspace-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/media/workspace-light.png">
-    <img alt="The Agent Interface window: a sidebar of tabs and agents with three needing attention, a builder agent's terminal, a reviewer agent asking a question, and the Skills view." src="docs/media/workspace-light.png">
-  </picture>
-</p>
-<p align="center"><em>Illustration with example data.</em></p>
-
 ## One system for agent work
 
 Agent Interface and Agent Backbone

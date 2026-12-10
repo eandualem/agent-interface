@@ -1,5 +1,6 @@
-//! The native peer list and agent-to-agent thread. Sample records are loaded
-//! only after the person explicitly opens the preview and live in this pane.
+//! The native connections list and each connection's page. Sample records
+//! are loaded only after the person explicitly opens the preview and live in
+//! this pane.
 use super::{
     NameEvent, NameField, colors,
     selection::{self, Selectable, Selection},

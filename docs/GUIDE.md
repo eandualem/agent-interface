@@ -4,8 +4,7 @@ Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
-Backbone; a workspace without a profile holds terminals and existing
-**Artifacts** panes.
+Backbone; a workspace without a profile holds terminals.
 
 Before anything else, the first launch asks you to accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
@@ -47,8 +46,8 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 ## Navigate and use terminals
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
-**panes**. Each pane holds a terminal session, a native view such as Skills,
-or an experimental HTML artifact.
+**panes**. Each pane holds a terminal session or a native view such as
+Skills.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -153,9 +152,10 @@ resize it. The button beside the workspace name collapses the panel to a
 narrow rail: the workspace tile (click it for the workspace menu), the tabs by
 number, the agents that need you or are at work and how many others there are,
 Connections and the workspace switcher. The button under the tile expands it
-again, and the app keeps the choice. Panes are cards with a header naming what
-runs there; the focused pane has an accent ring and the others are slightly
-dimmed. The status row under the panes shows the keys for the current mode
+again, and the app keeps the choice. Panes are cards; a terminal pane's header
+names what runs there (Settings shows headers always, on hover or not at all)
+and a view draws its own. The focused pane has an accent ring and the others
+are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys for the current mode
 (those that don't fit give way, the last first) and the saved state, and
 **agents shown** hides the agents section.
 
@@ -168,8 +168,8 @@ elsewhere, such as with `backbone presence`. The app never guesses your
 presence from what you do, and what each state changes is up to Agent
 Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
-A pane's header shows who is in it on the left and what it runs on at the
-right: the mark the agent's CLI shows in its own terminal, named on hover, and
+A terminal pane's header shows who is in it on the left and, for an agent,
+what it runs on at the right: the mark the agent's CLI shows in its own terminal, named on hover, and
 a shield, with a check when the agent is set to start sandboxed and a cross when
 it is not. A change to that setting applies from the agent's next start.
 Double-click a pane header to expand it, then double-click again or press Escape
@@ -1017,7 +1017,7 @@ The list follows tmux within a few seconds of a change. Custom tmux
 prefix bindings, terminal input methods
 and key-release events are not yet wired into the product UI.
 
-## Read answers and interactive artifacts
+## Read answers and documents
 
 In a workspace with a profile, choose a workspace view in an empty pane to read
 what Agent Backbone keeps for you. A bar at the top of every workspace view
@@ -1052,9 +1052,7 @@ says so and **Read the correction** opens the correction itself. A wide table sc
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this
-computer; nothing leaves Agent Backbone. Pins and marks kept by an earlier
-version stay with their answers, unless Agent Backbone has begun numbering
-its answers again since. A correction whose first answer cannot be read yet
+computer; nothing leaves Agent Backbone. A correction whose first answer cannot be read yet
 cannot be pinned or archived until it can. Up and Down move through the list, P
 pins or unpins and E archives. The list reads the newest 500 answers; **Older
 responses** reads further back.
@@ -1264,43 +1262,6 @@ document larger than this version opens is still listed, and opening it says
 to update the app. Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
-
-Existing **Artifacts** panes hold agent-created HTML documents in the current
-library and work without Agent Backbone. This legacy view uses the same system renderer as Documents but is no longer
-offered in the new-pane chooser.
-To publish a document, run the installed binary. On macOS it is inside the
-app bundle:
-
-```sh
-"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" \
-  artifact publish report.html --title "Architecture report" --author "worker"
-```
-
-On Linux the installer links it at `~/.local/bin/agent-interface`; the full
-path works even when that folder is not on your `PATH`:
-
-```sh
-"$HOME/.local/bin/agent-interface" \
-  artifact publish report.html --title "Architecture report" --author "worker"
-```
-
-A source build takes the same arguments after
-`cargo run -p agent-interface-app --`. Add
-`--data-dir PATH` to select another library, using the same path as its window.
-Publication prints JSON containing the new document's ID, title, author and
-time. It copies the file, so the source can subsequently move or change.
-The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
-not a verified identity. The open Artifacts list discovers publications within
-its next two-second refresh and lists at most the newest 200 documents. Choose a document to open it in that pane.
-
-Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
-Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
-External scripts, styles, images and network requests do not load. Links cannot
-leave the document; downloads, popups, frames and form submissions are disabled.
-The document cannot call terminal commands or the Agent Backbone API. Store any
-results that must survive as part of the published HTML: document state resets
-when it is reloaded, closed or hidden by switching tabs or expanding another
-pane. Publication persists until its local artifact directory is removed.
 
 Documents follow the app’s active light or dark theme. The reader supplies text,
 surface, link and control colours. Authored layout, images, SVG and canvas remain

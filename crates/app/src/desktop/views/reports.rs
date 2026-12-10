@@ -348,28 +348,20 @@ pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Contex
     super::documents::watch_unread(pane, cx);
 }
 
-/// The records of `page` a reader can step through, in list order: none
-/// over Waiting on You, which lists decisions rather than records.
-pub(super) fn listed<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<&'a ReportItem> {
-    if pane.reports.query == ReportQuery::Waiting {
-        return Vec::new();
-    }
-    page.items.iter().collect()
-}
-
 /// Open the newer (`by < 0`) or older record beside the open one.
 pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut Context<ViewPane>) {
     let Some(open) = &pane.reports.open else {
         return;
     };
     let page = pane.reports.feed.clone().unwrap_or_else(|| page.clone());
-    let listed = listed(pane, &page);
-    let Some(at) = listed.iter().position(|item| item.id == open.id) else {
+    let Some(at) = page.items.iter().position(|item| item.id == open.id) else {
         return;
     };
-    if let Some(item) = at.checked_add_signed(by).and_then(|next| listed.get(next)) {
-        let item = (*item).clone();
-        open_record(pane, item, cx);
+    if let Some(item) = at
+        .checked_add_signed(by)
+        .and_then(|next| page.items.get(next))
+    {
+        open_record(pane, item.clone(), cx);
     }
 }
 
@@ -415,10 +407,12 @@ fn reader_toolbar(
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
     let page = pane.reports.feed.as_ref().unwrap_or(page);
-    let listed = listed(pane, page);
+    let listed = &page.items;
     let at = listed.iter().position(|listed| listed.id == item.id);
     let author = item.author.clone();
-    let alone = alone(pane, at.is_some());
+    // One opened from Interactions has no list to move through, and none of
+    // its author's records to show.
+    let alone = pane.from_interactions;
     ui::view_toolbar()
         .child(
             ui::back_button(
@@ -467,14 +461,6 @@ fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
         .get(&item.author)
         .filter(|_| item.registered)?;
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
-}
-
-/// Whether the open record stands alone, `listed` saying whether it is in
-/// the list read for it: one opened from Interactions, or over Waiting on
-/// You, which lists no records. It has no list to move through, and none of
-/// its author's records to show.
-fn alone(pane: &ViewPane, listed: bool) -> bool {
-    pane.from_interactions || (!listed && pane.reports.query == ReportQuery::Waiting)
 }
 
 /// An open answer, read-only, with its conversation beside it.
@@ -574,10 +560,8 @@ fn reader(
         }
     }
     let note = "authored answer · read-only";
-    let feed = pane.reports.feed.as_ref().unwrap_or(page);
-    let listed = listed(pane, feed).iter().any(|listed| listed.id == item.id);
     let mut hints = vec![("esc", "back")];
-    if !alone(pane, listed) {
+    if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
     }
     if pane.conversation.is_some() {
@@ -621,8 +605,8 @@ pub(super) fn body(
     if matches!(pane.reports.query, ReportQuery::Responses(_)) {
         return super::inbox::body(pane, page, window, cx);
     }
-    // Waiting on You reads decisions, not records: a page of records read
-    // for it has nothing to list.
+    // Waiting on You before its decisions are read, over the records of the
+    // section it came from: its bar alone.
     div()
         .size_full()
         .flex()

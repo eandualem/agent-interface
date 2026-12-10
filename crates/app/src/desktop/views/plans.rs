@@ -1,4 +1,4 @@
-//! Plans in Reports & updates: the plans agents publish to Agent Backbone,
+//! Plans in the Workspace view: the plans agents publish to Agent Backbone,
 //! one per agent, read from `/api/agent-plans`. The section opens on every
 //! agent's direction side by side and zooms into one agent's plan, a
 //! direction and a work item (`plan_tree`). This view only reads them.
@@ -1245,7 +1245,6 @@ mod tests {
                 ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
-                    None,
                     pane_agents,
                     test_folders(),
                     window,

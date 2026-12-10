@@ -122,7 +122,11 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         Some(value) => Some(
             value
                 .as_str()
-                .and_then(AgentSection::parse)
+                // Earlier versions had a Permissions section with nothing in it.
+                .and_then(|name| match name {
+                    "permissions" => Some(AgentSection::Overview),
+                    name => AgentSection::parse(name),
+                })
                 .ok_or_else(|| format!("{at}.view_section: unknown section"))?,
         ),
     };
@@ -192,7 +196,16 @@ fn node(
         if socket.is_some() && session.is_none() {
             return Err(format!("{at}.source_socket: socket without an attachment"));
         }
-        let view = view(item, session.is_some() || empty, at)?;
+        // Earlier versions had a local Artifacts view; its pane opens on the
+        // chooser.
+        let retired = session.is_none()
+            && !empty
+            && item.get("view").and_then(Value::as_str) == Some("artifacts");
+        let view = if retired {
+            None
+        } else {
+            view(item, session.is_some() || empty, at)?
+        };
         // Previous schema-v2 readers show this extension as an empty chooser.
         // An occupied leaf written by an older reader takes precedence.
         let connections = empty && item.get("connections_pane") == Some(&Value::Bool(true));
@@ -201,7 +214,7 @@ fn node(
         } else {
             view
         };
-        let empty = empty && !connections;
+        let empty = (empty || retired) && !connections;
         let remote_profile = if socket.as_deref() == Some(REMOTE_SOURCE) {
             item.get("remote_profile")
                 .map(|value| {

@@ -1,4 +1,4 @@
-//! Native information views and local HTML artifacts shown beside terminals.
+//! Native information views shown beside terminals.
 //!
 //! A [`ViewPane`] exists while its pane is saved in the layout, shown or
 //! not, so it keeps what it shows while hidden; an Access pane only while
@@ -8,7 +8,6 @@
 //! the design boards. Every view stays inside its pane: choosing a skill or a
 //! policy opens it in the same pane through `reader`, with a way back. Backbone
 //! supplies record reads; a separate native composer sends explicit feedback.
-//! Artifacts have their own local catalog and an isolated system-webview renderer rather than a Backbone worker.
 
 use std::{
     cell::{Cell, RefCell},
@@ -44,7 +43,6 @@ mod additions;
 mod agent;
 mod archive;
 pub(super) mod artifact_web;
-mod artifacts;
 mod bound_snapshot;
 mod clock;
 mod connections;
@@ -72,7 +70,6 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
-mod response_marks;
 pub(super) mod seen;
 mod selection;
 mod share_menu;
@@ -103,7 +100,6 @@ pub(super) fn about(kind: ViewKind) -> About {
         ViewKind::Connections => ("link-2", "Connections"),
         ViewKind::Tags => ("hash", "Tags"),
         ViewKind::Reports => ("message-square", "Workspace"),
-        ViewKind::Artifacts => ("layout-grid", "Artifacts"),
         ViewKind::Access => ("shield", "Access"),
     };
     About { icon, label }
@@ -216,10 +212,10 @@ pub(super) enum Records {
     Held,
 }
 
-/// Which kind of Reports & updates section a pane shows.
+/// Which kind of Workspace section a pane shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// A record feed: waiting on you, updates, answers or documents.
+    /// Waiting on You, Responses or Documents.
     Records,
     Plans,
     Interactions,
@@ -362,7 +358,6 @@ pub(super) struct ViewPane {
     /// Whether this pane is visible; its conversations read Backbone only then.
     visible: Rc<Cell<bool>>,
     documents: documents::State,
-    artifacts: Option<Entity<artifacts::ArtifactPane>>,
     sheets: Option<Entity<sheets::Sheets>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
@@ -374,7 +369,7 @@ pub(super) struct ViewPane {
     /// Leaving was asked for while a conversation had unfinished work, and
     /// the pane said so; asking again leaves anyway.
     leave_warned: bool,
-    /// The Reports & updates section shown when it is not a record feed.
+    /// Which Workspace section the pane shows.
     pub(super) shown: Shown,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
@@ -854,15 +849,15 @@ impl ViewPane {
 
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
-        self.artifacts.is_some() || documents::selected(self).is_some()
+        documents::selected(self).is_some()
     }
 
     /// Whether the pane can be seen; whether it just became visible, for
     /// [`Self::wake`], and whether it just left the layout, for
     /// [`Self::release_images`]. Hidden with `dispose`, as when the layout no
-    /// longer shows it, its document page is hidden too, keeping its scroll,
-    /// and its other native pages go; hidden with the window, it only pauses
-    /// and keeps them, with their scroll and controls.
+    /// longer shows it, its document page is hidden too, keeping its scroll;
+    /// hidden with the window, it only pauses and keeps the page showing,
+    /// with its scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
         let left = dispose && !visible && self.visible.get();
         // Hidden, its agent card no longer wants the read in flight.
@@ -881,9 +876,6 @@ impl ViewPane {
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
         }
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).set_visible(visible, dispose);
-        }
         (appeared, left)
     }
 
@@ -899,7 +891,7 @@ impl ViewPane {
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
-    /// interactions, an agent card, artifacts and the open record's
+    /// interactions, an agent card and the open record's
     /// conversation otherwise wait for their next poll.
     /// The view source reads at once by itself. Drawn again, the pane and
     /// its children bring their ages up to date and wake for the next.
@@ -914,12 +906,6 @@ impl ViewPane {
         if let Some(conversation) = &self.conversation {
             conversation_refreshed =
                 conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
-        }
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.update(cx, |artifacts, cx| {
-                artifacts.rescan(cx);
-                cx.notify();
-            });
         }
         match self.shown {
             Shown::Plans => {
@@ -981,36 +967,15 @@ impl ViewPane {
             .surface
             .borrow_mut()
             .occlude(occluded || share_open);
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).occlude(occluded);
-        }
     }
 
-    pub fn focus_native(&self, cx: &gpui::App) {
+    pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).focus_parent();
-        }
     }
 
-    /// A view in a workspace without a profile: only the local artifact
-    /// catalog has anything to show there.
-    pub fn new(
-        view: View,
-        directory: Option<PathBuf>,
-        folders: Folders,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new_with(
-            view,
-            directory,
-            Default::default(),
-            folders,
-            None,
-            window,
-            cx,
-        )
+    /// A view in a workspace without a profile, which asks for one.
+    pub fn new(view: View, folders: Folders, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with(view, Default::default(), folders, None, window, cx)
     }
 
     /// A view in a workspace with a profile, reading through its verified
@@ -1066,26 +1031,16 @@ impl ViewPane {
     pub fn new_bound(
         view: View,
         connection: Connection,
-        directory: Option<PathBuf>,
         agents: crate::desktop::agent_status::LiveAgents,
         folders: Folders,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with(
-            view,
-            directory,
-            agents,
-            folders,
-            Some(connection),
-            window,
-            cx,
-        )
+        Self::new_with(view, agents, folders, Some(connection), window, cx)
     }
 
     fn new_with(
         view: View,
-        directory: Option<PathBuf>,
         agents: crate::desktop::agent_status::LiveAgents,
         folders: Folders,
         connection: Option<Connection>,
@@ -1132,7 +1087,6 @@ impl ViewPane {
             conversation: None,
             visible: Rc::new(Cell::new(true)),
             documents: documents::State::default(),
-            artifacts: None,
             sheets: None,
             plans: None,
             interactions: None,
@@ -1247,17 +1201,6 @@ impl ViewPane {
             pane._search
                 .push(cx.subscribe(&card, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.bound_agent = Some(card);
-            return pane;
-        }
-        if pane.view.kind == ViewKind::Artifacts {
-            let artifacts = cx.new(|cx| artifacts::ArtifactPane::new(directory, cx));
-            pane._search
-                .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
-                    cx.emit(ViewEvent::Focus)
-                }));
-            pane._search
-                .push(cx.subscribe(&artifacts, |pane, _, _: &Leave, cx| pane.leave(cx)));
-            pane.artifacts = Some(artifacts);
             return pane;
         }
         let Some(connection) = pane.connection.clone() else {
@@ -1394,7 +1337,6 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
-                        let read = update.is_ok();
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -1417,7 +1359,7 @@ impl ViewPane {
                             && pane.reports.open.is_none()
                             && matches!(pane.reports.query, views::ReportQuery::Responses(_))
                         {
-                            inbox::refreshed(pane, read, cx);
+                            inbox::refreshed(pane, cx);
                         }
                         if pane.visible.get()
                             && pane.shown == Shown::Records
@@ -1446,7 +1388,6 @@ impl ViewPane {
             ViewKind::Tags => Request::Tags,
             ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
-            ViewKind::Artifacts => unreachable!("artifacts have no Agent Backbone source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             // A profile's agent card reads through its own connection.
             ViewKind::Agent => unreachable!("agent cards have no view source"),
@@ -2248,10 +2189,6 @@ impl ViewPane {
             {
                 return true;
             }
-            if let Some(artifacts) = self.artifacts.clone() {
-                return artifacts.update(cx, |artifacts, cx| artifacts.close_open(cx))
-                    || self.leave_on(key, cx);
-            }
             if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
                 && card.update(cx, |card, cx| card.keep_on_escape(cx))
             {
@@ -2528,9 +2465,6 @@ impl ViewPane {
         }
         if let Some(access) = &self.access {
             return div().size_full().child(access.clone());
-        }
-        if let Some(artifacts) = &self.artifacts {
-            return div().size_full().child(artifacts.clone());
         }
         if let Some(view) = self
             .interactions

@@ -150,7 +150,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 }
             });
             cx.on_action(|_: &Quit, cx| {
-                // Deferred: the action may have come from the Settings window.
+                // Deferred: the action may have come from Settings.
                 // Termination by the system (the Dock's Quit, logging out)
                 // does not pass here and cannot be refused; edits not yet
                 // saved in the theme editor are then lost, as the editor's
@@ -167,7 +167,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 }
                 // Dispatch currently borrows the originating window. Open after it
                 // returns, retaining that window's identity even if focus changes.
-                // With only Settings open, start a window on the default library.
+                // With no workspace window open, start one on the default library.
                 match browser_window(cx) {
                     Some(window) => cx.defer(move |cx| {
                         let _ = window.update(cx, |browser, _, cx| browser.open_another(cx));

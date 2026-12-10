@@ -8,7 +8,6 @@
 
 mod adoption;
 mod agent_browser;
-pub mod artifacts;
 mod code_figures;
 pub mod desktop;
 mod diagnostics;

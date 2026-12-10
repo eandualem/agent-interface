@@ -148,7 +148,6 @@ mod view_tests {
                 ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
-                    None,
                     pane_agents,
                     test_folders(),
                     window,

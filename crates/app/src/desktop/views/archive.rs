@@ -97,28 +97,6 @@ pub(super) fn set(origin: &Identity, kind: Kind, id: &str, archived: bool, cx: &
     }
 }
 
-/// The numbers of the responses `origin_key` archived by number alone.
-pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
-    super::response_marks::numbered(&lock().responses, origin_key)
-}
-
-/// Give each archive `origin_key` keeps by number alone to the chain of that
-/// number among `chains`, each with the time its first answer was published.
-pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
-    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
-        cx.default_global::<Archived>();
-        save();
-    }
-}
-
-/// Drop every archive `origin_key` keeps for a response by number alone.
-pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
-    if super::response_marks::forget(&mut lock().responses, origin_key) {
-        cx.default_global::<Archived>();
-        save();
-    }
-}
-
 /// Archive one document at once, keeping it as it is now.
 pub(super) fn archive_document(origin: &Identity, metadata: &DocumentMetadata, cx: &mut gpui::App) {
     let key = key(origin, &metadata.document_id);

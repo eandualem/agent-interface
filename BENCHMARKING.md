@@ -181,8 +181,8 @@ URIs:
 ```
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
-the 4 MiB (4,194,304-byte) limit on a local artifact's UTF-8 HTML, inline images
-included; served Documents accept up to 32 MiB (33,554,432 bytes). Optional
+4 MiB (4,194,304 bytes) of UTF-8 HTML, inline images included; served Documents
+accept up to 32 MiB (33,554,432 bytes). Optional
 `--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-backbone-json="1">`
 blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
 tokenizer control. Use a different `--seed` for each Document that must differ.

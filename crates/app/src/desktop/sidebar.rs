@@ -80,8 +80,8 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
-    /// A tab dropped on the line under the pinned tabs: pin it, or unpin a
-    /// pinned one.
+    /// A tab dropped on the pin row under the pinned tabs: pin it, or unpin
+    /// a pinned one.
     Pin {
         origin: Option<super::navigation_origin::Origin>,
         workspace: String,
@@ -89,12 +89,12 @@ pub(super) enum Reorder {
     },
 }
 
-/// What the tab list's line under the pinned tabs is called while a drag
-/// would land on it.
+/// What the tab list's pin row, under the pinned tabs, is called while a
+/// drag would land on it.
 const PIN_LINE: &str = "pin-line";
 
-/// Where tab `index` of `tabs` sits among the tab list's children: the line
-/// under the pinned tabs comes before the first tab that is not pinned.
+/// Where tab `index` of `tabs` sits among the tab list's children: the pin
+/// row comes before the first tab that is not pinned.
 pub(super) fn tab_row(tabs: &[agent_interface_core::Tab], index: usize) -> usize {
     index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
 }
@@ -168,7 +168,7 @@ fn pin_tab_proposal(
     agent_interface_core::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
-    // Onto the line, an unpinned tab joins the pinned ones above it and a
+    // Onto the pin row, an unpinned tab joins the pinned ones above it and a
     // pinned tab leaves them for the first place below it.
     let pinned = proposed
         .workspace()
@@ -622,7 +622,8 @@ impl Browser {
         cx.refresh_windows();
     }
 
-    /// The current workspace: icon tile, name and tab count, and a chooser.
+    /// The current workspace: icon tile, name, tab count and profile, and the
+    /// button that collapses the panel.
     fn workspace_block(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let origin = self.selected_navigation_origin();
         let menu_origin = origin.clone();

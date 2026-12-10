@@ -39,8 +39,7 @@ struct Entry {
 }
 
 pub(super) enum Route<'a> {
-    /// A workspace without a profile: no Agent Backbone; it holds terminals and
-    /// any existing Artifacts panes.
+    /// A workspace without a profile: no Agent Backbone; it holds terminals.
     Standalone,
     Bound(&'a Connection),
     Unavailable,
@@ -246,7 +245,7 @@ impl Registry {
             .unwrap_or(connection)
     }
 
-    /// Remember a profile's display name for the status row.
+    /// Remember a profile's display name for the panel.
     pub fn remember_name(&mut self, item: &agent_interface_roster::profiles::Item) {
         self.names
             .insert(item.profile_id.clone(), item.display_name.clone());

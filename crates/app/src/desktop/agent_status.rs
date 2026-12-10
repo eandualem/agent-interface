@@ -1169,7 +1169,7 @@ impl Sources {
 }
 
 /// Whether each open navigation window is visible. Only those windows show
-/// the roster; the settings window does not.
+/// the roster.
 #[derive(Default)]
 struct Windows {
     visible: HashMap<gpui::WindowId, bool>,

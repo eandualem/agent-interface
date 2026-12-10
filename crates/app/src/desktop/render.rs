@@ -511,7 +511,7 @@ impl Render for Browser {
                         {
                             layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
                             for (view, _) in browser.views.values() {
-                                view.read(cx).focus_native(cx);
+                                view.read(cx).focus_native();
                             }
                             cx.notify();
                         }
@@ -581,7 +581,6 @@ impl Render for Browser {
                     continue;
                 };
                 let agents = active_roster.clone().unwrap_or_default();
-                let directory = self.directory.clone();
                 let reports = view.kind == agent_interface_core::ViewKind::Reports;
                 let browser = cx.entity().downgrade();
                 let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
@@ -591,10 +590,10 @@ impl Render for Browser {
                         .unwrap_or_default()
                 });
                 let pane = cx.new(|cx| match connection {
-                    Some(connection) => views::ViewPane::new_bound(
-                        view, connection, directory, agents, folders, window, cx,
-                    ),
-                    None => views::ViewPane::new(view, directory, folders, window, cx),
+                    Some(connection) => {
+                        views::ViewPane::new_bound(view, connection, agents, folders, window, cx)
+                    }
+                    None => views::ViewPane::new(view, folders, window, cx),
                 });
                 // Before the section it opens on reads: a hidden window's pane reads nothing.
                 if self.window_hidden {
@@ -839,7 +838,7 @@ impl Render for Browser {
             }
         }
         for (id, (view, _)) in &self.views {
-            // A pane the layout hides goes with its native page; one hidden
+            // A pane the layout hides hides its document page; one hidden
             // only with the window pauses.
             let in_layout = !self.profile_content_unavailable()
                 && shown_ids.contains(id.as_str())
@@ -1189,7 +1188,7 @@ impl Render for Browser {
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
                 for (view, _) in browser.views.values() {
-                    view.read(cx).focus_native(cx);
+                    view.read(cx).focus_native();
                 }
             }))
             .capture_key_down(
@@ -1383,7 +1382,7 @@ impl Render for Browser {
                     };
                     if handled {
                         for (view, _) in browser.views.values() {
-                            view.read(cx).focus_native(cx);
+                            view.read(cx).focus_native();
                         }
                         cx.stop_propagation();
                         return;
@@ -1433,7 +1432,7 @@ impl Render for Browser {
                         // Keyboard navigation needs the same native responder
                         // handoff as a click outside the HTML document.
                         for (view, _) in browser.views.values() {
-                            view.read(cx).focus_native(cx);
+                            view.read(cx).focus_native();
                         }
                         if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);

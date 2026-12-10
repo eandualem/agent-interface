@@ -39,7 +39,7 @@ pub struct Workspace {
     /// Optional named native icon, which takes precedence over `icon`.
     pub symbol: Option<String>,
     /// Optional stable provider profile ID. None is a workspace without a profile:
-    /// terminals and any existing Artifacts panes, no Agent Backbone.
+    /// terminals only, no Agent Backbone.
     /// This is a lookup key, never an authenticated connection or credential.
     pub profile_id: Option<String>,
     /// Tabs in saved order.
@@ -189,7 +189,7 @@ impl View {
 /// The views a pane can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
-    /// Agents by repository, with their states.
+    /// Agents by folder, tag, swarm or machine, with their states.
     Team,
     /// Token usage by agent.
     Usage,
@@ -197,25 +197,24 @@ pub enum ViewKind {
     Activity,
     /// Every skill an agent can load, by where it lives, team-wide.
     Skills,
-    /// One agent: its state, rules, connections, skills, policies and usage.
+    /// One agent: its state, connections, skills, policies and usage.
     Agent,
     /// The layers a brief is built from, team-wide.
     Policies,
     /// What each tag gives the agents that carry it.
     Tags,
-    /// Authored progress updates and retained answers.
+    /// The Workspace pane: Waiting on You, Responses, Plans, Documents,
+    /// Sheets and Interactions.
     Reports,
     /// Conversations with other Backbone profiles.
     Connections,
-    /// Locally published HTML documents.
-    Artifacts,
-    /// What each agent may reach, and the requests for more.
+    /// What each agent and browser may reach.
     Access,
 }
 
 impl ViewKind {
-    /// Every kind, in the order the new-pane chooser lists them.
-    pub const ALL: [Self; 11] = [
+    /// Every kind, for reading a saved name.
+    pub const ALL: [Self; 10] = [
         Self::Skills,
         Self::Policies,
         Self::Tags,
@@ -225,7 +224,6 @@ impl ViewKind {
         Self::Agent,
         Self::Reports,
         Self::Connections,
-        Self::Artifacts,
         Self::Access,
     ];
 
@@ -241,7 +239,6 @@ impl ViewKind {
             Self::Tags => "tags",
             Self::Reports => "reports",
             Self::Connections => "connections",
-            Self::Artifacts => "artifacts",
             Self::Access => "access",
         }
     }
@@ -258,8 +255,6 @@ pub enum AgentSection {
     /// Its state, work and held messages.
     #[default]
     Overview,
-    /// What its CLI lets it do without asking.
-    Permissions,
     /// GitHub, sources and other connections.
     Connections,
     /// The skills it loads, and why each reaches it.
@@ -272,9 +267,8 @@ pub enum AgentSection {
 
 impl AgentSection {
     /// Every section, in tab order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Overview,
-        Self::Permissions,
         Self::Connections,
         Self::Skills,
         Self::Policies,
@@ -285,7 +279,6 @@ impl AgentSection {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Overview => "overview",
-            Self::Permissions => "permissions",
             Self::Connections => "connections",
             Self::Skills => "skills",
             Self::Policies => "policies",

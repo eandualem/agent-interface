@@ -1,6 +1,6 @@
-//! The status row along the bottom of the window: where you are and your
-//! presence there, the keys for the current mode, the agents toggle and the
-//! saved state.
+//! The status row under the panes: the profile's presence and what its
+//! agents run in the background, or the mode you are in; the keys for the
+//! current mode, the agents toggle and the saved state.
 
 use agent_interface_roster::profiles::{AddError, presence::PresenceState};
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -77,7 +77,7 @@ impl Browser {
 
     pub(super) fn status_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        // Left: where you are, or the mode you are in.
+        // Left: presence and background runs, or the mode you are in.
         // Its end is cut where the right side begins, never drawn under it.
         let mut left = div()
             .flex()

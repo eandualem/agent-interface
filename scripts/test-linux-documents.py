@@ -188,7 +188,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 return found
 
             # The fixture tab has a distinct label so a partially loaded frame
-            # cannot mistake the sidebar/breadcrumb for the Documents section.
+            # cannot mistake the panel for the Documents section.
             click('Documents')
             wait_for(lambda: any(p.startswith('/api/documents?') for p in requests), 'document list request')
             click('Renderer')

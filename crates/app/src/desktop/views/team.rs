@@ -1,4 +1,4 @@
-//! Team: who works where. Agents grouped by repository, tag or swarm, with
+//! Team: who works where. Agents grouped by folder, tag, swarm or machine, with
 //! their states; ⌥-click opens an agent's card beside this pane.
 
 use std::collections::{BTreeMap, HashSet};

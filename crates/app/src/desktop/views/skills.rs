@@ -1,5 +1,6 @@
-//! Skills: every skill an agent can load, team-wide, by where it lives (the
-//! shared store, repositories, user-level directories, plugins) or by tag.
+//! Skills: every skill an agent can load, team-wide, by where it lives: the
+//! shared store by the tags it is shared with, repositories and user-level
+//! directories.
 //! Rows never name an agent; they say how a skill is delivered. Choosing a
 //! skill reads its SKILL.md in this pane.
 

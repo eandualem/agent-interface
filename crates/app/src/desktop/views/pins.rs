@@ -209,26 +209,6 @@ fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
     true
 }
 
-/// The numbers of the responses `origin_key` pinned by number alone.
-pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
-    super::response_marks::numbered(&lock().responses, origin_key)
-}
-
-/// Give each pin `origin_key` keeps by number alone to the chain of that
-/// number among `chains`, each with the time its first answer was published.
-pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
-    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
-        changed(cx);
-    }
-}
-
-/// Drop every pin `origin_key` keeps for a response by number alone.
-pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
-    if super::response_marks::forget(&mut lock().responses, origin_key) {
-        changed(cx);
-    }
-}
-
 /// Pin or unpin a workbook.
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);
@@ -266,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn pins_scope_by_profile_follow_document_revisions_and_adopt_numbered_responses() {
+    fn pins_scope_by_profile_and_follow_document_revisions() {
         let mut pins = Pins::default();
         let prof_a = identity("prof-a");
         let prof_b = identity("prof-b");
@@ -300,9 +280,21 @@ mod tests {
 
         // Sheets, responses, and Lookup stay scoped to the profile origin.
         assert!(pins.toggle_sheet(&prof_a, "sheet-7"));
-        assert!(toggle_response_in(&mut pins, &prof_a, "42"));
-        assert!(toggle_response_in(&mut pins, &prof_a, "99"));
-        assert!(toggle_response_in(&mut pins, &prof_b, "42"));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_a,
+            "42@2026-01-01T00:00:00Z"
+        ));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_a,
+            "99@2026-01-01T00:00:00Z"
+        ));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_b,
+            "42@2026-01-01T00:00:00Z"
+        ));
 
         let origin_a = super::super::seen::origin_key(&prof_a);
         let origin_b = super::super::seen::origin_key(&prof_b);
@@ -310,41 +302,16 @@ mod tests {
             let mut look = Lookup::new(&pins, &origin_a);
             assert!(look.document("doc-1"));
             assert!(look.sheet("sheet-7"));
-            assert!(look.response("42"));
+            assert!(look.response("42@2026-01-01T00:00:00Z"));
+            assert!(look.response("99@2026-01-01T00:00:00Z"));
             assert!(!look.sheet("sheet-other"));
         }
         {
             let mut look = Lookup::new(&pins, &origin_b);
             assert!(!look.document("doc-1"));
             assert!(!look.sheet("sheet-7"));
-            assert!(look.response("42"));
-        }
-
-        // Numbered response adoption rewrites only matched chains for that origin, and forget drops remaining numbered ones.
-        assert_eq!(
-            super::super::response_marks::numbered(&pins.responses, &origin_a),
-            vec![42, 99]
-        );
-        assert!(super::super::response_marks::adopt(
-            &mut pins.responses,
-            &origin_a,
-            &[("42", "2026-01-01T00:00:00Z")],
-        ));
-        {
-            let mut look = Lookup::new(&pins, &origin_a);
-            assert!(!look.response("42"));
             assert!(look.response("42@2026-01-01T00:00:00Z"));
-            assert!(look.response("99"));
+            assert!(!look.response("99@2026-01-01T00:00:00Z"));
         }
-        assert!(super::super::response_marks::forget(
-            &mut pins.responses,
-            &origin_a
-        ));
-        assert!(super::super::response_marks::numbered(&pins.responses, &origin_a).is_empty());
-        // Profile B's numbered response 42 is untouched.
-        assert_eq!(
-            super::super::response_marks::numbered(&pins.responses, &origin_b),
-            vec![42]
-        );
     }
 }
