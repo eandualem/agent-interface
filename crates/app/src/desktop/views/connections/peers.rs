@@ -146,7 +146,7 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
             };
             Entry {
                 selection: Selection::Request(r.request_id.clone()),
-                name: r.display_name.clone(),
+                name: r.name().map(str::to_owned),
                 peer_id: r.peer_id.clone(),
                 connected: false,
                 needs: badge.1 == Badge::Waiting,
@@ -174,7 +174,7 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
         };
         Entry {
             selection: Selection::Peer(p.connection.clone()),
-            name: p.display_name.clone(),
+            name: p.name().map(str::to_owned),
             peer_id: p.connection.peer_id.clone(),
             connected: p.state == "connected",
             badge,
@@ -280,6 +280,10 @@ mod tests {
                 code: api::DisconnectCode::RelayForgot,
                 note: note.into(),
             }),
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         }
     }
 
@@ -297,6 +301,10 @@ mod tests {
             expires_at: "2026-01-01T00:00:00Z".into(),
             state: state.into(),
             generation: None,
+            requested_at: None,
+            answered_at: None,
+            delivery: None,
+            local_name: None,
         }
     }
 
@@ -343,6 +351,7 @@ mod tests {
             ],
             pending_reviews: 1,
             pending_share_reviews: 0,
+            relay: None,
         };
         let counts = HashMap::from([("a1".to_owned(), 1usize)]);
         let summary = Summary::with_counts(overview.clone(), counts.clone());

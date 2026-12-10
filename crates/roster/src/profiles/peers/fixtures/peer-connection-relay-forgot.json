@@ -13,7 +13,11 @@
     "disconnect_reason": {
       "code": "relay_forgot",
       "note": "The relay no longer knows this connection, so nothing more can pass on it; to connect again, send a new connection request."
-    }
+    },
+    "last_message_at": "2026-12-07T09:58:00Z",
+    "ended_at": "2026-12-07T10:00:00Z",
+    "ended_by": "relay",
+    "local_name": null
   },
   "history": {
     "items": [

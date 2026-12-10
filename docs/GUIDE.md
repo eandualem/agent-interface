@@ -712,16 +712,27 @@ pane you are in, and Option-click opens it in a new tab instead.
 The pane opens on a list of every connection and request, grouped as **Needs
 you** (a request to answer, or messages waiting for your review), **Connected**,
 **Waiting for them** and **Ended**; a group with nothing in it is left out.
-Each row says where it stands, such as **Waiting for them · expires in 6 days**
-or how many messages wait for review. From five rows on, **All** and **Needs
-you** narrow the list and **Filter connections** searches names and connection
-IDs. Up and Down move through the rows and Enter opens one; a row's **More**
-menu copies its connection ID and offers **Open request**, **Decline**,
-**Disconnect…** or **Connect again…** as its state allows. **Copy my ID**
-copies this profile's connection ID to send to someone.
+Each row says where it stands and when, such as **Request sent today 01:26 ·
+expires in 6 days**, **Connected · last message 10:15** or **They disconnected ·
+3 December**, or how many messages wait for review. A request that hasn't
+reached the other profile yet says **Sending request** or **Not delivered yet**;
+its page says why and when Agent Backbone tries again. A row shows the name
+you gave that profile, else the name it gives itself, else **Unnamed profile**
+with the start and end of its connection ID. From five rows on, **All** and
+**Needs you** narrow the list and **Filter connections** searches names and
+connection IDs. Up and Down move through the rows and Enter opens one; a row's
+**More** menu copies its connection ID and offers **Rename…**, **Open request**,
+**Decline**, **Withdraw request…**, **Disconnect…**, **Connect again…** or
+**Remove from list…** as its state allows. **Copy my ID** copies this profile's
+connection ID to send to someone.
+
+**Rename…** turns the name into a field where it is: Enter saves, Escape
+cancels, and an empty field shows the profile's own name again. Only you see
+this name; the other profile keeps its own.
 
 **Connect a profile** opens a popover to paste another profile's ID. It is
-checked as you type, and **Send request** sends it; the popover then closes and
+checked as you type, an optional name gives the profile a name in your list,
+and **Send request** sends it; the popover then closes and
 the new request waits under **Waiting for them**. A profile you already asked,
 are connected with, or that already asked you is shown with **Show request**,
 **Open** and its name, or **Review their request** in place of asking again. A request that
@@ -729,8 +740,10 @@ wasn't sent says why and keeps what you entered, with **Try again**.
 
 An opened row is a page: its bar leads back to **Connections** (or Escape)
 and says where it sits in its group, and `[` and `]` step to the previous and
-next row. A request you sent shows its steps and when it expires; one sent to
-you shows the profile's connection ID to check, with **Accept** and **Decline**.
+next row. A request you sent shows its steps, when it was sent and when it
+expires, with **Withdraw request**, which asks first: once withdrawn, they can
+no longer accept it. One sent to you shows the profile's connection ID to
+check, an optional name for your list, and **Accept** and **Decline**.
 A connection shows its thread and a review gate for each direction, set to
 **Review** or **Auto**; **Disconnect…** in its **More** menu asks first, and
 **Stay connected** keeps it. A message longer than four lines shows its first
@@ -742,6 +755,11 @@ puts it under **Ended**. Nothing reconnects by itself. **Connect again…** open
 **Connect a profile** with that profile's ID filled in, for you to send.
 Messages that never reached the relay say **Not sent**, and those that may
 have reached it **Delivery outcome unknown**.
+
+A request that was declined, expired or withdrawn, and a connection once it
+shows **Disconnected** or **Ended**, can be taken off the list with **Remove
+from list…**, which asks first. A connection goes with its messages and history; Documents and Sheets you kept
+from it stay. Nothing changes for the other profile.
 
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such

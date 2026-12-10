@@ -10,16 +10,24 @@ use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
 mod page;
+mod rename;
 mod render;
 
+pub(super) use rename::{Rename, RenameState, Renaming};
 pub(in crate::desktop) use render::peer_mark;
 pub(super) use render::tip;
 use render::{in_thread, oldest_shown};
 
 #[derive(Clone)]
 pub(super) enum Change {
-    Invite(String),
-    Answer(String, bool),
+    /// Ask a profile to connect, with the owner's own name for it.
+    Invite(String, Option<String>),
+    /// Accept or decline a request to this profile; an accept may name it.
+    Answer(String, bool, Option<String>),
+    /// Withdraw a request this profile sent, by its request ID.
+    Withdraw(String),
+    /// Remove a request or connection that ended from the list.
+    Remove(Selection),
     Gates(String, Vec<(Direction, Policy, String)>),
     Review(Box<api::Message>, DecisionKind),
     Disconnect(String),
@@ -53,7 +61,7 @@ impl Change {
     fn belongs_to(&self, selected: Option<&Selection>) -> bool {
         match (self, selected) {
             // A request names its own target, so the list answers it too.
-            (Self::Invite(_) | Self::Answer(..), _) => true,
+            (Self::Invite(..) | Self::Answer(..) | Self::Withdraw(_) | Self::Remove(_), _) => true,
             (Self::Disconnect(g) | Self::Gates(g, _), Some(Selection::Peer(current))) => {
                 g == &current.generation
             }
@@ -66,12 +74,18 @@ impl Change {
     }
     fn target(&self, overview: &api::Overview) -> Option<Selection> {
         match self {
-            Self::Invite(_) => None,
-            Self::Answer(request, _) => overview
+            Self::Invite(..) => None,
+            Self::Answer(request, ..) => overview
                 .invitations
                 .iter()
                 .any(|r| &r.request_id == request && r.state != "accepted")
                 .then(|| Selection::Request(request.clone())),
+            Self::Withdraw(request) => overview
+                .invitations
+                .iter()
+                .any(|r| &r.request_id == request && r.state == "pending")
+                .then(|| Selection::Request(request.clone())),
+            Self::Remove(selection) => removable(overview, selection).then(|| selection.clone()),
             Self::Disconnect(g) | Self::Gates(g, _) => overview
                 .connections
                 .iter()
@@ -94,14 +108,16 @@ impl Change {
         let overview = &snapshot.summary.overview;
         match self {
             // Sent once the overview lists the request to that profile.
-            Self::Invite(id) => !overview.invitations.iter().any(|r| {
+            Self::Invite(id, _) => !overview.invitations.iter().any(|r| {
                 &r.peer_id == id && r.direction == Direction::Outgoing && r.state == "pending"
             }),
-            Self::Answer(request, _) => overview.invitations.iter().any(|r| {
+            Self::Answer(request, ..) => overview.invitations.iter().any(|r| {
                 &r.request_id == request
                     && r.direction == Direction::Incoming
                     && r.state == "pending"
             }),
+            Self::Withdraw(request) => sent_and_waiting(overview, request),
+            Self::Remove(selection) => removable(overview, selection),
             Self::Disconnect(g) => overview
                 .connections
                 .iter()
@@ -183,19 +199,30 @@ impl Change {
                 .find(|p| p.connection.generation == g)
                 .map_or_else(
                     || "this connection".to_owned(),
-                    |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                    |p| known_as(p.name(), &p.connection.peer_id),
+                )
+        };
+        let by_request = |request: &str| {
+            overview
+                .and_then(|o| o.invitations.iter().find(|r| r.request_id == request))
+                .map_or_else(
+                    || "this profile".to_owned(),
+                    |r| known_as(r.name(), &r.peer_id),
                 )
         };
         match self {
-            Self::Invite(id) => format!("Connection request to {}", known_as(None, id)),
-            Self::Answer(request, _) => {
-                let name = overview
-                    .and_then(|o| o.invitations.iter().find(|r| &r.request_id == request))
-                    .map_or_else(
-                        || "this profile".to_owned(),
-                        |r| known_as(r.display_name.as_deref(), &r.peer_id),
-                    );
-                format!("Answer to {name}")
+            Self::Invite(id, name) => {
+                format!("Connection request to {}", known_as(name.as_deref(), id))
+            }
+            Self::Answer(request, ..) => format!("Answer to {}", by_request(request)),
+            Self::Withdraw(request) => {
+                format!("Withdrawing the request to {}", by_request(request))
+            }
+            Self::Remove(Selection::Request(request)) => {
+                format!("Removing {} from the list", by_request(request))
+            }
+            Self::Remove(Selection::Peer(g)) => {
+                format!("Removing {} from the list", by_generation(&g.generation))
             }
             Self::Disconnect(g) => format!("Disconnect from {}", by_generation(g)),
             Self::Gates(g, _) => format!("Gate change for {}", by_generation(g)),
@@ -205,7 +232,7 @@ impl Change {
                     .find(|p| p.connection == share.connection)
                     .map_or_else(
                         || known_as(None, &share.connection.peer_id),
-                        |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                        |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 let what = share_noun(share.kind);
                 let at = rules::clock(&share.submitted_at);
@@ -225,7 +252,7 @@ impl Change {
                     .find(|p| p.connection == m.connection)
                     .map_or_else(
                         || known_as(None, &m.connection.peer_id),
-                        |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                        |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 format!(
                     "Decision on the {} message {} {name}",
@@ -241,8 +268,13 @@ impl Change {
 
     fn send(&self, connection: &Connection, key: &str) -> Result<(), AddError> {
         match self {
-            Self::Invite(id) => connection.invite_peer(id, key).map(drop),
-            Self::Answer(id, accept) => connection.answer_peer(id, *accept, key).map(drop),
+            Self::Invite(id, name) => connection.invite_peer(id, name.as_deref(), key).map(drop),
+            Self::Answer(id, accept, name) => connection
+                .answer_peer(id, *accept, name.as_deref(), key)
+                .map(drop),
+            Self::Withdraw(id) => connection.withdraw_peer_request(id, key).map(drop),
+            Self::Remove(Selection::Request(id)) => connection.remove_peer_request(id, key),
+            Self::Remove(Selection::Peer(g)) => connection.remove_peer(&g.generation, key),
             Self::Gates(generation, changes) => {
                 for (direction, policy, key) in changes {
                     connection.set_peer_gate(generation, *direction, *policy, key)?;
@@ -333,6 +365,10 @@ pub(super) enum Form {
     Decline(api::Message),
     Revise(api::Message),
     Disconnect(String),
+    /// Ask before withdrawing the request with this ID.
+    Withdraw(String),
+    /// Ask before removing an ended request or connection from the list.
+    Remove(Selection),
     /// Confirm declining or deleting a share from the peer.
     Share(api::Share, ShareAction),
     /// Choose the agent that owns a kept Sheet.
@@ -779,7 +815,7 @@ impl Pane {
             .live
             .retry
             .as_ref()
-            .is_some_and(|pending| matches!(pending.action, Change::Invite(_)))
+            .is_some_and(|pending| matches!(pending.action, Change::Invite(..)))
         {
             self.live.retry = None;
         }
@@ -797,7 +833,7 @@ impl Pane {
                 .live
                 .retry
                 .as_ref()
-                .is_some_and(|pending| matches!(pending.action, Change::Invite(_)))
+                .is_some_and(|pending| matches!(pending.action, Change::Invite(..)))
     }
 
     pub(in crate::desktop) fn needs_review(&self, cx: &gpui::App) -> bool {
@@ -842,12 +878,18 @@ impl Pane {
                 if live.selected == expected && live.stream_ok {
                     match result {
                         Ok(snapshot) => {
+                            if rename::settled(pane.renaming.as_ref(), &snapshot.summary.overview) {
+                                pane.renaming = None;
+                            }
                             let connected = |id: &str| {
                                 snapshot.summary.overview.connections.iter().any(|p| {
                                     p.connection.generation == id && p.state == "connected"
                                 })
                             };
+                            let overview = &snapshot.summary.overview;
                             if matches!(&live.form, Some(Form::Disconnect(id)) if !connected(id))
+                                || matches!(&live.form, Some(Form::Withdraw(id)) if !sent_and_waiting(overview, id))
+                                || matches!(&live.form, Some(Form::Remove(selection)) if !removable(overview, selection))
                                 || matches!(&live.form, Some(Form::Decline(m) | Form::Revise(m)) if !connected(&m.connection.generation))
                                 // A share's confirmation goes once its share
                                 // no longer offers that choice.
@@ -976,6 +1018,18 @@ impl Pane {
     }
 
     pub(super) fn pick(&mut self, target: Option<Selection>, cx: &mut Context<Self>) {
+        // Leaving a name field saves it; one that was not saved closes.
+        if matches!(
+            self.renaming.as_ref().map(|r| &r.state),
+            Some(RenameState::Failed(_))
+        ) {
+            self.renaming = None;
+        }
+        self.commit_rename(cx);
+        // A request to accept starts with no name.
+        if target.is_some() {
+            self.name_input.update(cx, |field, cx| field.clear(cx));
+        }
         self.live.oldest = None;
         self.live.selected = target;
         self.live.form = None;
@@ -1019,18 +1073,32 @@ impl Pane {
             return;
         }
         match action {
-            Change::Invite(id) => {
-                sample.invite(&id);
+            Change::Invite(id, name) => {
+                sample.invite(&id, name);
                 self.focus_new = Some(id);
                 self.needs_you = false;
                 self.filter.update(cx, |field, cx| field.clear(cx));
             }
-            Change::Answer(request, accept) => {
+            Change::Answer(request, accept, name) => {
                 if !accept {
                     self.live.notice = Some(declined(&sample.overview, &request));
                 }
-                sample.answer(&request, accept);
+                sample.answer(&request, accept, name);
                 if !accept && self.live.selected == Some(Selection::Request(request)) {
+                    self.live.selected = None;
+                }
+            }
+            Change::Withdraw(request) => {
+                self.live.notice = Some(withdrawn(&sample.overview, &request));
+                sample.withdraw(&request);
+                if self.live.selected == Some(Selection::Request(request)) {
+                    self.live.selected = None;
+                }
+            }
+            Change::Remove(selection) => {
+                self.live.notice = Some(removed(&sample.overview, &selection));
+                sample.remove(&selection);
+                if self.live.selected.as_ref() == Some(&selection) {
                     self.live.selected = None;
                 }
             }
@@ -1098,14 +1166,21 @@ impl Pane {
                 .map(|snapshot| &snapshot.summary.overview),
         );
         let invite = match &change {
-            Change::Invite(id) => Some(id.clone()),
+            Change::Invite(id, _) => Some(id.clone()),
             _ => None,
         };
-        // A decline from the list or its page says so once it is done.
-        let declined = match &change {
-            Change::Answer(request, false) => self
+        // A decline, a withdraw or a removal, from the list or its page,
+        // says so once it is done.
+        let closed = match &change {
+            Change::Answer(request, false, _) => self
                 .overview()
-                .map(|o| (request.clone(), declined(o, request))),
+                .map(|o| (Selection::Request(request.clone()), declined(o, request))),
+            Change::Withdraw(request) => self
+                .overview()
+                .map(|o| (Selection::Request(request.clone()), withdrawn(o, request))),
+            Change::Remove(selection) => self
+                .overview()
+                .map(|o| (selection.clone(), removed(o, selection))),
             _ => None,
         };
         self.live.sending = true;
@@ -1133,9 +1208,9 @@ impl Pane {
                             pane.needs_you = false;
                             pane.filter.update(cx, |field, cx| field.clear(cx));
                         }
-                        if let Some((request, notice)) = declined {
+                        if let Some((selection, notice)) = closed {
                             pane.live.notice = Some(notice);
-                            if pane.live.selected == Some(Selection::Request(request)) {
+                            if pane.live.selected == Some(selection) {
                                 pane.pick(None, cx);
                             }
                         }
@@ -1210,6 +1285,12 @@ impl Pane {
         }
     }
 
+    /// The name typed for a profile asked to connect, if any.
+    pub(super) fn typed_name(&self, cx: &gpui::App) -> Option<String> {
+        let name = self.name_input.read(cx).value().trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
     /// The records shown: the preview's, or the service's last snapshot.
     pub(super) fn overview(&self) -> Option<&api::Overview> {
         match &self.preview {
@@ -1251,7 +1332,7 @@ impl Pane {
                 {
                     match self.overview().and_then(|o| existing(o, &id)) {
                         Some(found) => self.open_row(found, window, cx),
-                        None => self.change(Change::Invite(id), cx),
+                        None => self.change(Change::Invite(id, self.typed_name(cx)), cx),
                     }
                 }
             }
@@ -1300,12 +1381,73 @@ fn declined(overview: &api::Overview, request: &str) -> Notice {
         .find(|r| r.request_id == request)
         .map_or_else(
             || "that profile".to_owned(),
-            |r| known_as(r.display_name.as_deref(), &r.peer_id),
+            |r| known_as(r.name(), &r.peer_id),
         );
     Notice {
         text: format!("You declined the request from {name}."),
         calm: true,
     }
+}
+
+/// The calm notice a withdrawn request leaves, naming who it was to.
+fn withdrawn(overview: &api::Overview, request: &str) -> Notice {
+    let name = overview
+        .invitations
+        .iter()
+        .find(|r| r.request_id == request)
+        .map_or_else(
+            || "that profile".to_owned(),
+            |r| known_as(r.name(), &r.peer_id),
+        );
+    Notice {
+        text: format!("Request to {name} withdrawn."),
+        calm: true,
+    }
+}
+
+/// The calm notice a removal leaves, naming what went.
+fn removed(overview: &api::Overview, selection: &Selection) -> Notice {
+    let name = match selection {
+        Selection::Request(id) => overview
+            .invitations
+            .iter()
+            .find(|r| &r.request_id == id)
+            .map(|r| known_as(r.name(), &r.peer_id)),
+        Selection::Peer(g) => overview
+            .connections
+            .iter()
+            .find(|p| &p.connection == g)
+            .map(|p| known_as(p.name(), &p.connection.peer_id)),
+    };
+    Notice {
+        text: format!(
+            "{} removed from the list.",
+            name.as_deref().unwrap_or("That profile")
+        ),
+        calm: true,
+    }
+}
+
+/// Whether `selection` is listed in a state the owner can remove: a request
+/// that ended unanswered or answered no, or a connection that ended.
+pub(super) fn removable(overview: &api::Overview, selection: &Selection) -> bool {
+    match selection {
+        Selection::Request(id) => overview.invitations.iter().any(|r| {
+            &r.request_id == id && matches!(r.state.as_str(), "declined" | "expired" | "withdrawn")
+        }),
+        Selection::Peer(g) => overview
+            .connections
+            .iter()
+            .any(|p| &p.connection == g && p.state == "disconnected"),
+    }
+}
+
+/// Whether the request with this ID is one this profile sent that still
+/// waits for its answer, so it can be withdrawn.
+fn sent_and_waiting(overview: &api::Overview, request: &str) -> bool {
+    overview.invitations.iter().any(|r| {
+        r.request_id == request && r.direction == Direction::Outgoing && r.state == "pending"
+    })
 }
 
 /// A connection's state in a word: Stopped once this profile disconnected,
@@ -1352,6 +1494,10 @@ mod tests {
                     expires_at: "2026-11-23T00:00:00Z".into(),
                     state: "accepted".into(),
                     generation: Some("gen_1".into()),
+                    requested_at: None,
+                    answered_at: None,
+                    delivery: None,
+                    local_name: None,
                 }],
                 connections: vec![api::Peer {
                     connection: generation.clone(),
@@ -1363,13 +1509,18 @@ mod tests {
                     },
                     revocation_failure: None,
                     disconnect_reason: None,
+                    last_message_at: None,
+                    ended_at: None,
+                    ended_by: None,
+                    local_name: None,
                 }],
+                relay: None,
             })),
             selection: Some(Selection::Peer(generation)),
             history: None,
             shares: None,
         };
-        assert!(!Change::Answer("req_1".into(), true).still_pending(&accepted));
+        assert!(!Change::Answer("req_1".into(), true, None).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
     }
 
@@ -1531,6 +1682,42 @@ mod tests {
                 !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
             });
             harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_sends_the_name_typed_for_the_list(cx: &mut gpui::TestAppContext) {
+            let reply = peer_actions()["invite"]["response"].clone();
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-named",
+                move |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::ok(reply),
+                    );
+                },
+                cx,
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.name_input
+                        .update(cx, |f, cx| f.set_value(" Cool team ", cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                req.json(),
+                json!({ "peer_id": target_id, "local_name": "Cool team" })
+            );
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
             harness.finish();
         }
 
@@ -1985,6 +2172,250 @@ mod tests {
                     && c.live.retry.is_none()
             });
             harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn removing_a_declined_request_asks_first_then_leaves_a_notice(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let declined = "0190c3a2c1107a3b8c9d0e1f2a3b4c04";
+            let mut overview = peer_overview();
+            overview["invitations"].as_array_mut().unwrap().push(json!({
+                "request_id": declined,
+                "peer_id": format!("v1:{}", "5c".repeat(32)),
+                "display_name": "Staging",
+                "direction": "outgoing",
+                "expires_at": "2026-12-17T00:00:00Z",
+                "state": "declined",
+                "generation": null,
+            }));
+            let path = format!("/api/peer-connections/requests/{declined}");
+            let expected = path.clone();
+            let mut harness = open_connections(
+                "conn-remove",
+                move |backbone| {
+                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                    backbone.route("DELETE", &path, FakeReply::raw(204, ""));
+                },
+                cx,
+            );
+            let target = Selection::Request(declined.into());
+            harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
+            harness.draw();
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Remove(target.clone()), window, cx);
+                    assert!(p.confirm_focus.is_focused(window), "Keep takes focus");
+                });
+            });
+            // The question is drawn atop the request's page, nothing sent yet.
+            harness.draw();
+            assert!(
+                !harness.backbone.requests()[since..]
+                    .iter()
+                    .any(|r| r.method == "DELETE")
+            );
+            // Keep gives focus back to Remove from list, so Enter asks again.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.cancel_form(window, cx));
+            });
+            harness.draw();
+            // A button clicks when Enter is let go.
+            harness.visual.simulate_keystrokes("enter");
+            harness.visual.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            harness.draw();
+            let asked = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(&c.live.form, Some(Form::Remove(s)) if *s == target)
+            });
+            assert!(asked, "Enter on Remove from list asks again");
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.change(Change::Remove(target.clone()), cx));
+            });
+            let req = harness.drive_until_request(since, "DELETE", &expected);
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.selected.is_none()
+            });
+            let notice = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.live.notice.as_ref().map(|n| (n.text.clone(), n.calm))
+            });
+            assert_eq!(
+                notice,
+                Some(("Staging removed from the list.".to_owned(), true))
+            );
+            harness.finish();
+        }
+
+        /// Open the example connection's name field from its page and
+        /// save `name` in it.
+        fn rename_example_peer(harness: &mut BoundViewHarness, name: &str) {
+            let name = name.to_owned();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    let summary = p.summary().unwrap();
+                    let rows = list::rows(&summary);
+                    let row = rows.iter().find(|r| r.peer_id() == PEER_ID).unwrap();
+                    p.start_rename(Rename::of(row), p.more_focus.clone(), window, cx);
+                    assert!(p.renaming_at(&row.selection).is_some());
+                    p.rename_input.update(cx, |f, cx| f.set_value(&name, cx));
+                    p.save_rename(window, cx);
+                });
+            });
+        }
+
+        fn rename_path() -> String {
+            format!(
+                "/api/peer-connections/peers/{}",
+                PEER_ID.replace(':', "%3A")
+            )
+        }
+
+        #[gpui::test]
+        fn renaming_a_connection_shows_the_name_it_sends(cx: &mut gpui::TestAppContext) {
+            let reply = json!({"peer_id": PEER_ID, "local_name": "Harbor team"});
+            let mut harness = open_connections(
+                "conn-rename",
+                move |backbone| backbone.route("PATCH", &rename_path(), FakeReply::ok(reply)),
+                cx,
+            );
+            select_example_peer(&mut harness);
+            let since = harness.backbone.requests().len();
+            rename_example_peer(&mut harness, "  Harbor team ");
+            let req = harness.drive_until_request(since, "PATCH", &rename_path());
+            assert_eq!(req.json(), json!({"local_name": "Harbor team"}));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(
+                    c.renaming.as_ref().map(|r| &r.state),
+                    Some(RenameState::Saved(_))
+                )
+            });
+            // The read still lists the old name, so the one saved shows.
+            let shown = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                let summary = c.summary().unwrap();
+                let rows = list::rows(&summary);
+                let row = rows.iter().find(|r| r.peer_id() == PEER_ID).unwrap();
+                c.name_of(row).map(str::to_owned)
+            });
+            assert_eq!(shown.as_deref(), Some("Harbor team"));
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_refused_rename_keeps_the_field_with_its_reason(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections(
+                "conn-rename-refused",
+                |backbone| {
+                    backbone.route(
+                        "PATCH",
+                        &rename_path(),
+                        FakeReply::refused(422, "invalid_name", "Names are 1 to 80 characters."),
+                    )
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+            let since = harness.backbone.requests().len();
+            rename_example_peer(&mut harness, "Harbor team");
+            harness.drive_until_request(since, "PATCH", &rename_path());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(
+                    c.renaming.as_ref().map(|r| &r.state),
+                    Some(RenameState::Failed(_))
+                )
+            });
+            harness.draw();
+            let (state, typed, open) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    c.renaming.as_ref().unwrap().state.clone(),
+                    c.rename_input.read(cx).value().to_owned(),
+                    c.renaming_at(&Selection::Peer(peer_generation())).is_some(),
+                )
+            });
+            assert_eq!(
+                state,
+                RenameState::Failed("Names are 1 to 80 characters.".into())
+            );
+            assert_eq!(typed, "Harbor team");
+            assert!(open, "the field closed on a refusal");
+            // Escape closes it, the name read still in force.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.cancel_rename(window, cx));
+            });
+            assert!(harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .renaming
+                    .is_none()
+            }));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn the_preview_renames_every_record_of_a_profile(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections("conn-preview-rename", |_| {}, cx);
+            let since = harness.backbone.requests().len();
+            let peer_id = harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.preview(true, cx);
+                    let summary = p.summary().unwrap();
+                    let rows = list::rows(&summary);
+                    let row = rows.iter().find(|r| r.renamable()).unwrap();
+                    let peer_id = row.peer_id().to_owned();
+                    p.start_rename(Rename::of(row), p.list_focus.clone(), window, cx);
+                    p.rename_input.update(cx, |f, cx| f.set_value("Mine", cx));
+                    p.save_rename(window, cx);
+                    peer_id
+                })
+            });
+            harness.draw();
+            let names = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                assert!(p.renaming.is_none());
+                let o = &p.preview.as_ref().unwrap().overview;
+                o.connections
+                    .iter()
+                    .filter(|c| c.connection.peer_id == peer_id)
+                    .map(|c| c.local_name.clone())
+                    .chain(
+                        o.invitations
+                            .iter()
+                            .filter(|r| r.peer_id == peer_id)
+                            .map(|r| r.local_name.clone()),
+                    )
+                    .collect::<Vec<_>>()
+            });
+            assert!(!names.is_empty());
+            assert!(names.iter().all(|n| n.as_deref() == Some("Mine")));
+            assert!(
+                harness
+                    .backbone
+                    .requests()
+                    .into_iter()
+                    .skip(since)
+                    .all(|req| req.method.eq_ignore_ascii_case("GET")),
+                "a preview rename must not reach Agent Backbone"
+            );
             harness.finish();
         }
 

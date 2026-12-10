@@ -51,6 +51,101 @@ pub(super) fn expiry(stamp: &str, today: chrono::NaiveDate) -> Option<(String, S
     Some((at.format("%-d %B").to_string(), when))
 }
 
+/// When something happened, from its service timestamp, beside `today`:
+/// "today 01:26", a weekday within the past week such as "Tuesday", else
+/// the date, such as "3 December", with the year when it is not this one.
+/// `None` when the stamp does not parse.
+pub(super) fn when(stamp: &str, today: chrono::NaiveDate) -> Option<String> {
+    let (clock, day) = moment(stamp, today)?;
+    Some(clock.map_or(day, |clock| format!("today {clock}")))
+}
+
+/// As [`when`], but today's time stands alone: "10:15", "Tuesday".
+pub(super) fn when_short(stamp: &str, today: chrono::NaiveDate) -> Option<String> {
+    let (clock, day) = moment(stamp, today)?;
+    Some(clock.unwrap_or(day))
+}
+
+/// A stamp's local time when it is `today`, else its day.
+fn moment(stamp: &str, today: chrono::NaiveDate) -> Option<(Option<String>, String)> {
+    use chrono::Datelike;
+    let at = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()?
+        .with_timezone(&chrono::Local);
+    let date = at.date_naive();
+    Some(match (today - date).num_days() {
+        0 => (Some(at.format("%H:%M").to_string()), String::new()),
+        1..=6 => (None, date.format("%A").to_string()),
+        _ if date.year() == today.year() => (None, date.format("%-d %B").to_string()),
+        _ => (None, date.format("%-d %B %Y").to_string()),
+    })
+}
+
+/// A sent request that has not reached the other profile yet.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Underway {
+    /// Before a first try ends, rather than after one failed.
+    pub sending: bool,
+    /// What happens next; empty while sending.
+    pub line: String,
+    /// A try was refused, rather than not getting through.
+    pub refused: bool,
+}
+
+impl Underway {
+    /// The state in a few words, for a row or a step's title.
+    pub fn words(&self) -> &'static str {
+        if self.sending {
+            "Sending request"
+        } else {
+            "Not delivered yet"
+        }
+    }
+}
+
+/// Where a pending request this profile sent stands on its way, unless it
+/// arrived or the service does not say. A next try already due is under way,
+/// not a failure.
+pub(super) fn underway(
+    r: &api::Invitation,
+    now: chrono::DateTime<chrono::Utc>,
+    today: chrono::NaiveDate,
+) -> Option<Underway> {
+    use api::DeliveryState::{Retrying, Sending};
+    let delivery = r.delivery.as_ref()?;
+    match delivery.state {
+        Sending => Some(Underway {
+            sending: true,
+            line: String::new(),
+            refused: false,
+        }),
+        Retrying => {
+            let refused = delivery.code.as_deref().is_some_and(|c| c != "unreachable");
+            let why = match delivery.code.as_deref() {
+                Some(code) if refused => format!("It was refused ({code})."),
+                _ => "It couldn\u{2019}t get through yet.".to_owned(),
+            };
+            let next = delivery
+                .retry_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .filter(|at| *at > now)
+                .and_then(|at| moment(&at.to_rfc3339(), today));
+            let next = match next {
+                Some((Some(clock), _)) => format!("Agent Backbone tries again at {clock}."),
+                Some((None, day)) => format!("Agent Backbone tries again on {day}."),
+                None => "Agent Backbone is trying again now.".to_owned(),
+            };
+            Some(Underway {
+                sending: false,
+                line: format!("{why} {next}"),
+                refused,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Which revision `m` is, when it is a later draft: a first draft has no pill.
 pub(super) fn revision(m: &api::Message) -> Option<u32> {
     m.revision.filter(|&n| n > 1)
@@ -508,6 +603,93 @@ mod tests {
         assert_eq!(said(12).as_deref(), Some("12 December, tomorrow"));
         assert_eq!(said(11).as_deref(), Some("11 December, today"));
         assert_eq!(expiry("not a time", today), None);
+    }
+
+    #[test]
+    fn underway_says_a_refusal_apart_from_not_getting_through_and_never_the_relay() {
+        let now: chrono::DateTime<chrono::Utc> = "2026-11-21T12:00:00Z".parse().unwrap();
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let sent = |delivery: serde_json::Value| -> api::Invitation {
+            serde_json::from_value(serde_json::json!({
+                "request_id": "r1",
+                "peer_id": format!("v1:{}", "1a".repeat(32)),
+                "display_name": null,
+                "direction": "outgoing",
+                "expires_at": "2026-11-28T12:00:00Z",
+                "state": "pending",
+                "generation": null,
+                "delivery": delivery,
+            }))
+            .unwrap()
+        };
+        let retrying = |code, at| {
+            underway(
+                &sent(serde_json::json!({"state": "retrying", "code": code, "retry_at": at})),
+                now,
+                today,
+            )
+            .unwrap()
+        };
+        let next = clock("2026-11-21T12:00:30Z");
+
+        let refused = retrying("unauthorized", "2026-11-21T12:00:30Z");
+        assert!(refused.refused && !refused.sending);
+        assert_eq!(refused.words(), "Not delivered yet");
+        assert_eq!(
+            refused.line,
+            format!("It was refused (unauthorized). Agent Backbone tries again at {next}.")
+        );
+        let lost = retrying("unreachable", "2026-11-21T11:59:00Z");
+        assert!(!lost.refused);
+        assert_eq!(
+            lost.line,
+            "It couldn\u{2019}t get through yet. Agent Backbone is trying again now."
+        );
+        let sending = underway(&sent(serde_json::json!({"state": "sending"})), now, today);
+        assert_eq!(sending.map(|u| u.words()), Some("Sending request"));
+        assert_eq!(
+            underway(&sent(serde_json::json!({"state": "sent"})), now, today),
+            None
+        );
+        assert_eq!(underway(&sent(serde_json::Value::Null), now, today), None);
+    }
+
+    #[test]
+    fn when_says_todays_time_a_weekday_this_week_then_the_date() {
+        use chrono::TimeZone;
+        // Friday 11 December 2026.
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let at = |y, m, d| {
+            let local = chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(1, 26, 0)
+                .unwrap();
+            chrono::Local
+                .from_local_datetime(&local)
+                .unwrap()
+                .to_rfc3339()
+        };
+        assert_eq!(
+            when(&at(2026, 12, 11), today).as_deref(),
+            Some("today 01:26")
+        );
+        assert_eq!(
+            when_short(&at(2026, 12, 11), today).as_deref(),
+            Some("01:26")
+        );
+        assert_eq!(when(&at(2026, 12, 8), today).as_deref(), Some("Tuesday"));
+        assert_eq!(when(&at(2026, 12, 5), today).as_deref(), Some("Saturday"));
+        assert_eq!(when(&at(2026, 12, 4), today).as_deref(), Some("4 December"));
+        assert_eq!(
+            when(&at(2025, 12, 3), today).as_deref(),
+            Some("3 December 2025")
+        );
+        // A later day, such as a retry due tomorrow, is never "today".
+        assert_eq!(
+            when(&at(2026, 12, 12), today).as_deref(),
+            Some("12 December")
+        );
+        assert_eq!(when("not a time", today), None);
     }
 
     #[test]

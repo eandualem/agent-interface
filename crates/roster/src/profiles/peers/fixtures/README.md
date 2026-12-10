@@ -18,6 +18,8 @@ The [owner API contract](peer-connections.md) defines the direction, review and 
 | [peer-overview-relay-identity-limit.json](peer-overview-relay-identity-limit.json) | Relay refusing a profile over its account's identity limit; waiting shares in the badge |
 | [peer-overview-relay-licence-required.json](peer-overview-relay-licence-required.json) | Relay needing a Pro licence from this machine |
 | [peer-overview-relay-licence-revoked.json](peer-overview-relay-licence-revoked.json) | Relay refusing a profile whose licence account was revoked |
+| [peer-overview-relay-unreachable.json](peer-overview-relay-unreachable.json) | No relay answered the home's last request, and a pending request retries as `unreachable` |
+| [peer-overview-relay-refused.json](peer-overview-relay-refused.json) | The relay answers and refuses the home's requests, with its refusal code in `relay.code` and on the pending request's delivery |
 | [peer-shares.json](peer-shares.json) | Newest shares page with every state and reason in both directions |
 | [peer-reviews-shares.json](peer-reviews-shares.json) | Review queue carrying waiting shares beside messages |
 | [peer-share-document.json](peer-share-document.json) | Kept incoming Document with its HTML |

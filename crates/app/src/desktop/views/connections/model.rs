@@ -1,6 +1,7 @@
 //! The pane's preview: sample records in Agent Backbone's own shapes, so the
 //! preview is drawn by the live pane's code. Its actions change only these
 //! records, in this pane, and are gone when the preview closes.
+use crate::desktop::peer_inbox::Selection;
 use agent_interface_roster::profiles::peers as api;
 use api::{Direction, EventKind, Policy};
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ const STAGING: &str = "51d0e2f3a4b5c6d7e8f90a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8
 const OLD: &str = "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1";
 const NORTHWIND: &str = "6d2f8a0c4e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f";
 const RUNNERS: &str = "93b7d1f5a2c4e6b8d0f2a4c6e8b1d3f5a7c9e2b4d6f8a0c1e3b5d7f9a2c4e6b8";
+const LAB: &str = "c5e7a9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7";
 
 const LONG_REPLY: &str = "### Relay check from this side
 Three things I checked after your message arrived:
@@ -82,6 +84,10 @@ impl Sample {
             gates: api::Gates { incoming, outgoing },
             revocation_failure: None,
             disconnect_reason: None,
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name: None,
         };
         let invitation =
             |n: u8, peer: &str, name: Option<&str>, direction, state: &str| api::Invitation {
@@ -92,6 +98,10 @@ impl Sample {
                 expires_at: ago(-7 * 24 * 60),
                 state: state.into(),
                 generation: None,
+                requested_at: None,
+                answered_at: None,
+                delivery: None,
+                local_name: None,
             };
         use Direction::{Incoming, Outgoing};
         let mut serial = 0u32;
@@ -266,6 +276,7 @@ impl Sample {
                     invitation(2, ASKED, Some("Cool"), Outgoing, "pending"),
                     invitation(3, STAGING, Some("Staging"), Outgoing, "declined"),
                     invitation(4, RUNNERS, Some("Runner team"), Outgoing, "expired"),
+                    invitation(5, LAB, Some("Lab"), Outgoing, "pending"),
                 ],
                 connections: vec![
                     peer(
@@ -310,13 +321,69 @@ impl Sample {
                 ],
                 pending_reviews: 0,
                 pending_share_reviews: 0,
+                relay: None,
             },
             messages,
             events,
             next: 0x400,
         };
+        sample.date();
         sample.count();
         sample
+    }
+
+    /// Give the records the times and endings the service keeps: when each
+    /// request was sent and answered, each connection's newest message, and
+    /// who ended one. Lab's request has not got through yet.
+    fn date(&mut self) {
+        const HOUR: i64 = 60;
+        const DAY: i64 = 24 * HOUR;
+        let sent = [
+            (25, None),
+            (9 * HOUR, None),
+            (4 * DAY, Some(3 * DAY)),
+            (9 * DAY, None),
+            (HOUR, None),
+        ];
+        for (r, (asked, answered)) in self.overview.invitations.iter_mut().zip(sent) {
+            r.requested_at = Some(ago(asked));
+            r.answered_at = answered.map(ago);
+            if r.direction == Direction::Outgoing && r.state == "pending" {
+                r.delivery = Some(api::Delivery {
+                    state: api::DeliveryState::Sent,
+                    code: None,
+                    retry_at: None,
+                });
+            }
+            if r.state == "expired" {
+                r.expires_at = ago(2 * DAY);
+            }
+        }
+        if let Some(lab) = self
+            .overview
+            .invitations
+            .iter_mut()
+            .find(|r| r.peer_id == id(LAB))
+        {
+            lab.delivery = Some(api::Delivery {
+                state: api::DeliveryState::Retrying,
+                code: Some("unreachable".into()),
+                retry_at: Some(ago(-2)),
+            });
+        }
+        for p in &mut self.overview.connections {
+            p.last_message_at = self
+                .messages
+                .iter()
+                .filter(|m| m.connection == p.connection)
+                .map(|m| m.submitted_at.clone())
+                .max_by_key(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+            (p.ended_at, p.ended_by) = match p.state.as_str() {
+                "revocation_pending" => (Some(ago(2 * DAY)), Some(api::EndedBy::Local)),
+                "disconnected" => (Some(ago(6 * DAY)), Some(api::EndedBy::Relay)),
+                _ => (None, None),
+            };
+        }
     }
 
     fn count(&mut self) {
@@ -447,14 +514,16 @@ impl Sample {
             .find(|p| p.connection.generation == generation)
         {
             p.state = "revocation_pending".into();
+            (p.ended_at, p.ended_by) = (Some(ago(0)), Some(api::EndedBy::Local));
             self.record(generation, EventKind::DisconnectRequested);
         }
         self.count();
     }
 
     /// Accept or decline an incoming request: accepting makes a connection
-    /// with both directions on Review, declining keeps nothing.
-    pub(super) fn answer(&mut self, request: &str, accept: bool) {
+    /// with both directions on Review, named `name` when one is given;
+    /// declining keeps nothing.
+    pub(super) fn answer(&mut self, request: &str, accept: bool, name: Option<String>) {
         let Some(at) = self
             .overview
             .invitations
@@ -472,12 +541,16 @@ impl Sample {
         self.record(&generation, EventKind::Connected);
         let r = &mut self.overview.invitations[at];
         r.state = "accepted".into();
+        r.answered_at = Some(ago(0));
         r.generation = Some(generation.clone());
+        if name.is_some() {
+            r.local_name = name;
+        }
         let connection = api::Generation {
             peer_id: r.peer_id.clone(),
             generation,
         };
-        let display_name = r.display_name.clone();
+        let (display_name, local_name) = (r.display_name.clone(), r.local_name.clone());
         self.overview.connections.push(api::Peer {
             connection,
             display_name,
@@ -488,11 +561,54 @@ impl Sample {
             },
             revocation_failure: None,
             disconnect_reason: None,
+            last_message_at: None,
+            ended_at: None,
+            ended_by: None,
+            local_name,
         });
     }
 
+    /// Withdraw a request this profile sent while it waits.
+    pub(super) fn withdraw(&mut self, request: &str) {
+        if let Some(r) = self.overview.invitations.iter_mut().find(|r| {
+            r.request_id == request && r.direction == Direction::Outgoing && r.state == "pending"
+        }) {
+            r.state = "withdrawn".into();
+            r.answered_at = Some(ago(0));
+            r.delivery = None;
+        }
+    }
+
+    /// Take an ended request or connection off the list.
+    pub(super) fn remove(&mut self, selection: &Selection) {
+        match selection {
+            Selection::Request(id) => self.overview.invitations.retain(|r| &r.request_id != id),
+            Selection::Peer(g) => self.overview.connections.retain(|p| &p.connection != g),
+        }
+    }
+
+    /// Give a profile the owner's own name, or clear it, on its every record.
+    pub(super) fn rename(&mut self, peer_id: &str, name: Option<String>) {
+        for r in self
+            .overview
+            .invitations
+            .iter_mut()
+            .filter(|r| r.peer_id == peer_id)
+        {
+            r.local_name.clone_from(&name);
+        }
+        for p in self
+            .overview
+            .connections
+            .iter_mut()
+            .filter(|p| p.connection.peer_id == peer_id)
+        {
+            p.local_name.clone_from(&name);
+        }
+    }
+
     /// Send a request: it waits as `pending` until the other profile answers.
-    pub(super) fn invite(&mut self, peer: &str) {
+    pub(super) fn invite(&mut self, peer: &str, name: Option<String>) {
         self.next += 1;
         self.overview.invitations.push(api::Invitation {
             request_id: format!("{:032x}", self.next),
@@ -502,6 +618,14 @@ impl Sample {
             expires_at: ago(-7 * 24 * 60),
             state: "pending".into(),
             generation: None,
+            requested_at: Some(ago(0)),
+            answered_at: None,
+            delivery: Some(api::Delivery {
+                state: api::DeliveryState::Sent,
+                code: None,
+                retry_at: None,
+            }),
+            local_name: name,
         });
     }
 }

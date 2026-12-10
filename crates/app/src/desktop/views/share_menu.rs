@@ -154,7 +154,7 @@ fn connected(overview: &api::Overview) -> Vec<(String, String)> {
         .map(|p| {
             (
                 p.connection.generation.clone(),
-                known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                known_as(p.name(), &p.connection.peer_id),
             )
         })
         .collect()
