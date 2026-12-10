@@ -226,16 +226,15 @@ composer = 14.0             # the message box in a conversation
 # ---------------------------------------------------------------- sizes
 
 [size]
-connections_split = 720.0   # under it, the Connections peer list starts minimised
-connections_narrow = 560.0  # under it, cards widen and the peer list folds into the header
-peer_row = 44.0             # a row of the Connections peer list
-peer_strip = 48.0           # the minimised peer list
-peer_list = 248.0           # the open peer list
-peer_header = 48.0          # a Connections thread's header
+connections_narrow = 560.0  # under it, the Connections header folds to one line and cards widen
+peer_row = 44.0             # a connection's row in the Connections list
+peer_header = 48.0          # a connection's one-line header under connections_narrow
+connection_steps = 380.0    # the least width of a request's steps card
+connection_facts = 300.0    # the least width of a request's facts card beside the steps
 message_avatar = 18.0       # the avatar in a peer message's header
 review_strip = 30.0         # "Waiting for your review" atop a card
 connect_popover = 348.0     # the Connect a profile popover
-request_card = 480.0        # the incoming-request card
+request_card = 480.0        # the incoming-request card and a question card on the Connections column
 access_list = 296.0         # the Access pane's agent list
 access_row = 44.0           # an agent's row in that list
 access_header = 56.0        # the chosen agent atop its detail

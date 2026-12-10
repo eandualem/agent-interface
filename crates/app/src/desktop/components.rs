@@ -22,7 +22,7 @@ mod interactions;
 mod reveal;
 mod views;
 pub use cards::*;
-use cards::{ARC_STEP, ARC_STEPS, card_selected, spinner, ticking, turning_arc};
+use cards::{ARC_STEP, ARC_STEPS, card_selected, ticking, turning_arc};
 pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
@@ -150,6 +150,25 @@ pub fn button(
     kind: Button,
 ) -> Stateful<Div> {
     button_frame(id, kind).child(label.into())
+}
+
+/// A text button led by an icon: muted on a Secondary button, in the
+/// button's own colour otherwise.
+pub fn icon_label_button(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let tint = match kind {
+        Button::Primary => c.on_accent,
+        Button::Secondary => c.muted,
+        Button::Danger => c.attention_text,
+    };
+    button_frame(id, kind)
+        .child(icon(name, t.size.icon, tint))
+        .child(label.into())
 }
 
 pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Stateful<Div> {

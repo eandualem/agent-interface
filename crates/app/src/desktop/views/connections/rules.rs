@@ -34,6 +34,23 @@ pub(super) fn clock(stamp: &str) -> String {
         .unwrap_or_else(|_| stamp.to_owned())
 }
 
+/// When a request expires, from its service timestamp: the local date,
+/// such as "17 December", and how far off it is from `today`: "today",
+/// "tomorrow" or "in 6 days". `None` when the stamp does not parse.
+pub(super) fn expiry(stamp: &str, today: chrono::NaiveDate) -> Option<(String, String)> {
+    let at = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()?
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let days = (at - today).num_days();
+    let when = match days {
+        ..=0 => "today".to_owned(),
+        1 => "tomorrow".to_owned(),
+        n => format!("in {n} days"),
+    };
+    Some((at.format("%-d %B").to_string(), when))
+}
+
 /// Which revision `m` is, when it is a later draft: a first draft has no pill.
 pub(super) fn revision(m: &api::Message) -> Option<u32> {
     m.revision.filter(|&n| n > 1)
@@ -95,10 +112,10 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
             Muted,
         ),
         "upload_failed" => {
-            let reason = m.upload_failure.as_ref().map_or_else(
-                || "the relay refused it".to_owned(),
-                |f| f.code.replace('_', " "),
-            );
+            let reason = m
+                .upload_failure
+                .as_ref()
+                .map_or_else(|| "it was refused".to_owned(), |f| f.code.replace('_', " "));
             let retry = m
                 .upload_failure
                 .as_ref()
@@ -219,7 +236,7 @@ pub(in crate::desktop::views) fn known_as(name: Option<&str>, peer_id: &str) -> 
     }
 }
 
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
@@ -228,9 +245,9 @@ fn sentence(text: &str) -> String {
 }
 
 /// How many lines a message body shows before it is cut.
-pub(super) const CUT_LINES: usize = 6;
+pub(super) const CUT_LINES: usize = 4;
 /// About how many characters fill one line of a message card, so one long
-/// paragraph is cut near six drawn lines too.
+/// paragraph is cut near four drawn lines too.
 pub(super) const CUT_LINE_CHARS: usize = 90;
 
 /// A body longer than [`CUT_LINES`] lines, or than that many lines' worth
@@ -439,17 +456,17 @@ mod tests {
     #[test]
     fn cut_truncates_long_bodies_on_word_boundaries_and_closes_open_fences() {
         // Short body fits without cutting.
-        assert_eq!(cut("one\ntwo\nthree\nfour\nfive\nsix"), None);
+        assert_eq!(cut("one\ntwo\nthree\nfour"), None);
 
-        // Exceeding CUT_LINES cuts after six lines and counts remaining lines.
-        let seven_lines = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8";
-        let (shown, more) = cut(seven_lines).expect("cut after 6 lines");
-        assert_eq!(shown, "l1\nl2\nl3\nl4\nl5\nl6");
+        // Exceeding CUT_LINES cuts after four lines and counts remaining lines.
+        let six_lines = "l1\nl2\nl3\nl4\nl5\nl6";
+        let (shown, more) = cut(six_lines).expect("cut after 4 lines");
+        assert_eq!(shown, "l1\nl2\nl3\nl4");
         assert_eq!(more, 2);
 
-        // One long paragraph with a word crossing CUT_LINES * CUT_LINE_CHARS (540) cuts at
+        // One long paragraph with a word crossing CUT_LINES * CUT_LINE_CHARS (360) cuts at
         // the preceding space and appends an ellipsis without splitting the word.
-        let prefix = "word ".repeat(107);
+        let prefix = "word ".repeat(71);
         let paragraph = format!("{prefix}boundaryword extra");
         let (shown, more) = cut(&paragraph).expect("cut long paragraph");
         assert_eq!(shown, format!("{}…", prefix.trim_end()));
@@ -466,9 +483,31 @@ mod tests {
         let (shown, _) = cut(unclosed_tilde).expect("cut inside tilde fence");
         assert!(shown.ends_with("\n~~~~"));
 
-        let closed_and_inline = "```code``` inline\n```\nline\n```\nline5\nline6\nline7";
+        let closed_and_inline = "```code``` inline\n```\nline\n```\nline5\nline6";
         let (shown, _) = cut(closed_and_inline).expect("cut after closed fence");
-        assert_eq!(shown, "```code``` inline\n```\nline\n```\nline5\nline6");
+        assert_eq!(shown, "```code``` inline\n```\nline\n```");
+    }
+
+    #[test]
+    fn expiry_gives_the_local_date_and_how_far_off_it_is() {
+        use chrono::TimeZone;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        // Noon local time, so no time zone moves the date.
+        let at = |day| {
+            let noon = chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap();
+            chrono::Local
+                .from_local_datetime(&noon)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let said = |day| expiry(&at(day), today).map(|(date, when)| format!("{date}, {when}"));
+        assert_eq!(said(17).as_deref(), Some("17 December, in 6 days"));
+        assert_eq!(said(12).as_deref(), Some("12 December, tomorrow"));
+        assert_eq!(said(11).as_deref(), Some("11 December, today"));
+        assert_eq!(expiry("not a time", today), None);
     }
 
     #[test]
