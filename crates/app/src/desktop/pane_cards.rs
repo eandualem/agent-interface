@@ -415,6 +415,8 @@ impl Browser {
                     },
                     {
                         let bounds = Rc::clone(cards.pane_bounds);
+                        // A focused pane's halo reaches into these corners.
+                        let halo = focused.then_some(c.focus_halo);
                         move |area, (), window, _| {
                             bounds.borrow_mut().insert(id.clone(), area);
                             // GPUI clips children to a rectangle. Cover the portions
@@ -430,7 +432,9 @@ impl Browser {
                             let height = window.viewport_size().height;
                             let middle = outer.center().y;
                             for (top, y) in [(true, outer.top()), (false, outer.bottom())] {
-                                let colour = ui::window_at(y / height);
+                                let window_colour = ui::window_at(y / height);
+                                let colour = halo
+                                    .map_or(window_colour, |halo| ui::over(halo, window_colour));
                                 let half = Bounds::from_corners(
                                     point(
                                         outer.left() - radius,
