@@ -395,14 +395,22 @@ pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
 }
 
 /// Whether a grant's row is read-only for what it is now: its outcome is
-/// not known or its revocation is still under way. A change to the same
-/// grant waits for a read that settles it.
+/// not known or its revocation is still under way.
 fn unsettled(entry: &GrantEntry) -> bool {
-    entry.id.is_empty()
-        || matches!(
-            entry.status,
-            GrantStatus::Unknown | GrantStatus::RevocationPending
-        )
+    unsettled_why(entry).is_some()
+}
+
+/// Why a change to the grant `entry` is held while its row is read-only:
+/// this version can't tell its ID or status, or its revocation is still
+/// under way.
+pub(super) fn unsettled_why(entry: &GrantEntry) -> Option<&'static str> {
+    if entry.id.is_empty() || entry.status == GrantStatus::Unknown {
+        Some("This version can't change this.")
+    } else if entry.status == GrantStatus::RevocationPending {
+        Some("Waiting for its revocation to finish.")
+    } else {
+        None
+    }
 }
 
 /// What differs between two records of one agent, in words.
@@ -668,11 +676,11 @@ impl Model {
             if readonly {
                 return Some("This version can't change this.");
             }
-            let unsettled = grants.iter().any(|entry| {
+            return grants.iter().find_map(|entry| {
                 matches!(&entry.grant, Grant::Repository { repo, .. } if repo.eq_ignore_ascii_case(value))
-                    && unsettled(entry)
+                    .then(|| unsettled_why(entry))
+                    .flatten()
             });
-            return unsettled.then_some("Waiting for a fresh read.");
         }
         let agent_id = agent
             .machine
@@ -681,7 +689,7 @@ impl Model {
             .filter(|s| !s.is_empty());
         let mut has_matching_unknown = false;
         let mut has_unproven_different = false;
-        let mut has_unsettled = false;
+        let mut unsettled = None;
         for entry in grants {
             let Grant::Folder {
                 path,
@@ -699,7 +707,9 @@ impl Model {
             let proven_different_machine =
                 self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
             if *access != Access::Unknown {
-                has_unsettled |= !proven_different_machine && unsettled(entry);
+                if !proven_different_machine {
+                    unsettled = unsettled.or(unsettled_why(entry));
+                }
                 continue;
             }
             has_matching_unknown = true;
@@ -711,10 +721,8 @@ impl Model {
             Some("Waiting for a fresh read.")
         } else if has_unproven_different {
             Some("This version can't change this.")
-        } else if has_unsettled {
-            Some("Waiting for a fresh read.")
         } else {
-            None
+            unsettled
         }
     }
 
@@ -1170,6 +1178,33 @@ mod tests {
         folder_agent.access.execution_access.reach = Reach::Unknown;
         assert_eq!(
             model.held(&folder_agent, true, "org/repo"),
+            Some("This version can't change this.")
+        );
+        // A read-only row of a known level holds the change too, saying why;
+        // a fresh read alone won't settle it.
+        folder_agent
+            .access
+            .execution_access
+            .grants
+            .push(grant_entry(
+                "g-pend",
+                Grant::Folder {
+                    machine: Some("m-remote".into()),
+                    machine_name: None,
+                    path: "/srv/old".into(),
+                    access: Access::Read,
+                    external_read_only: false,
+                },
+                GrantStatus::RevocationPending,
+            ));
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/old"),
+            Some("Waiting for its revocation to finish.")
+        );
+        let grants = &mut folder_agent.access.execution_access.grants;
+        grants.last_mut().unwrap().status = GrantStatus::Unknown;
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/old"),
             Some("This version can't change this.")
         );
     }

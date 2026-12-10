@@ -846,9 +846,12 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
                 // Read before a change settled, or for a registration the
-                // name no longer has: read again.
-                if pane.writes != writes || registration(pane, &name) != registered {
-                    pane.read_record(name, cx);
+                // name no longer has: read again, while the name is listed.
+                let current = registration(pane, &name);
+                if pane.writes != writes || current != registered {
+                    if current.is_some() {
+                        pane.read_record(name, cx);
+                    }
                     return;
                 }
                 // A reply that can't be read leaves the agent shown and no
@@ -889,6 +892,8 @@ impl Pane {
         self.placing = self.placing.take().filter(|p| other(&p.agent));
         self.secret = self.secret.take().filter(|f| other(&f.agent));
         self.add_drafts.retain(|(agent, _), _| other(agent));
+        // An add still in flight for it keeps no draft when it ends.
+        self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
             bulk.agents.retain(other);
         }

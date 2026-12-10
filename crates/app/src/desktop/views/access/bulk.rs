@@ -139,6 +139,14 @@ impl Pane {
                 Some((model, agent)) if named => {
                     model.held(agent, bulk.kind == Kind::Repository, &target)
                 }
+                // Adding Docker beside a Docker row that is read-only, which
+                // the agent's own pane wouldn't allow.
+                Some((_, agent)) if bulk.edit == Edit::Add && bulk.kind == Kind::Docker => {
+                    model::grants(agent)
+                        .iter()
+                        .filter(|entry| matches!(entry.grant, Grant::Docker { .. }))
+                        .find_map(model::unsettled_why)
+                }
                 Some(_) => None,
             };
             match why {
