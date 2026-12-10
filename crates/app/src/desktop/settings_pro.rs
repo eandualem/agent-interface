@@ -404,7 +404,6 @@ impl Pro {
         }
         Some(
             pro::frame(pro::Tone::Pro)
-                .max_w_full()
                 .p(px(t.space.s16))
                 .child(pro::head("sparkles", c.accent, gate.title))
                 .child(pro::line(gate.line))
@@ -491,8 +490,12 @@ impl Render for Pro {
                 .child(ui::group_note(stale))
                 .child(div().child(check_again(cx)));
         }
-        body.children(self.offer(&status, phase, window, cx))
-            .children(note.map(ui::group_note))
+        // Every card under the plan spans the page, as the plan card does.
+        body.children(
+            self.offer(&status, phase, window, cx)
+                .map(|card| card.max_w_full()),
+        )
+        .children(note.map(ui::group_note))
     }
 }
 
