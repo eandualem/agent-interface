@@ -9,7 +9,7 @@ use ffi::CookieManageExt;
 #[cfg(feature = "x11")]
 use gdkx11::{
   X11Display,
-  ffi::{GdkX11Display, gdk_x11_window_foreign_new_for_display},
+  ffi::{GdkX11Display, gdk_x11_window_foreign_new_for_display, gdk_x11_window_set_frame_sync_enabled},
 };
 #[cfg(feature = "x11")]
 use gtk::glib::translate::FromGlibPtrFull;
@@ -265,6 +265,10 @@ impl InnerWebView {
     window.set_focus_on_map(false);
     window.realize();
     if let Some(owned_window) = window.window() {
+      // A compositing window manager no longer manages the window once it is
+      // a child: GTK must not wait for frame-drawn messages that never come,
+      // or the view keeps its first frame.
+      unsafe { gdk_x11_window_set_frame_sync_enabled(owned_window.as_ptr() as _, 0) };
       owned_window.reparent(&gdk_window, 0, 0);
     }
 
