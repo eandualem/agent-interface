@@ -236,6 +236,8 @@ mod tests {
     fn without_pro_sharing_offers_pro_and_opens_on_the_next_step_once_signed_in(
         cx: &mut gpui::TestAppContext,
     ) {
+        // The menu's peer inbox wakes it from its own thread.
+        crate::desktop::tests::allow_external_wakes(cx);
         const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
         const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
         let dir = tempfile::tempdir().unwrap();
