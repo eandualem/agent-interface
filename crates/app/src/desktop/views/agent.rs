@@ -623,10 +623,14 @@ pub(super) fn overview<V: 'static>(
                                 .font_weight(t.text.label.weight())
                                 .child("It asked you a question"),
                         )
-                        .child(div().text_color(c.muted).child(format!(
-                            "{} ago · it does nothing more until someone answers in its terminal",
-                            age.map(ago_now).unwrap_or_default()
-                        ))),
+                        .child(div().text_color(c.muted).child(match age {
+                            Some(age) => format!(
+                                "{} ago · it does nothing more until someone answers in its terminal",
+                                ago_now(age)
+                            ),
+                            // An unknown age says nothing of when.
+                            None => "It does nothing more until someone answers in its terminal".into(),
+                        })),
                 )
                 .children(agent.last_message.as_ref().map(|message| {
                     ui::text(div().text_color(c.text), &t.text.doc_body).child(message.clone())

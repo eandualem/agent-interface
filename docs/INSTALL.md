@@ -29,7 +29,8 @@ brew install tmux
 ```
 
 On Linux, the desktop must provide system fonts, fontconfig, FreeType, XCB, xkbcommon,
-xkbcommon-x11, and a usable Vulkan or EGL/OpenGL driver. HTML Documents need WebKitGTK 4.1. Wayland sessions also
+xkbcommon-x11, a usable Vulkan or EGL/OpenGL driver, and WebKitGTK 4.1 (with GTK 3 and libsoup 3): the app links
+it to show HTML Documents and does not start without it. Wayland sessions also
 need the Wayland client library and XWayland; the app uses X11 for embedded
 Documents on both Wayland desktops and WSLg. **Open Library…** uses `xdg-desktop-portal` and
 a portal backend for your desktop, normally installed by the distribution.
@@ -39,6 +40,22 @@ On Ubuntu 24.04, the basic runtime packages are:
 sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
   libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal
 ```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed curl git tmux ttf-dejavu fontconfig libxkbcommon-x11 mesa vulkan-icd-loader \
+  webkit2gtk-4.1 xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+On Fedora:
+
+```sh
+sudo dnf install curl git tmux dejavu-sans-fonts fontconfig libxkbcommon-x11 mesa-libEGL vulkan-loader \
+  webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+For Chinese, Japanese or Korean text, also install a CJK font such as Noto CJK.
 
 Keep your desktop's portal backend and GPU driver installed. A headless server
 needs a graphical session to use the app. Each Linux package includes

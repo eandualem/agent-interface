@@ -1767,6 +1767,9 @@ impl Render for SettingsWindow {
                 .absolute()
                 .top(px(t.space.s8))
                 .right(px(t.space.s8))
+                // Backed, so a page scrolled under it never shows through.
+                .bg(c.surface)
+                .rounded(px(t.radius.row))
                 .child(
                     ui::icon_button("settings-close", "x")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),

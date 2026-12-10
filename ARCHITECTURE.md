@@ -2473,7 +2473,8 @@ those shortcuts. The child follows pane bounds, interface zoom, theme and overla
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
-scale versus GTK's integer scale. Teardown, queued GTK event dispatch and the
+scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
+resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the
 child's resize, show, hide and focus calls trap GDK X errors: closing the GPUI
 parent can destroy its child XID before a queued property update or a late
 resize runs. Expected BadWindow errors are logged at debug level; other

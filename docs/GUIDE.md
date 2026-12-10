@@ -182,7 +182,7 @@ In **Settings → Profiles**, choose **New profile** (or **New Profile…** in t
 application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
 rows for Claude Code, Codex and Antigravity (showing login status with **Sign
-in**, **Check (may ask for keychain access)** where supported, and **Open
+in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
 shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
 secrets, whose values are never shown back), **Machines**, and **Add agent**
 (which also supports **OpenCode** and online remote machines). Its **⋯** menu

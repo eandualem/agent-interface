@@ -929,8 +929,10 @@ impl Form {
                         .child(control),
                 )
         };
-        let quiet =
-            |text: &'static str| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
+        // Shrinks and wraps beside its switch instead of running past the card.
+        let quiet = |text: &'static str| {
+            ui::text(div().flex_1().min_w_0().text_color(c.muted), &t.text.meta).child(text)
+        };
         let folder = self.folder(cx);
         let mut group = div()
             .flex()
@@ -1051,6 +1053,8 @@ impl Form {
             "Greeting",
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(ui::switch("Greeting", self.greeting).on_click(cx.listener(
@@ -1071,6 +1075,8 @@ impl Form {
             "Orchestrator",
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(

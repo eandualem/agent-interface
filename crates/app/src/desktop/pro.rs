@@ -682,7 +682,8 @@ pub(super) fn start_label(status: Option<&Status>) -> &'static str {
         return "Start free trial";
     };
     match phase(status) {
-        Phase::Ending => "Keep Pro",
+        // A trial in force offers to keep Pro, as in its last days.
+        Phase::Ending | Phase::On => "Keep Pro",
         Phase::Ended => "Renew Pro",
         _ if status
             .offer

@@ -882,7 +882,16 @@ fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
     {
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
-        window.scale_factor() / view.webview().scale_factor().max(1) as f32
+        let webview = view.webview();
+        // WebKitGTK draws at the widget's scale times the screen's text
+        // resolution over 96 dpi: with `Xft.dpi` and no `GDK_SCALE`, as on
+        // i3, it already doubles a page on a 2x screen.
+        let text = webview
+            .screen()
+            .map(|screen| screen.resolution())
+            .filter(|dpi| *dpi > 0.)
+            .map_or(1., |dpi| dpi / 96.) as f32;
+        window.scale_factor() / (webview.scale_factor().max(1) as f32 * text)
     }
     #[cfg(target_os = "macos")]
     {

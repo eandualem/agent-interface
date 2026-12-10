@@ -686,3 +686,32 @@ fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
         Err(crate::profiles::setup_controller::Error::Missing)
     ));
 }
+#[test]
+fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
+    let mut s = snapshot();
+    let mut failed = event(&s);
+    failed.status = "failed".into();
+    failed.code = Some("launch_failed".into());
+    failed.retry = Some("none".into());
+    s.first_result = Some(failed);
+    // An Agent Backbone that keeps the agent: open it, or use another name.
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
+    assert!(said.contains("listed under Agents"), "{said}");
+    // One that removes it again says why and allows a new request.
+    let result = s.first_result.as_mut().unwrap();
+    result.retry = Some("new_request".into());
+    result.message = Some("the agent's CLI did not start: no Landlock".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(
+        said.starts_with("The agent's CLI did not start: no Landlock. "),
+        "{said}"
+    );
+    assert!(said.contains("Only a new request can follow"), "{said}");
+    // A blank message from a code this app doesn't know says nothing more.
+    let result = s.first_result.as_mut().unwrap();
+    result.code = Some("something_new".into());
+    result.message = Some(" ".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("Setup said nothing more. "), "{said}");
+}

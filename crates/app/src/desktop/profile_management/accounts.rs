@@ -24,8 +24,12 @@ const TOOLS: [(&str, &str, bool); 3] = [
     ("antigravity", "Antigravity", false),
 ];
 
-/// Check's label: asking a CLI may make the system ask for keychain access.
+/// Check's label: on macOS, asking a CLI may make the system ask for
+/// keychain access.
+#[cfg(target_os = "macos")]
 const CHECK: &str = "Check (may ask for keychain access)";
+#[cfg(not(target_os = "macos"))]
+const CHECK: &str = "Check";
 /// What a check refused because another of the same CLI runs says.
 const RUNNING: &str = "A check is already running.";
 /// What a stored login the service can't tell, and says nothing of, says.
