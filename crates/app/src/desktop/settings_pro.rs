@@ -38,7 +38,8 @@ impl Pro {
 
     /// The first click asks; the second forgets the account on this machine.
     fn forget(&mut self, cx: &mut Context<Self>) {
-        if self.session.read(cx).busy {
+        let session = self.session.read(cx);
+        if session.busy || session.signing_in() {
             return;
         }
         if !self.forgetting {
@@ -317,7 +318,7 @@ impl Pro {
     fn account(&self, status: &Status, phase: Phase, cx: &mut Context<Self>) -> Div {
         let c = colors();
         let busy = self.session.read(cx).busy || self.session.read(cx).signing_in();
-        if self.forgetting {
+        if self.forgetting && !busy {
             return div()
                 .flex()
                 .flex_col()
@@ -358,10 +359,13 @@ impl Pro {
                 ui::button("pro-renew", label, kind).on_click(start(cx))
             });
         }
-        row.child(
-            ui::text_action("pro-forget", "Forget this account")
-                .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
-        )
+        // Not while a sign-in is under way: it would sign this machine back in.
+        row.when(!busy, |row| {
+            row.child(
+                ui::text_action("pro-forget", "Forget this account")
+                    .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
+            )
+        })
     }
 
     /// Below a Free plan: the invitation, the sign-in under way, or why it
@@ -380,7 +384,10 @@ impl Pro {
                 let mine = session.pending.is_none();
                 return Some(pro::sign_in(session, &gate, mine, &self.code, window, cx));
             }
-            Step::Failed(reason) => return Some(pro::failed(reason.clone(), gate.kept)),
+            // A failed resume of another surface's action is that surface's to show.
+            Step::Failed(reason) if session.pending.is_none() => {
+                return Some(pro::failed(reason.clone(), gate.kept));
+            }
             _ => {}
         }
         let (t, c) = (tokens(), colors());

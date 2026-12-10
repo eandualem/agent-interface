@@ -157,6 +157,16 @@ pub(super) fn read(cx: &App) -> Option<&Session> {
     Some(cx.try_global::<Shared>()?.0.read(cx))
 }
 
+/// Gives up the sign-in held for `key`, if one is.
+pub(super) fn let_go(key: &str, cx: &mut App) {
+    if read(cx).is_some_and(|s| s.holds(key)) {
+        session(cx).update(cx, |s, cx| {
+            s.cancel(cx);
+            s.release(cx);
+        });
+    }
+}
+
 /// Where the plan stands for a person without Pro on: `None` while it is
 /// unread, and while Pro is on, when no Pro moment shows.
 pub(super) fn without(cx: &App) -> Option<(Phase, &Status)> {
@@ -347,6 +357,7 @@ impl Session {
             .status()
             .map(|before| (phase(before), before.lapsed.clone()));
         let after = phase(&status);
+        let moved_phase = before.as_ref().is_some_and(|(phase, _)| *phase != after);
         let flash = match (before, after) {
             (Some((Phase::Ending, _)), Phase::On) => Some(Flash::Kept(status.expires_at.clone())),
             (Some((Phase::Ended, lapsed)), Phase::On | Phase::Ending) => {
@@ -360,6 +371,10 @@ impl Session {
         };
         if after != Phase::Ended {
             self.ended_here = false;
+        }
+        // A banner closed in one phase comes back when the plan returns to it.
+        if moved_phase {
+            self.dismissed = None;
         }
         self.load = Load::Ready(status);
         if let Some(flash) = flash {
@@ -621,7 +636,11 @@ impl Session {
 
     /// Forgets the account on this machine, which goes back to Free.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone().filter(|_| !self.busy) else {
+        let Some(client) = self
+            .client
+            .clone()
+            .filter(|_| !self.busy && !self.signing_in())
+        else {
             return;
         };
         self.busy = true;

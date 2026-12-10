@@ -1054,7 +1054,7 @@ fn page_point(
     clamp: bool,
 ) -> Option<(f32, f32)> {
     let (width, height) = (f32::from(shown.size.width), f32::from(shown.size.height));
-    if width <= 0. || height <= 0. {
+    if !(width > 0. && height > 0. && width.is_finite() && height.is_finite()) {
         return None;
     }
     let across = (f32::from(position.x) - f32::from(shown.origin.x)) / width;
@@ -1902,8 +1902,11 @@ impl super::Browser {
     /// Show a browser Agent Backbone runs, through the DevTools endpoint it
     /// gives the owner, as an agent's browser is shown. A view of it at an
     /// earlier endpoint is made anew.
+    /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
+    /// unique within a profile.
     pub(super) fn watch_browser(
         &mut self,
+        profile: &str,
         watch: &super::views::WatchBrowser,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1916,7 +1919,8 @@ impl super::Browser {
             clean: None,
             ended: false,
         };
-        self.watch(format!("browser:{}", watch.id), watched, None, window, cx);
+        let key = format!("named-browser:{profile}/{}", watch.id);
+        self.watch(key, watched, None, window, cx);
     }
 
     /// Show `watched` in the empty pane `place` when given, else in the

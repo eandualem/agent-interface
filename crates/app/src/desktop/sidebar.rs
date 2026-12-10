@@ -435,24 +435,6 @@ impl Browser {
         self.active_agents()?.active()
     }
 
-    /// Whether `socket` is the selected workspace's profile's tmux server,
-    /// where its agents run. A workspace without a profile has none.
-    pub(super) fn is_profile_server(&self, socket: Option<&str>) -> bool {
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return false;
-        };
-        match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => {
-                socket.is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket())
-            }
-            _ => false,
-        }
-    }
-
     /// The state of the agent an attachment shows. A profile's agents run on
     /// its tmux server, so a same-name session on another server is not that
     /// agent.
@@ -462,8 +444,13 @@ impl Browser {
         states: Option<&HashMap<String, AgentState>>,
     ) -> Option<AgentState> {
         let state = states?.get(&attachment.session).copied()?;
-        self.is_profile_server(attachment.source_socket.as_deref())
-            .then_some(state)
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => {
+                shows_agent_of(attachment, connection).then_some(state)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn attachment_state_in(
@@ -473,10 +460,9 @@ impl Browser {
     ) -> Option<AgentState> {
         let states = self.workspace_agents(space)?.active()?;
         let matches = match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => attachment
-                .source_socket
-                .as_deref()
-                .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
+            super::workspace_profiles::Route::Bound(connection) => {
+                shows_agent_of(attachment, connection)
+            }
             super::workspace_profiles::Route::Standalone
             | super::workspace_profiles::Route::Unavailable => false,
         };
@@ -490,25 +476,25 @@ impl Browser {
         space: &agent_interface_core::Workspace,
     ) -> Option<(
         std::rc::Rc<HashMap<String, AgentState>>,
-        &'a std::path::Path,
+        &'a agent_interface_roster::profiles::Connection,
     )> {
         let states = self.workspace_agents(space)?.active()?;
-        let socket = match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => connection.tmux_socket(),
+        let connection = match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => connection,
             super::workspace_profiles::Route::Standalone
             | super::workspace_profiles::Route::Unavailable => return None,
         };
-        Some((states, socket))
+        Some((states, connection))
     }
 
     pub(super) fn workspace_needs_you(&self, space: &agent_interface_core::Workspace) -> bool {
-        let Some((states, socket)) = self.workspace_attention_context(space) else {
+        let Some((states, connection)) = self.workspace_attention_context(space) else {
             return false;
         };
         space
             .tabs
             .iter()
-            .any(|tab| tab_needs_you_in(tab, &states, socket))
+            .any(|tab| tab_needs_you_in(tab, &states, connection))
     }
 
     /// The panel's width: the rail's when collapsed, else the dragged
@@ -1038,9 +1024,9 @@ impl Browser {
                     )
                     .child(name)
                     .when(
-                        attention
-                            .as_ref()
-                            .is_some_and(|(states, socket)| tab_needs_you_in(tab, states, socket)),
+                        attention.as_ref().is_some_and(|(states, connection)| {
+                            tab_needs_you_in(tab, states, connection)
+                        }),
                         |el| el.child(ui::dot(c.attention)),
                     )
                     .when(!editing, |el| {
@@ -1129,17 +1115,30 @@ impl Browser {
 /// Whether any pane in `tab` attaches to an agent needing attention on
 /// `tmux_socket`, using a pre-resolved active state map without scanning
 /// workspaces or allocating leaf vectors.
+/// Whether `attachment` shows one of `connection`'s agents: a remote
+/// attachment names its profile, any other runs on the profile's tmux server
+/// (saved without a server, it is on that one).
+fn shows_agent_of(
+    attachment: &agent_interface_core::Attachment,
+    connection: &agent_interface_roster::profiles::Connection,
+) -> bool {
+    match attachment.remote_profile.as_deref() {
+        Some(profile) => profile == connection.identity().profile_id,
+        None => attachment
+            .source_socket
+            .as_deref()
+            .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
+    }
+}
+
 pub(super) fn tab_needs_you_in(
     tab: &agent_interface_core::Tab,
     states: &HashMap<String, AgentState>,
-    tmux_socket: &std::path::Path,
+    connection: &agent_interface_roster::profiles::Connection,
 ) -> bool {
     tab.tree.any_leaf(&mut |leaf| {
         leaf.attachment.as_ref().is_some_and(|attachment| {
-            attachment
-                .source_socket
-                .as_deref()
-                .is_none_or(|path| std::path::Path::new(path) == tmux_socket)
+            shows_agent_of(attachment, connection)
                 && states
                     .get(&attachment.session)
                     .is_some_and(|state| state.needs_you())

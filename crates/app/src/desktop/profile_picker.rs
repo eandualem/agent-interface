@@ -164,6 +164,7 @@ pub(super) struct ProfilePicker {
     resume: Option<Subscription>,
     /// The locked profile to open once the list is read again with Pro on.
     resuming: Option<String>,
+    _released: Subscription,
 }
 impl EventEmitter<Choice> for ProfilePicker {}
 impl ProfilePicker {
@@ -185,6 +186,9 @@ impl ProfilePicker {
     ) -> Self {
         let name = cx.new(|cx| NameField::search(window, cx));
         let observe = cx.observe(&name, |_, _, cx| cx.notify());
+        // Closed without a choice, as by a click outside, the held sign-in goes too.
+        let key = format!("picker:{}", cx.entity_id());
+        let released = cx.on_release(move |_, cx| pro::let_go(&key, cx));
         let mut picker = Self {
             client,
             catalog: Catalog::default(),
@@ -201,6 +205,7 @@ impl ProfilePicker {
             code: pro::code_field(window, cx),
             resume: None,
             resuming: None,
+            _released: released,
         };
         picker.refresh(cx);
         picker
@@ -295,6 +300,9 @@ impl ProfilePicker {
         if locked && pro::read(cx).is_some_and(pro::Session::is_pro) {
             pro::session(cx).update(cx, |s, cx| s.refresh(cx));
         } else if locked {
+            // Another profile still connecting must not close the picker
+            // over this one's card.
+            self.selection.cancel();
             self.on_new = false;
             self.catalog.focused = Some(id.to_owned());
             self.selection_error = None;
@@ -360,12 +368,7 @@ impl ProfilePicker {
     /// Back to the list, the sign-in for the locked profile stopped.
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.locked = None;
-        if self.held(cx) {
-            pro::session(cx).update(cx, |s, cx| {
-                s.cancel(cx);
-                s.release(cx);
-            });
-        }
+        pro::let_go(&self.key(cx), cx);
         cx.notify();
     }
 

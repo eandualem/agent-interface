@@ -856,6 +856,9 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     let mut hour = Local::at(start)
         .map(|t| t.hour_start() + 3600.)
         .unwrap_or(start);
+    // Whole hours, but never more than about 2,000 steps: a custom window
+    // can span years, and this runs on every render.
+    let step = ((view.window.end - start) / 2000. / 3600.).ceil().max(1.) * 3600.;
     while hour < view.window.end {
         let y = rail.upper(hour);
         if labels
@@ -864,7 +867,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         {
             labels.push((y, hour));
         }
-        hour += 3600.;
+        hour += step;
     }
     for (y, at) in labels {
         rail_layer = rail_layer.child(ui::text(

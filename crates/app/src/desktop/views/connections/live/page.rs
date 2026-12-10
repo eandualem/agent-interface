@@ -479,13 +479,13 @@ impl Pane {
         if on_card(&pending.action, s, self.live.selected.as_ref()) {
             return None;
         }
-        if let Change::Invite(id, _) = &pending.action {
+        if let Change::Invite(id, name) = &pending.action {
             if self.connecting() {
                 return None;
             }
             let mut notice = notice_frame(&format!("The request wasn’t sent. {error}"), false);
             if self.live.stream_ok && !self.live.sending {
-                let id = id.clone();
+                let (id, name) = (id.clone(), name.clone());
                 notice = notice.child(self.live_button(
                     "retry-request",
                     "Try again",
@@ -493,11 +493,18 @@ impl Pane {
                     cx,
                     move |p, w, cx| {
                         p.connect_again(&id, w, cx);
+                        // The form opens empty; the name sent stays for a refusal's retry.
+                        if let Some(name) = &name {
+                            p.name_input
+                                .update(cx, |field, cx| field.set_value(name, cx));
+                        }
                         p.send_live(cx)
                     },
                 ));
             }
-            return Some(notice.child(dismiss("dismiss-retry", true)));
+            return Some(notice.when(!self.live.sending, |el| {
+                el.child(dismiss("dismiss-retry", true))
+            }));
         }
         let mut notice = notice_frame(error, false);
         if pending.action.belongs_to(self.live.selected.as_ref()) {
@@ -525,7 +532,10 @@ impl Pane {
                 },
             ));
         }
-        Some(notice.child(dismiss("dismiss-retry", true)))
+        // While the retry is in flight, giving up on it would lose its answer.
+        Some(notice.when(!self.live.sending, |el| {
+            el.child(dismiss("dismiss-retry", true))
+        }))
     }
 
     /// What a request's page holds: the request to answer, or where one
@@ -591,8 +601,67 @@ impl Pane {
             },
         };
         let peer_id = r.peer_id.clone();
-        let (head, steps, after) = match r.state.as_str() {
-            "pending" => {
+        let (head, steps, after) = match (r.direction == Direction::Incoming, r.state.as_str()) {
+            // Their request, ended: told from this side, and a new request
+            // is only ever sent from the form.
+            (true, ended @ ("declined" | "withdrawn" | "expired")) => {
+                let (title, step, time) = match ended {
+                    "declined" if named => (
+                        format!("You declined {name}'s request"),
+                        "Declined by you",
+                        answered_at.clone(),
+                    ),
+                    "declined" => (
+                        "You declined their request".to_owned(),
+                        "Declined by you",
+                        answered_at.clone(),
+                    ),
+                    "withdrawn" => (
+                        format!("{name} withdrew the request"),
+                        "Withdrawn by them",
+                        answered_at.clone(),
+                    ),
+                    _ => (
+                        "Their request expired before you answered".to_owned(),
+                        "Expired",
+                        when(Some(&r.expires_at)),
+                    ),
+                };
+                (
+                    heading(
+                        title,
+                        "Nothing was kept. You can ask to connect to them at any time.",
+                    ),
+                    vec![
+                        StepLine {
+                            step: ui::Step::Done,
+                            title: if named {
+                                format!("{name} asked to connect")
+                            } else {
+                                "They asked to connect".into()
+                            },
+                            time: sent_at.clone(),
+                            line: format!("To {profile}."),
+                            refused: false,
+                        },
+                        StepLine {
+                            step: ui::Step::Dropped,
+                            title: step.into(),
+                            time,
+                            line: String::new(),
+                            refused: false,
+                        },
+                    ],
+                    Some(self.live_button(
+                        "request-connect-again",
+                        "Connect again…",
+                        ui::Button::Secondary,
+                        cx,
+                        move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
+                    )),
+                )
+            }
+            (_, "pending") => {
                 let (time, line) = match &expiry {
                     Some((_, when)) if narrow => (format!("expires {when}"), String::new()),
                     Some((date, when)) => (
@@ -630,7 +699,7 @@ impl Pane {
                     None,
                 )
             }
-            "declined" => (
+            (_, "declined") => (
                 heading(
                     format!("{name} declined the request"),
                     "Nothing was kept. Send a new request if they ask for one.",
@@ -653,7 +722,7 @@ impl Pane {
                     move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
                 )),
             ),
-            "withdrawn" => (
+            (_, "withdrawn") => (
                 heading(
                     "You withdrew the request".into(),
                     "Nothing was kept on either side. You can send a new one at any time.",
@@ -676,7 +745,7 @@ impl Pane {
                     move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
                 )),
             ),
-            "expired" => (
+            (_, "expired") => (
                 heading(
                     "The request expired before they answered".into(),
                     "Nothing was kept.",
@@ -705,7 +774,7 @@ impl Pane {
                     .when(!can_send, |el| el.opacity(0.35)),
                 ),
             ),
-            state => (
+            (_, state) => (
                 heading(
                     format!("Request · {}", rules::sentence(&state.replace('_', " "))),
                     "",
