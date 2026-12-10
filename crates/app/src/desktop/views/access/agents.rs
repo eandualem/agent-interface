@@ -63,10 +63,15 @@ impl Pane {
                     } else {
                         list
                     })
-                    .child(match &self.bulk {
-                        Some(bulk) => self.bulk_view(bulk, cx),
-                        None => self.detail(model, cx),
-                    })
+                    // Stacked, the detail shrinks to the room under the
+                    // list, so its own content scrolls.
+                    .child(
+                        match &self.bulk {
+                            Some(bulk) => self.bulk_view(bulk, cx),
+                            None => self.detail(model, cx),
+                        }
+                        .min_h_0(),
+                    )
             })
     }
 
