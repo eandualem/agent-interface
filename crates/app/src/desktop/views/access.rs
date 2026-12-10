@@ -968,6 +968,21 @@ impl Pane {
             Change::Bulk(edit) => edit.agents.clone(),
             _ => Vec::new(),
         };
+        // The registration each is now: a reply for one forgotten and
+        // registered again under its name since is for another agent.
+        let registered = |pane: &Self, name: &str| {
+            pane.model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .map(|agent| agent.registration_id.clone())
+        };
+        // Those, and an agent placed or given a GitHub identity: each reply
+        // counts only for the registration it was sent to.
+        let bound: Vec<String> = match &change {
+            Change::Place(name, ..) | Change::GitHub(name, _) => vec![name.clone()],
+            _ => record_for.clone(),
+        };
+        let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1066,6 +1081,49 @@ impl Pane {
                 // before it.
                 pane.writes += 1;
                 let one = record_for.first().cloned();
+                // A reply's records count only for agents it was sent to that
+                // are still the registration they were: another registered
+                // under a name since is read again instead.
+                let moved: Vec<String> = bound
+                    .iter()
+                    .zip(&sent_to)
+                    // One no longer listed was removed, not registered again.
+                    .filter(|(name, sent)| {
+                        registered(pane, name).is_some_and(|now| Some(&now) != sent.as_ref())
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                let result = match result {
+                    Ok(Applied::Access(reply, _)) if moved.contains(&reply.name) => {
+                        Err(Failure::Refused(registered_again(&reply.name)))
+                    }
+                    Err(Failure::Stale(current)) if moved.contains(&current.name) => {
+                        Err(Failure::Refused(registered_again(&current.name)))
+                    }
+                    Ok(Applied::Placed(_) | Applied::GitHub(..)) if !moved.is_empty() => {
+                        Err(Failure::Refused(registered_again(&moved[0])))
+                    }
+                    // Only one row for each agent asked about counts; one
+                    // with none is shown read-only below until read again.
+                    Ok(Applied::Bulk(results)) => {
+                        let rows =
+                            |agent: &str| results.iter().filter(|r| r.agent == agent).count();
+                        let kept = results
+                            .iter()
+                            .filter(|result| {
+                                record_for.contains(&result.agent)
+                                    && !moved.contains(&result.agent)
+                                    && rows(&result.agent) == 1
+                            })
+                            .cloned()
+                            .collect();
+                        Ok(Applied::Bulk(kept))
+                    }
+                    other => other,
+                };
+                for name in &moved {
+                    pane.read_record(name.clone(), cx);
+                }
                 // A record changed underneath is shown as it is now, with
                 // what changed, or read-only when it can't be read as the
                 // agent's own; the draft that met it is kept.
@@ -1106,11 +1164,23 @@ impl Pane {
                         Err(Failure::Refused(refused))
                     }
                     // An agent the bulk edit was sent to without a row of
-                    // its own is shown read-only.
-                    (Ok(Applied::Bulk(results)), Some(model)) => {
+                    // its own is shown read-only, and its result says why.
+                    (Ok(Applied::Bulk(mut results)), Some(model)) => {
                         for name in &record_for {
                             if !results.iter().any(|result| result.agent == *name) {
                                 model.apply_for(name, None);
+                                let error = if moved.contains(name) {
+                                    registered_again(name)
+                                } else {
+                                    unanswered(name)
+                                };
+                                results.push(BulkResult {
+                                    agent: name.clone(),
+                                    ok: false,
+                                    access: None,
+                                    revocation: None,
+                                    error: Some(error),
+                                });
                             }
                         }
                         Ok(Applied::Bulk(results))
@@ -1813,18 +1883,39 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
             model.apply_github(&name, reply);
             None
         }
-        // The bulk form was closed: the agents it was not done for are said
-        // here instead.
+        // The bulk form was closed: the agents it was not done for, or may
+        // have been, are said here instead.
         Ok(Applied::Bulk(results)) => {
             model.apply_bulk(&results);
-            let missed: Vec<&str> = results
+            let (unknown, refused): (Vec<_>, Vec<_>) = results
                 .iter()
                 .filter(|result| !result.ok || result.error.is_some())
-                .map(|result| result.agent.as_str())
-                .collect();
-            if !missed.is_empty() {
+                .partition(|result| {
+                    result.error.as_ref().is_some_and(|error| {
+                        model::outcome_unknown(error) || error.code == "registered_again"
+                    })
+                });
+            let names = |results: Vec<&BulkResult>| {
+                let names: Vec<&str> = results.iter().map(|r| r.agent.as_str()).collect();
+                names.join(", ")
+            };
+            let mut said = Vec::new();
+            if !refused.is_empty() {
+                said.push(format!(
+                    "The bulk edit was not done for {}.",
+                    names(refused)
+                ));
+            }
+            if !unknown.is_empty() {
+                said.push(format!(
+                    "Whether the bulk edit was made for {} is not known; their access is shown \
+                     read-only until it is read again.",
+                    names(unknown)
+                ));
+            }
+            if !said.is_empty() {
                 return Some(Notice {
-                    text: format!("The bulk edit was not done for {}.", missed.join(", ")),
+                    text: said.join(" "),
                     refused: true,
                 });
             }
@@ -1963,6 +2054,36 @@ fn stale(agent: &str, parts: Option<&[&str]>) -> Refusal {
         message: format!(
             "{agent}'s access changed before this change was made{what}. {shown}, and nothing \
              typed was lost."
+        ),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
+    }
+}
+
+/// A bulk reply with no single row for `agent`: whether its edit was made
+/// is not known.
+fn unanswered(agent: &str) -> Refusal {
+    Refusal {
+        code: "outcome_unknown".into(),
+        message: format!(
+            "Agent Backbone's reply did not say how the edit went for {agent}, so it may have \
+             been made. Its access is shown read-only until it is read again."
+        ),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
+    }
+}
+
+/// Why a change's reply is not shown: the agent it was made for was
+/// forgotten, and another registered under its name, while it was sent.
+fn registered_again(agent: &str) -> Refusal {
+    Refusal {
+        code: "registered_again".into(),
+        message: format!(
+            "{agent} was registered again while this change was sent, so it may not apply to \
+             the agent shown now. Its access is read again."
         ),
         reason: None,
         capability: None,

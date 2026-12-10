@@ -26,12 +26,20 @@ pub(super) struct Gate {
     resume: Option<Subscription>,
     /// The held profile is being made now that Pro is on.
     creating: bool,
+    /// Closed while its sign-in runs or its profile is made, the flow lets
+    /// go of what it held, so the session isn't left waiting on it.
+    _released: Subscription,
 }
 
 impl Gate {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Flow>) -> Self {
+        let key: SharedString = format!("new-profile:{}", cx.entity_id()).into();
         Self {
-            key: format!("new-profile:{}", cx.entity_id()).into(),
+            _released: cx.on_release({
+                let key = key.clone();
+                move |_, cx| pro::drop_held(|held| held == key.as_ref(), cx)
+            }),
+            key,
             code: pro::code_field(window, cx),
             resume: None,
             creating: false,

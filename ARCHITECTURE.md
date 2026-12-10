@@ -2925,7 +2925,11 @@ one held action at a time and emits `Resume(key)` once Pro is on, and the
 surface that holds that key carries its action on, such as sending the held
 Connections request or creating the held profile. A surface that closed
 meanwhile finds the action ready for one click when it reopens. A surface
-holds before asking when the plan's reported limit already allows no more
+dropped (another Settings tab, its pane or window closed) lets go of what it
+holds through `pro::drop_held` on release, so the session never waits on an
+action nothing can carry on; a sign-in under way goes on. The profile picker
+and Settings › Profiles › Join a profile are the exceptions: dropped, they
+cancel the sign-in too through `pro::let_go`. A surface holds before asking when the plan's reported limit already allows no more
 (`pro::one_profile`, `pro::one_machine`), and otherwise when Agent Backbone
 refuses with `pro_required`; the app reads the limits Agent Backbone reports
 and never works one out. A refusal over the profile's socket with that code
@@ -3393,7 +3397,7 @@ provides it.
 Setup terminal observations have a separate private checkpoint from request
 intent. They retain the request, action, sequence and bounded outcome/retry
 fields, including the launch ID, when one was named, for confirmed readiness.
-Normalization keeps setup's message as one line of plain text, at most 300
+Normalization keeps setup's message as one line of plain text, at most 600
 characters, with control and direction-changing characters removed, and drops
 other provider prose and unneeded result details; restoration
 revalidates the result through the schema-3 stream rules and requires

@@ -463,7 +463,13 @@ fn login_shell(variables: &BTreeMap<OsString, OsString>) -> PathBuf {
         .get(OsStr::new("SHELL"))
         .map(PathBuf::from)
         .into_iter()
-        .chain(uzers::get_user_by_uid(uzers::get_current_uid()).map(|user| user.shell().to_owned()))
+        // The account database is asked only when SHELL names no file.
+        .chain(
+            std::iter::once_with(|| {
+                uzers::get_user_by_uid(uzers::get_current_uid()).map(|user| user.shell().to_owned())
+            })
+            .flatten(),
+        )
         .find(|shell| shell.is_file())
         .unwrap_or_else(|| "/bin/sh".into())
 }

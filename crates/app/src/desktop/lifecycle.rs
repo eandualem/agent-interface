@@ -720,12 +720,13 @@ impl Browser {
         let (Some(edit), Some(layout)) = (&self.editing, &mut self.layout) else {
             return;
         };
-        let outcome = if let Some(target) = &edit.target {
-            target.apply(layout.model_mut(), edit.field.read(cx).value())
-        } else if self.saving || self.save_failed {
-            // The new workspace waits, still being named, until that save
-            // settles: its proposal must not replace the one in flight.
+        let outcome = if self.saving || self.save_failed {
+            // The name waits, still being edited, until that save settles: a
+            // rename made now would be replaced by what it lands, and a new
+            // workspace's proposal must not replace the one in flight.
             RenameOutcome::Empty
+        } else if let Some(target) = &edit.target {
+            target.apply(layout.model_mut(), edit.field.read(cx).value())
         } else if let Some(proposal) = workspace::create(layout, edit.field.read(cx).value()) {
             self.creation_from = Some(Selection::capture(layout.model()));
             self.pending_save = Some(proposal);
@@ -2105,6 +2106,56 @@ mod tests {
             );
             let saved = harness.reload_model();
             assert_eq!(saved.workspace().unwrap().name, "Backend");
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_rename_waits_for_a_save_already_running(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            let original = harness.reload_model().workspace().unwrap().name.clone();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let target = browser
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .model()
+                        .edit_workspace_name()
+                        .unwrap();
+                    browser.edit_name(Some(target), false, window, cx);
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Backend");
+
+            // A save runs, as one of a switched feed: what it lands would
+            // replace a rename made now, so Enter leaves the name open.
+            let set_saving = |saving, vcx: &mut gpui::VisualTestContext| {
+                harness
+                    .window
+                    .update(vcx, |browser, _, _| browser.saving = saving)
+                    .unwrap();
+            };
+            set_saving(true, &mut vcx);
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+            harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    assert!(browser.editing.is_some());
+                    let model = browser.layout.as_ref().unwrap().model();
+                    assert_eq!(model.workspace().unwrap().name, original);
+                })
+                .unwrap();
+
+            // Settled, Enter saves the name.
+            set_saving(false, &mut vcx);
+            vcx.simulate_keystrokes("enter");
+            harness.wait_for_save(&mut vcx);
+            assert_eq!(harness.reload_model().workspace().unwrap().name, "Backend");
             harness.close(&mut vcx);
         }
 

@@ -163,6 +163,69 @@ fn cancel_cancels_the_login_stops_polling_and_keeps_the_held_action(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_sign_in_cancelled_while_it_starts_opens_no_browser(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+        s.cancel(cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(polls(dir.path()), 0);
+    assert!(calls(dir.path()).contains(&"pro login cancel --json login-1".to_owned()));
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Idle)));
+}
+
+#[gpui::test]
+fn a_sign_in_started_again_after_a_cancelled_start_goes_on(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+        s.cancel(cx);
+        s.start(cx);
+        assert!(matches!(s.step, Step::Starting));
+    });
+    cx.run_until_parked();
+    // The browser opens on the second start; the first's login is let go.
+    assert!(cx.opened_url().is_some());
+    let cancels = calls(dir.path())
+        .iter()
+        .filter(|c| c.starts_with("pro login cancel"))
+        .count();
+    assert_eq!(cancels, 1);
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+}
+
+#[gpui::test]
+fn a_dropped_surface_lets_its_hold_go_but_not_the_sign_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    cx.update(|cx| cx.set_global(Shared(session.clone())));
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+
+    cx.update(|cx| super::drop_held(|key| key == "v1:mira", cx));
+    session.read_with(cx, |s, _| {
+        assert!(s.pending.is_none());
+        assert!(matches!(s.step, Step::Waiting(_)));
+    });
+    assert!(
+        !calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("pro login cancel"))
+    );
+}
+
+#[gpui::test]
 fn a_poll_that_fails_for_a_moment_keeps_the_sign_in_going(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let session = mount(dir.path(), "exit 3", cx);

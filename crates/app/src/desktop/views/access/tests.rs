@@ -939,6 +939,86 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::TestAppContext) {
+    let registered = |agents: &mut Value, id: &str| {
+        let items = agents["items"].as_array_mut().unwrap();
+        let worker = items.iter_mut().find(|a| a["name"] == "worker").unwrap();
+        worker["registration_id"] = json!(id);
+    };
+    let mut h = AccessHarness::open_with(cx, "grant-registered-again", r#"{"items":[]}"#, |a| {
+        registered(a, "reg-worker-1")
+    });
+    // From now on the list names the new registration.
+    let mut again = h.agents_json.clone();
+    registered(&mut again, "reg-worker-2");
+    h.backbone
+        .route("GET", "/api/agents", FakeReply::ok(&again));
+    let mut updated_worker = h.worker_access.clone();
+    updated_worker["access_revision"] = json!(21);
+    h.backbone.enqueue(
+        "POST",
+        "/api/agents/worker/grant",
+        FakeReply::ok(&updated_worker),
+    );
+
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Repository(RepositoryAccess::Write), window, cx);
+            pane.add_field
+                .update(cx, |field, cx| field.set_value("example/extra", cx));
+            assert!(pane.submit_add(cx));
+            // Forgotten and registered again under its name while it is
+            // sent: a list read meanwhile shows the new registration.
+            let model = pane.model.as_mut().unwrap();
+            let worker = model
+                .overview
+                .agents
+                .iter_mut()
+                .find(|a| a.name == "worker");
+            worker.unwrap().registration_id = Some("reg-worker-2".into());
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/agents/worker/grant",
+        TEST_TIMEOUT,
+    );
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let worker = pane.model.as_ref().and_then(|m| m.agent("worker")).unwrap();
+            assert_ne!(worker.access.revision, 21);
+            let said = [
+                pane.add_error.clone(),
+                pane.notice.as_ref().map(|n| n.text.clone()),
+                pane.add_drafts.values().find_map(|d| d.error.clone()),
+            ];
+            assert!(
+                said.iter()
+                    .flatten()
+                    .any(|e| e.contains("registered again")),
+                "{said:?}"
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
 fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "grant-revoke", r#"{"items":[]}"#);
     let grant_id = "019c0000000070008000000000000002";
@@ -1381,6 +1461,63 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "gh-registered-again", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["registration_id"] = json!("reg-worker-1");
+        agents["items"][0]["github"]["mode"] = json!("personal");
+        agents["items"][0]["github"]["source"] = json!("override");
+    });
+    h.backbone.enqueue(
+        "DELETE",
+        "/api/agents/worker/github-identity",
+        FakeReply::ok(json!({ "mode": "bot", "source": "default" })),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-github-default".into(),
+                Change::GitHub("worker".into(), None),
+                cx,
+            );
+            // Registered again under its name while the change is sent.
+            let model = pane.model.as_mut().unwrap();
+            let worker = model
+                .overview
+                .agents
+                .iter_mut()
+                .find(|a| a.name == "worker");
+            worker.unwrap().registration_id = Some("reg-worker-2".into());
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        "/api/agents/worker/github-identity",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert_eq!(worker.github.as_ref().unwrap().mode, GitHubMode::Personal);
+            let notice = pane.notice.as_ref().map(|n| n.text.clone());
+            assert!(
+                notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("registered again")),
+                "{notice:?}"
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
 fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "gh-delete", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["github"]["mode"] = json!("personal");
@@ -1520,6 +1657,119 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
         })
         .unwrap();
 
+    h.finish();
+}
+
+#[gpui::test]
+fn bulk_edit_says_how_it_went_for_agents_the_reply_has_no_single_row_for(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "bulk-unanswered", r#"{"items":[]}"#);
+    let mut updated_worker = h.worker_access.clone();
+    updated_worker["access_revision"] = json!(2);
+    // Two rows for worker, none for reviewer.
+    h.backbone.enqueue(
+        "POST",
+        "/api/access/bulk",
+        FakeReply::ok(json!({
+            "results": [
+                { "agent": "worker", "ok": true, "access": updated_worker },
+                { "agent": "worker", "ok": true, "access": updated_worker }
+            ]
+        })),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_bulk(window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            pane.select_agent("reviewer".into(), window, cx);
+            let bulk = pane.bulk.as_mut().expect("bulk form open");
+            bulk.edit = bulk::Edit::Capability;
+            bulk.capability = Capability::Secrets;
+            bulk.enable = true;
+            pane.apply_bulk(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/access/bulk",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    draw_window(&mut h.visual);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let bulk = pane.bulk.as_ref().expect("bulk form stays open");
+            let agents: Vec<&str> = bulk.results.iter().map(|r| r.agent.as_str()).collect();
+            assert_eq!(agents, ["worker", "reviewer"]);
+            assert!(bulk.results.iter().all(|r| !r.ok && r.error.is_some()));
+            let model = pane.model.as_ref().unwrap();
+            for name in agents {
+                assert!(!model.agent(name).unwrap().access.writable(), "{name}");
+            }
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
+fn closed_bulk_form_says_which_edits_were_refused_and_which_are_unknown(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "bulk-closed-unknown", r#"{"items":[]}"#);
+    // Worker is refused; reviewer has no row of its own.
+    h.backbone.enqueue(
+        "POST",
+        "/api/access/bulk",
+        FakeReply::ok(json!({
+            "results": [{
+                "agent": "worker",
+                "ok": false,
+                "error": { "code": "outside_authority", "reason": "root_owner_only", "message": "Owner only." }
+            }]
+        })),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_bulk(window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            pane.select_agent("reviewer".into(), window, cx);
+            let bulk = pane.bulk.as_mut().expect("bulk form open");
+            bulk.edit = bulk::Edit::Capability;
+            bulk.capability = Capability::Secrets;
+            bulk.enable = true;
+            pane.apply_bulk(cx);
+            pane.bulk = None;
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/access/bulk",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let notice = pane.notice.as_ref().expect("closed form's outcome said");
+            assert_eq!(
+                notice.text,
+                "The bulk edit was not done for worker. Whether the bulk edit was made for \
+                 reviewer is not known; their access is shown read-only until it is read again."
+            );
+        })
+        .unwrap();
     h.finish();
 }
 

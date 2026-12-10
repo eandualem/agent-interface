@@ -1423,12 +1423,14 @@ impl ViewPane {
     /// Show a record feed from its first page.
     fn show_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         self.select_records(query, cx);
+        self.keep_feed(cx);
         // Asked for while paused, the feed is read once, now.
         self.pace();
     }
 
-    /// [`Self::show_records`], leaving the view source paused so callers can
-    /// finish setting up an opened record before [`Self::pace`].
+    /// [`Self::show_records`], leaving the view source paused and the feed
+    /// unkept so callers can finish setting up an opened record before
+    /// [`Self::keep_feed`] and [`Self::pace`].
     fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         // A link chosen in Waiting on You and not yet open stays closed.
         self.reports.waiting.drop_links();
@@ -1460,7 +1462,6 @@ impl ViewPane {
             source.set_active(false);
         }
         self.leave_reader(cx);
-        self.keep_feed(cx);
     }
 
     /// Keep the feed shown in the pane's view, so it reopens there, and say
@@ -1470,6 +1471,10 @@ impl ViewPane {
             return;
         }
         let feed = match self.shown {
+            // A record opened from Interactions is still within it.
+            Shown::Records if self.from_interactions && self.reports.open.is_some() => {
+                Some(Section::Interactions)
+            }
             Shown::Records => match self.reports.query {
                 views::ReportQuery::Waiting => None,
                 views::ReportQuery::Responses(_) => Some(Section::Responses),
@@ -1625,8 +1630,13 @@ impl ViewPane {
     }
 
     /// Open the one answer `page` holds over the Responses feed, as a link to
-    /// it asks; whether it held one.
-    fn open_linked(&mut self, page: views::ReportPage, cx: &mut Context<Self>) -> bool {
+    /// it asks, from Interactions when `from_interactions`; whether it held one.
+    fn open_linked(
+        &mut self,
+        page: views::ReportPage,
+        from_interactions: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = page.items.first().cloned() else {
             return false;
         };
@@ -1634,6 +1644,9 @@ impl ViewPane {
         // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
         self.reports.open = Some(item);
+        // Opened from Interactions, the pane still reopens there.
+        self.from_interactions = from_interactions;
+        self.keep_feed(cx);
         self.data = Some(Data::Reports(page));
         self.read_at = Some(std::time::Instant::now());
         // Follow the opened record so its updates are kept.
@@ -1694,15 +1707,15 @@ impl ViewPane {
                             {
                                 return;
                             }
-                            let link_error = result.as_ref().err().copied();
-                            if let Ok(page) = result
-                                && pane.open_linked(page, cx)
-                            {
-                                pane.from_interactions = true;
-                            } else if let Some(error) = link_error
-                                && let Some(view) = &pane.interactions
-                            {
-                                view.update(cx, |view, cx| view.link_failed(error, cx));
+                            match result {
+                                Ok(page) => {
+                                    pane.open_linked(page, true, cx);
+                                }
+                                Err(error) => {
+                                    if let Some(view) = &pane.interactions {
+                                        view.update(cx, |view, cx| view.link_failed(error, cx));
+                                    }
+                                }
                             }
                         });
                     })
@@ -2901,5 +2914,59 @@ mod tests {
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
         assert_ne!(reports_request(&reports), Request::Document(7));
+    }
+
+    #[gpui::test]
+    fn an_answer_linked_from_interactions_keeps_the_pane_on_interactions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::views::{ReportContent, ReportItem};
+        let mut harness = test_backbone::BoundViewHarness::open(
+            "linked-answer-feed",
+            View::of(ViewKind::Reports),
+            |_| {},
+            cx,
+        );
+        let page = views::ReportPage {
+            items: vec![ReportItem {
+                id: 7,
+                author: "worker".into(),
+                author_id: None,
+                registered: true,
+                created_at: "2026-12-10T10:00:00Z".into(),
+                conversation_id: None,
+                content: ReportContent::Response {
+                    question: "Ready?".into(),
+                    answer: "Done.".into(),
+                    action: String::new(),
+                    superseded_by: None,
+                    blocks: Vec::new(),
+                    part_of: None,
+                    began: None,
+                },
+            }],
+            next: None,
+            agents: Vec::new(),
+            runtimes: Default::default(),
+        };
+        harness.update(|pane, _, _| {
+            pane.shown = Shown::Interactions;
+            pane.view.feed = Some(Section::Interactions);
+        });
+        harness.events.borrow_mut().clear();
+        harness.update(|pane, _, cx| assert!(pane.open_linked(page, true, cx)));
+        harness.read(|pane, _| {
+            assert!(pane.reports.open.is_some());
+            assert_eq!(pane.view.feed, Some(Section::Interactions));
+        });
+        // The pane never left Interactions, so nothing is saved for it.
+        assert!(
+            !harness
+                .events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, ViewEvent::Feed))
+        );
+        harness.finish();
     }
 }
