@@ -380,5 +380,28 @@
       "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
       "local_name": null
     }
+  },
+  "remove_refusals": {
+    "pending": {
+      "detail": {
+        "code": "conflict",
+        "message": "this request still waits for its answer: decline or withdraw it first",
+        "reason": "pending"
+      }
+    },
+    "accepted": {
+      "detail": {
+        "code": "conflict",
+        "message": "this request was accepted: it is removed with its connection",
+        "reason": "accepted"
+      }
+    },
+    "not_disconnected": {
+      "detail": {
+        "code": "conflict",
+        "message": "only a disconnected connection is removed: this one is connected, or its disconnect is not settled yet",
+        "reason": "not_disconnected"
+      }
+    }
   }
 }

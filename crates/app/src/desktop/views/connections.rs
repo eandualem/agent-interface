@@ -54,6 +54,17 @@ pub(super) struct Pane {
     menu_focus: gpui::FocusHandle,
     more_focus: gpui::FocusHandle,
     gates_focus: gpui::FocusHandle,
+    /// A sent request's Withdraw request button, which its question
+    /// returns focus to.
+    withdraw_focus: gpui::FocusHandle,
+    /// A page's Remove from list, given focus back when its question closes.
+    remove_focus: gpui::FocusHandle,
+    /// A sent request's Rename button.
+    rename_focus: gpui::FocusHandle,
+    /// The name field a connection's or request's name turns into, and the
+    /// rename it is for.
+    rename_input: Entity<NameField>,
+    renaming: Option<live::Renaming>,
     /// A confirmation's Cancel, focused when it opens, and the Decline it
     /// came from, by message, to return to.
     confirm_focus: gpui::FocusHandle,
@@ -79,6 +90,9 @@ pub(super) struct Pane {
     needs_you: bool,
     filter: Entity<NameField>,
     input: Entity<NameField>,
+    /// The owner's own name for a profile asked to connect, in the connect
+    /// popover or on a request to accept.
+    name_input: Entity<NameField>,
     width: peers::Width,
     /// The pane's width in px, for what the thread header has room for.
     pane_width: f32,
@@ -89,7 +103,7 @@ pub(super) struct Pane {
     copied: Option<SharedString>,
     /// Messages whose whole body is open.
     expanded: HashSet<String>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 6],
 }
 
 /// Which of the pane's small menus is open.
@@ -159,6 +173,48 @@ impl Pane {
                 NameEvent::Changed(_) => cx.notify(),
             },
         );
+        let name_input = cx.new(|cx| {
+            let mut field = NameField::bare("", window, cx);
+            field.focus = field.focus.clone().tab_stop(true);
+            field
+        });
+        // Enter sends the popover's request from the name field too.
+        let name_keys = cx.subscribe_in(
+            &name_input,
+            window,
+            |pane, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Save if pane.connecting() => {
+                    pane.submit_live_form(window, cx);
+                    pane.focus_after_connect(window, cx);
+                }
+                NameEvent::Cancel if pane.connecting() => {
+                    pane.close_connect(cx);
+                    pane.focus_after_connect(window, cx);
+                }
+                NameEvent::Cancel => pane.back_to_list(window, cx),
+                _ => cx.notify(),
+            },
+        );
+        let rename_input = cx.new(|cx| NameField::bare("", window, cx));
+        let rename_keys = cx.subscribe_in(
+            &rename_input,
+            window,
+            |pane, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Save => pane.save_rename(window, cx),
+                NameEvent::Cancel => pane.cancel_rename(window, cx),
+                NameEvent::Changed(_) => cx.notify(),
+            },
+        );
+        // Leaving the name field saves it, as Enter does.
+        let rename_focus = rename_input.read(cx).focus.clone();
+        let rename_left = cx.on_focus_out(&rename_focus, window, |pane, _, _, cx| {
+            if matches!(
+                pane.renaming.as_ref().map(|r| &r.state),
+                Some(live::RenameState::Editing)
+            ) {
+                pane.commit_rename(cx);
+            }
+        });
         let menu_focus = cx.focus_handle();
         // A menu closes when focus leaves it, as by Tab.
         // Focus changes are handled while the window draws, so the frame
@@ -187,6 +243,11 @@ impl Pane {
             connect_focus: cx.focus_handle(),
             more_focus: cx.focus_handle().tab_stop(true),
             gates_focus: cx.focus_handle().tab_stop(true),
+            withdraw_focus: cx.focus_handle().tab_stop(true),
+            remove_focus: cx.focus_handle().tab_stop(true),
+            rename_focus: cx.focus_handle().tab_stop(true),
+            rename_input,
+            renaming: None,
             confirm_focus: cx.focus_handle().tab_stop(true),
             decline_focus: cx.focus_handle().tab_stop(true),
             decline_opener: None,
@@ -202,13 +263,21 @@ impl Pane {
             needs_you: false,
             filter,
             input,
+            name_input,
             width: peers::Width::Wide,
             pane_width: 0.0,
             profile_name: None,
             menu: Menu::None,
             copied: None,
             expanded: HashSet::new(),
-            _subscriptions: [search, editor_keys, menu_left],
+            _subscriptions: [
+                search,
+                editor_keys,
+                menu_left,
+                rename_keys,
+                rename_left,
+                name_keys,
+            ],
         }
     }
 
@@ -244,6 +313,7 @@ impl Pane {
         self.expanded.clear();
         self.cursor = None;
         self.connect_failure = None;
+        self.renaming = None;
         self.filter.update(cx, |field, cx| field.clear(cx));
         self.pick(None, cx);
     }
@@ -311,6 +381,12 @@ impl Pane {
     fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opener = match self.live.form.take() {
             Some(live::Form::Disconnect(_)) => Some(self.more_focus.clone()),
+            // Narrow, Withdraw request is in More.
+            Some(live::Form::Withdraw(_)) if self.width == peers::Width::Narrow => {
+                Some(self.more_focus.clone())
+            }
+            Some(live::Form::Withdraw(_)) => Some(self.withdraw_focus.clone()),
+            Some(live::Form::Remove(_)) => Some(self.remove_focus.clone()),
             Some(live::Form::Decline(_) | live::Form::Share(..)) => {
                 Some(self.decline_focus.clone())
             }
@@ -489,7 +565,7 @@ fn field_box(content: impl IntoElement) -> Div {
 /// A bare field with a muted hint while it is empty.
 pub(in crate::desktop) fn hinted(
     field: &Entity<NameField>,
-    hint: &'static str,
+    hint: impl Into<gpui::SharedString>,
     cx: &gpui::App,
 ) -> Div {
     let c = colors();
@@ -517,7 +593,7 @@ pub(in crate::desktop) fn hinted(
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(hint),
+                                .child(hint.into()),
                         ),
                 )
             },
@@ -546,6 +622,7 @@ impl Pane {
             && self.live.selected.is_none()
             && matches!(self.menu, Menu::None)
             && self.live.form.is_none()
+            && !self.renaming_open()
     }
 }
 
@@ -629,7 +706,9 @@ impl Render for Pane {
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 let typing = pane.filter.read(cx).focus.is_focused(window)
-                    || pane.input.read(cx).focus.is_focused(window);
+                    || pane.input.read(cx).focus.is_focused(window)
+                    || pane.name_input.read(cx).focus.is_focused(window)
+                    || pane.rename_input.read(cx).focus.is_focused(window);
                 if key.modifiers.modified() || typing {
                     return;
                 }
@@ -638,6 +717,11 @@ impl Render for Pane {
                     && pane.live.form.is_none();
                 match key.key.as_str() {
                     "escape" if event.is_held => {}
+                    // A name not saved closes before anything else.
+                    "escape" if pane.renaming_open() => {
+                        cx.stop_propagation();
+                        pane.cancel_rename(window, cx);
+                    }
                     "escape" if open => {
                         cx.stop_propagation();
                         pane.back_to_list(window, cx);

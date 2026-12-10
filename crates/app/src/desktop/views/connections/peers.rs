@@ -146,7 +146,7 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
             };
             Entry {
                 selection: Selection::Request(r.request_id.clone()),
-                name: r.display_name.clone(),
+                name: r.name().map(str::to_owned),
                 peer_id: r.peer_id.clone(),
                 connected: false,
                 needs: badge.1 == Badge::Waiting,
@@ -174,7 +174,7 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
         };
         Entry {
             selection: Selection::Peer(p.connection.clone()),
-            name: p.display_name.clone(),
+            name: p.name().map(str::to_owned),
             peer_id: p.connection.peer_id.clone(),
             connected: p.state == "connected",
             badge,

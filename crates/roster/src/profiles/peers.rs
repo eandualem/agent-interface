@@ -644,6 +644,30 @@ impl Connection {
         self.change_peer("POST", path, body, key)
     }
 
+    /// Remove a request that was declined, expired or withdrawn from this
+    /// home's list. One already gone counts as removed.
+    pub fn remove_peer_request(&self, id: &str, key: &str) -> Result<(), AddError> {
+        self.remove_peer_record(&format!("{ROOT}/requests/{}", segment(id)?), key)
+    }
+
+    /// Remove a disconnected connection from this home's list, with the
+    /// request that formed it, its messages, shares and history. One already
+    /// gone counts as removed.
+    pub fn remove_peer(&self, generation: &str, key: &str) -> Result<(), AddError> {
+        self.remove_peer_record(&format!("{ROOT}/{}", segment(generation)?), key)
+    }
+
+    /// A 404 for an ID the service does not know means a repeat; one without
+    /// that reason, as from a service without the route, stays a refusal.
+    fn remove_peer_record(&self, path: &str, key: &str) -> Result<(), AddError> {
+        let response = self.send_peer_without_body("DELETE", path, key)?;
+        let refusal: Value = serde_json::from_slice(&response.body).unwrap_or_default();
+        if response.status == 404 && refusal["detail"]["reason"] == "unknown" {
+            return Ok(());
+        }
+        added(&response)
+    }
+
     /// Request local revocation of this generation.
     pub fn disconnect_peer(&self, generation: &str, key: &str) -> Result<Peer, AddError> {
         self.change_peer(

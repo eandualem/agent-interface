@@ -14,10 +14,12 @@ implementation. The portable protocol fixtures can be consumed independently.
 | GET /api/peer-connections | — | For the owner, Overview with identity, outstanding and recently closed invitations, accepted generations, pending review count, the local orchestrator, or null while none is set, and whether the relay admits the profile (`relay`); for the orchestrator named in `peer_connections.orchestrator`, OrchestratorConnections, only the connected generations |
 | POST /api/peer-connections/requests | Invite | Invitation with its stable request ID |
 | GET /api/peer-connections/requests/{request_id} | — | Invitation and its latest answer, including declined or expired outgoing requests |
+| DELETE /api/peer-connections/requests/{request_id} | — | 204; only a request declined, expired or withdrawn |
 | POST /api/peer-connections/requests/{request_id}/answer | Answer | Answered invitation and any established generation |
 | POST /api/peer-connections/requests/{request_id}/withdraw | Empty | Invitation this profile sent, now `withdrawn`, its `delivery` null |
 | PATCH /api/peer-connections/peers/{peer_id} | Rename | Renamed, `{peer_id, local_name}`: the owner's own name for that profile as it is kept, or null once cleared |
 | GET /api/peer-connections/{generation} | — | Connection with both gate settings |
+| DELETE /api/peer-connections/{generation} | — | 204; only a `disconnected` connection, with its request, messages, shares and history |
 | PATCH /api/peer-connections/{generation}/gates | SetGate | Connection after applying one direction |
 | GET /api/peer-connections/{generation}/history | — | History page |
 | GET /api/peer-connections/reviews | — | ReviewPage with local queue arrival times |
@@ -177,6 +179,27 @@ and decisions are read through the owner-authorized endpoints.
   generation ends `disconnected` there. The same profile can be asked again at once. An
   unknown request is 404 `not_found`; one received, answered, withdrawn already or
   lapsed is 409 `conflict`, so a repeat changes nothing and is refused.
+- The owner removes what ended from this home's list
+  ([action exchanges](peer-actions.json): `remove_refusals`). Both routes take no body,
+  answer 204 with none, need neither Pro nor a relay, and publish
+  `peer.connections.changed`; a repeat, like any unknown ID, is 404 `not_found` with
+  reason `unknown`, and nothing reads under the ID after.
+  `DELETE /api/peer-connections/requests/{request_id}` removes a request that was
+  declined, expired or withdrawn, with its key material. One that still waits is 409
+  `conflict` with reason `pending`: decline or withdraw it first. An accepted one is 409
+  with reason `accepted`, always: it goes with its connection. Removing is local, with
+  one exception a client needs no flag for: a lapsed request this profile sent
+  (`direction` `outgoing`, `state` `expired`) is also withdrawn at the relay, since an
+  acceptance sent just before it lapsed could still be on its way. Whether or not that
+  withdrawal is owed, a removed request can no longer be accepted: this home takes no
+  answer to it, and a connection the other home made of it ends `disconnected` there.
+  `DELETE /api/peer-connections/{generation}` removes a `disconnected` connection with
+  the request that formed it, its messages, events, shares and keys. One that is
+  `connected` or `revocation_pending` is 409 with reason `not_disconnected`. Nothing is
+  sent to the other profile, whose own copy stays. A Document or Sheet kept from one of
+  its shares stays, and the share its `origin` names then reads 404; a message already
+  handed to the orchestrator's queue stays too. The owner's name for the other profile
+  goes with the last request or connection this home holds with it.
 - A request carries `requested_at`, when this home sent or received it, and
   `answered_at`, when this home recorded it accepted, declined or withdrawn: on the home
   whose owner answered or withdrew, when the owner did; on the other, when it heard.

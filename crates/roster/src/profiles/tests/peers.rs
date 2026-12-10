@@ -224,3 +224,36 @@ fn service_fixtures_parse_into_the_client_shapes() {
         serde_json::from_value::<Peer>(actions[key].clone()).unwrap();
     }
 }
+
+#[test]
+fn removing_counts_a_repeat_as_removed_and_keeps_the_reason_for_a_refusal() {
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let actions: Value = parse(fixture!("peer-actions"));
+    let unknown = json!({"detail":{"code":"not_found","message":"unknown","reason":"unknown"}});
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (204, Value::Null),
+            (404, unknown),
+            (404, json!({"detail":"Not Found"})),
+            (409, actions["remove_refusals"]["not_disconnected"].clone()),
+        ],
+    );
+    let c = profile.connect().unwrap();
+    c.remove_peer_request("req", "remove-key").unwrap();
+    c.remove_peer("gen", "remove-key").unwrap();
+    assert!(matches!(
+        c.remove_peer("gen", "other-key"),
+        Err(AddError::Connection(Error::Refused(404)))
+    ));
+    let Err(AddError::Refused(reason)) = c.remove_peer("gen", "last-key") else {
+        panic!("a conflict keeps its reason");
+    };
+    assert!(reason.starts_with("only a disconnected connection is removed"));
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("delete /api/peer-connections/requests/req "));
+    assert!(requests[2].starts_with("delete /api/peer-connections/gen "));
+    assert!(requests[1].ends_with("\r\n\r\n"));
+}

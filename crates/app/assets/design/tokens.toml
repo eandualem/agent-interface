@@ -231,6 +231,7 @@ peer_row = 44.0             # a connection's row in the Connections list
 peer_header = 48.0          # a connection's one-line header under connections_narrow
 connection_steps = 380.0    # the least width of a request's steps card
 connection_facts = 300.0    # the least width of a request's facts card beside the steps
+connection_name = 240.0     # the widest a connection's in-place name field grows
 message_avatar = 18.0       # the avatar in a peer message's header
 review_strip = 30.0         # "Waiting for your review" atop a card
 connect_popover = 348.0     # the Connect a profile popover

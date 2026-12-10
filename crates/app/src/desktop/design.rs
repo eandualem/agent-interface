@@ -220,7 +220,8 @@ group!(
     Size {
         connections_narrow: f32 = number, peer_row: f32 = number, peer_header: f32 = number,
         connection_steps: f32 = number,
-        connection_facts: f32 = number, message_avatar: f32 = number,
+        connection_facts: f32 = number, connection_name: f32 = number,
+        message_avatar: f32 = number,
         review_strip: f32 = number, connect_popover: f32 = number, request_card: f32 = number,
         access_list: f32 = number, access_row: f32 = number, access_header: f32 = number,
         access_label: f32 = number, access_filter: f32 = number, access_mark: f32 = number,

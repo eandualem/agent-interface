@@ -2539,6 +2539,19 @@ request's steps and facts, an incoming request's card, or a connection's
 thread; `[` and `]` step through the list order, and Escape returns to the
 list. The connect popover anchors under the list's **Connect a profile**.
 
+A row's name is the owner's own `local_name` for that profile, else the
+profile's display name, else "Unnamed profile". Renaming edits that name in
+place (`live/rename.rs`) through the service's rename route; it is not one of
+the pane's changes, so it needs no lost-reply retry and still works while the
+event stream is stopped, and the saved name shows until a read lists it on
+every record of that profile. Withdrawing a sent request and removing an ended
+request or a disconnected connection from the list are changes like the
+others, each behind a question card. Times (sent, answered, last message,
+ended) come from the service's RFC 3339 stamps and are drawn in local time; a
+stamp out of form draws nothing. A sent request whose delivery is sending or
+retrying reads as under way, never as an error; the line says whether it was
+refused or did not get through and never names the relay.
+
 The pane sends explicit owner actions on its bound connection. A retry after a
 lost response reuses the same request key and body. A lost connection request
 is offered again in the connect popover, or, once the popover has closed, as a

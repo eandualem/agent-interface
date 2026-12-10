@@ -62,9 +62,17 @@ impl Pane {
         }
         if matches!(
             &form,
-            Form::Disconnect(_) | Form::Decline(_) | Form::Share(..) | Form::KeepSheet(_)
+            Form::Disconnect(_)
+                | Form::Withdraw(_)
+                | Form::Remove(_)
+                | Form::Decline(_)
+                | Form::Share(..)
+                | Form::KeepSheet(_)
         ) {
             window.focus(&self.confirm_focus, cx);
+        }
+        if matches!(&form, Form::Connect) {
+            self.name_input.update(cx, |field, cx| field.clear(cx));
         }
         if matches!(&form, Form::Connect | Form::Revise(_)) {
             self.input.update(cx, |field, cx| {
@@ -96,16 +104,21 @@ impl Pane {
             .live
             .retry
             .as_ref()
-            .filter(|pending| matches!(pending.action, Change::Invite(_)));
+            .filter(|pending| matches!(pending.action, Change::Invite(..)));
         let sending = self.live.sending && invite.is_some();
         let failure = self
             .connect_failure
             .clone()
             .or_else(|| invite.and_then(|pending| pending.error.clone()));
         let entered = match (&check, invite.map(|pending| &pending.action)) {
-            (_, Some(Change::Invite(id))) => Some(id.clone()),
+            (_, Some(Change::Invite(id, _))) => Some(id.clone()),
             (rules::IdCheck::Valid { id, .. }, _) => Some(id.clone()),
             _ => None,
+        };
+        // The name the request carries, or will.
+        let named = match invite.map(|pending| &pending.action) {
+            Some(Change::Invite(_, name)) => name.clone(),
+            _ => self.typed_name(cx),
         };
         // The profile asked for, on a tile: its mark, its name and under it
         // `second`, its fingerprint or what stands with it already.
@@ -197,11 +210,13 @@ impl Pane {
                     .when(!sending, |el| el.child(ui::keycap("esc"))),
             );
         if sending && let Some(id) = &entered {
-            return panel.child(profile_row(None, fingerprint(id))).child(
-                div()
-                    .flex()
-                    .child(ui::busy_button("live-submit", "Sending request")),
-            );
+            return panel
+                .child(profile_row(named.as_deref(), fingerprint(id)))
+                .child(
+                    div()
+                        .flex()
+                        .child(ui::busy_button("live-submit", "Sending request")),
+                );
         }
         if let (Some(reason), Some(id)) = (failure, &entered) {
             let edit = ring(ui::text_action("connect-edit", "Edit"))
@@ -227,7 +242,7 @@ impl Pane {
                         pane.send_live(cx);
                     } else {
                         pane.connect_failure = None;
-                        pane.change(Change::Invite(again.clone()), cx);
+                        pane.change(Change::Invite(again.clone(), pane.typed_name(cx)), cx);
                     }
                 },
             );
@@ -239,7 +254,7 @@ impl Pane {
             return panel
                 .child(
                     div().flex().items_center().gap(px(t.space.s8)).child(
-                        profile_row(None, fingerprint(id))
+                        profile_row(named.as_deref(), fingerprint(id))
                             .flex_1()
                             .child(self.in_view(edit, None, &scroll, window, cx)),
                     ),
@@ -271,7 +286,7 @@ impl Pane {
                             .connections
                             .iter()
                             .find(|p| &p.connection == g)
-                            .and_then(|p| p.display_name.clone());
+                            .and_then(|p| p.name().map(str::to_owned));
                         let shown = rules::display_name(name.as_deref()).to_owned();
                         (
                             name,
@@ -281,19 +296,30 @@ impl Pane {
                     }
                     Selection::Request(request) => {
                         let r = o.invitations.iter().find(|r| &r.request_id == request)?;
-                        if r.direction == Direction::Incoming {
-                            (
-                                r.display_name.clone(),
-                                "They already asked to connect.".to_owned(),
-                                "Review their request".to_owned(),
-                            )
+                        let today = chrono::Local::now().date_naive();
+                        let asked = r
+                            .requested_at
+                            .as_deref()
+                            .and_then(|at| rules::when(at, today));
+                        let line = if r.direction == Direction::Incoming {
+                            asked.map_or("They already asked to connect.".to_owned(), |at| {
+                                format!("They asked to connect {at}.")
+                            })
                         } else {
-                            (
-                                r.display_name.clone(),
-                                "You already asked. Still waiting for them.".to_owned(),
-                                "Show request".to_owned(),
-                            )
-                        }
+                            let asked = asked.map_or("You already asked.".to_owned(), |at| {
+                                format!("You asked {at}.")
+                            });
+                            match rules::underway(r, chrono::Utc::now(), today) {
+                                Some(_) => format!("{asked} It hasn\u{2019}t reached them yet."),
+                                None => format!("{asked} Still waiting for them."),
+                            }
+                        };
+                        let open = if r.direction == Direction::Incoming {
+                            "Review their request"
+                        } else {
+                            "Show request"
+                        };
+                        (r.name().map(str::to_owned), line, open.to_owned())
                     }
                 };
                 Some((name, line, open))
@@ -381,6 +407,7 @@ impl Pane {
                     ),
             ),
             None => panel
+                .child(self.name_box(&scroll, window, cx))
                 .child(meta(
                     "They have to accept before any message flows. Both directions start on Review."
                         .into(),
@@ -427,6 +454,33 @@ impl Pane {
                         .items_center(),
                     )
                     .child(copy),
+            )
+    }
+
+    /// The optional name field under a profile's ID: the owner's own name
+    /// for it, which their list shows from the start.
+    pub(in crate::desktop::views::connections) fn name_box(
+        &self,
+        scroll: &gpui::ScrollHandle,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let focus = self.name_input.read(cx).focus.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("Name, for your list (optional)"),
+            )
+            .child(
+                ui::field_frame(focus.is_focused(window))
+                    .child(hinted(&self.name_input, "Such as their name or team", cx))
+                    .text_color(c.text)
+                    .relative()
+                    .child(self.reveal.within(&focus, scroll)),
             )
     }
 
@@ -585,6 +639,8 @@ impl Pane {
 
     /// Both gates as Review and Auto, each applied as it is chosen, then the
     /// ⋯ menu with Copy connection ID and Disconnect.
+    /// A connection's gates in its header: two rows, or folded into one
+    /// button when there is no room.
     pub(super) fn peer_controls(&self, peer: &api::Peer, actions: bool, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let mut controls = div()
@@ -658,84 +714,7 @@ impl Pane {
                 cx,
             ));
         }
-        let generation = peer.connection.generation.clone();
-        let peer_id = peer.connection.peer_id.clone();
-        let copied = self.copied.as_deref() == Some("peer-more-copy");
-        let mut more = div().relative().ml(px(t.space.s4)).child(
-            ui::interaction_icon_button("peer-more", "ellipsis", "More for this connection")
-                .track_focus(&self.more_focus)
-                .on_click(cx.listener(|p, _, w, cx| p.toggle_menu(Menu::More, w, cx))),
-        );
-        // The menu stays drawn while a read or change is in flight, with
-        // Disconnect waiting for it, so it never opens later by itself.
-        if self.menu == Menu::More {
-            more = more.child(
-                gpui::deferred(
-                    self.menu_frame(cx)
-                        .absolute()
-                        .top(px(t.size.icon_button + t.space.s4))
-                        .right_0()
-                        .min_w(px(t.size.popover_min_width))
-                        .child(
-                            ui::menu_item(
-                                "peer-more-copy",
-                                Some(ui::icon(
-                                    if copied { "check" } else { "copy" },
-                                    t.size.icon,
-                                    c.muted,
-                                )),
-                                if copied {
-                                    "Copied"
-                                } else {
-                                    "Copy connection ID"
-                                },
-                                None,
-                            )
-                            .focus_visible(|el| {
-                                el.border(px(tokens().size.focus_ring))
-                                    .border_color(colors().focus)
-                            })
-                            .focusable()
-                            .tab_stop(true)
-                            .on_click(cx.listener(
-                                move |p, _, w, cx| {
-                                    p.copy("peer-more-copy".into(), peer_id.clone(), cx);
-                                    p.keep_focus(&p.more_focus.clone(), w, cx);
-                                    p.menu = Menu::None;
-                                },
-                            )),
-                        )
-                        .child(ui::menu_rule())
-                        .child(
-                            ui::menu_item(
-                                "peer-disconnect",
-                                Some(ui::icon("link-2-off", t.size.icon, c.attention_text)),
-                                "Disconnect…",
-                                None,
-                            )
-                            .focus_visible(|el| {
-                                el.border(px(tokens().size.focus_ring))
-                                    .border_color(colors().focus)
-                            })
-                            .focusable()
-                            .tab_stop(true)
-                            .text_color(c.attention_text)
-                            .when(!actions, |el| el.opacity(0.35))
-                            .on_click(cx.listener(
-                                move |p, _, w, cx| {
-                                    if !actions {
-                                        return;
-                                    }
-                                    p.menu = Menu::None;
-                                    p.show_form(Form::Disconnect(generation.clone()), w, cx)
-                                },
-                            )),
-                        ),
-                )
-                .with_priority(1),
-            );
-        }
-        controls.child(more)
+        controls
     }
 
     /// The preview's records as a read of the service would give them.

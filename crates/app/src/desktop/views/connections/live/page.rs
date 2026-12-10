@@ -13,6 +13,19 @@ struct StepLine {
     title: String,
     time: String,
     line: String,
+    /// The second line says what was refused.
+    refused: bool,
+}
+
+/// A question asked before a closing change.
+struct Question {
+    title: String,
+    body: &'static str,
+    /// The Danger answer, which makes `change`.
+    confirm: &'static str,
+    /// The quiet answer, which keeps things as they are.
+    quiet: &'static str,
+    change: Change,
 }
 
 impl Pane {
@@ -51,47 +64,52 @@ impl Pane {
                 // at its newest message.
                 let question = match &self.live.form {
                     Some(Form::Disconnect(generation)) if peer.state == "connected" => {
-                        let name = rules::display_name(peer.display_name.as_deref());
-                        Some(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(self.column_margin()))
-                                .pt(px(t.space.s16))
-                                .child(self.disconnect_question(generation, name, can_send, cx)),
-                        )
+                        let name = rules::display_name(peer.name());
+                        Some(self.question_atop(
+                            Question {
+                                title: format!("Disconnect from {name}?"),
+                                body: "Delivery stops here at once; the other profile confirms when it next connects. The messages already here stay readable.",
+                                confirm: "Disconnect",
+                                quiet: "Stay connected",
+                                change: Change::Disconnect(generation.clone()),
+                            },
+                            can_send,
+                            cx,
+                        ))
+                    }
+                    Some(Form::Remove(selection)) if selection == &row.selection => {
+                        Some(self.question_atop(remove_question(row), can_send, cx))
                     }
                     _ => None,
                 };
                 // So does how a connection ended.
-                let ended = ending(peer, rules::display_name(peer.display_name.as_deref())).map(
-                    |(title, line)| {
-                        let again = relay_forgot(peer).then(|| {
-                            let peer_id = peer.connection.peer_id.clone();
-                            self.live_button(
-                                "connect-again",
-                                "Connect again…",
-                                ui::Button::Secondary,
-                                cx,
-                                move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
-                            )
-                        });
-                        div()
-                            .flex_shrink_0()
-                            .px(px(self.column_margin()))
-                            .pt(px(t.space.s16))
-                            .child(ui::callout(
-                                ui::Callout::Attention,
-                                Some(title),
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .gap(px(t.space.s10))
-                                    .child(line)
-                                    .children(again),
-                            ))
-                    },
-                );
+                let ended = ending(peer, rules::display_name(peer.name())).map(|(title, line)| {
+                    let again = relay_forgot(peer).then(|| {
+                        let peer_id = peer.connection.peer_id.clone();
+                        self.live_button(
+                            "connect-again",
+                            "Connect again…",
+                            ui::Button::Secondary,
+                            cx,
+                            move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
+                        )
+                    });
+                    div()
+                        .flex_shrink_0()
+                        .px(px(self.column_margin()))
+                        .pt(px(t.space.s16))
+                        .child(ui::callout(
+                            ui::Callout::Attention,
+                            Some(title),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap(px(t.space.s10))
+                                .child(line)
+                                .children(again),
+                        ))
+                });
                 page.children(question)
                     .children(ended)
                     .child(self.connection_body(s, peer, notice, actions, window, cx))
@@ -103,7 +121,27 @@ impl Pane {
                     cx,
                 );
                 let body = self.request_body(r, actions, can_send, &scroll, window, cx);
-                page.child(
+                let question = match &self.live.form {
+                    Some(Form::Withdraw(request)) if request == &r.request_id => {
+                        let name = rules::display_name(r.name());
+                        Some(self.question_atop(
+                            Question {
+                                title: format!("Withdraw the request to {name}?"),
+                                body: "They can no longer accept it. Nothing is kept on either side, and you can send a new one later.",
+                                confirm: "Withdraw request",
+                                quiet: "Keep waiting",
+                                change: Change::Withdraw(request.clone()),
+                            },
+                            can_send,
+                            cx,
+                        ))
+                    }
+                    Some(Form::Remove(selection)) if selection == &row.selection => {
+                        Some(self.question_atop(remove_question(row), can_send, cx))
+                    }
+                    _ => None,
+                };
+                page.children(question).child(
                     div()
                         .id("request")
                         .track_scroll(&scroll)
@@ -185,7 +223,8 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let narrow = self.width == peers::Width::Narrow;
         let fit = self.header_fit();
-        let name = row.name();
+        let name = self.name_of(row);
+        let renaming = self.renaming_at(&row.selection).cloned();
         let peer_id = row.peer_id().to_owned();
         let tag = match (row.record, list::state(row)) {
             (_, State::Tag(label, badge)) => ui::tag(
@@ -213,6 +252,8 @@ impl Pane {
             .tab_stop(true)
             .on_click(cx.listener(move |p, _, _, cx| p.copy("copy-peer-id".into(), id.clone(), cx)))
         };
+        // A double-click on the name renames it.
+        let rename = row.renamable().then(|| Rename::of(row));
         let named = div()
             .flex()
             .items_center()
@@ -221,6 +262,7 @@ impl Pane {
             .child(
                 ui::text(
                     div()
+                        .id("connection-name")
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -228,8 +270,21 @@ impl Pane {
                         .text_color(c.text),
                     &t.text.workspace,
                 )
+                .when_some(rename, |el, rename| {
+                    el.on_click(
+                        cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() == 2 {
+                                let opener = pane.root_focus.clone();
+                                pane.start_rename(rename.clone(), opener, window, cx);
+                            }
+                        }),
+                    )
+                })
                 .child(rules::display_name(name).to_owned()),
             )
+            .when(self.saving_name(row), |el| {
+                el.child(ui::spinner("connection-name-saving", c.muted))
+            })
             // Folded gates take the Connected tag's place.
             .when(!(connected && fit.gates == peers::Gates::Folded), |el| {
                 el.child(tag)
@@ -246,21 +301,81 @@ impl Pane {
                 )
                 .child(copy())
         });
-        let questioned = matches!(self.live.form, Some(Form::Disconnect(_)));
+        let questioned = matches!(
+            self.live.form,
+            Some(Form::Disconnect(_) | Form::Withdraw(_) | Form::Remove(_))
+        );
+        let waiting = row.group == list::Group::Waiting;
         let controls = match row.record {
-            Record::Connection(peer, _) if peer.state == "connected" && !questioned => {
-                Some(self.peer_controls(peer, actions, cx))
+            _ if questioned => None,
+            Record::Connection(peer, _) if peer.state == "connected" => Some(
+                self.peer_controls(peer, actions, cx)
+                    .child(self.more_button(row, actions, cx)),
+            ),
+            // Narrow, a sent request's buttons move into More.
+            Record::Request(_) if waiting && !fit.fingerprint => {
+                Some(div().child(self.more_button(row, actions, cx)))
             }
-            // An ending the callout explains offers Connect again there.
-            Record::Connection(peer, _) if peer.state != "connected" && !relay_forgot(peer) => {
+            Record::Request(r) if waiting => {
+                let request = r.request_id.clone();
+                let rename = Rename::of(row);
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        // Renaming sends nothing a review waits on, so it
+                        // works while sending is paused.
+                        .child(
+                            self.live_button(
+                                "header-rename",
+                                "Rename",
+                                ui::Button::Secondary,
+                                cx,
+                                move |pane, window, cx| {
+                                    let opener = pane.rename_focus.clone();
+                                    pane.start_rename(rename.clone(), opener, window, cx);
+                                },
+                            )
+                            .track_focus(&self.rename_focus),
+                        )
+                        .child(
+                            self.live_button(
+                                "header-withdraw",
+                                "Withdraw request",
+                                ui::Button::Secondary,
+                                cx,
+                                move |pane, window, cx| {
+                                    if actions {
+                                        pane.show_form(Form::Withdraw(request.clone()), window, cx)
+                                    }
+                                },
+                            )
+                            .track_focus(&self.withdraw_focus)
+                            .when(!actions, |el| el.opacity(0.35)),
+                        ),
+                )
+            }
+            Record::Connection(peer, _) if peer.state != "connected" => {
                 let again = peer_id.clone();
-                Some(div().child(self.live_button(
-                    "header-connect-again",
-                    "Connect again…",
-                    ui::Button::Secondary,
-                    cx,
-                    move |pane, window, cx| pane.connect_again(&again, window, cx),
-                )))
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        // An ending the callout explains offers Connect
+                        // again there.
+                        .when(!relay_forgot(peer), |el| {
+                            el.child(self.live_button(
+                                "header-connect-again",
+                                "Connect again…",
+                                ui::Button::Secondary,
+                                cx,
+                                move |pane, window, cx| pane.connect_again(&again, window, cx),
+                            ))
+                        })
+                        .children(self.remove_button(&row.selection, actions, cx)),
+                )
             }
             _ => None,
         };
@@ -270,17 +385,30 @@ impl Pane {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s10))
-                .h(px(if narrow {
+                .min_h(px(if narrow {
                     t.size.peer_header
                 } else {
                     t.size.access_header
                 }))
+                .when(renaming.is_some(), |el| el.py(px(t.space.s8)))
                 .border_b(px(t.size.hairline))
                 .border_color(c.line)
                 .whitespace_nowrap()
-                .child(peer_mark(name, t.size.access_mark_large))
-                .child(
-                    div()
+                // The mark follows a name as it is typed.
+                .child(match renaming {
+                    Some(_) => peer_mark(
+                        Some(self.rename_input.read(cx).value()),
+                        t.size.access_mark_large,
+                    ),
+                    None => peer_mark(name, t.size.access_mark_large),
+                })
+                .child(match &renaming {
+                    Some(state) => div().flex_1().min_w_0().child(self.rename_editor(
+                        state,
+                        row.display_name(),
+                        cx,
+                    )),
+                    None => div()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
@@ -288,12 +416,38 @@ impl Pane {
                         .flex_col()
                         .child(named)
                         .children(fingerprint),
-                )
+                })
                 // Narrow, a connection's ID moves into More; a page without
                 // More keeps the copy button.
-                .when(!fit.fingerprint && !connected, |el| el.child(copy()))
+                .when(!fit.fingerprint && !connected && !waiting, |el| {
+                    el.child(copy())
+                })
                 .children(controls.map(|controls| controls.flex_shrink_0())),
         )
+    }
+
+    /// The header's More: a connection's menu, opened under it.
+    fn more_button(&self, row: &Row, actions: bool, cx: &Context<Self>) -> Div {
+        let t = tokens();
+        let mut more = div().relative().ml(px(t.space.s4)).child(
+            ui::interaction_icon_button("peer-more", "ellipsis", "More for this connection")
+                .track_focus(&self.more_focus)
+                .on_click(cx.listener(|p, _, w, cx| p.toggle_menu(Menu::More, w, cx))),
+        );
+        // The menu stays drawn while a read or change is in flight, with its
+        // closing choice waiting for it, so it never opens later by itself.
+        if self.menu == Menu::More {
+            more = more.child(
+                gpui::deferred(
+                    self.connection_menu(row, actions, cx)
+                        .absolute()
+                        .top(px(t.size.icon_button + t.space.s4))
+                        .right_0(),
+                )
+                .with_priority(1),
+            );
+        }
+        more
     }
 
     /// One notice atop a page's column: an action's result, or a decision
@@ -325,7 +479,7 @@ impl Pane {
         if on_card(&pending.action, s, self.live.selected.as_ref()) {
             return None;
         }
-        if let Change::Invite(id) = &pending.action {
+        if let Change::Invite(id, _) = &pending.action {
             if self.connecting() {
                 return None;
             }
@@ -388,16 +542,20 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let narrow = self.width == peers::Width::Narrow;
         let profile = self.profile_name.as_deref().unwrap_or("this profile");
-        let name = rules::display_name(r.display_name.as_deref()).to_owned();
+        let name = rules::display_name(r.name()).to_owned();
         if r.direction == Direction::Incoming && r.state == "pending" {
             return self.incoming_request(r, actions, profile, scroll, window, cx);
         }
         let today = chrono::Local::now().date_naive();
         let expiry = rules::expiry(&r.expires_at, today);
-        let named = r
-            .display_name
-            .as_deref()
-            .is_some_and(|n| !n.trim().is_empty());
+        let when = |stamp: Option<&str>| {
+            stamp
+                .and_then(|at| rules::when(at, today))
+                .unwrap_or_default()
+        };
+        let sent_at = when(r.requested_at.as_deref());
+        let answered_at = when(r.answered_at.as_deref());
+        let named = r.name().is_some_and(|n| !n.trim().is_empty());
         let heading = |title: String, line: &str| {
             div()
                 .flex()
@@ -406,11 +564,31 @@ impl Pane {
                 .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(title))
                 .child(ui::text(div().text_color(c.muted), &t.text.body).child(line.to_owned()))
         };
-        let sent = StepLine {
-            step: ui::Step::Done,
-            title: "Request sent".into(),
-            time: String::new(),
-            line: format!("From {profile}. They see it the next time they open Connections."),
+        let from = format!("From {profile}. They see it the next time they open Connections.");
+        let sent = match rules::underway(r, chrono::Utc::now(), today) {
+            Some(underway) => StepLine {
+                // Coral only for a refusal; otherwise Agent Backbone is at it.
+                step: if underway.refused {
+                    ui::Step::Waits
+                } else {
+                    ui::Step::Now
+                },
+                title: underway.words().into(),
+                time: sent_at.clone(),
+                line: if underway.sending {
+                    from
+                } else {
+                    underway.line.clone()
+                },
+                refused: underway.refused,
+            },
+            None => StepLine {
+                step: ui::Step::Done,
+                title: "Request sent".into(),
+                time: sent_at.clone(),
+                line: from,
+                refused: false,
+            },
         };
         let peer_id = r.peer_id.clone();
         let (head, steps, after) = match r.state.as_str() {
@@ -439,12 +617,14 @@ impl Pane {
                             },
                             time,
                             line,
+                            refused: false,
                         },
                         StepLine {
                             step: ui::Step::Ahead,
                             title: "Connected".into(),
                             time: String::new(),
                             line: "Each message then waits for your review.".into(),
+                            refused: false,
                         },
                     ],
                     None,
@@ -460,8 +640,32 @@ impl Pane {
                     StepLine {
                         step: ui::Step::Dropped,
                         title: "Declined by them".into(),
-                        time: String::new(),
+                        time: answered_at.clone(),
                         line: String::new(),
+                        refused: false,
+                    },
+                ],
+                Some(self.live_button(
+                    "request-connect-again",
+                    "Connect again…",
+                    ui::Button::Secondary,
+                    cx,
+                    move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
+                )),
+            ),
+            "withdrawn" => (
+                heading(
+                    "You withdrew the request".into(),
+                    "Nothing was kept on either side. You can send a new one at any time.",
+                ),
+                vec![
+                    sent,
+                    StepLine {
+                        step: ui::Step::Dropped,
+                        title: "Withdrawn by you".into(),
+                        time: answered_at.clone(),
+                        line: String::new(),
+                        refused: false,
                     },
                 ],
                 Some(self.live_button(
@@ -482,8 +686,9 @@ impl Pane {
                     StepLine {
                         step: ui::Step::Dropped,
                         title: "Expired".into(),
-                        time: String::new(),
+                        time: when(Some(&r.expires_at)),
                         line: String::new(),
+                        refused: false,
                     },
                 ],
                 Some(
@@ -523,32 +728,57 @@ impl Pane {
         let copy = self.in_view(copy, None, scroll, window, cx);
         let mut facts = card()
             .flex_grow(1.0)
-            .flex_basis(px(t.size.connection_facts))
-            .child(ui::fact(
-                "Their ID",
+            .flex_basis(px(t.size.connection_facts));
+        if r.state == "pending"
+            && let Some(own) = r.local_name.as_deref()
+        {
+            facts = facts.child(ui::fact(
+                "Name",
                 div()
                     .flex()
-                    .items_start()
-                    .gap(px(t.space.s4))
+                    .gap(px(t.space.s8))
+                    .child(div().text_color(c.text).child(own.to_owned()))
                     .child(
-                        ui::text(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(t.font.mono.clone())
-                                .text_color(c.text),
-                            &t.text.key,
-                        )
-                        .child(r.peer_id.clone()),
-                    )
-                    .child(copy),
+                        ui::text(div().text_color(c.muted), &t.text.meta).child("only you see it"),
+                    ),
             ));
+        }
+        facts = facts.child(ui::fact(
+            "Their ID",
+            div()
+                .flex()
+                .items_start()
+                .gap(px(t.space.s4))
+                .child(
+                    ui::text(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(t.font.mono.clone())
+                            .text_color(c.text),
+                        &t.text.key,
+                    )
+                    .child(r.peer_id.clone()),
+                )
+                .child(copy),
+        ));
+        if !sent_at.is_empty() {
+            facts = facts.child(ui::fact("Sent", rules::sentence(&sent_at)));
+        }
         if r.state == "pending"
             && let Some((date, when)) = &expiry
         {
             facts = facts.child(ui::fact("Expires", format!("{date}, {when}")));
         }
         let after = after.map(|button| self.in_view(button, None, scroll, window, cx));
+        let remove = self
+            .remove_button(&Selection::Request(r.request_id.clone()), can_send, cx)
+            .map(|button| self.in_view(button, Some(&self.remove_focus), scroll, window, cx));
+        let withdraw_note = (r.state == "pending").then(|| {
+            ui::text(div().text_color(c.muted), &t.text.meta).child(format!(
+                "Changed your mind? Withdraw the request and {name} can no longer accept it. Nothing is kept."
+            ))
+        });
         let (lead, head) = if steps.is_empty() {
             (Some(head), None)
         } else {
@@ -578,7 +808,16 @@ impl Pane {
                     })
                     .child(facts),
             )
-            .children(after.map(|button| div().flex().child(button)))
+            .when(after.is_some() || remove.is_some(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(t.space.s8))
+                        .children(after)
+                        .children(remove),
+                )
+            })
+            .children(withdraw_note)
     }
 
     /// A request to this profile: who asks, the ID to check, and Accept or
@@ -667,7 +906,10 @@ impl Pane {
                 "Accept",
                 ui::Button::Primary,
                 cx,
-                move |p, w, cx| p.decide(Change::Answer(accept.clone(), true), w, cx),
+                move |p, w, cx| {
+                    let name = p.typed_name(cx);
+                    p.decide(Change::Answer(accept.clone(), true, name), w, cx)
+                },
             );
             let accept = self.in_view(accept, None, scroll, window, cx);
             let decline = ring(ui::text_action("answer-false", "Decline"))
@@ -677,10 +919,10 @@ impl Pane {
                 .focusable()
                 .tab_stop(true)
                 .on_click(cx.listener(move |p, _, w, cx| {
-                    p.decide(Change::Answer(decline.clone(), false), w, cx)
+                    p.decide(Change::Answer(decline.clone(), false, None), w, cx)
                 }));
             let decline = self.in_view(decline, None, scroll, window, cx);
-            card = card.child(
+            card = card.child(self.name_box(scroll, window, cx)).child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -696,17 +938,19 @@ impl Pane {
         div().child(card)
     }
 
-    /// The Disconnect question atop a connection's thread.
-    fn disconnect_question(
-        &self,
-        generation: &str,
-        name: &str,
-        actions: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    /// A question atop a page before a closing change: one or two
+    /// sentences, the Danger answer that makes `change`, and the quiet one,
+    /// which focus starts on and Escape gives.
+    fn question_card(&self, question: Question, actions: bool, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let generation = generation.to_owned();
-        let stay = ring(ui::text_action("disconnect-stay", "Stay connected"))
+        let Question {
+            title,
+            body,
+            confirm,
+            quiet,
+            change,
+        } = question;
+        let stay = ring(ui::text_action("question-quiet", quiet))
             .text_color(c.text_2)
             .h(px(t.size.button))
             .px(px(t.space.s10))
@@ -733,15 +977,8 @@ impl Pane {
             .bg(c.panel)
             .border(px(t.size.hairline))
             .border_color(c.line_strong)
-            .child(
-                ui::text(div().text_color(c.text), &t.text.row_selected)
-                    .child(format!("Disconnect from {name}?")),
-            )
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.body).child(
-                    "Delivery stops here at once; the other profile confirms when it next connects. The messages already here stay readable.",
-                ),
-            )
+            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title))
+            .child(ui::text(div().text_color(c.muted), &t.text.body).child(body))
             .child(
                 div()
                     .flex()
@@ -752,12 +989,12 @@ impl Pane {
                     .child(
                         self.live_button(
                             "live-confirm",
-                            "Disconnect",
+                            confirm,
                             ui::Button::Danger,
                             cx,
                             move |pane, window, cx| {
                                 if actions {
-                                    pane.decide(Change::Disconnect(generation.clone()), window, cx)
+                                    pane.decide(change.clone(), window, cx)
                                 }
                             },
                         )
@@ -775,6 +1012,43 @@ impl Pane {
             })
     }
 
+    /// Remove from list, on the page of what the owner can remove.
+    fn remove_button(
+        &self,
+        selection: &Selection,
+        actions: bool,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        if !self.overview().is_some_and(|o| removable(o, selection)) {
+            return None;
+        }
+        let selection = selection.clone();
+        Some(
+            self.live_button(
+                "remove-from-list",
+                "Remove from list",
+                ui::Button::Secondary,
+                cx,
+                move |pane, window, cx| {
+                    if actions {
+                        pane.show_form(Form::Remove(selection.clone()), window, cx)
+                    }
+                },
+            )
+            .track_focus(&self.remove_focus)
+            .when(!actions, |el| el.opacity(0.35)),
+        )
+    }
+
+    /// A question atop the column, at the page's margins.
+    fn question_atop(&self, question: Question, actions: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex_shrink_0()
+            .px(px(self.column_margin()))
+            .pt(px(tokens().space.s16))
+            .child(self.question_card(question, actions, cx))
+    }
+
     /// A connection's thread on the column, with what its ending says.
     #[allow(clippy::too_many_arguments)]
     fn connection_body(
@@ -787,7 +1061,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let name = rules::display_name(peer.display_name.as_deref());
+        let name = rules::display_name(peer.name());
         let connected = peer.state == "connected";
         let mut body = div()
             .id("peer-history")
@@ -943,11 +1217,11 @@ impl Pane {
         if peer.state == "revocation_pending" && peer.revocation_failure.is_none() {
             // The thread's own event already says it, with its time.
             if !ends_with(history, &EventKind::DisconnectRequested) {
-                body = body.child(event(
-                    "link-2-off",
-                    "You disconnected".into(),
-                    String::new(),
-                ));
+                let happened = match peer.ended_at.as_deref() {
+                    Some(at) => format!("{} · You disconnected", rules::clock(at)),
+                    None => "You disconnected".into(),
+                };
+                body = body.child(event("link-2-off", happened, String::new()));
             }
             body = body.child(
                 ui::text(
@@ -959,9 +1233,31 @@ impl Pane {
                 )),
             );
         } else if !connected && !ends_disconnected(history, peer) && ending(peer, name).is_none() {
-            body = body.child(event("link-2-off", link_status(peer), String::new()));
+            let happened = match peer.ended_at.as_deref() {
+                Some(at) => format!("{} · {}", rules::clock(at), list::ended(peer)),
+                None => list::ended(peer),
+            };
+            body = body.child(event("link-2-off", happened, String::new()));
         }
         body
+    }
+}
+
+/// The question before taking `row` off the list.
+fn remove_question(row: &Row) -> Question {
+    Question {
+        title: format!("Remove {} from the list?", rules::display_name(row.name())),
+        body: match row.record {
+            Record::Request(_) => {
+                "Its row and the request go from this computer. Nothing changes for them."
+            }
+            Record::Connection(..) => {
+                "Its row, messages and history go from this computer. Documents and Sheets you kept stay. Nothing changes for them."
+            }
+        },
+        confirm: "Remove",
+        quiet: "Keep",
+        change: Change::Remove(row.selection.clone()),
     }
 }
 
@@ -1075,7 +1371,15 @@ fn step_list(steps: Vec<StepLine>, narrow: bool) -> Div {
                         )
                         .when(!narrow && !step.line.is_empty(), |el| {
                             el.child(
-                                ui::text(div().text_color(c.muted), &t.text.meta).child(step.line),
+                                ui::text(
+                                    div().text_color(if step.refused {
+                                        c.attention_text
+                                    } else {
+                                        c.muted
+                                    }),
+                                    &t.text.meta,
+                                )
+                                .child(step.line),
                             )
                         }),
                 )

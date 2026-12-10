@@ -101,7 +101,9 @@
       "detail": {
         "code": "outside_authority",
         "message": "peer_share.submit is outside the authority of an orchestrator: only the owner may",
-        "action": "peer_share.submit"
+        "action": "peer_share.submit",
+        "root_owner_only": true,
+        "reason": "root_owner_only"
       }
     },
     "too_large": {

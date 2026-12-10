@@ -1,6 +1,6 @@
 //! The Connections list: every connection and request in fixed groups, the
 //! page the pane opens on. A row opens its connection's page.
-use super::live::{Change, Form};
+use super::live::{self, Change, Form};
 use super::peers::{self, Badge};
 use super::rules;
 use super::*;
@@ -51,9 +51,23 @@ pub(super) struct Row<'a> {
 impl Row<'_> {
     pub(super) fn name(&self) -> Option<&str> {
         match self.record {
+            Record::Request(r) => r.name(),
+            Record::Connection(p, _) => p.name(),
+        }
+    }
+
+    /// The name the profile gave itself.
+    pub(super) fn display_name(&self) -> Option<&str> {
+        match self.record {
             Record::Request(r) => r.display_name.as_deref(),
             Record::Connection(p, _) => p.display_name.as_deref(),
         }
+    }
+
+    /// Whether the owner can name it: a connection while it is up, or a
+    /// request this profile sent while it waits.
+    pub(super) fn renamable(&self) -> bool {
+        self.connected().is_some() || self.group == Group::Waiting
     }
 
     pub(super) fn peer_id(&self) -> &str {
@@ -155,29 +169,50 @@ pub(super) fn state(row: &Row) -> State {
 /// profile without a name and for a request to this one, then the state.
 /// `today` dates a request's expiry.
 pub(super) fn meta(row: &Row, today: chrono::NaiveDate) -> Vec<String> {
+    let when = |stamp: Option<&str>| stamp.and_then(|at| rules::when(at, today));
+    // Words, then when they happened if the service kept it.
+    let dated = |words: &str, at: Option<String>| match at {
+        Some(at) => format!("{words} · {at}"),
+        None => words.to_owned(),
+    };
     let words = match row.record {
         Record::Request(r) => match (r.direction, r.state.as_str()) {
-            (Direction::Incoming, "pending") => String::new(),
-            (Direction::Outgoing, "pending") => match rules::expiry(&r.expires_at, today) {
-                Some((_, when)) if when == "today" => "Waiting for them · expires today".into(),
-                Some((_, when)) => format!("Waiting for them · expires {when}"),
-                None => "Waiting for them".into(),
-            },
-            (_, "declined") => "They declined your request".into(),
-            (_, "expired") => "Expired".into(),
-            (_, state) => word(state),
+            (Direction::Incoming, "pending") => when(r.requested_at.as_deref())
+                .map(|at| format!("asked {at}"))
+                .unwrap_or_default(),
+            (Direction::Outgoing, "pending") => {
+                let sent = match rules::underway(r, chrono::Utc::now(), today) {
+                    Some(underway) => underway.words().to_owned(),
+                    None => when(r.requested_at.as_deref())
+                        .map_or("Waiting for them".to_owned(), |at| {
+                            format!("Request sent {at}")
+                        }),
+                };
+                match rules::expiry(&r.expires_at, today) {
+                    Some((_, when)) if when == "today" => format!("{sent} · expires today"),
+                    Some((_, when)) => format!("{sent} · expires {when}"),
+                    None => sent,
+                }
+            }
+            (Direction::Incoming, "declined") => {
+                dated("You declined their request", when(r.answered_at.as_deref()))
+            }
+            (_, "declined") => dated("They declined your request", when(r.answered_at.as_deref())),
+            (_, "expired") => dated("Expired", when(Some(&r.expires_at))),
+            (_, state) => dated(&word(state), when(r.answered_at.as_deref())),
         },
         Record::Connection(p, _) => match p.state.as_str() {
-            "connected" => "Connected".into(),
+            "connected" => dated(
+                "Connected",
+                p.last_message_at
+                    .as_deref()
+                    .and_then(|at| rules::when_short(at, today))
+                    .map(|at| format!("last message {at}")),
+            ),
             "revocation_pending" if p.revocation_failure.is_some() => {
                 "The disconnect didn\u{2019}t go through".into()
             }
-            "revocation_pending" => "You disconnected".into(),
-            "disconnected" if p.disconnect_reason.is_some() => {
-                "This connection is no longer active".into()
-            }
-            "disconnected" => "Disconnected".into(),
-            state => word(state),
+            _ => dated(&ended(p), when(p.ended_at.as_deref())),
         },
     };
     let unnamed = row.name().is_none_or(|n| n.trim().is_empty());
@@ -189,6 +224,20 @@ pub(super) fn meta(row: &Row, today: chrono::NaiveDate) -> Vec<String> {
         parts.push(words);
     }
     parts
+}
+
+/// Who ended a connection that no longer carries messages, in words.
+pub(super) fn ended(p: &api::Peer) -> String {
+    match (p.state.as_str(), p.ended_by) {
+        ("revocation_pending", _) | (_, Some(api::EndedBy::Local)) => "You disconnected".into(),
+        ("disconnected", _) if p.disconnect_reason.is_some() => {
+            "This connection is no longer active".into()
+        }
+        (_, Some(api::EndedBy::Relay)) => "This connection is no longer active".into(),
+        (_, Some(api::EndedBy::Peer)) => "They disconnected".into(),
+        ("disconnected", _) => "Disconnected".into(),
+        (state, _) => word(state),
+    }
 }
 
 /// Whether `row` shows under the filter: Needs you only, and a query
@@ -412,6 +461,10 @@ impl Pane {
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                // Keys typed in a row's name field are the field's.
+                if pane.rename_input.read(cx).focus.is_focused(window) {
+                    return;
+                }
                 if !key.modifiers.modified() && pane.list_key(key.key.as_str(), window, cx) {
                     cx.stop_propagation();
                 }
@@ -436,22 +489,23 @@ impl Pane {
                         .children(reveal),
                 );
             }
-            groups =
-                groups
-                    .child(group_label(group, end - i))
-                    .child(card)
-                    .when(lone_request, |el| {
-                        el.child(
-                            ui::text(
-                                div()
-                                    .px(px(t.space.s4))
-                                    .pt(px(t.space.s8))
-                                    .text_color(c.muted),
-                                &t.text.meta,
-                            )
-                            .child("No message flows until they accept."),
+            groups = groups.child(group_label(group, end - i)).child(card).when(
+                lone_request,
+                |el| {
+                    el.child(
+                        ui::text(
+                            div()
+                                .px(px(t.space.s4))
+                                .pt(px(t.space.s8))
+                                .text_color(c.muted),
+                            &t.text.meta,
                         )
-                    });
+                        .child(
+                            "No message flows until they accept. Open the request to name it or withdraw it.",
+                        ),
+                    )
+                },
+            );
             i = end;
         }
         self.page(column.child(groups), narrow, &scroll)
@@ -698,7 +752,9 @@ impl Pane {
         if narrow && parts.len() > 1 {
             parts.drain(..parts.len() - 1);
         }
-        let unnamed = row.name().is_none_or(|n| n.trim().is_empty());
+        let renaming = self.renaming_at(&row.selection).cloned();
+        let name = self.name_of(row);
+        let unnamed = name.is_none_or(|n| n.trim().is_empty());
         let meta = ui::text(
             div()
                 .flex()
@@ -718,7 +774,13 @@ impl Pane {
                 div().child(format!("{lead}{part}"))
             }
         }));
-        let mark = live::peer_mark(row.name(), t.size.access_mark);
+        // The mark follows a name as it is typed.
+        let mark = match renaming {
+            Some(_) => {
+                live::peer_mark(Some(self.rename_input.read(cx).value()), t.size.access_mark)
+            }
+            None => live::peer_mark(name, t.size.access_mark),
+        };
         let mark = if ended {
             mark.text_color(c.muted)
         } else {
@@ -761,16 +823,27 @@ impl Pane {
             .size(px(t.size.icon_button))
             .child(chevron)
             .child(more)
-            .when(open, |el| el.child(self.row_menu(row, can_send, cx)));
+            .when(open, |el| {
+                el.child(
+                    gpui::deferred(
+                        self.connection_menu(row, can_send, cx)
+                            .absolute()
+                            .top(px(t.size.icon_button + t.space.s4))
+                            .right_0(),
+                    )
+                    .with_priority(1),
+                )
+            });
         ui::text(
             div()
-                .id(SharedString::from(id))
+                .id(SharedString::from(id.clone()))
                 .group(group)
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s10))
-                .h(px(t.size.peer_row))
+                .min_h(px(t.size.peer_row))
+                .when(renaming.is_some(), |el| el.py(px(t.space.s8)))
                 .px(px(t.space.s14))
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
@@ -786,36 +859,59 @@ impl Pane {
             cx.listener(move |pane, _, window, cx| pane.open_row(selection.clone(), window, cx)),
         )
         .child(mark)
-        .child(
-            div()
+        .child(match &renaming {
+            Some(state) => {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.rename_editor(state, row.display_name(), cx))
+            }
+            None => div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .child(
-                    ui::text(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(if ended { c.text_2 } else { c.text }),
-                        &t.text.row_selected,
-                    )
-                    .child(rules::display_name(row.name()).to_owned()),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .min_w_0()
+                        .child(
+                            ui::text(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(if ended { c.text_2 } else { c.text }),
+                                &t.text.row_selected,
+                            )
+                            .child(rules::display_name(name).to_owned()),
+                        )
+                        .when(self.saving_name(row), |el| {
+                            el.child(ui::spinner(
+                                SharedString::from(format!("{id}-saving")),
+                                c.muted,
+                            ))
+                        }),
                 )
                 .child(meta),
-        )
+        })
         .children(state_mark(&state(row), narrow))
         .child(slot)
     }
 
-    /// A row's ⋯ menu: what can be done with it, the closing choice last.
-    fn row_menu(&self, row: &Row, can_send: bool, cx: &Context<Self>) -> impl IntoElement {
+    /// A connection's menu, under a row's ⋯ or the header's More: what can
+    /// be done with it, the closing choice last under a rule. From a row, a
+    /// choice that asks first opens the row's page with the question.
+    pub(super) fn connection_menu(&self, row: &Row, can_send: bool, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
+        let on_row = matches!(self.menu, Menu::Row(_));
+        let prefix = if on_row { "row-menu" } else { "peer-more" };
         let item = |id: &str, icon: &str, label: &str| {
             ui::menu_item(
-                SharedString::from(format!("row-menu-{id}")),
+                SharedString::from(format!("{prefix}-{id}")),
                 Some(ui::icon(icon, t.size.icon, c.muted)),
                 label.to_owned(),
                 None,
@@ -829,7 +925,7 @@ impl Pane {
         };
         let closing = |id: &str, icon: &str, label: &str| {
             ui::menu_item(
-                SharedString::from(format!("row-menu-{id}")),
+                SharedString::from(format!("{prefix}-{id}")),
                 Some(ui::icon(icon, t.size.icon, c.attention_text)),
                 label.to_owned(),
                 None,
@@ -844,7 +940,8 @@ impl Pane {
             .when(!can_send, |el| el.opacity(0.35))
         };
         let peer_id = row.peer_id().to_owned();
-        let copied = self.copied.as_deref() == Some("row-menu-copy");
+        let copy_key = SharedString::from(format!("{prefix}-copy"));
+        let copied = self.copied.as_ref() == Some(&copy_key);
         let copy = {
             let peer_id = peer_id.clone();
             item(
@@ -858,15 +955,38 @@ impl Pane {
             )
             .on_click(cx.listener(move |pane, _, window, cx| {
                 cx.stop_propagation();
-                pane.copy("row-menu-copy".into(), peer_id.clone(), cx);
-                pane.keep_focus(&pane.list_focus.clone(), window, cx);
+                pane.copy(copy_key.clone(), peer_id.clone(), cx);
+                pane.keep_focus(&pane.menu_button().clone(), window, cx);
                 pane.menu = Menu::None;
             }))
+        };
+        // A question opens on the row's page.
+        let ask = move |pane: &mut Self,
+                        selection: &Selection,
+                        form: Form,
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
+            if on_row {
+                pane.open_row(selection.clone(), window, cx);
+            }
+            pane.show_form(form, window, cx);
         };
         let mut menu = self
             .menu_frame(cx)
             .min_w(px(t.size.popover_min_width))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        // The name turns into a field where it is: on the row, or in the
+        // page's header.
+        if row.renamable() {
+            let rename = live::Rename::of(row);
+            menu = menu.child(item("rename", "pencil", "Rename…").on_click(cx.listener(
+                move |pane, _, window, cx| {
+                    cx.stop_propagation();
+                    let opener = pane.menu_button().clone();
+                    pane.start_rename(rename.clone(), opener, window, cx);
+                },
+            )));
+        }
         let selection = row.selection.clone();
         if row.incoming() {
             let open = selection.clone();
@@ -889,7 +1009,7 @@ impl Pane {
                         cx.stop_propagation();
                         if can_send {
                             pane.menu = Menu::None;
-                            pane.decide(Change::Answer(request.clone(), false), window, cx);
+                            pane.decide(Change::Answer(request.clone(), false, None), window, cx);
                         }
                     },
                 )));
@@ -900,13 +1020,41 @@ impl Pane {
                     move |pane, _, window, cx| {
                         cx.stop_propagation();
                         if can_send {
-                            pane.open_row(selection.clone(), window, cx);
-                            pane.show_form(Form::Disconnect(generation.clone()), window, cx);
+                            ask(
+                                pane,
+                                &selection,
+                                Form::Disconnect(generation.clone()),
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )),
+            );
+        } else if row.group == Group::Waiting {
+            let Selection::Request(request) = selection.clone() else {
+                unreachable!("a row waiting for them is a request");
+            };
+            menu = menu.child(copy).child(ui::menu_rule()).child(
+                closing("withdraw", "x", "Withdraw request…").on_click(cx.listener(
+                    move |pane, _, window, cx| {
+                        cx.stop_propagation();
+                        if can_send {
+                            ask(
+                                pane,
+                                &selection,
+                                Form::Withdraw(request.clone()),
+                                window,
+                                cx,
+                            );
                         }
                     },
                 )),
             );
         } else if row.group == Group::Ended {
+            let removable = self
+                .overview()
+                .is_some_and(|o| live::removable(o, &selection));
             menu = menu
                 .child(
                     item("again", "link-2", "Connect again…").on_click(cx.listener(
@@ -916,16 +1064,29 @@ impl Pane {
                         },
                     )),
                 )
-                .child(copy);
+                .child(copy)
+                .when(removable, |menu| {
+                    menu.child(ui::menu_rule()).child(
+                        closing("remove", "x", "Remove from list…").on_click(cx.listener(
+                            move |pane, _, window, cx| {
+                                cx.stop_propagation();
+                                if can_send {
+                                    ask(
+                                        pane,
+                                        &selection,
+                                        Form::Remove(selection.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                    )
+                });
         } else {
             menu = menu.child(copy);
         }
-        gpui::deferred(
-            menu.absolute()
-                .top(px(t.size.icon_button + t.space.s4))
-                .right_0(),
-        )
-        .with_priority(1)
+        menu
     }
 }
 
@@ -1097,5 +1258,61 @@ mod tests {
         assert!(!shown(&rows[2], true, ""));
         assert!(shown(&rows[2], false, "ops"));
         assert!(!shown(&rows[3], false, "ops"));
+    }
+
+    #[test]
+    fn rows_say_when_things_happened_and_who_ended_a_connection() {
+        use chrono::TimeZone;
+        // Thursday 10 December 2026, local time.
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let at = |day, h, m| {
+            let local = chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap();
+            Some(
+                chrono::Local
+                    .from_local_datetime(&local)
+                    .unwrap()
+                    .to_rfc3339(),
+            )
+        };
+        let mut asked = invitation("in", "pending", Direction::Incoming, None);
+        asked.requested_at = at(10, 10, 2);
+        let mut sent = invitation("out", "pending", Direction::Outgoing, Some("Cool"));
+        sent.requested_at = at(10, 1, 26);
+        let mut declined = invitation("dec", "declined", Direction::Outgoing, Some("Staging"));
+        declined.answered_at = at(8, 9, 0);
+        let mut talking = peer("a1", Some("Ops"), "connected");
+        talking.last_message_at = at(10, 10, 15);
+        let mut left = peer("b2", Some("Old"), "disconnected");
+        (left.ended_at, left.ended_by) = (at(3, 12, 0), Some(api::EndedBy::Peer));
+        let mut mine = peer("c3", Some("Mine"), "disconnected");
+        (mine.ended_at, mine.ended_by) = (at(3, 12, 0), Some(api::EndedBy::Local));
+        let overview = api::Overview {
+            local_id: format!("v1:{}", "0".repeat(64)),
+            connections: vec![talking, left, mine],
+            invitations: vec![asked, sent, declined],
+            pending_reviews: 0,
+            pending_share_reviews: 0,
+            relay: None,
+        };
+        let summary = Summary::with_counts(overview, HashMap::new());
+        let said: Vec<_> = rows(&summary)
+            .iter()
+            .map(|row| meta(row, today).join(" · "))
+            .collect();
+        let fingerprint = rules::fingerprint(&format!("v1:{:0>64}", "in"));
+        assert_eq!(
+            said,
+            [
+                format!("{fingerprint} · asked today 10:02"),
+                "Connected · last message 10:15".into(),
+                "Request sent today 01:26 · expires in 6 days".into(),
+                "They declined your request · Tuesday".into(),
+                "They disconnected · 3 December".into(),
+                "You disconnected · 3 December".into(),
+            ]
+        );
     }
 }
