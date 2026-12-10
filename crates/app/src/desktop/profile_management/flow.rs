@@ -30,6 +30,11 @@ use std::{
     time::Duration,
 };
 
+mod pro_gate;
+
+/// A window under this height leaves New profile's content area under 460.
+const SHORT_WINDOW: f32 = 540.0;
+
 /// The name a first profile starts with; the person can change it.
 pub(in crate::desktop) const FIRST_NAME: &str = "Personal";
 
@@ -161,6 +166,8 @@ pub(in crate::desktop) struct Flow {
     chosen: Option<Identity>,
     /// The screen last drawn, and when it arrived, for its fade.
     arrived: Option<(&'static str, std::time::Instant)>,
+    /// Another profile is part of Pro: the profile held while signing in.
+    pro: pro_gate::Gate,
 }
 impl EventEmitter<Event> for Flow {}
 
@@ -224,6 +231,7 @@ impl Flow {
             .detach();
         }
         window.focus(&name.read(cx).focus.clone(), cx);
+        let pro = pro_gate::Gate::new(window, cx);
         let flow = Self {
             client,
             directory,
@@ -255,6 +263,7 @@ impl Flow {
             adopted: None,
             chosen: None,
             arrived: None,
+            pro,
         };
         if let Some(computer) = computer {
             cx.spawn(async move |this, cx| {
@@ -418,6 +427,7 @@ impl Flow {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
         self.ticket.cancel();
         self.selection.cancel();
         cx.emit(Event::Close);
@@ -425,11 +435,9 @@ impl Flow {
 
     /// Continue from the name: create the profile, then connect.
     fn create(&mut self, cx: &mut Context<Self>) {
-        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) {
-            // Back here after sign-up, Continue asks again.
+        // Pro came on meanwhile: Continue asks again.
+        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) && !self.needs_pro(cx) {
             self.stalled = None;
-            cx.notify();
-            return super::super::settings_window::show_pro(cx);
         }
         if !self.busy
             && let Some(Stalled::Unreadable(key)) = &self.stalled
@@ -465,6 +473,13 @@ impl Flow {
         }
         let display = self.name.read(cx).value().trim().to_owned();
         if display.is_empty() {
+            return;
+        }
+        // Without Pro, the name is held while the person signs in.
+        if self.needs_pro(cx) {
+            if !self.opening(cx) {
+                self.claim(cx);
+            }
             return;
         }
         // First run sets the computer up with the profile named, and goes on
@@ -518,6 +533,7 @@ impl Flow {
                     Ok(made) => {
                         flow.library = Some(made.library);
                         flow.profile = Some(made.profile);
+                        flow.settled(true, cx);
                         flow.connect(cx);
                     }
                     Err((stalled, profile, message)) => {
@@ -525,8 +541,14 @@ impl Flow {
                         if let Some(profile) = profile {
                             flow.profile = Some(*profile);
                         }
+                        // Needing Pro is said by the step's note, not as an error.
+                        let needs_pro = matches!(stalled, Stalled::NeedsPro);
                         flow.stalled = Some(stalled);
-                        flow.error = Some(message.into());
+                        flow.error = (!needs_pro).then(|| message.into());
+                        flow.settled(false, cx);
+                        if needs_pro {
+                            flow.refused_for_pro(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -828,6 +850,9 @@ impl Flow {
         if let Some((library, profile)) = self.pending_guide.take() {
             self.show_guide(library, profile, window, cx);
         }
+        if let Some(parts) = self.pro_parts(window, cx) {
+            return parts;
+        }
         match self.screen {
             Screen::Name => Parts {
                 key: "name",
@@ -873,7 +898,15 @@ impl Flow {
         let meta =
             |text: SharedString, color| ui::text(div().text_color(color), &t.text.meta).child(text);
         let typed = self.name.read(cx).value().trim().to_owned();
+        // Without Pro: the note, the one button that starts Pro, and what
+        // is kept.
+        let gated = !self.busy && self.needs_pro(cx);
+        let opening = gated && self.opening(cx);
+        let note = gated.then(|| self.pro_note(cx));
+        let keep = gated.then(|| self.pro_keep(cx));
         let label = match (&self.busy, &self.stalled) {
+            _ if opening => "Opening browser\u{2026}".to_owned(),
+            _ if gated => self.pro_label(cx).to_owned(),
             (true, _) => format!(
                 "Setting up {}…",
                 if typed.is_empty() { "profile" } else { &typed }
@@ -884,8 +917,7 @@ impl Flow {
             (false, Some(Stalled::Lookup(_))) => "Check again".to_owned(),
             (false, Some(Stalled::Unreadable(_))) => "Forget it".to_owned(),
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
-            (false, Some(Stalled::NeedsPro)) => "Sign up for Pro".to_owned(),
-            (false, None) => "Continue".to_owned(),
+            (false, Some(Stalled::NeedsPro) | None) => "Continue".to_owned(),
         };
         let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
             .child(ui::profile_mark(
@@ -1074,19 +1106,27 @@ impl Flow {
             .track_focus(&self.focus)
             .child(name_field)
             .child(git)
+            .children(note.map(|note| div().pt(px(t.space.s16)).child(note)))
             .child(
-                div().pt(px(t.space.s20)).child(
-                    ui::setup_button(
-                        "profile-flow-continue",
-                        label,
-                        // Forgetting a request that can't be read needs no name.
-                        matches!(self.stalled, Some(Stalled::Unreadable(_)))
-                            || (!typed.is_empty() && self.git.computer.is_some()),
-                        self.busy,
-                    )
-                    .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
-                ),
+                div()
+                    .pt(px(if gated { t.space.s12 } else { t.space.s20 }))
+                    .child(
+                        ui::setup_button(
+                            "profile-flow-continue",
+                            label,
+                            // Forgetting a request that can't be read needs no name.
+                            matches!(self.stalled, Some(Stalled::Unreadable(_)))
+                                || (!typed.is_empty() && self.git.computer.is_some()),
+                            self.busy || opening,
+                        )
+                        .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
+                    ),
             )
+            .children(keep.map(|keep| {
+                div()
+                    .pt(px(t.space.s10))
+                    .child(meta(keep.into(), c.muted).w_full().text_center())
+            }))
             .children(self.error.clone().map(|error| {
                 div()
                     .pt(px(t.space.s10))
@@ -1094,10 +1134,21 @@ impl Flow {
             }))
             .when(!self.first, |el| {
                 el.child(
-                    div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("profile-flow-cancel", "Cancel")
-                            .on_click(cx.listener(|flow, _, _, cx| flow.close(cx))),
-                    ),
+                    div()
+                        .pt(px(t.space.s12))
+                        .flex()
+                        .justify_center()
+                        .gap(px(t.space.s8))
+                        .when(gated && !opening, |el| {
+                            el.child(
+                                ui::text_action("profile-flow-sign-in", "Sign in")
+                                    .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
+                            )
+                        })
+                        .child(
+                            ui::text_action("profile-flow-cancel", "Cancel")
+                                .on_click(cx.listener(|flow, _, _, cx| flow.close(cx))),
+                        ),
                 )
             })
             // First run whose setup failed: the terminals work without it.
@@ -1465,8 +1516,7 @@ fn make(
                     return Err((
                         Stalled::NeedsPro,
                         None,
-                        "Another profile needs Pro. Sign up in Settings › Pro, then come back \
-                             and continue.",
+                        agent_interface_roster::pro::Feature::SecondProfile.needs_pro(),
                     ));
                 }
                 (Status::Failed, _) => {
@@ -1553,8 +1603,17 @@ impl Render for Flow {
     /// New profile, later: the same screens inside the content area.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
-        let top = ui::setup_top(f32::from(window.viewport_size().height));
-        let mark = scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
+        let height = f32::from(window.viewport_size().height);
+        // A short window leaves the content area under 460 high: the mark
+        // gives way, so the name and its button fit.
+        let (top, mark) = if height < SHORT_WINDOW {
+            (t.space.s16, div().into_any_element())
+        } else {
+            (
+                ui::setup_top(height),
+                scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0).into_any_element(),
+            )
+        };
         div().size_full().bg(colors().ground).child(self.stage(
             "profile-flow",
             top,
@@ -1870,8 +1929,25 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        // Pro: Free until the browser sign-in completes on its first poll.
+        let free = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+        let trial = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+        std::fs::write(root.join("pro-free.json"), free).unwrap();
+        std::fs::write(
+            root.join("pro-done.json"),
+            format!(r#"{{"login_id":"l1","state":"completed","status":{trial},"error":null}}"#),
+        )
+        .unwrap();
+        std::fs::write(root.join("pro-trial.json"), trial).unwrap();
         let script = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$ARGS_FILE"
+case "$1 $2 $3" in
+    "pro status --json")
+        if [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/pro-trial.json"; else /bin/cat "$ROOT/pro-free.json"; fi
+        exit 0 ;;
+    "pro login start") printf '{"login_id":"l1","authorize_url":"https://example.com/in"}\n'; exit 0 ;;
+    "pro login status") : > "$ROOT/signed-in"; /bin/cat "$ROOT/pro-done.json"; exit 0 ;;
+esac
 if [ "$1" = "profiles" ] && [ "$2" = "create" ]; then
     [ -f "$CREATE_FILE" ] || exit 4
     /bin/cat "$CREATE_FILE"
@@ -1897,6 +1973,7 @@ exit 2
                 ("CREATE_FILE".into(), create_file.into_os_string()),
                 ("SHOW_FILE".into(), show_file.into_os_string()),
                 ("RUNTIMES_FILE".into(), runtimes_file.into_os_string()),
+                ("ROOT".into(), root.as_os_str().to_owned()),
             ],
         )
     }
@@ -2126,6 +2203,76 @@ exit 2
         assert_eq!(request_ids.len(), 2);
         assert!(!request_ids[0].is_empty());
         assert_eq!(request_ids[0], request_ids[1]);
+    }
+
+    #[gpui::test]
+    fn without_pro_the_name_is_held_and_the_profile_made_once_signed_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::pro;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-pro");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Work",
+            "instance_id": "instance-flow-pro",
+            "machine": {"id": "machine-flow-pro", "name": "laptop"},
+            "home": true,
+            "socket": tmux.parent().unwrap().join("api.sock"),
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        let client = flow_cli(&root, &entry, Some(&entry));
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            pro::use_session(client.clone(), cx);
+            Flow::for_test(
+                client,
+                Some(root.clone()),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let creates = || {
+            std::fs::read_to_string(root.join("args.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("profiles create"))
+                .count()
+        };
+
+        // The plan allows one profile: Enter holds the name and signs in.
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert_eq!(view.parts(window, cx).key, "pro-waiting");
+        });
+        assert_eq!(creates(), 0, "nothing is made before Pro is on");
+
+        // Signed in with Pro on: the profile is made, with no second press.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(creates(), 1);
+        flow.read_with(cx, |view, cx| {
+            assert!(view.screen == Screen::Guide);
+            assert!(
+                pro::read(cx).unwrap().pending.is_none(),
+                "the name is no longer held"
+            );
+        });
     }
 
     #[gpui::test]

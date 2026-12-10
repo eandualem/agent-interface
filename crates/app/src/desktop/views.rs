@@ -140,6 +140,9 @@ pub(super) enum ViewEvent {
     WatchBrowser(WatchBrowser),
     /// Leave the view: its pane returns to the new-pane chooser.
     Leave,
+    /// Open Connections on its connect popover, as the panel's Connect a
+    /// profile does.
+    Connect,
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -1150,6 +1153,12 @@ impl ViewPane {
                     .occlude(pane.web_occluded.get() || open);
             })
         });
+        if let Some(share) = &pane.share {
+            pane._search
+                .push(cx.subscribe(share, |_, _, _: &share_menu::Connect, cx| {
+                    cx.emit(ViewEvent::Connect)
+                }));
+        }
         // Another pane opened a record: a record list marks which were
         // opened, an open record does not.
         pane._search
@@ -1624,6 +1633,11 @@ impl ViewPane {
                 .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
             self._search
                 .push(cx.subscribe(&sheets, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            let share = sheets.read(cx).share.clone();
+            self._search
+                .push(cx.subscribe(&share, |_, _, _: &share_menu::Connect, cx| {
+                    cx.emit(ViewEvent::Connect)
+                }));
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);

@@ -128,6 +128,8 @@ pub enum AddError {
     Refused(String),
     /// The connection failed, or the provider gave no reason.
     Connection(Error),
+    /// The provider refused it for want of Pro: on this feature.
+    NeedsPro(crate::pro::Feature),
 }
 
 impl From<Error> for AddError {
@@ -882,14 +884,11 @@ fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
-    // An action that needs Pro says which, and where to sign up.
+    // An action that needs Pro says which: the app offers Pro there.
     if let Some(feature) =
         crate::pro::Refusal::parse(&response.body).and_then(|refusal| refusal.pro_required())
     {
-        return Err(AddError::Refused(format!(
-            "{} Sign up in Settings › Pro.",
-            feature.needs_pro()
-        )));
+        return Err(AddError::NeedsPro(feature));
     }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
     // The service's reason is the message beside its code.

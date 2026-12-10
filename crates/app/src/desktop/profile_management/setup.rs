@@ -360,6 +360,7 @@ fn answer(result: Result<Started, AddError>) -> Answer {
             ),
         ),
         Err(AddError::Refused(reason)) => Answer::Stopped(reason),
+        Err(AddError::NeedsPro(feature)) => Answer::Stopped(feature.needs_pro().into()),
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
         }

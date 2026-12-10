@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "pro_required",
+    "message": "a second profile on this machine needs Agent Backbone Pro: nothing was created",
+    "feature": "second_profile"
+  }
+}

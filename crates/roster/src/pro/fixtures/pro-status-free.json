@@ -1,0 +1,24 @@
+{
+  "plan": "free",
+  "state": "active",
+  "expires_at": null,
+  "days_left": null,
+  "email": null,
+  "account_id": null,
+  "limits": {
+    "profiles": 1,
+    "machines": 1,
+    "connections": false
+  },
+  "main_profile": null,
+  "checked_at": "2026-11-30T10:00:00Z",
+  "signup": "open",
+  "offer": {
+    "kind": "founding",
+    "closes_on": "2026-12-31",
+    "days_left": 31,
+    "trial_days": 30
+  },
+  "founding_member": null,
+  "lapsed": null
+}

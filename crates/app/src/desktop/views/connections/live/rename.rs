@@ -202,6 +202,9 @@ impl Pane {
                 renaming.state = match result {
                     Ok(renamed) => RenameState::Saved(renamed.local_name),
                     Err(AddError::Refused(reason)) => RenameState::Failed(reason),
+                    Err(AddError::NeedsPro(feature)) => {
+                        RenameState::Failed(feature.needs_pro().into())
+                    }
                     Err(AddError::Connection(error)) => RenameState::Failed(failure(error)),
                 };
                 pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));

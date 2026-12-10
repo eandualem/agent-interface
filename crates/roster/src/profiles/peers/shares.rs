@@ -358,6 +358,7 @@ impl Connection {
         if (400..500).contains(&response.status) || response.status == 507 {
             return Err(match added(&response) {
                 Err(AddError::Refused(reason)) => KeepError::Refused(reason),
+                Err(AddError::NeedsPro(feature)) => KeepError::Refused(feature.needs_pro().into()),
                 Err(AddError::Connection(Error::Refused(507))) => {
                     KeepError::Refused(NO_ROOM.into())
                 }

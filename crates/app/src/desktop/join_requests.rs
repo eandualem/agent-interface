@@ -428,6 +428,7 @@ fn outcome(machine: &str, outcome: Outcome) -> String {
 fn failure(error: AddError) -> String {
     match error {
         AddError::Refused(reason) => reason,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
         error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Backbone refused the answer (status {status}).")

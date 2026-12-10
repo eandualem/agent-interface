@@ -21,6 +21,7 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod views;
+pub use cards::spinner;
 pub use cards::*;
 use cards::{ARC_STEP, ARC_STEPS, card_selected, ticking, turning_arc};
 pub use conversation::*;
@@ -242,6 +243,18 @@ pub fn dot(color: Rgba) -> Div {
         .bg(color)
 }
 
+/// The shadow a popover casts.
+pub fn popover_shadow() -> Vec<BoxShadow> {
+    let (t, c) = (tokens(), colors());
+    vec![BoxShadow {
+        color: c.shadow.into(),
+        offset: point(px(0.0), px(t.size.popover_shadow_offset)),
+        blur_radius: px(t.size.popover_shadow_blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
 /// The frame of a popover menu.
 pub fn menu() -> Div {
     let (t, c) = (tokens(), colors());
@@ -255,13 +268,7 @@ pub fn menu() -> Div {
             .border(px(t.size.hairline))
             .border_color(c.line_strong)
             .rounded(px(t.radius.popover))
-            .shadow(vec![BoxShadow {
-                color: c.shadow.into(),
-                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(popover_shadow())
             .font_family(t.font.ui.clone())
             .text_color(c.text),
         &t.text.row,

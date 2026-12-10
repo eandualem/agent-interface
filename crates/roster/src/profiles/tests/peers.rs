@@ -257,3 +257,16 @@ fn removing_counts_a_repeat_as_removed_and_keeps_the_reason_for_a_refusal() {
     assert!(requests[2].starts_with("delete /api/peer-connections/gen "));
     assert!(requests[1].ends_with("\r\n\r\n"));
 }
+
+#[test]
+fn a_request_refused_for_want_of_pro_says_which_feature() {
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let refusal = json!({"detail":{"code":"pro_required","feature":"connections","message":"Connections need Pro."}});
+    let _server = serve(listener, vec![(200, identity), (403, refusal)]);
+    let c = profile.connect().unwrap();
+    assert!(matches!(
+        c.invite_peer("peer", None, "invite-key"),
+        Err(AddError::NeedsPro(crate::pro::Feature::Connections))
+    ));
+}

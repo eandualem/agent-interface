@@ -621,6 +621,11 @@ impl Pane {
                 },
             )
             .when(!can_send, |el| el.opacity(0.35))
+            // A request held for Pro: the sign-in goes on with the popover
+            // closed, and shows here until it resolves.
+            .when(!self.connecting() && self.held_busy(cx), |el| {
+                el.child(ui::spinner("connect-held", colors().on_accent))
+            })
             .track_focus(&self.entry);
         div()
             .relative()
@@ -632,7 +637,14 @@ impl Pane {
                             .absolute()
                             .top(px(t.size.button + t.space.s4))
                             .right_0()
-                            .child(self.connect_panel(local, can_send, window, cx)),
+                            .child(
+                                // Kept inside the window: from the empty view the
+                                // button sits low, and a Free popover is tall.
+                                gpui::anchored()
+                                    .anchor(gpui::Anchor::TopRight)
+                                    .snap_to_window_with_margin(px(t.space.s8))
+                                    .child(self.connect_panel(local, can_send, window, cx)),
+                            ),
                     )
                     .with_priority(1),
                 )
@@ -694,7 +706,13 @@ impl Pane {
     ) -> Div {
         let (t, c) = (tokens(), colors());
         let profile = self.profile_name.as_deref().unwrap_or("this profile");
-        div().flex_1().min_h_0().flex().child(ui::empty_state(
+        // Centred while it fits; in a short window it scrolls from the top.
+        div().flex_1().min_h_0().flex().child(
+            div()
+                .id("no-connections")
+                .size_full()
+                .overflow_y_scroll()
+                .child(ui::empty_state(
             ui::empty_tile("link-2", c.selected, c.muted),
             "No profile connections yet",
             div()
@@ -723,8 +741,12 @@ impl Pane {
                 .child(
                     ui::text(div().text_color(c.muted), &t.text.meta)
                         .child("Either of you can send the request. The other accepts."),
-                ),
-        ))
+                )
+                .children(self.free_line(cx)),
+        )
+            .h_auto()
+            .min_h_full()),
+        )
     }
 
     /// One row: mark, name and meta, its state, and a slot whose chevron

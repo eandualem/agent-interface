@@ -2901,35 +2901,48 @@ caller still treats any non-zero exit as a failure.
 
 Agent Backbone owns the whole browser sign-in: the PKCE exchange, its loopback
 listener and storing the licence. The app registers no URL scheme and holds no
-secret. Settings › Pro reads the status each time the page opens. **Upgrade /
-Sign in** runs `pro login start`, opens the returned page in the browser and
-asks `pro login status ID` once a second, on a task the page owns, until the
-login completes, fails, expires or is cancelled, or Agent Backbone refuses the
-poll. A state it doesn't know, a body it can't read, or a poll that fails
-without a refusal, such as one that times out or finds the service
-unreachable, keeps it polling. Polls are reads, outside the page's
-one-request-at-a-time guard. The login is held with that task; dropping
-it, by **Cancel** or because Settings closed, stops polling and sends `pro
-login cancel ID` in the background, unless the login already ended. While a
-login waits, Esc, a press outside Settings, Close and moving Settings to
-another window leave Settings open and bring the Pro page forward, and a
-request for the Pro page leaves a page holding work where it is; Settings'
-close button, closing the window and quitting still close it, as with a
-profile's form or setup under way. When Settings closes, the keyboard goes
-back to what had it if the same pane is still selected; else to a terminal
-that connected under Settings, or to the panel. A one-time
-code pasted from the website goes to `pro login complete ID --code-stdin` on
-stdin, never in arguments, notes or logs. A profile create refused with
-`pro_required` is recorded with that code, and New Profile then offers sign-up.
-A refusal over the profile's socket with that code, such as a Connections
-request, reads as the feature's sentence and where to sign up, instead of the
-service's own message.
+secret. One app-wide `pro::Session` (`crates/app/src/desktop/pro.rs`), made on
+first use, holds the plan Agent Backbone last reported, the one sign-in and
+the action a person reached for before they had Pro; nothing of it is
+written to disk. It reads the plan when the app opens and every six hours in
+the background, when Settings › Pro is shown again, and after every sign-in. A sign-in
+runs `pro login start`, opens the returned page in the browser and asks `pro
+login status ID` once a second, on a task the session owns, until the login
+completes, fails, expires or is cancelled, or Agent Backbone refuses the poll.
+A state it doesn't know, a body it can't read, or a poll that fails without a
+refusal, such as one that times out or finds the service unreachable, keeps it
+polling. Dropping the login, by **Cancel** or a new sign-in, stops polling and
+sends `pro login cancel ID` in the background, unless the login already ended.
+A one-time code pasted from the website goes to `pro login complete ID
+--code-stdin` on stdin, never in arguments, notes or logs; one accepted after
+the poll saw the login fail still signs in.
+
+Every surface that reaches a Pro feature draws `pro::card` from that session:
+the Connections request popover, New profile, Settings › Profiles and the
+profile picker, a profile's Machines, Join a profile, the Share menu and
+Settings › Pro. A surface holds its action under a key naming it and its
+entity (such as `connect:…`, `new-profile:…`, `machines:…`, `picker:…`, `share:…`); the session keeps
+one held action at a time and emits `Resume(key)` once Pro is on, and the
+surface that holds that key carries its action on, such as sending the held
+Connections request or creating the held profile. A surface that closed
+meanwhile finds the action ready for one click when it reopens. A surface
+holds before asking when the plan's reported limit already allows no more
+(`pro::one_profile`, `pro::one_machine`), and otherwise when Agent Backbone
+refuses with `pro_required`; the app reads the limits Agent Backbone reports
+and never works one out. A refusal over the profile's socket with that code
+reads as the feature's sentence (`AddError::NeedsPro(feature)` in the roster
+crate) instead of the service's own message. A sign-in under way does not
+keep Settings open, as it belongs to the session, not to a page.
+
 `backbone profiles list --json` lists a profile kept but not served without Pro
 as `state: inactive` with code `pro_required`; the app shows it as
-`State::Locked`, not as failed or
-unknown. The last-7-days banner reads the status when the app opens and every
-six hours, in the background; an Agent Backbone without the `pro` commands, or
-none, shows no banner and a Pro page that says so.
+`State::Locked`, not as failed or unknown, and choosing it in the picker opens
+its Pro card. The workspace banner (`pro/banner.rs`) shows in Pro's last 7
+days, when Pro ended while the app ran or ended today, and for a few seconds
+after Pro was kept or came back; closing it lasts until the phase or the day
+count moves. Its **Keep Pro** or **Renew Pro** signs in in place through the
+session. An Agent Backbone without the `pro` commands, or none, shows no banner
+and a Pro page that says so.
 
 ### Joining a profile from this machine
 

@@ -6,16 +6,22 @@ use super::{
     components as ui,
     design::{colors, tokens},
     name::{NameEvent, NameField},
+    pro,
     profile_management::Back,
 };
 use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
     joining::Step,
+    pro::Feature,
     profiles::setup::join::{Action, Announced, Event, Outcome, Pending, Request, Start},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
+};
 use std::{
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -59,6 +65,9 @@ enum Stage {
         title: SharedString,
         note: SharedString,
         joined: bool,
+        /// It needs Pro: on the profile's home for a machine, here for a
+        /// second profile.
+        pro: Option<Feature>,
     },
 }
 
@@ -100,6 +109,12 @@ pub(super) struct Pane {
     _quitting: gpui::Subscription,
     /// The field a join code is typed in, once asked for.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
+    /// How the last join named its profile, and the profile's name: Check
+    /// again, or Pro coming on, starts it anew.
+    started: Option<(Start, SharedString)>,
+    /// The Pro card's code field and its word that Pro is on, made the
+    /// first time the card shows.
+    pro: Option<(Entity<NameField>, Subscription)>,
     pub focus: FocusHandle,
 }
 
@@ -149,6 +164,8 @@ impl Pane {
                 async {}
             }),
             code: None,
+            started: None,
+            pro: None,
             focus: cx.focus_handle(),
         };
         pane.look(cx);
@@ -177,6 +194,7 @@ impl Pane {
         if self.join_live() {
             return;
         }
+        self.let_go(cx);
         self.generation += 1;
         self.retry = None;
         self.following.store(false, Ordering::Release);
@@ -214,7 +232,97 @@ impl Pane {
             cx.notify();
             return;
         };
-        self.begin(request, profile.profile_name.clone().into(), cx);
+        let name = SharedString::from(profile.profile_name.clone());
+        self.started = Some((start, name.clone()));
+        self.begin(request, name, cx);
+    }
+
+    /// Check again, or Pro came on: the join that ended for want of Pro
+    /// starts anew, as a new request.
+    fn again(&mut self, cx: &mut Context<Self>) {
+        if self.join_live() || self.busy {
+            return;
+        }
+        let Some((start, name)) = self.started.clone() else {
+            return;
+        };
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        if let Ok(request) = Request::join(&id, &start) {
+            self.begin(request, name, cx);
+        }
+    }
+
+    /// This page's join, held in the app's Pro session.
+    fn key(&self, cx: &Context<Self>) -> SharedString {
+        format!("join:{}", cx.entity_id()).into()
+    }
+
+    /// The join held for after sign-in is let go, and its sign-in stopped.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let key = self.key(cx);
+        if pro::read(cx).is_some_and(|s| s.holds(&key)) {
+            pro::session(cx).update(cx, |s, cx| {
+                s.cancel(cx);
+                s.release(cx);
+            });
+        }
+    }
+
+    /// Pro is on: the held join starts anew.
+    fn resume_held(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.stage,
+            Stage::Ended {
+                pro: Some(Feature::SecondProfile),
+                ..
+            }
+        ) {
+            return;
+        }
+        pro::session(cx).update(cx, |s, cx| s.release(cx));
+        self.again(cx);
+    }
+
+    /// The Pro card for serving a second profile, with `name` held.
+    fn pro_card(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.pro.is_none() {
+            let (key, session) = (self.key(cx), pro::session(cx));
+            let resume = cx.subscribe(&session, move |pane, _, pro::Resume(held), cx| {
+                if *held == key {
+                    pane.resume_held(cx);
+                }
+            });
+            self.pro = Some((pro::code_field(window, cx), resume));
+        }
+        let mut gate = pro::Gate::new(self.key(cx), Feature::SecondProfile).holding(
+            format!("This machine joins {name} as soon as you are signed in."),
+            format!("Joining {name}\u{2026}"),
+            "Nothing was joined yet.",
+            (format!("This machine can join {name} now."), "Join"),
+        );
+        gate.title = "Serve a second profile".into();
+        gate.line =
+            format!("This machine already serves a profile. Serving {name} too is part of Pro.")
+                .into();
+        let this = cx.entity().downgrade();
+        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
+            let this = this.clone();
+            Rc::new(move |_, cx| {
+                let _ = this.update(cx, act);
+            })
+        };
+        let actions = pro::Actions {
+            not_now: Some(hook(Self::look)),
+            resume: Some(hook(Self::resume_held)),
+            ..Default::default()
+        };
+        let (code, _) = self.pro.as_ref()?;
+        pro::card(&gate, code, &actions, window, cx)
     }
 
     /// Start the join `request` to the profile called `name`.
@@ -293,12 +401,14 @@ impl Pane {
             return;
         }
         let id = uuid::Uuid::now_v7().simple().to_string();
-        let Ok(request) = Request::join(&id, &Start::Code { code }) else {
+        let start = Start::Code { code };
+        let Ok(request) = Request::join(&id, &start) else {
             self.note = Some("That isn\u{2019}t a join code.".into());
             cx.notify();
             return;
         };
         self.code = None;
+        self.started = Some((start, "the profile".into()));
         self.begin(request, "the profile".into(), cx);
     }
 
@@ -552,6 +662,17 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        let (name, by_code) = match &self.started {
+            Some((start, name)) => (name.clone(), matches!(start, Start::Code { .. })),
+            None => ("the profile".into(), false),
+        };
+        let held = match &self.stage {
+            Stage::Ended {
+                pro: Some(Feature::SecondProfile),
+                ..
+            } => self.pro_card(&name, window, cx),
+            _ => None,
+        };
         let mut page = div()
             .track_focus(&self.focus)
             // Esc goes back, but never gives a join in progress up: Back
@@ -665,10 +786,56 @@ impl Render for Pane {
                         ),
                     )
             }
+            // This machine's own plan: the card signs in, then joins.
+            Stage::Ended {
+                pro: Some(Feature::SecondProfile),
+                ..
+            } => {
+                page = match held {
+                    Some(card) => page.child(card),
+                    // Pro is on, yet the join was refused: ask again.
+                    None => page
+                        .child(ui::group_title(
+                            "Serve a second profile",
+                            format!(
+                                "This machine already serves a profile. Serving {name} too is part of Pro."
+                            ),
+                        ))
+                        .child(again_or_cancel(cx)),
+                }
+            }
+            // The plan lives on the profile's home: this machine says where
+            // to start Pro, and asks again when told.
+            Stage::Ended { pro: Some(_), .. } => {
+                let home = if by_code {
+                    "the profile\u{2019}s home".to_owned()
+                } else {
+                    format!("the home of {name}")
+                };
+                page = page
+                    .child(ui::group_title(
+                        format!("One step on {home}"),
+                        "Adding a machine to a profile is part of Pro, and the plan lives on its home.",
+                    ))
+                    .child(steps([
+                        format!(
+                            "On {home}, open Settings \u{203a} Profiles, choose {name}, then Open for joining or Get a join code."
+                        ),
+                        "Start Pro there when it asks.".into(),
+                        "Come back here and choose Check again.".into(),
+                    ]))
+                    .child(again_or_cancel(cx))
+                    .when(by_code, |page| {
+                        page.child(ui::group_note(
+                            "Your join code is kept, so there is nothing to start over.",
+                        ))
+                    });
+            }
             Stage::Ended {
                 title,
                 note,
                 joined,
+                pro: None,
             } => {
                 page = page.child(ui::group_title(title.clone(), note.clone()));
                 if !joined {
@@ -746,6 +913,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             title: SharedString::from(title.to_owned()),
             note: note.into(),
             joined,
+            pro: None,
         })
     };
     match event.outcome {
@@ -775,16 +943,17 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             "Nothing changed on this machine.".into(),
             false,
         ),
-        Some(Outcome::ProRequired { feature }) => ended(
-            "Needs Pro",
-            if feature == "second_profile" {
-                "This machine serves a profile already. Serving another one needs Agent Backbone Pro."
+        // The page says what to do in Pro's words.
+        Some(Outcome::ProRequired { feature }) => Ok(Stage::Ended {
+            title: SharedString::default(),
+            note: SharedString::default(),
+            joined: false,
+            pro: Some(if feature == "second_profile" {
+                Feature::SecondProfile
             } else {
-                "Adding a machine to a profile needs Agent Backbone Pro on its home."
-            }
-            .into(),
-            false,
-        ),
+                Feature::Machines
+            }),
+        }),
         Some(Outcome::Failed { reason }) => ended(
             "Couldn't join",
             match reason.as_str() {
@@ -818,6 +987,33 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             }
         }
     }
+}
+
+/// Check again, which starts the join anew, and Cancel.
+fn again_or_cancel(cx: &mut Context<Pane>) -> impl IntoElement {
+    div()
+        .flex()
+        .gap(px(tokens().space.s8))
+        .child(
+            ui::button("join-check-again", "Check again", ui::Button::Primary)
+                .on_click(cx.listener(|pane, _, _, cx| pane.again(cx))),
+        )
+        .child(
+            ui::button("join-pro-cancel", "Cancel", ui::Button::Secondary)
+                .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
+        )
+}
+
+/// What to do, in order, each line under its number.
+fn steps(lines: [String; 3]) -> impl IntoElement {
+    let (t, c) = (tokens(), colors());
+    ui::info_card().children(lines.into_iter().enumerate().map(|(index, line)| {
+        div()
+            .flex()
+            .gap(px(t.space.s8))
+            .child(div().text_color(c.muted).child(format!("{}", index + 1)))
+            .child(div().flex_1().min_w_0().child(line))
+    }))
 }
 
 /// The fingerprint, whole and large enough to compare with the approver's
@@ -982,6 +1178,147 @@ exit $(/bin/cat "$exit_file")
                 "retry": "none"
             }),
         )
+    }
+
+    /// A refusal for want of Pro, as `backbone setup` gives it, for `feature`.
+    fn pro_required_reply(feature: &str) -> (i32, serde_json::Value) {
+        let mut reply: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../roster/src/profiles/setup/fixtures/setup-event-join-pro-required.json"
+        ))
+        .unwrap();
+        reply["request_id"] = json!("__REQ_ID__");
+        reply["data"]["feature"] = json!(feature);
+        (1, reply)
+    }
+
+    /// Choose Team from the list the first reply gives.
+    fn choose_team(pane: &Entity<Pane>, cx: &mut gpui::VisualTestContext) {
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let chosen = pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Found(profiles) => profiles[0].clone(),
+            _ => panic!("expected Stage::Found"),
+        });
+        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_join_the_home_refuses_for_want_of_pro_says_where_and_checks_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                pro_required_reply("machines"),
+                approval_required_reply(),
+            ],
+        );
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        choose_team(&pane, cx);
+        pane.read_with(cx, |view, _| {
+            assert!(!view.join_live());
+            assert!(matches!(
+                view.stage,
+                Stage::Ended {
+                    pro: Some(Feature::Machines),
+                    ..
+                }
+            ));
+        });
+
+        // Check again: the same profile, asked anew.
+        pane.update_in(cx, |view, _, cx| view.again(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::Waiting(_)));
+        });
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2]["action"], "join_profile");
+        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
+        assert_eq!(sent[1]["join"], sent[2]["join"]);
+    }
+
+    #[gpui::test]
+    fn a_second_profile_refused_for_want_of_pro_joins_once_signed_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::{pro, tests::write_test_script};
+        const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+        const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                pro_required_reply("second_profile"),
+                approval_required_reply(),
+            ],
+        );
+        // Free until the browser sign-in completes on its first poll.
+        let pro_dir = tempfile::tempdir().unwrap();
+        let d = pro_dir.path().display();
+        let script = format!(
+            "#!/bin/sh\ncase \"$2 $3\" in\n\
+             \x20 'status --json') if [ -f '{d}/done' ]; then printf '%s\\n' '{TRIAL}'; else printf '%s\\n' '{FREE}'; fi ;;\n\
+             \x20 'login start') printf '{{\"login_id\":\"l1\",\"authorize_url\":\"https://example.com/in\"}}\\n' ;;\n\
+             \x20 'login status') touch '{d}/done'; printf '{{\"login_id\":\"l1\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' '{TRIAL}' ;;\n\
+             \x20 *) exit 1 ;;\nesac\n"
+        );
+        let pro_client = Client::for_test(
+            write_test_script(pro_dir.path(), "backbone", &script),
+            pro_dir.path().to_path_buf(),
+            vec![("PATH".into(), "/usr/bin:/bin".into())],
+        );
+        let (pane, cx) = cx.add_window_view(|_, cx| {
+            pro::use_session(pro_client, cx);
+            Pane::new(client, cx)
+        });
+        choose_team(&pane, cx);
+        let key = pane.update_in(cx, |view, window, cx| {
+            assert!(matches!(
+                view.stage,
+                Stage::Ended {
+                    pro: Some(Feature::SecondProfile),
+                    ..
+                }
+            ));
+            assert!(
+                view.pro_card("Team", window, cx).is_some(),
+                "the Pro card shows"
+            );
+            view.key(cx)
+        });
+        assert_eq!(read_captured(&capture).len(), 2);
+
+        // Signed in with Pro on: the join goes anew, with no second press.
+        cx.update(|_, cx| {
+            pro::session(cx).update(cx, |s, cx| {
+                s.hold(pro::Gate::new(key, Feature::SecondProfile), cx);
+                s.start(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 3);
+        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
+        pane.read_with(cx, |view, cx| {
+            assert!(matches!(view.stage, Stage::Waiting(_)));
+            assert!(
+                pro::read(cx).unwrap().pending.is_none(),
+                "the join is let go"
+            );
+        });
     }
 
     #[gpui::test]

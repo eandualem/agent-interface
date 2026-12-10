@@ -522,6 +522,7 @@ impl Browser {
                     Err(error) => {
                         let why = match error {
                             AddError::Refused(reason) => reason,
+                            AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
                             AddError::Connection(_) => "Agent Backbone did not answer.".to_owned(),
                         };
                         browser.presence_notice = Some(PresenceNotice {

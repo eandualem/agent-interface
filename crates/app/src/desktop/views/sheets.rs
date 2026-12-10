@@ -134,7 +134,7 @@ pub(super) struct Sheets {
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
     /// Shares the open workbook's revision with a connected profile.
-    share: Entity<super::share_menu::ShareMenu>,
+    pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
     pending_uncertain: bool,
     feedback_receipt: Option<FeedbackReceipt>,
