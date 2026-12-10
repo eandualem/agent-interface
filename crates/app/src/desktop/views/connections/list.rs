@@ -765,13 +765,17 @@ impl Pane {
                 .text_color(c.muted),
             &t.text.meta,
         )
+        // Each part may shrink, so the last one ends in an ellipsis.
         .children(parts.into_iter().enumerate().map(|(n, part)| {
             let lead = if n > 0 { " · " } else { "" };
             if n == 0 && unnamed || n == 0 && row.incoming() {
-                ui::text(div().font_family(t.font.mono.clone()), &t.text.key)
-                    .child(format!("{lead}{part}"))
+                ui::text(
+                    div().min_w_0().font_family(t.font.mono.clone()),
+                    &t.text.key,
+                )
+                .child(format!("{lead}{part}"))
             } else {
-                div().child(format!("{lead}{part}"))
+                div().min_w_0().child(format!("{lead}{part}"))
             }
         }));
         // The mark follows a name as it is typed.
