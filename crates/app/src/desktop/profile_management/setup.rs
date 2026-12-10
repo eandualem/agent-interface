@@ -126,7 +126,12 @@ fn said(event: &Event) -> Option<String> {
         "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Backbone is too old to make an agent the orchestrator during setup: run backbone upgrade, or turn Orchestrator off under More options and start again.".into(),
         "invalid_request" => "Setup refused the request as it was sent: change the agent's name, folder, model or instructions.".into(),
         "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with backbone up --detach.".into(),
-        "launch_failed" => "The agent's CLI didn't start.".into(),
+        // Setup's message carries the machine's own reason when it has one.
+        "launch_failed" => event
+            .message
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map_or_else(|| "The agent's CLI didn't start.".into(), sentence),
         _ => event
             .message
             .as_deref()
@@ -171,12 +176,12 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
         "Try again: it sends the same request."
     } else if !s.closed() {
         "What may follow isn't one this app knows, so it is kept open and not sent again. Look at the workspace, or forget it."
-    } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
-        // Agent Backbone may keep the agent it could not start, so a new
-        // request of the same name would be refused.
-        "If it's listed under Agents, open it there to see why and start it again; a new request needs another name."
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
+    } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
+        // Agent Backbone kept the agent it could not start, so a new
+        // request of the same name would be refused.
+        "If it's listed under Agents, open it there to see why and start it again; a new request needs another name."
     } else {
         "Not known what came of it: look at the workspace first."
     }
