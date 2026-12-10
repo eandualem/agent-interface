@@ -410,6 +410,6 @@ impl Render for Terms {
             .text_color(c.text)
             .font_family(t.font.ui.clone())
             .child(stage);
-        super::window_controls::frame(content, "Agent Interface", window, cx)
+        super::window_controls::frame(content, "Agent Interface", window, cx).bg(c.panel)
     }
 }

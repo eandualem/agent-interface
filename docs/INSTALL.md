@@ -292,6 +292,14 @@ background. If first run was interrupted
 and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
 
+Onboarding starts the orchestrator in Agent Backbone's sandbox. On Linux the
+sandbox needs unprivileged user namespaces and `pasta` (from passt). A stock
+Ubuntu 24.04 LTS needs three changes first: a 6.12 or later kernel, an
+AppArmor change that allows unprivileged user namespaces, and a newer passt
+than Ubuntu's own. Run `backbone docs getting-started` for Agent Backbone's
+steps, then restart Agent Backbone's service (`backbone service restart`
+when it runs as a login service).
+
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The
 socket must be owned by your user with permissions 0600, in a directory owned

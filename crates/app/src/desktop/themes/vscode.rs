@@ -243,13 +243,24 @@ fn over(top: Rgba, under: Rgba) -> Rgba {
 }
 
 /// `t` of the way from `from` to `to`.
-fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
+pub(super) fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
     let at = |a: f32, b: f32| a + (b - a) * t;
     Rgba {
         r: at(from.r, to.r),
         g: at(from.g, to.g),
         b: at(from.b, to.b),
         a: 1.0,
+    }
+}
+
+/// The window colour for a theme that does not set one: the ground for a
+/// light theme whose ground stands apart from its panes, otherwise a step
+/// from the surface toward the text.
+pub(super) fn chrome(light: bool, ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    if light && contrast(ground, surface) >= 1.1 {
+        ground
+    } else {
+        mix(surface, text, 0.09)
     }
 }
 
@@ -289,6 +300,7 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
             .find_map(|key| get(key).filter(|colour| colour.a >= 0.5))
     };
     let base = design.colors.clone();
+    let light = design.light;
     let c = &mut design.colors;
     let surface = first(&["editor.background"]).map(|colour| over(colour, c.surface));
     if let Some(surface) = surface {
@@ -356,6 +368,9 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
     c.edge = solid(&["editorGroup.border", "panel.border"])
         .map(|colour| over(colour, c.ground))
         .unwrap_or(made(c.edge, mix(surface, text, 0.11)));
+    if restyled || c.ground != base.ground {
+        c.chrome = chrome(light, c.ground, surface, text);
+    }
     // The accent is the first of the theme's highlights that stands out.
     let accent = [
         "activityBarBadge.background",
@@ -538,6 +553,11 @@ mod tests {
         assert_eq!(bright_val["extends"], "light");
         assert_eq!(bright_val["color"]["surface"], "#fafbfc");
         assert_eq!(bright_val["color"]["text"], "#111111");
+        // Its ground is its editor colour, so the window steps away from the panes.
+        assert_ne!(
+            bright_val["color"]["chrome"],
+            bright_val["color"]["surface"]
+        );
     }
 
     #[test]

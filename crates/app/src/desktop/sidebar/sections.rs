@@ -71,7 +71,7 @@ impl Browser {
                 b.connections_collapsed = !b.connections_collapsed;
                 cx.notify();
             }));
-        let mut section = div().flex_shrink_0().child(heading);
+        let mut section = div().flex_shrink_0().pb(px(t.space.s8)).child(heading);
         if self.connections_collapsed {
             return Some(section.into_any_element());
         }
@@ -84,8 +84,9 @@ impl Browser {
             let workspace = space.id.clone();
             let key = key.clone();
             let target = target.clone();
-            ui::row(id, false).mx(px(t.space.s8)).on_click(cx.listener(
-                move |b, event: &gpui::ClickEvent, window, cx| {
+            ui::nav_row(id, false)
+                .mx(px(t.space.s8))
+                .on_click(cx.listener(move |b, event: &gpui::ClickEvent, window, cx| {
                     if !b.saving
                         && !b.save_failed
                         && target.as_ref().is_some_and(|t| b.creation_is_current(t))
@@ -97,8 +98,7 @@ impl Browser {
                         let new_tab = event.modifiers().alt;
                         b.open_connections(target.as_ref(), None, new_tab, window, cx);
                     }
-                },
-            ))
+                }))
         };
         let entries = summary
             .as_deref()
@@ -169,17 +169,35 @@ impl Browser {
     }
 
     /// One-click workspace switching, then Settings.
-    pub(super) fn switcher(&mut self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+    /// The workspace switcher at the panel's foot: a strip, or a column
+    /// on the collapsed panel's `rail`.
+    pub(super) fn switcher(
+        &mut self,
+        width: gpui::Pixels,
+        rail: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let row = div()
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s4))
-            .h(px(t.size.slot_row))
-            .px(px(t.space.s10))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line);
+            .gap(px(t.space.s2))
+            .mx(px(t.space.s8))
+            .mb(px(t.space.s6))
+            .map(|row| {
+                if rail {
+                    // Shrinks with the tabs and agents, but never below one
+                    // workspace and Settings.
+                    row.flex_col()
+                        .flex_shrink(1.)
+                        .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
+                        .overflow_hidden()
+                        .py(px(t.space.s4))
+                } else {
+                    row.h(px(t.size.slot_row)).px(px(t.space.s2))
+                }
+            });
         let slot = |id: SharedString| {
             div()
                 .id(id)
@@ -196,10 +214,17 @@ impl Browser {
             .id("workspace-slots")
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .flex()
             .items_center()
             .gap(px(t.space.s4))
-            .overflow_x_scroll()
+            .map(|slots| {
+                if rail {
+                    slots.flex_col().overflow_y_scroll()
+                } else {
+                    slots.overflow_x_scroll()
+                }
+            })
             .track_scroll(&self.workspaces_scroll);
         if let Some(layout) = &self.layout {
             let model = layout.model();
@@ -229,7 +254,7 @@ impl Browser {
                 let (target, destination) = (id.clone(), id.clone());
                 let mut element = slot(SharedString::from(format!("workspace-slot-{id}")))
                     .when(current, |el| el.bg(c.accent_soft))
-                    .when(!current, |el| el.hover(|el| el.bg(colors().hover)))
+                    .when(!current, |el| el.hover(|el| el.bg(ui::wash(false))))
                     .when(!self.save_failed, |el| {
                         el.on_drag(dragged, start_drag(cx))
                             .on_drag_move(cx.listener(
@@ -242,11 +267,14 @@ impl Browser {
                                         && browser.workspace_exists(&drag.workspace)
                                     {
                                         let position = event.event.position;
+                                        // Slots side by side land left or
+                                        // right; the rail's, above or below.
                                         browser.track_landing(
                                             &target,
                                             event.bounds,
                                             position,
                                             true,
+                                            !rail,
                                             cx,
                                         );
                                     }
@@ -267,7 +295,10 @@ impl Browser {
                                 );
                             }))
                     })
-                    .children(self.landing(&id, cx).map(|after| landing_line(true, after)));
+                    .children(
+                        self.landing(&id, cx)
+                            .map(|after| landing_line(!rail, after)),
+                    );
                 element = match glyph {
                     Some(name) => element.child(ui::icon(name, t.size.icon_large, color)),
                     None => ui::text(element.text_color(color), &t.text.row_selected)
@@ -284,7 +315,7 @@ impl Browser {
                                     .child(
                                         ui::dot(c.attention)
                                             .border(px(t.space.s2))
-                                            .border_color(c.panel),
+                                            .border_color(ui::window_at(1.0)),
                                     ),
                             )
                         })
@@ -321,10 +352,7 @@ impl Browser {
             // A new workspace, at the end of the row the plus moves along.
             slots = slots.child(
                 slot("new-workspace-slot".into())
-                    .border(px(t.size.hairline))
-                    .border_dashed()
-                    .border_color(c.line_strong)
-                    .hover(|el| el.bg(colors().hover))
+                    .hover(|el| el.bg(ui::wash(false)))
                     .child(ui::icon("plus", t.size.icon_large, c.muted))
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
                     .on_click(cx.listener(|browser, _, window, cx| {
@@ -336,7 +364,7 @@ impl Browser {
         row.child(slots)
             .child(
                 slot("open-settings".into())
-                    .hover(|el| el.bg(colors().hover))
+                    .hover(|el| el.bg(ui::wash(false)))
                     .child(ui::icon("sliders-horizontal", t.size.icon_large, c.muted))
                     .on_click(cx.listener(|browser, _, _, cx| {
                         browser.close_menus();

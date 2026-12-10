@@ -14,7 +14,7 @@ is built, where each part lives, and how to change it.
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal}.rs` | change how a component is built |
-| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,sections}.rs` | rearrange the panel |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,rail,sections}.rs` | rearrange the panel |
 | Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
@@ -51,43 +51,54 @@ extending an existing component to drawing a similar one in a view.
 ## Window layout
 
 ```text
-┌───────────────────────┬──────────────────────────────────────────────────┐
-│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  controls row 28
-│ ┌──┐ Workspace         │ │ ▸ zsh  ~/project  │ │ git  develop           │  │  pane header 28
-│ └──┘ 3 tabs            │ │                  │ ╰────────────────────────╯  │
-│ 1 native-app           │ │   focused pane   │ ╭────────────────────────╮  │  pane gap 6
-│ ──────────────────  +  │ │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉   │  │
-│ 2 roster       ●       │ │                  │ │   dimmed when unfocused│  │
-│ ─────────────────────  │ ╰──────────────────╯ ╰────────────────────────╯  │
-│ AGENTS      2 need you │                                                  │
-│ ! reviewer      roster │                                                  │
-│ ◔ builder   native-app │                                                  │
-│ ─────────────────────  │                                                  │
-│ [◆][★][⌂][+]     [≡]   │                                                  │  switcher 52
-├────────────────────────┴──────────────────────────────────────────────────┤
-│ Workspace › native-app › pane 1 of 3   ⌘D split  ⌘⇧D below   shown ● Saved │  status 26
-└────────────────────────────────────────────────────────────────────────────┘
-   panel 232 (drag 140–600)
+                             ╭──────────────────╮ ╭────────────────────────╮
+    ● ● ●                    │ ▸ zsh  ~/project │ │ git  develop           │  controls row 28 (macOS)
+    ┌──┐ Workspace     [◧]   │                  │ ╰────────────────────────╯  pane header 28
+    └──┘ 3 tabs · Work       │   focused pane   │ ╭────────────────────────╮  pane gap 6
+    1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
+    ⊼                    +   │                  │ │   dimmed when unfocused│
+    2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
+                              ● Active  1 running   ⌘D split  ⌘⇧D below   shown ● Saved  status 26
+    AGENTS      2 need you
+    ! reviewer      roster          the status row sits under the panes only;
+    ◔ builder   native-app          the panel runs the full height of the window
+    [◆][★][⌂][+]        [≡]   switcher strip 40
+   panel 232 (drag 140–600), rail 68 when collapsed
 ```
 
-- **Panel** (`sidebar.rs`): titlebar strip with the window controls, the
-  workspace block (icon tile, name, tab count; Command-K opens Jump under
-  it), the tab list with pinned tabs above a line ending in **+**, the agents section (when the active workspace's profile has a
-  roster to show) and the workspace switcher with Settings. Its right edge drags to resize.
+- **Window**: `chrome`, fading `chrome_fade` toward `accent` at its foot,
+  behind the panel, the panes and the status row.
+- **Panel** (`sidebar.rs`): straight on the window, with no card, shadow or
+  lines, the full height of the window and inset `window_inset`. Its hover
+  and selection fills, and the status row's, are the text colour at `wash`
+  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
+  screen and on Linux), the workspace block (icon tile, name, tab count and
+  profile, the collapse button; Command-K opens Jump under it), the tab list
+  with pinned tabs above a faint pin and **+**, the agents and connections
+  sections (when the active workspace's profile has them) and the workspace
+  switcher strip (`slot_row`) with Settings. Its right edge drags
+  to resize.
+- **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
+  controls end), kept as `sidebar_collapsed` in the settings file: the
+  workspace tile, the expand button, tab numbers with a pin where the pinned
+  ones end and **+**, the agents that need you or work and `+N` others,
+  Connections, and the switcher as a column. Naming a workspace or tab shows
+  the whole panel until the name is done.
 - **Content** (`frame.rs`, `pane_cards.rs`): panes as rounded cards on the
-  window's `ground`, separated by `pane_gap`, which is also the resize handle.
+  window, separated by `pane_gap`, which is also the resize handle.
   The focused card has a `focus` border and a `focus_halo` glow; the others
-  have an `edge` border and their content dimmed to `pane_dim`. A pane whose
+  have no outline and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
 - **Pane header**: what runs there and where; for an agent, at the right, the
   pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
   whether it starts sandboxed. Settings offers **Always**, **On hover**
   (overlaid) and **Off**.
-- **Status row** (`status.rs`): breadcrumb on the left, then the profile's
-  presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+- **Status row** (`status.rs`): under the panes only, with no fill or line.
+  On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Do not disturb) that opens a picker of the three with a
-  line on each; the current mode's keys as keycaps in the centre, the agents
-  toggle and the saved state on the right.
+  line on each, and background runs; the current mode's keys as keycaps in the
+  centre, which give way whole, the last first; the agents toggle and the saved
+  state on the right.
   A failed save shows its error with Retry saving and Discard.
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.
@@ -117,6 +128,8 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | Component | Anatomy and states |
 | --- | --- |
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
+| `nav_row`, `nav_icon_button` | A row and a square button standing on the window: `wash` on hover, `wash_strong` when selected |
+| `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `section` | Uppercase label with an optional trailing control |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |

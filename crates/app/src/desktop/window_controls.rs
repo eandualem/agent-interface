@@ -39,7 +39,6 @@ pub(super) fn frame(
                 .flex_shrink_0()
                 .h(px(t.size.titlebar))
                 .pl(px(t.space.s12))
-                .bg(c.panel)
                 .text_color(c.text_2)
                 .font_family(t.font.ui.clone())
                 .text_size(t.text.status.size())
@@ -180,7 +179,7 @@ fn button(
             .items_center()
             .justify_center()
             .text_color(c.text_2)
-            .hover(|el| el.bg(c.hover))
+            .hover(|el| el.bg(ui::wash(true)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 action(window, cx);

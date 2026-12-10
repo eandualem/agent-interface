@@ -1137,7 +1137,7 @@ impl Render for Browser {
         };
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
-        let status = self.status_bar(window, cx);
+        let status = self.status_bar(cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1168,7 +1168,6 @@ impl Render for Browser {
                 .absolute()
                 .size_full(),
             )
-            .bg(design::colors().ground)
             .text_color(design::colors().text)
             .font_family(t.font.ui.clone())
             .text_size(t.text.row.size())
@@ -1467,9 +1466,17 @@ impl Render for Browser {
                     .flex_1()
                     .min_h_0()
                     .child(sidebar)
-                    .child(content),
+                    // The status row sits under the panes, beside the panel.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(content)
+                            .child(status),
+                    ),
             )
-            .child(status)
             .children(overlay)
             .children(
                 self.onboarding
@@ -1499,7 +1506,9 @@ impl Render for Browser {
                 .absolute()
                 .size_full(),
             );
-        window_controls::frame(body, "Agent Interface", window, cx)
+        // The window, caption included, so a pane's corners find its colour
+        // where they stand.
+        window_controls::frame(body, "Agent Interface", window, cx).bg(components::window_fill())
     }
 }
 

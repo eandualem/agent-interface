@@ -36,7 +36,7 @@ pub fn view_header_led(
             .h(px(t.size.pane_header))
             .px(px(t.space.s12))
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(rule())
             .text_color(c.muted)
             .overflow_hidden()
             .whitespace_nowrap(),

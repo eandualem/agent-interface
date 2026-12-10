@@ -50,7 +50,8 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
+  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash` and `wash_strong`
+  opacities. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
@@ -110,15 +111,16 @@ built-in settings that a theme file cannot override.
 
 | Token | Role |
 | --- | --- |
-| `ground` | Window, behind and between the panes |
-| `panel` | Panel, status row, Settings navigation |
+| `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one: `ground` for a light theme, `surface` a step toward `text` for a dark one |
+| `ground` | The setup screens' window, veils over the window and recessed wells inside views |
+| `panel` | Settings navigation, bars and cards inside views |
 | `surface` | Panes and Settings pages |
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers |
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
-| `edge` | Unfocused pane border |
+| `edge` | Not drawn since panes stand on the window without an outline; themes may still set it |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
 | `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
@@ -131,6 +133,8 @@ built-in settings that a theme file cannot override.
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
+| `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps and the status row's hover |
 
 ### Terminal colours (`terminal`)
 

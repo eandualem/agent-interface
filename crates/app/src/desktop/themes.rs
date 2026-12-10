@@ -298,6 +298,29 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             error
         }
     })?;
+    // A window colour some theme in the chain set is kept; one made from a
+    // base's or a parent's own colours is made again from this theme's.
+    let made_chrome = matches!(extends, "dark" | "light") || {
+        let colour = |key: &str| {
+            table
+                .get("color")
+                .and_then(|colour| colour.get(key))
+                .and_then(Value::as_str)
+                .and_then(design::hex)
+        };
+        match (
+            colour("chrome"),
+            colour("ground"),
+            colour("surface"),
+            colour("text"),
+        ) {
+            (Some(chrome), Some(ground), Some(surface), Some(text)) => {
+                design::to_hex(chrome)
+                    == design::to_hex(vscode::chrome(light, ground, surface, text))
+            }
+            _ => true,
+        }
+    };
     let mut name = None;
     for (key, value) in object {
         match key.as_str() {
@@ -337,6 +360,30 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             }
         }
     }
+    // A theme that changes its ground, surface or text without saying its
+    // window colour, such as one written before `chrome`, gets one made
+    // from its own colours rather than the base's.
+    if made_chrome
+        && let Some(serde_json::Value::Object(colours)) = object.get("color")
+        && !colours.contains_key("chrome")
+        && ["ground", "surface", "text"]
+            .iter()
+            .any(|key| colours.contains_key(*key))
+        && let Some(Value::Table(colour)) = table.get_mut("color")
+    {
+        let get = |key: &str| {
+            colour
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(design::hex)
+        };
+        if let (Some(ground), Some(surface), Some(text)) =
+            (get("ground"), get("surface"), get("text"))
+        {
+            let chrome = vscode::chrome(light, ground, surface, text);
+            colour.insert("chrome".into(), Value::String(design::to_hex(chrome)));
+        }
+    }
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
             base_name
@@ -351,10 +398,12 @@ type MergeError = (Vec<String>, String);
 
 /// Size tokens since removed. A theme written for an earlier version may
 /// still set them; they change nothing.
-const RETIRED_SIZES: [&str; 17] = [
+const RETIRED_SIZES: [&str; 19] = [
     "choice_button",
     "minimap_height",
     "minimap_width",
+    "panel_shadow_blur",
+    "panel_shadow_offset",
     "plan_arrow",
     "plan_column",
     "plan_edge",
@@ -550,6 +599,64 @@ mod tests {
             let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
             assert!(resolve_text("mine", &theme).is_ok(), "{token}");
         }
+    }
+
+    #[test]
+    fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
+        // The navigation panel and the status row stand on the window, from
+        // its top to its accent-faded foot.
+        let mut designs = vec![
+            ("dark", design::builtin(false).clone()),
+            ("light", design::builtin(true).clone()),
+        ];
+        for (id, text) in BUNDLED {
+            designs.push((id, resolve_text(id, text).unwrap()));
+        }
+        for (id, design) in designs {
+            let c = &design.colors;
+            let foot = vscode::mix(c.chrome, c.accent, c.chrome_fade);
+            for (name, colour, floor) in [
+                ("text", c.text, 4.5),
+                ("text_2", c.text_2, 4.5),
+                ("muted", c.muted, 3.5),
+                ("attention_text", c.attention_text, 3.5),
+            ] {
+                for window in [c.chrome, foot] {
+                    let ratio = vscode::contrast(colour, window);
+                    assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
+        let dark = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(dark.colors.chrome), "#171717");
+        let light = resolve_text(
+            "mine",
+            r##"{ "extends": "light", "color": { "ground": "#cccccc" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(light.colors.chrome), "#cccccc");
+        let set = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "chrome": "#123456" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(set.colors.chrome), "#123456");
+        // A child of a theme that set its window keeps that window.
+        let parent = resolve_text("github-dark", bundled("github-dark").unwrap()).unwrap();
+        let child = resolve_text(
+            "mine",
+            r##"{ "extends": "github-dark", "color": { "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(child.colors.chrome, parent.colors.chrome);
     }
 
     #[test]

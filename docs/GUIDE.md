@@ -107,13 +107,14 @@ for an agent's terminal, its view shows how many; when Agent Backbone holds
 them, hovering the agent's row says why. Agent Backbone reports a change
 within about a minute.
 
-The navigation panel on the left shows the current workspace (click it for the
-workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
+The navigation panel on the left stands on the window, the full height of it. It
+shows the current workspace (click it for the workspace menu) with its tab count
+and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Pinned tabs come first, above a line with **+** for a new tab;
-drag a tab above the line to pin it, or below to unpin it; dropping a tab on
-the line itself pins it, or unpins a pinned one. Hover a tab below
-the line and click its **×** to close it; a pinned tab shows a pin that unpins
+every workspace. Pinned tabs come first, above a row with a faint pin and **+**
+for a new tab; drag a tab above that row to pin it, or below to unpin it;
+dropping a tab on the row itself pins it, or unpins a pinned one. Hover a tab
+below the row and click its **×** to close it; a pinned tab shows a pin that unpins
 it instead and is never closed. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
@@ -148,13 +149,17 @@ pinned it or added a pane of your own. A swarm stays grouped under the agent tha
 while that agent is offline, for example during a restart.
 The bottom row switches workspaces with one click (right-click for options,
 including **Choose icon…**, which also offers **Show number instead**) and opens Settings. Drag the panel's right edge to
-resize it. Panes are cards with a header naming what runs there; the focused
-pane has an accent ring and the others are slightly dimmed. The status row
-names the workspace, tab and pane, shows the keys for the current mode and the
-saved state, and **agents shown** hides the agents section.
+resize it. The button beside the workspace name collapses the panel to a
+narrow rail: the workspace tile (click it for the workspace menu), the tabs by
+number, the agents that need you or are at work and how many others there are,
+Connections and the workspace switcher. The button under the tile expands it
+again, and the app keeps the choice. Panes are cards with a header naming what
+runs there; the focused pane has an accent ring and the others are slightly
+dimmed. The status row under the panes shows the keys for the current mode
+(those that don't fit give way, the last first) and the saved state, and
+**agents shown** hides the agents section.
 
-In a workspace with a profile, the status row also shows your presence after
-the pane: **Active** (green dot) when you are at the desk, **Reachable** (amber
+In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
 channel, or **Do not disturb** (moon) when you are unavailable. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one

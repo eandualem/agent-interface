@@ -75,15 +75,14 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn status_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let chevron = || ui::icon("chevron-right", t.size.icon - t.space.s4, c.muted);
         // Left: where you are, or the mode you are in.
         // Its end is cut where the right side begins, never drawn under it.
         let mut left = div()
             .flex()
             .items_center()
-            .gap(px(t.space.s6))
+            .gap(px(t.space.s12))
             .min_w_0()
             .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
@@ -130,53 +129,11 @@ impl Browser {
                 ("esc".into(), "back"),
             ];
         } else if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
-            if let Some(space) = model.workspace() {
-                left = left.child(div().text_color(c.text).child(space.name.clone()));
-                // A profile's workspace is usually named after it; say which
-                // profile only when the names differ, and never by its id.
-                if let Some(profile) = self.workspace_profiles.profile_name(space)
-                    && profile != space.name
-                {
-                    left = left.child(
-                        div()
-                            .text_color(c.text_2)
-                            .child(format!("profile: {profile}")),
-                    );
-                }
-                // What the profile's agents run in the background, when any.
-                if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
-                    left = left.child(div().text_color(c.text_2).child(runs));
-                }
-                let presence = self.status_bar_presence();
-                match model.tab() {
-                    Some(tab) => {
-                        let panes = tab.tree.leaves();
-                        let position = panes
-                            .iter()
-                            .position(|leaf| leaf.id == tab.focus)
-                            .unwrap_or(0);
-                        left = left
-                            .child(chevron())
-                            .child(div().text_color(c.text).child(tab.name.clone()))
-                            .child(chevron())
-                            .child(format!("pane {} of {}", position + 1, panes.len()));
-                        keys = vec![
-                            (shortcuts::label(Command::SplitRight), "split"),
-                            (shortcuts::label(Command::SplitBelow), "split below"),
-                            (shortcuts::label(Command::FocusPane), "expand"),
-                            (shortcuts::label(Command::Jump), "jump"),
-                        ];
-                    }
-                    None => {
-                        left = left.child(chevron()).child("no tabs");
-                        keys = vec![
-                            (shortcuts::label(Command::NewTab), "new tab"),
-                            (shortcuts::label(Command::Jump), "jump"),
-                        ];
-                    }
-                }
-                // The profile's presence, which only the person sets.
-                if let Some((state, workspace, connection)) = presence {
+            if model.workspace().is_some() {
+                // Where you are shows in the panel; this row says what you
+                // can set and what runs. First the profile's presence, which
+                // only the person sets.
+                if let Some((state, workspace, connection)) = self.status_bar_presence() {
                     left = left.child(
                         div()
                             .id("presence")
@@ -184,11 +141,11 @@ impl Browser {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(t.space.s4))
-                            .ml(px(t.space.s6))
                             .px(px(t.space.s6))
                             .rounded(px(t.radius.menu_item))
+                            .text_color(c.text_2)
                             .cursor_pointer()
-                            .hover(|el| el.bg(colors().selected).text_color(colors().text))
+                            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
                             .child(presence_mark(state))
                             .child(presence_words(state).0)
                             // The open picker closes on any press outside it,
@@ -214,6 +171,23 @@ impl Browser {
                             )),
                     );
                 }
+                // What the profile's agents run in the background, when any.
+                if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
+                    left = left.child(div().flex_shrink_0().child(runs));
+                }
+                keys = if model.tab().is_some() {
+                    vec![
+                        (shortcuts::label(Command::SplitRight), "split"),
+                        (shortcuts::label(Command::SplitBelow), "split below"),
+                        (shortcuts::label(Command::FocusPane), "expand"),
+                        (shortcuts::label(Command::Jump), "jump"),
+                    ]
+                } else {
+                    vec![
+                        (shortcuts::label(Command::NewTab), "new tab"),
+                        (shortcuts::label(Command::Jump), "jump"),
+                    ]
+                };
             }
         } else if !self.loading {
             left = left.child("No library open");
@@ -228,18 +202,37 @@ impl Browser {
                     .filter(|notice| self.presence_notice_shown(notice))
                     .map(|notice| notice.text.clone())
             });
-        // Keys give way when the window is too narrow for them, and to a
-        // message, which they would be drawn over.
-        let room = message.is_none() && window.viewport_size().width > px(t.size.panel_width * 4.0);
-        let mut centre = div().flex().items_center().gap(px(t.space.s18));
-        if room {
-            for (key, word) in keys {
+        // Keys give way to a message, which they would be drawn over. Those
+        // that don't fit wrap onto a second line that is never shown, so
+        // whole keys give way, the last first, and none is cut. The empty
+        // first item lets the first key go too.
+        let row = px(t.size.status_row);
+        let mut centre = div()
+            .flex_1()
+            .min_w_0()
+            .h(row)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(0.)).h(row));
+        if message.is_none() {
+            for (index, (key, word)) in keys.into_iter().enumerate() {
                 centre = centre.child(
                     div()
+                        .h(row)
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(t.space.s6))
-                        .child(ui::keycap(key))
+                        .when(index > 0, |el| el.pl(px(t.space.s18)))
+                        .child(
+                            ui::keycap(key)
+                                .bg(ui::wash(true))
+                                .border_color(ui::rule_strong()),
+                        )
                         .child(word),
                 );
             }
@@ -318,24 +311,14 @@ impl Browser {
                 .items_center()
                 .justify_between()
                 .gap(px(t.space.s18))
-                .px(px(t.space.s14))
-                .bg(c.panel)
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
+                .pl(px(t.space.s10))
+                .pr(px(t.space.s18))
                 .font_family(t.font.ui.clone())
                 .text_color(c.muted),
             &t.text.status,
         )
         .child(left)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(centre),
-        )
+        .child(centre)
         .child(right)
         .into_any_element()
     }
