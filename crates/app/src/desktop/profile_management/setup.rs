@@ -140,7 +140,8 @@ fn said(event: &Event) -> Option<String> {
             .unwrap_or_else(|| "Setup said nothing more.".into()),
     })
 }
-/// Setup's own message as a sentence: capitalised, ending in a stop.
+/// Setup's own message as a sentence: capitalised, ending in a stop unless
+/// setup already cut it short with an ellipsis.
 fn sentence(message: &str) -> String {
     let message = message.trim();
     let mut chars = message.chars();
@@ -149,7 +150,7 @@ fn sentence(message: &str) -> String {
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default();
     out.push_str(chars.as_str());
-    if !out.ends_with(['.', '!', '?']) {
+    if !out.ends_with(['.', '!', '?', '\u{2026}']) {
         out.push('.');
     }
     out
@@ -180,9 +181,9 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
     } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
-        // Agent Backbone kept the agent it could not start, so a new
-        // request of the same name would be refused.
-        "If it's listed under Agents, open it there to see why and start it again; a new request needs another name."
+        // Agent Backbone forgets the agent it could not start; where that
+        // failed too, its message says how to forget it.
+        "If it's still listed under Agents, open it there to see why."
     } else {
         "Not known what came of it: look at the workspace first."
     }

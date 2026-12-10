@@ -411,7 +411,6 @@ pub fn group_row(
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .justify_end()
                 .items_center()
                 .gap(px(t.space.s6))
                 .overflow_hidden()
@@ -419,6 +418,9 @@ pub fn group_row(
                 .text_color(c.muted),
             &t.text.meta,
         )
+        // Pushed right by a spacer that closes up when the row is too
+        // narrow, so what doesn't fit is cut at its end, not its start.
+        .child(div().flex_1())
         .child(trailing),
     )
     .child(icon("chevron-right", t.size.icon - 2.0, c.faint))
@@ -512,6 +514,30 @@ pub fn view_toolbar() -> Div {
             .text_color(c.muted),
         &t.text.status,
     )
+}
+
+/// A view toolbar that goes to more lines in a narrow pane rather than
+/// cutting off what is at its end.
+pub fn wrapping_view_toolbar() -> Div {
+    let t = tokens();
+    view_toolbar()
+        .h_auto()
+        .min_h(px(t.size.view_toolbar))
+        .flex_wrap()
+        .py(px(t.space.s6))
+}
+
+/// A reader's controls at the toolbar's end: kept together at the right,
+/// on a line of their own when the title leaves them too little room, and
+/// on more lines when even that is too narrow.
+pub fn toolbar_end() -> Div {
+    div()
+        .ml_auto()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap(px(tokens().space.s8))
 }
 
 /// A view's bottom row: keys with what they do, then a note on the right.
@@ -689,10 +715,12 @@ pub fn choice_pill(
         div()
             .id(id.into())
             .flex()
+            .flex_shrink_0()
             .items_center()
             .h(px(t.size.chip))
             .px(px(t.space.s10))
             .rounded(px(t.radius.pill))
+            .whitespace_nowrap()
             .cursor_pointer(),
         &t.text.status,
     )
@@ -1098,7 +1126,6 @@ pub fn hint_bar(
             .flex()
             .flex_shrink_0()
             .items_center()
-            .justify_center()
             .gap(px(t.space.s16))
             .px(px(t.space.s10))
             .h(px(t.size.hint_bar))
@@ -1108,7 +1135,10 @@ pub fn hint_bar(
             .overflow_hidden()
             .whitespace_nowrap(),
         &t.text.meta,
-    );
+    )
+    // Centred by two spacers that close up in a narrow pane, so the keys
+    // then start at its left edge instead of running off both.
+    .child(div().flex_1());
     for (key, action, accent) in hints {
         bar = bar.child(
             div()
@@ -1129,6 +1159,7 @@ pub fn hint_bar(
             .text_ellipsis()
             .child(note.into()),
     )
+    .child(div().flex_1())
 }
 
 /// A label and its value, one line of an agent's facts.

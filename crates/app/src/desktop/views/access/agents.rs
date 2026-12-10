@@ -42,17 +42,37 @@ impl Pane {
                 cx,
             ))
             .child(self.toolbar(model, cx))
-            .child(
+            .child({
+                // Too narrow for both side by side, the list goes above
+                // the detail, which then has the pane's whole width.
+                let width = self.width.get();
+                let stacked = width > 0.0 && width < tokens().size.access_stacked;
+                let list = self.list(model, cx);
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.list(model, cx))
-                    .child(match &self.bulk {
-                        Some(bulk) => self.bulk_view(bulk, cx),
-                        None => self.detail(model, cx),
-                    }),
-            )
+                    .when(stacked, |el| el.flex_col())
+                    .child(super::super::listing::measure(&self.width, &cx.entity()))
+                    .child(if stacked {
+                        list.w_full()
+                            .max_h(gpui::relative(0.4))
+                            .border_r(px(0.0))
+                            .border_b(px(tokens().size.hairline))
+                    } else {
+                        list
+                    })
+                    // Stacked, the detail shrinks to the room under the
+                    // list, so its own content scrolls.
+                    .child(
+                        match &self.bulk {
+                            Some(bulk) => self.bulk_view(bulk, cx),
+                            None => self.detail(model, cx),
+                        }
+                        .min_h_0(),
+                    )
+            })
     }
 
     /// A header of the pane's views: its icon and title, what it shows of
@@ -138,7 +158,7 @@ impl Pane {
                 cx.notify();
             }))
         });
-        ui::view_toolbar()
+        ui::wrapping_view_toolbar()
             .child(
                 ui::field_frame(false)
                     .w(px(t.size.access_filter))
@@ -415,9 +435,12 @@ impl Pane {
             return div().flex_1();
         };
         let chain = model::chain(&model.overview.agents, &agent.name);
+        // In a narrow pane the chain is cut at its end; the name keeps its
+        // width.
         let mut above = div()
             .flex()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(t.space.s4 + 1.0))
             .text_color(c.muted)
@@ -445,7 +468,9 @@ impl Pane {
         )
         .child(ui::agent_mark(&agent.name, t.size.access_mark_large))
         .child(ui::text(
-            ui::mono(agent.name.clone()).text_color(c.text),
+            ui::mono(agent.name.clone())
+                .flex_shrink_0()
+                .text_color(c.text),
             &t.text.empty_title,
         ))
         .children(agent.role.map(|role| ui::pill(model::role_label(role))))
@@ -2414,13 +2439,14 @@ fn attention(text: String) -> Div {
 fn end_meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
+        // Right-aligned text, so a narrow row cuts its end with an ellipsis.
         div()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
+            .whitespace_nowrap()
             .text_ellipsis()
-            .flex()
-            .justify_end()
+            .text_right()
             .text_color(c.muted),
         &t.text.meta,
     )

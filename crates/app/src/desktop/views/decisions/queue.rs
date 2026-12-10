@@ -848,7 +848,9 @@ fn submit_bar(
         "Ctrl↵"
     });
     let summary = |first: String, second: String| {
-        ui::text(div().flex_1().flex().flex_col(), &t.text.row)
+        // At no narrower than its longest line the text would push Submit
+        // below it and run past the pane's edge; it wraps beside Submit.
+        ui::text(div().flex_1().min_w_0().flex().flex_col(), &t.text.row)
             .child(
                 div()
                     .text_color(c.text)
@@ -902,7 +904,7 @@ fn submit_bar(
     } else if ready.is_empty() {
         row = row
             .child(
-                ui::text(div().flex_1().text_color(c.muted), &t.text.row).child(
+                ui::text(div().flex_1().min_w_0().text_color(c.muted), &t.text.row).child(
                     "Nothing is sent until you submit. Pick an option or write a note on any card.",
                 ),
             )

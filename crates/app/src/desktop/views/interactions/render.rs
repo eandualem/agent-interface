@@ -448,9 +448,13 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
             .child(ui::badge(item.runtime.clone()))
             .child(ui::agent_status(&status));
         if item.latest.is_none() {
+            // The note gives way before the agent's name.
             title = title.child(ui::text(
                 div()
                     .min_w_0()
+                    .flex_shrink(100.0)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
                     .child(empty_agent(item)),
@@ -578,6 +582,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .id("interaction-agents")
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .track_scroll(&view.scroll)
         .child(column)
@@ -1432,7 +1437,14 @@ impl Interactions {
                 &[
                     ("↑↓", "move"),
                     ("↵", "read"),
-                    ("⌥↵", "ask"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "⌥↵"
+                        } else {
+                            "Alt↵"
+                        },
+                        "ask",
+                    ),
                     ("P", "center peer"),
                     ("Esc", "back"),
                 ],

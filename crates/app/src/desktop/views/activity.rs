@@ -236,11 +236,8 @@ fn span_color(state: &str) -> Rgba {
     }
 }
 
-fn timeline(
-    activity: &Activity,
-    agents: &crate::desktop::agent_status::LiveAgents,
-    width: f32,
-) -> gpui::Div {
+fn timeline(pane: &ViewPane, activity: &Activity, width: f32, cx: &Context<ViewPane>) -> gpui::Div {
+    let agents = &pane.agents;
     let (t, c) = (tokens(), colors());
     let name_width = t.size.tag_card_label + t.space.s24;
     let end = now() as f64;
@@ -251,9 +248,23 @@ fn timeline(
     if let Some(seconds) = lanes_roll(&lanes, end, pixel) {
         super::rolls_in(seconds);
     }
-    let mut axis = div().flex_1().flex().justify_between();
-    for label in ["60 min ago", "45", "30", "15", "now"] {
-        axis = axis.child(label);
+    // A narrow lane names only the ends of its hour, so its labels never
+    // run together.
+    let ticks: &[&str] = if pane.axis.get() < t.size.activity_axis {
+        &["60 min ago", "now"]
+    } else {
+        &["60 min ago", "45", "30", "15", "now"]
+    };
+    let mut axis = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .justify_between()
+        .gap(px(t.space.s6))
+        .child(super::listing::measure(&pane.axis, &cx.entity()));
+    for label in ticks {
+        axis = axis.child(*label);
     }
     let mut section = ui::text(
         div()
@@ -358,12 +369,13 @@ fn timeline(
             .child(swatch(c.accent, "busy"))
             .child(swatch(c.attention, "waiting or blocked"))
             .child(swatch(c.line_strong, "idle"))
-            .child(if *complete {
+            // Its own block, so in a narrow pane it wraps under the swatches.
+            .child(div().min_w_0().whitespace_normal().child(if *complete {
                 "states as Agent Backbone observed them; brief changes between looks can be missed"
             } else {
                 "states as Agent Backbone observed them; the oldest observations were not read, so \
                  states early in the hour may be missing"
-            }),
+            })),
         History::Failed(error) => legend.child(
             div()
                 .text_color(c.attention_text)
@@ -426,7 +438,7 @@ pub(super) fn body(
     let mut rows = list("activity-rows")
         .px(px(0.0))
         .py(px(0.0))
-        .child(timeline(activity, &pane.agents, width))
+        .child(timeline(pane, activity, width, cx))
         .child(filters);
     for entry in activity.entries.iter().filter(|entry| match pane.records {
         Records::All => true,

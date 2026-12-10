@@ -616,21 +616,30 @@ pub(super) fn overview<V: 'static>(
                 .border(px(t.size.hairline))
                 .border_color(c.attention)
                 .child(
-                    ui::text(div().flex().gap(px(t.space.s8)), &t.text.body)
-                        .child(
-                            div()
-                                .text_color(c.attention_text)
-                                .font_weight(t.text.label.weight())
-                                .child("It asked you a question"),
-                        )
-                        .child(div().text_color(c.muted).child(match age {
-                            Some(age) => format!(
-                                "{} ago · it does nothing more until someone answers in its terminal",
-                                ago_now(age)
-                            ),
-                            // An unknown age says nothing of when.
-                            None => "It does nothing more until someone answers in its terminal".into(),
-                        })),
+                    // In a narrow card the sentence goes under the title and
+                    // wraps there, inside the box.
+                    ui::text(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(t.space.s8))
+                            .gap_y(px(t.space.s2)),
+                        &t.text.body,
+                    )
+                    .child(
+                        div()
+                            .text_color(c.attention_text)
+                            .font_weight(t.text.label.weight())
+                            .child("It asked you a question"),
+                    )
+                    .child(div().min_w_0().text_color(c.muted).child(match age {
+                        Some(age) => format!(
+                            "{} ago · it does nothing more until someone answers in its terminal",
+                            ago_now(age)
+                        ),
+                        // An unknown age says nothing of when.
+                        None => "It does nothing more until someone answers in its terminal".into(),
+                    })),
                 )
                 .children(agent.last_message.as_ref().map(|message| {
                     ui::text(div().text_color(c.text), &t.text.doc_body).child(message.clone())
@@ -671,13 +680,26 @@ pub(super) fn overview<V: 'static>(
             .gap(px(t.space.s6))
             .child(ui::fact(
                 "CLI and model",
+                // The CLI keeps its width; a long model gives way to it.
                 div()
                     .flex()
-                    .child(mono(agent.runtime.clone()).text_color(c.text))
-                    .child(div().text_color(c.muted).child(format!(
-                        " · {}",
-                        model_label(agent.model.as_deref(), agent.model_source.as_deref())
-                    ))),
+                    .child(
+                        mono(agent.runtime.clone())
+                            .flex_shrink_0()
+                            .text_color(c.text),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c.muted)
+                            .child(format!(
+                                " · {}",
+                                model_label(agent.model.as_deref(), agent.model_source.as_deref())
+                            )),
+                    ),
             ))
             .children(machine_label.map(|machine| ui::fact("Machine", div().child(machine))))
             .child(ui::fact("Directory", mono(agent.dir.clone())))

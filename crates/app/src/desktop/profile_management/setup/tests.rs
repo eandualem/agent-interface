@@ -694,7 +694,7 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
     failed.code = Some("launch_failed".into());
     failed.retry = Some("none".into());
     s.first_result = Some(failed);
-    // An Agent Backbone that keeps the agent: open it, or use another name.
+    // Where Agent Backbone could not forget the agent: look at it.
     let (said, _) = outcome(&s).unwrap();
     assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
     assert!(said.contains("listed under Agents"), "{said}");
@@ -708,6 +708,11 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
         "{said}"
     );
     assert!(said.contains("Only a new request can follow"), "{said}");
+    // A message setup cut short keeps its ellipsis without a stop after it.
+    let result = s.first_result.as_mut().unwrap();
+    result.message = Some("the agent's CLI did not start: orchestrator is reg\u{2026}".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.contains("is reg\u{2026} Only"), "{said}");
     // A blank message from a code this app doesn't know says nothing more.
     let result = s.first_result.as_mut().unwrap();
     result.code = Some("something_new".into());

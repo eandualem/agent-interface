@@ -183,10 +183,12 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
             .child("Interactions")
             .into_any_element()
     } else {
+        // One row, scrolled sideways in a narrow pane rather than wrapped.
         div()
+            .id("reports-views")
             .flex()
-            .flex_wrap()
             .min_w_0()
+            .overflow_x_scroll()
             .gap(px(t.space.s2))
             .child(feed(0, cx))
             .child(feed(1, cx))
