@@ -455,12 +455,16 @@ fn install_guard(parent: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-/// The shell a new ordinary terminal runs: SHELL when it names a file, else `/bin/sh`.
+/// The shell a new ordinary terminal runs: SHELL when it names a file, else
+/// the user's login shell from the account database, as tmux chooses, else
+/// `/bin/sh`.
 fn login_shell(variables: &BTreeMap<OsString, OsString>) -> PathBuf {
     variables
         .get(OsStr::new("SHELL"))
         .map(PathBuf::from)
-        .filter(|shell| shell.is_file())
+        .into_iter()
+        .chain(uzers::get_user_by_uid(uzers::get_current_uid()).map(|user| user.shell().to_owned()))
+        .find(|shell| shell.is_file())
         .unwrap_or_else(|| "/bin/sh".into())
 }
 
