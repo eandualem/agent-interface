@@ -530,16 +530,24 @@ pub(super) fn body(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let content = if pane.reports.waiting.history {
+    let history_shown = pane.reports.waiting.history;
+    let content = if history_shown {
         history(pane, page, window, cx)
     } else {
         queue(pane, page, window, cx)
     };
+    let open = page
+        .items
+        .iter()
+        .filter(|d| d.state == DecisionState::Open)
+        .count();
+    let about =
+        (!history_shown && open > 0).then(|| format!("{open} waiting on you, oldest first"));
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &[], false, cx))
+        .child(super::reports::controls_saying(pane, &[], false, about, cx))
         .child(content)
         .into_any_element()
 }

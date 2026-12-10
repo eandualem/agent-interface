@@ -2677,8 +2677,12 @@ impl ViewPane {
                             .flex()
                             .flex_col()
                             // The workspace's bar stands in for its header.
+                            // A quick Usage view's controls are its header.
                             .when(
-                                self.source.is_none() || self.view.kind != ViewKind::Reports,
+                                (self.source.is_none() || self.view.kind != ViewKind::Reports)
+                                    && !(self.quick
+                                        && self.source.is_some()
+                                        && self.view.kind == ViewKind::Usage),
                                 |el| {
                                     el.child(view_header(
                                         self,

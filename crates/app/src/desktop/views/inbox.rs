@@ -167,7 +167,12 @@ fn named(key: &str) -> bool {
 /// How many responses on `page` are unread and not archived, under the
 /// marks kept for the profile `origin` keys.
 pub(super) fn unread(origin: String, page: &ReportPage) -> usize {
-    entries(Some(origin), page)
+    unread_of(&entries(Some(origin), page))
+}
+
+/// How many of `entries` are unread and not archived.
+fn unread_of(entries: &[Entry<'_>]) -> usize {
+    entries
         .iter()
         .filter(|entry| entry.unread && !entry.archived)
         .count()
@@ -730,6 +735,7 @@ pub(super) fn body(
     let t = tokens();
     let state = &pane.reports.inbox;
     let entries = entries(origin(pane), page);
+    let unread = unread_of(&entries);
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
     let order = keys(&groups);
@@ -762,7 +768,13 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &page.agents, false, cx))
+        .child(super::reports::controls_saying(
+            pane,
+            &page.agents,
+            false,
+            (unread > 0).then(|| format!("{unread} unread")),
+            cx,
+        ))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .child(
             ui::column_footer(
@@ -822,10 +834,7 @@ fn list(
 ) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
-    let unread = entries
-        .iter()
-        .filter(|entry| entry.unread && !entry.archived)
-        .count();
+    let unread = unread_of(entries);
     let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
         ui::choice_pill(id, label, state.tab == which)
             .gap(px(t.space.s6))
