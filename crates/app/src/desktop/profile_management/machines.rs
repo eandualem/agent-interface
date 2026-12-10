@@ -61,6 +61,9 @@ pub(super) struct Section {
     /// Redraw once the window, and the code, lapse.
     _window_expiry: Option<gpui::Task<()>>,
     _code_expiry: Option<gpui::Task<()>>,
+    /// Dropped by another Settings tab or the window closing, the held
+    /// share is let go; its sign-in goes on.
+    _released: Subscription,
 }
 
 impl Section {
@@ -97,6 +100,10 @@ impl Section {
             pro: None,
             _window_expiry: None,
             _code_expiry: None,
+            _released: cx.on_release({
+                let key = format!("machines:{}", cx.entity_id());
+                move |_, cx| pro::drop_held(|held| held == key, cx)
+            }),
         }
     }
 

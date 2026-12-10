@@ -21,6 +21,8 @@ pub(super) struct ShareGate {
     code: Option<Entity<NameField>>,
     /// The session's word that the held share may go on.
     resume: Option<Subscription>,
+    /// Dropped with a share held, the menu lets go of it.
+    released: Option<Subscription>,
 }
 
 impl ShareMenu {
@@ -56,6 +58,9 @@ impl ShareMenu {
     fn listen(&mut self, cx: &mut Context<Self>) -> Entity<pro::Session> {
         let session = pro::session(cx);
         if self.gate.resume.is_none() {
+            let key = Self::gate_key(cx);
+            self.gate.released =
+                Some(cx.on_release(move |_, cx| pro::drop_held(|held| held == key, cx)));
             self.gate.resume = Some(cx.subscribe(&session, |menu, _, pro::Resume(key), cx| {
                 if *key == Self::gate_key(cx) {
                     menu.resume(cx);

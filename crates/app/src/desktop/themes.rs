@@ -396,6 +396,36 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
 
 type MergeError = (Vec<String>, String);
 
+/// Tokens since removed, as group and name. A theme written for an earlier
+/// version may still set them (a customized 0.4.2 theme always carries
+/// `color.edge`, the pane outline); they change nothing.
+const RETIRED: [(&str, &str); 24] = [
+    ("color", "edge"),
+    ("size", "choice_button"),
+    ("size", "connections_split"),
+    ("size", "minimap_height"),
+    ("size", "minimap_width"),
+    ("size", "panel_shadow_blur"),
+    ("size", "panel_shadow_offset"),
+    ("size", "peer_list"),
+    ("size", "peer_strip"),
+    ("size", "plan_arrow"),
+    ("size", "plan_column"),
+    ("size", "plan_edge"),
+    ("size", "plan_node_height"),
+    ("size", "plan_node_width"),
+    ("size", "plan_step"),
+    ("size", "plan_tag"),
+    ("size", "question_row"),
+    ("size", "reader_label"),
+    ("size", "record_age"),
+    ("size", "record_who"),
+    ("size", "reference_row"),
+    ("size", "section_label"),
+    ("size", "shelf_card"),
+    ("text", "step_key"),
+];
+
 /// Put `value` at `key` in `table`, which must already hold that token.
 fn merge(
     table: &mut Table,
@@ -416,9 +446,9 @@ fn merge(
             "is not a theme setting: font.mono applies on every system",
         );
     }
-    // Themes saved before 0.5.0 carry the pane outline colour, which nothing
-    // draws now.
-    if path.as_slice() == ["color", "edge"] {
+    if let [group, name] = path.as_slice()
+        && RETIRED.contains(&(group.as_str(), name.as_str()))
+    {
         return Ok(());
     }
     let Some(existing) = table.get_mut(key) else {
@@ -565,8 +595,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_theme_saved_with_the_pane_outline_colour_still_loads() {
-        assert!(resolve_text("mine", r##"{ "color": { "edge": "#232529" } }"##).is_ok());
+    fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
+        let theme = r##"{ "color": { "edge": "#232529", "accent": "#112233" },
+            "size": { "plan_column": 20, "peer_strip": 30 },
+            "text": { "step_key": { "size": 11, "weight": 600 } } }"##;
+        let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
+        let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
+        assert_eq!(design.colors.accent, accent.colors.accent);
     }
 
     #[test]

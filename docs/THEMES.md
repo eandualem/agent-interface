@@ -59,7 +59,9 @@ group and token names below:
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
 - The app's editor does not save a theme with a mistake, such as an unknown
-  or malformed token, and the theme in use stays as it was. When a save fails
+  or malformed token, and the theme in use stays as it was. Tokens earlier
+  versions had and this one no longer draws, such as `color.edge`, still load
+  and change nothing, so a theme written for 0.4.2 keeps working. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
   without a message. Fix such a file in a text editor, close and reopen

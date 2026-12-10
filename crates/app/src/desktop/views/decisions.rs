@@ -652,7 +652,7 @@ pub(super) fn open_link(
                         return;
                     }
                     let opened = match result {
-                        Ok(content::Data::Reports(page)) => pane.open_linked(page, cx),
+                        Ok(content::Data::Reports(page)) => pane.open_linked(page, false, cx),
                         _ => false,
                     };
                     if !opened {
@@ -684,6 +684,7 @@ pub(super) fn open_link(
                         Ok(Some(metadata)) => {
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);
                             super::documents::open(pane, metadata, cx);
+                            pane.keep_feed(cx);
                             pane.pace();
                         }
                         Ok(None) => {

@@ -127,6 +127,9 @@ pub(super) struct Session {
     pub ended_here: bool,
     /// Each status read's number; only the latest one is shown.
     reads: u64,
+    /// Each sign-in start's number; a reply to one cancelled meanwhile is
+    /// let go.
+    starts: u64,
 }
 
 impl EventEmitter<Resume> for Session {}
@@ -164,6 +167,18 @@ pub(super) fn let_go(key: &str, cx: &mut App) {
             s.cancel(cx);
             s.release(cx);
         });
+    }
+}
+
+/// A surface dropped: lets go of the action held for a key `owned` names,
+/// if one is, so the session never waits on it. A sign-in under way is the
+/// session's and goes on.
+pub(super) fn drop_held(owned: impl Fn(&str) -> bool, cx: &mut App) {
+    if read(cx)
+        .and_then(|s| s.pending.as_ref())
+        .is_some_and(|p| owned(&p.key))
+    {
+        session(cx).update(cx, |s, cx| s.release(cx));
     }
 }
 
@@ -231,6 +246,7 @@ impl Session {
             flash_timer: None,
             ended_here: false,
             reads: 0,
+            starts: 0,
         };
         session.refresh(cx);
         session
@@ -408,8 +424,11 @@ impl Session {
             self.refresh(cx);
             return;
         };
+        // Starting counts as signing in, which holds off other commands; it
+        // is not busy, so a cancelled start leaves the next one free to go.
         self.step = Step::Starting;
-        self.busy = true;
+        self.starts += 1;
+        let start = self.starts;
         self.note = None;
         let work = cx.background_executor().spawn({
             let client = client.clone();
@@ -418,8 +437,18 @@ impl Session {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |session, cx| {
-                session.busy = false;
-                session.started(client, result, cx);
+                if session.starts == start && matches!(session.step, Step::Starting) {
+                    session.started(client, result, cx);
+                } else if let Some(start) = result.ok().and_then(|body| LoginStart::parse(&body)) {
+                    // Cancelled while it started: the browser stays closed,
+                    // and the login is let go.
+                    let id = start.login_id;
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = client.pro(&["login", "cancel", "--json", &id], None, &|| true);
+                        })
+                        .detach();
+                }
                 cx.notify();
             });
         })
@@ -563,7 +592,8 @@ impl Session {
         }
     }
 
-    /// Cancels the sign-in, or lets a failed one go. The held action stays
+    /// Cancels the sign-in, also while it starts, or lets a failed one go.
+    /// The held action stays
     /// with its surface. It may have completed in the browser a moment ago,
     /// so the plan is read again.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {

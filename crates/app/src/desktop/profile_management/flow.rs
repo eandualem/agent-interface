@@ -2346,6 +2346,49 @@ exit 2
     }
 
     #[gpui::test]
+    fn a_flow_closed_while_its_held_profile_is_made_lets_the_session_go(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            pro::use_session(client.clone(), cx);
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let key = format!("new-profile:{}", flow.entity_id());
+        cx.update(|_, cx| {
+            pro::session(cx).update(cx, |s, cx| {
+                s.hold(
+                    pro::Gate::new(key, agent_interface_roster::pro::Feature::SecondProfile),
+                    cx,
+                );
+                s.resuming(cx);
+            })
+        });
+
+        // The window closes before the profile is made.
+        drop(flow);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+
+        cx.cx.update(|cx| {
+            let session = pro::read(cx).unwrap();
+            assert!(session.pending.is_none(), "the dead flow's hold is let go");
+            assert!(matches!(session.step, pro::Step::Idle));
+        });
+    }
+
+    #[gpui::test]
     fn escape_closes_new_profile_flow(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

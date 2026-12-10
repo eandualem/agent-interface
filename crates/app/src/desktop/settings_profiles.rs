@@ -72,6 +72,9 @@ pub(super) struct Profiles {
     /// The Renew Pro card's code field and its word that Pro is back, made
     /// the first time the card shows.
     renew: Option<(Entity<NameField>, Subscription)>,
+    /// Dropped by another Settings tab or the window closing, a held Renew
+    /// Pro is let go; its sign-in goes on.
+    _released: Subscription,
 }
 
 impl Profiles {
@@ -84,6 +87,7 @@ impl Profiles {
             detail: None,
             join: None,
             renew: None,
+            _released: Self::released(cx),
         };
         cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
             .detach();
@@ -106,11 +110,22 @@ impl Profiles {
             detail: None,
             join: None,
             renew: None,
+            _released: Self::released(cx),
         };
         cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
             .detach();
         page.refresh(cx);
         page
+    }
+
+    /// This page's held action in the app's Pro session: Renew Pro.
+    fn key(cx: &Context<Self>) -> SharedString {
+        format!("profiles:{}", cx.entity_id()).into()
+    }
+
+    fn released(cx: &mut Context<Self>) -> Subscription {
+        let key = Self::key(cx);
+        cx.on_release(move |_, cx| pro::drop_held(|held| held == key.as_ref(), cx))
     }
 
     #[cfg(test)]
@@ -165,8 +180,7 @@ impl Profiles {
     /// sign-in runs, the same card. Once Pro is back the list is read again,
     /// and the locked profiles ask to be signed in again.
     fn renew_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // This page's held action in the app's Pro session: Renew Pro.
-        let key: SharedString = format!("profiles:{}", cx.entity_id()).into();
+        let key = Self::key(cx);
         let ended = pro::without(cx).is_some_and(|(phase, _)| phase == pro::Phase::Ended);
         let held = pro::read(cx).is_some_and(|s| s.holds(&key));
         if !ended && !held {

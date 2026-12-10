@@ -23,6 +23,9 @@ pub(in crate::desktop::views::connections) struct ProGate {
     /// The session's word that a held request may go, heard from the first
     /// request held: a pane that holds none makes no session.
     resume: Option<Subscription>,
+    /// Closed while a held request's sign-in runs or it goes, the pane lets
+    /// go of it, so the session isn't left waiting on it.
+    _released: Subscription,
 }
 
 impl ProGate {
@@ -30,8 +33,13 @@ impl ProGate {
         window: &mut Window,
         cx: &mut Context<Pane>,
     ) -> Self {
+        let prefix = format!("connect:{}:", cx.entity_id());
         Self {
-            prefix: format!("connect:{}:", cx.entity_id()),
+            _released: cx.on_release({
+                let prefix = prefix.clone();
+                move |_, cx| pro::drop_held(|held| held.starts_with(&prefix), cx)
+            }),
+            prefix,
             code: pro::code_field(window, cx),
             name: None,
             resuming: None,
