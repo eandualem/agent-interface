@@ -136,9 +136,39 @@ impl Pane {
             cx.notify();
         };
         let check = rules::check_id(self.input.read(cx).value(), local);
-        let status = match &check {
-            rules::IdCheck::Empty => None,
-            rules::IdCheck::Valid { ending, .. } => Some(
+        // A profile already asked or connected: say so calmly and show it.
+        let found = match &check {
+            rules::IdCheck::Valid { id, .. } => {
+                self.overview().and_then(|o| Some((existing(o, id)?, o)))
+            }
+            _ => None,
+        };
+        let found = found.map(|(selection, overview)| match &selection {
+            Selection::Peer(_) => (
+                "You\u{2019}re connected with this profile already",
+                "Show connection",
+            ),
+            Selection::Request(id) => {
+                let incoming = overview
+                    .invitations
+                    .iter()
+                    .any(|r| &r.request_id == id && r.direction == Direction::Incoming);
+                if incoming {
+                    ("This profile asked to connect first", "Show request")
+                } else {
+                    (
+                        "Your request to this profile waits for its answer",
+                        "Show request",
+                    )
+                }
+            }
+        });
+        let status = match (&check, found) {
+            (_, Some((line, _))) => {
+                Some(ui::text(div().text_color(c.muted), &t.text.meta).child(line))
+            }
+            (rules::IdCheck::Empty, _) => None,
+            (rules::IdCheck::Valid { ending, .. }, _) => Some(
                 ui::text(
                     div().flex().items_center().gap(px(t.space.s4)),
                     &t.text.meta,
@@ -152,7 +182,7 @@ impl Pane {
                         .child(ending.clone()),
                 ),
             ),
-            rules::IdCheck::Invalid(reason) => {
+            (rules::IdCheck::Invalid(reason), _) => {
                 Some(ui::text(div().text_color(c.attention_text), &t.text.meta).child(*reason))
             }
         };
@@ -160,7 +190,7 @@ impl Pane {
         let send = if valid && actions {
             let send = self.live_button(
                 "live-submit",
-                "Send request",
+                found.map_or("Send request", |(_, show)| show),
                 ui::Button::Primary,
                 cx,
                 |pane, window, cx| {
