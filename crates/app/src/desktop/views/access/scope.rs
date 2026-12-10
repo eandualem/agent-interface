@@ -3,7 +3,7 @@
 //! sentence Backbone gives for it on this agent's record.
 use super::{
     Change, Menu, Pane,
-    agents::{labelled, meta},
+    agents::{end_meta, labelled, meta},
     line, model, section,
 };
 use crate::desktop::{
@@ -52,12 +52,8 @@ impl Pane {
         } else {
             format!("It manages {}.", model::scope_note(scope.kind))
         };
-        let mut card = ui::group_card().child(
-            labelled(true, "Scope")
-                .child(control)
-                .child(div().flex_1())
-                .child(meta(note)),
-        );
+        let mut card =
+            ui::group_card().child(labelled(true, "Scope").child(control).child(end_meta(note)));
         if scope.kind == ScopeKind::Team {
             for member in &scope.agents {
                 let key = format!("access-scope-agent-{member}");
