@@ -79,7 +79,13 @@ impl Browser {
         let (t, c) = (tokens(), colors());
         let chevron = || ui::icon("chevron-right", t.size.icon - t.space.s4, c.muted);
         // Left: where you are, or the mode you are in.
-        let mut left = div().flex().items_center().gap(px(t.space.s6)).min_w_0();
+        // Its end is cut where the right side begins, never drawn under it.
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
+            .min_w_0()
+            .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
         let editing = self.editing.as_ref().map(|edit| edit.tab);
         if self.save_failed {
@@ -248,6 +254,7 @@ impl Browser {
             right = right.child(
                 div()
                     .id("toggle-agents")
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .hover(|el| el.text_color(colors().text))
                     .child(if shown {
@@ -310,6 +317,7 @@ impl Browser {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(t.space.s18))
                 .px(px(t.space.s14))
                 .bg(c.panel)
                 .border_t(px(t.size.hairline))

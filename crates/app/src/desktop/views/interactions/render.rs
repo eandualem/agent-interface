@@ -1435,7 +1435,14 @@ impl Interactions {
                 &[
                     ("↑↓", "move"),
                     ("↵", "read"),
-                    ("⌥↵", "ask"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "⌥↵"
+                        } else {
+                            "Alt↵"
+                        },
+                        "ask",
+                    ),
                     ("P", "center peer"),
                     ("Esc", "back"),
                 ],

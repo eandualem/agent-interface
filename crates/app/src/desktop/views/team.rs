@@ -195,7 +195,14 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .children(notice.map(ui::grouped_strip))
         .child(ui::grouped_page("team-rows", column))
         .child(ui::grouped_strip(ui::view_footer(
-            &[("⌥ click", "agent card beside")],
+            &[(
+                if cfg!(target_os = "macos") {
+                    "⌥ click"
+                } else {
+                    "Alt click"
+                },
+                "agent card beside",
+            )],
             "updates every 3 s",
         )))
         .into_any_element()
@@ -594,10 +601,12 @@ pub(super) fn agent_row(
             )
             .child(member.tags.join(" · ")),
         )
-        // What it waits on and its run counts give way before its state.
+        // What it waits on and its run counts give way well before its
+        // state, which gives way last so the row's buttons stay in sight.
         .children(status.line.as_deref().map(|text| {
             ui::text(
                 div()
+                    .flex_shrink(100.0)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -611,10 +620,7 @@ pub(super) fn agent_row(
             )
             .child(line(text))
         }))
-        .child(ui::text(
-            ui::agent_status_text(&status).flex_shrink_0(),
-            &t.text.meta,
-        ))
+        .child(ui::text(ui::agent_status_text(&status), &t.text.meta))
         .when(can_act, |el| {
             let mut controls = div()
                 .flex()
@@ -642,8 +648,12 @@ pub(super) fn agent_row(
         })
         .child(
             ui::text(
+                // Blank for a live agent, its column gives way first.
                 div()
-                    .flex_shrink_0()
+                    .flex_shrink(100.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .w(px(t.size.pane_header + t.space.s8))
                     .text_right()
                     .text_color(c.muted),

@@ -616,21 +616,30 @@ pub(super) fn overview<V: 'static>(
                 .border(px(t.size.hairline))
                 .border_color(c.attention)
                 .child(
-                    ui::text(div().flex().gap(px(t.space.s8)), &t.text.body)
-                        .child(
-                            div()
-                                .text_color(c.attention_text)
-                                .font_weight(t.text.label.weight())
-                                .child("It asked you a question"),
-                        )
-                        .child(div().text_color(c.muted).child(match age {
-                            Some(age) => format!(
-                                "{} ago · it does nothing more until someone answers in its terminal",
-                                ago_now(age)
-                            ),
-                            // An unknown age says nothing of when.
-                            None => "It does nothing more until someone answers in its terminal".into(),
-                        })),
+                    // In a narrow card the sentence goes under the title and
+                    // wraps there, inside the box.
+                    ui::text(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(t.space.s8))
+                            .gap_y(px(t.space.s2)),
+                        &t.text.body,
+                    )
+                    .child(
+                        div()
+                            .text_color(c.attention_text)
+                            .font_weight(t.text.label.weight())
+                            .child("It asked you a question"),
+                    )
+                    .child(div().min_w_0().text_color(c.muted).child(match age {
+                        Some(age) => format!(
+                            "{} ago · it does nothing more until someone answers in its terminal",
+                            ago_now(age)
+                        ),
+                        // An unknown age says nothing of when.
+                        None => "It does nothing more until someone answers in its terminal".into(),
+                    })),
                 )
                 .children(agent.last_message.as_ref().map(|message| {
                     ui::text(div().text_color(c.text), &t.text.doc_body).child(message.clone())

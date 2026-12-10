@@ -528,11 +528,14 @@ pub fn wrapping_view_toolbar() -> Div {
 }
 
 /// A reader's controls at the toolbar's end: kept together at the right,
-/// on a line of their own when the title leaves them too little room.
+/// on a line of their own when the title leaves them too little room, and
+/// on more lines when even that is too narrow.
 pub fn toolbar_end() -> Div {
     div()
         .ml_auto()
         .flex()
+        .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(tokens().space.s8))
 }

@@ -430,9 +430,12 @@ impl Pane {
             return div().flex_1();
         };
         let chain = model::chain(&model.overview.agents, &agent.name);
+        // In a narrow pane the chain is cut at its end; the name keeps its
+        // width.
         let mut above = div()
             .flex()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(t.space.s4 + 1.0))
             .text_color(c.muted)
@@ -460,7 +463,9 @@ impl Pane {
         )
         .child(ui::agent_mark(&agent.name, t.size.access_mark_large))
         .child(ui::text(
-            ui::mono(agent.name.clone()).text_color(c.text),
+            ui::mono(agent.name.clone())
+                .flex_shrink_0()
+                .text_color(c.text),
             &t.text.empty_title,
         ))
         .children(agent.role.map(|role| ui::pill(model::role_label(role))))

@@ -836,7 +836,15 @@ pub fn live_read_note(at: &str) -> Div {
             .gap(px(t.space.s6))
             .text_color(c.muted)
             .child(dot(c.ok))
-            .child(format!("live from Agent Backbone · read {at}")),
+            // Cut to fit, its end gives way to an ellipsis.
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(format!("live from Agent Backbone · read {at}")),
+            ),
         &t.text.meta,
     )
 }
