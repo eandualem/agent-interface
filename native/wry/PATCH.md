@@ -10,7 +10,9 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
 - Preserve GTK ownership of its realized GdkWindow and reparent it beneath the
   X11 container instead of replacing it with an unregistered foreign window.
   Destroy GTK synchronously before its owned container, including construction
-  failures; never destroy a borrowed non-child container.
+  failures; never destroy a borrowed non-child container. Disable its frame
+  synchronisation, which a compositing window manager stops answering once the
+  window is a child.
 - Hold a weak WebView reference in its content manager's IPC handler, avoiding a
   reference cycle after a document is closed or its revision changes.
 
