@@ -355,9 +355,9 @@ session-termination commands; navigation keeps them attached.
 
 ## First-run setup
 
-Until setup is explicitly completed, an ordinary launch shows first run as a
+After Terms acceptance and until setup is complete, an ordinary launch shows a
 layer over the workspace window (`desktop/onboarding.rs`, hosted by
-`Browser::start_onboarding`). No other window opens or closes during first run.
+`Browser::start_onboarding`). The remaining steps share that window.
 Existing libraries and preferences are preserved
 and do not count as completed setup. An explicit `--data-dir` launch opens that
 library directly.
@@ -367,7 +367,11 @@ skills and policies live, so first run makes one with New profile's own screens
 and asks for nothing it can check or default instead. On a ready computer it
 takes two presses: Continue on the name, then Start on the orchestrator.
 
-It opens with a scene of about five seconds, played once: the app's face
+On a fresh launch the Terms window plays the opening scene before showing
+Accept. A skip advances the scene and leaves acceptance pending. Replay is
+available until acceptance, which saves `intro_seen` with the Terms version.
+An installation with accepted Terms and an unseen scene can still play it
+in the workspace layer. Over about five seconds, the app's face
 laughs, looks around and winks into the icon, with the same keyframes as the
 website, then shrinks and rises to the top of the first-run column, where it
 stays while each screen's words change under it. Any key, a click or Skip jumps
@@ -385,7 +389,7 @@ the adapter supports it. The scene is a
 pure function of time, redrawn every frame, ending on the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
 
-Behind the scene, first run checks this computer. tmux uses the terminal pane's
+Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
 `tmux_binary` resolver. Git and the Backbone CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
@@ -395,9 +399,8 @@ order. The shell has an eight-second deadline; its output goes to a temporary
 file instead of a pipe, with positional reads limited to 256 KiB. Backbone
 counts as answering when the first profile it serves (after setup, the one
 setup named) lists, shows, connects and returns its roster; these reads change
-nothing. The scene waits on the icon at its
-handoff until the check has answered, and the tagline then reads "Getting
-things ready…".
+nothing. While waiting for the check, the app shows the icon and
+“Getting things ready…” above the workspace.
 
 Nothing is set up before the person names the first profile. Its Continue
 runs Agent Backbone's own setup, `backbone setup --file REQUEST --jsonl` with
@@ -448,7 +451,7 @@ The first profile's screens are New profile's `Flow` in first-run mode
 selected so typing replaces it, and no way back, since there is nothing to go
 back to. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
-another profile's. First run asks for none: on a computer without both, the
+another profile's. Change opens both fields. On a computer without both, the
 line reads "Git name and email, optional", and Add opens two fields. Once the
 profile runs, the app sets the computer's pair, or a typed one, inside a
 profile with its own accounts; a profile on the machine user's accounts
@@ -486,8 +489,9 @@ request, saved in the profile's setup journal before it runs and retried or
 cancelled as that saved request. While it starts, setup's steps show as one
 status line under the button, and as soon as setup says its CLI runs
 (`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
-wait in that terminal. The layer then fades over `reveal_ms` while the panel
-eases in. Use a terminal instead leaves the workspace on a terminal. A start
+wait in that terminal. The layer fades over `reveal_ms` while the panel
+eases in. The transition uses the last measured card bounds and the focused
+pane's bounds. Skip for now on either step continues to the workspace without starting an agent. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
@@ -507,7 +511,8 @@ for an agent on another machine: it appears in the panel with that machine's
 tag.
 
 The layer offers the same persistent interface-size setting as the workspace,
-including during the opening scene. Progress is saved as `[setup]` in
+including during the opening scene. Changes in the Terms window apply at
+once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
 profile made before the app closed (`profile`) goes straight to its orchestrator.
 **New Profile…** in the application menu shows the same two screens in the

@@ -83,6 +83,11 @@ impl Render for Browser {
                 self.pane_drag = None;
             }
         }
+        let arriving_card = self.onboarding.as_ref().and_then(|(view, _)| {
+            let pane = self.layout.as_ref()?.model().pane()?;
+            let bounds = *self.pane_bounds.borrow().get(&pane.id)?;
+            view.read(cx).arriving_card(bounds, cx)
+        });
         self.pane_bounds.borrow_mut().clear();
         self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
@@ -1554,6 +1559,7 @@ impl Render for Browser {
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
             )
+            .children(arriving_card)
             .children(
                 // Deferred above the panes' own popovers and the image
                 // viewer, which a shortcut opening Settings leaves open.

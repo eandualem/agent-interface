@@ -274,9 +274,7 @@ pub fn tool_card(
         .border(px(t.size.hairline))
         .cursor_pointer()
         .when(selected, |card| {
-            card.bg(c.accent_soft)
-                .border_color(c.focus)
-                .child(selection_ring(t.radius.slot, t.size.hairline))
+            card.bg(c.accent_soft).border_color(c.focus)
         })
         .when(!selected, |card| {
             card.bg(c.field)
@@ -286,12 +284,21 @@ pub fn tool_card(
         .child(if busy {
             spinner(format!("{id}-arc"), c.accent).into_any_element()
         } else {
-            icon(
-                if selected { "circle-check" } else { "circle" },
-                t.size.icon_large,
-                if selected { c.accent_text } else { c.muted },
-            )
-            .into_any_element()
+            div()
+                .flex_shrink_0()
+                .size(px(t.size.icon_large))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |el| {
+                    el.bg(c.accent)
+                        .child(icon("check", t.space.s12, c.on_accent))
+                })
+                .when(!selected, |el| {
+                    el.border(px(t.size.hairline)).border_color(c.faint)
+                })
+                .into_any_element()
         })
         .child(
             div()
@@ -540,6 +547,100 @@ pub fn link(element: Stateful<Div>) -> Stateful<Div> {
     )
 }
 
+/// A first-run card. The footer stays separate from the form on every step.
+pub fn setup_card(body: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(px(t.radius.card))
+        .bg(c.surface)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .shadow(super::popover_shadow())
+        .child(div().w_full().p(px(t.space.s20)).child(body))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SetupStep {
+    Terms,
+    Profile,
+    Orchestrator,
+}
+
+pub fn setup_actions() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .w_full()
+        .min_h(px(t.space.s20 * 2.))
+        .pl(px(t.space.s16))
+        .pr(px(t.space.s10))
+        .border_t(px(t.size.hairline))
+        .border_color(c.line)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+}
+
+pub fn setup_footer(first: bool, current: SetupStep, action: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    let mut steps = div().flex().items_center().flex_wrap().gap(px(t.space.s8));
+    for (step, label) in [
+        (SetupStep::Terms, "Terms"),
+        (SetupStep::Profile, "Profile"),
+        (SetupStep::Orchestrator, "Orchestrator"),
+    ] {
+        if !first && step == SetupStep::Terms {
+            continue;
+        }
+        if step
+            > if first {
+                SetupStep::Terms
+            } else {
+                SetupStep::Profile
+            }
+        {
+            steps = steps.child(
+                div()
+                    .w(px(t.space.s12))
+                    .h(px(t.size.hairline))
+                    .bg(c.line_strong),
+            );
+        }
+        let dot = div()
+            .size(px(t.space.s14))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center();
+        let mark = if step < current {
+            dot.bg(Rgba { a: 0.18, ..c.ok })
+                .child(icon("check", t.space.s10, c.ok))
+        } else if step == current {
+            dot.border(px(t.space.s2))
+                .border_color(c.accent)
+                .child(div().size(px(t.space.s4)).rounded_full().bg(c.accent))
+        } else {
+            dot.border(px(t.size.hairline)).border_color(c.faint)
+        };
+        steps = steps.child(
+            text(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .text_color(if step == current { c.text } else { c.muted }),
+                &t.text.meta,
+            )
+            .child(mark)
+            .child(label),
+        );
+    }
+    setup_actions().child(steps).child(action)
+}
+
 /// Where a first-run screen's column starts in a window `height` tall: centred
 /// on the tallest screen, but never under the title bar.
 pub fn setup_top(height: f32) -> f32 {
@@ -584,8 +685,15 @@ pub fn setup_stage(
                 .items_center()
                 .child(mark)
                 .child(div().w_full().mt(px(t.space.s16)).child(title))
-                .child(div().w_full().mt(px(t.space.s6)).child(line))
-                .child(div().w_full().mt(px(t.space.s24)).child(body)),
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(t.space.s10))
+                        .mt(px(t.space.s6))
+                        .min_h(px(t.space.s14 * 3.))
+                        .child(line),
+                )
+                .child(div().w_full().mt(px(t.space.s16)).child(body)),
         )
 }
 
@@ -594,8 +702,9 @@ pub fn setup_title(title: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div().w_full().text_center().text_color(c.text),
-        &t.text.scene_title,
+        &t.text.setup_title,
     )
+    .line_height(px(t.space.s28))
     .child(title.into())
 }
 
@@ -606,6 +715,7 @@ pub fn setup_line(line: impl Into<SharedString>) -> Div {
         div().w_full().text_center().text_color(c.muted),
         &t.text.scene_line,
     )
+    .line_height(px(t.space.s20))
     .child(line.into())
 }
 
@@ -633,7 +743,8 @@ pub fn setup_button(
         .w_full()
         .h(px(t.size.setup_control))
         .justify_center()
-        .font_weight(t.text.row_selected.weight())
+        .rounded(px(t.radius.row))
+        .font_weight(t.text.setup_title.weight())
 }
 
 /// A text field's frame on a first-run screen: `setup_control` tall, in the
@@ -652,7 +763,7 @@ pub fn setup_field(focused: bool) -> Div {
             .rounded(px(t.radius.row))
             .bg(c.field)
             .border(px(t.size.hairline))
-            .border_color(if focused { c.accent } else { c.line_strong }),
+            .border_color(if focused { c.accent } else { c.line }),
         &t.text.row,
     )
 }

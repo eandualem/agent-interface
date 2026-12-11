@@ -585,30 +585,7 @@ impl SettingsWindow {
         next.apply();
         // A theme may move the native window buttons, as a new scale does.
         if resized || controls(&tokens().size) != before {
-            // Each window takes the new scale and lays out again; deferred so
-            // this window is no longer borrowed.
-            cx.defer(|cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_root, window, cx| {
-                        // Native window buttons keep their place: in the main
-                        // window's controls row, else in the top strip.
-                        #[cfg(target_os = "macos")]
-                        {
-                            let size = &tokens().size;
-                            let y = if _root.downcast::<super::Browser>().is_ok() {
-                                size.controls_row_y
-                            } else {
-                                size.window_controls_y
-                            };
-                            window.set_traffic_light_position(gpui::point(
-                                px(size.window_controls_x),
-                                px(y),
-                            ));
-                        }
-                        window.bounds_changed(cx)
-                    });
-                }
-            });
+            super::zoom::relayout(cx);
         }
         super::configure_menu(cx);
         // Apply at once; save on a worker and report the outcome when it ends.

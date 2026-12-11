@@ -6,7 +6,11 @@ source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Backbone; a workspace without a profile holds terminals.
 
-Before anything else, the first launch asks you to accept the
+The opening animation leads to **Before you start**. Click or press a key to
+skip the animation. **Replay the opening** plays it again. You can adjust
+**Interface size** at the bottom right throughout setup.
+
+Before you open a workspace, the app asks you to accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
 [Privacy Policy](https://agentinterface.dev/privacy/). The screen sums them up:
 agents run on your own machines under your own CLIs, accounts and permissions;
@@ -32,10 +36,12 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
-The first time the app opens, a short opening scene plays; any key, a click or
-**Skip** (bottom left) goes straight to setup, and **Interface size** stays at
-the bottom right throughout first run. When the system asks for reduced
-motion, the scene and screen fades are left out. On WSL, and whenever the
+Choose **Change** beside your Git identity to edit the name and email.
+You can choose **Skip for now** on the Profile or Orchestrator step to
+open the workspace without starting an agent.
+
+When the system asks for reduced motion, the scene and screen fades are
+left out. On WSL, and whenever the
 app is drawn in software, the scene and fades are left out and spinners also
 hold still, so the app stays responsive.
 

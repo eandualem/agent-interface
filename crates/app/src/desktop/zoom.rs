@@ -137,6 +137,34 @@ pub fn set(percent: u32) {
     FACTOR.store((percent as f32 / 100.0).to_bits(), Ordering::Relaxed);
 }
 
+/// Apply a changed scale or window button position to every open window.
+pub(super) fn relayout(cx: &mut App) {
+    // Each window takes the new scale and lays out again; deferred so
+    // this window is no longer borrowed.
+    cx.defer(|cx| {
+        for window in cx.windows() {
+            let _ = window.update(cx, |_root, window, cx| {
+                // Native window buttons keep their place: in the main
+                // window's controls row, else in the top strip.
+                #[cfg(target_os = "macos")]
+                {
+                    let size = &super::design::tokens().size;
+                    let y = if _root.downcast::<super::Browser>().is_ok() {
+                        size.controls_row_y
+                    } else {
+                        size.window_controls_y
+                    };
+                    window.set_traffic_light_position(gpui::point(
+                        gpui::px(size.window_controls_x),
+                        gpui::px(y),
+                    ));
+                }
+                window.bounds_changed(cx)
+            });
+        }
+    });
+}
+
 /// The platform for this machine, drawing at the interface size.
 pub fn platform() -> Rc<dyn Platform> {
     #[cfg(target_os = "linux")]

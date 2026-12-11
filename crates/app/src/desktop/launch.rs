@@ -191,6 +191,11 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // A fresh install opens with first run over the window; an explicit
             // library never does.
+            let play_intro = !has_folder_step
+                && directory.is_none()
+                && onboarding::first_run(&preferences)
+                && !preferences.intro_seen
+                && preferences.setup_profile.is_none();
             let deferred_logging = has_folder_step;
             let launch = move |cx: &mut App| {
                 let preferences = settings::Settings::current();
@@ -220,7 +225,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // a fresh install, an upgrade and a changed version all ask once.
             if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(earlier, launch, cx) {
+            } else if let Err(error) = terms::show(earlier, play_intro, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {

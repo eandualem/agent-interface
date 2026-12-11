@@ -318,36 +318,31 @@ canvas as rows of round dots; the open eye is a quad with a glow.
 `packaging/icon/agent-interface.svg`.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
-handoff. Interface size stays available at the bottom right throughout first
-run.
+handoff. Replay the opening appears at the bottom left of the first Terms
+screen after the scene finishes. Interface size stays at the bottom right.
 
 ## First-run screens
 
-Every first-run and New profile screen is one shape, built once as
-`components::setup_stage(mark, title, line, body)`: `ground` fills the window,
-and a `setup_column` (420) wide column is centred, its top at
-`max(titlebar + s12, (window height − setup_stage) / 2)`, so the mark, title
-and line never move between screens. The mark is the app face at rest at
-`setup_mark` (48); the title is `scene_title` in `text`, `s16` under it; the
-line is `scene_line` in `muted`, `s6` under that, two lines at most; the body
-starts `s24` lower. Screens cross-fade their words and body over `step_ms`.
+First run and New profile share `components::setup_stage`. A column up to
+`setup_column` (460) wide sits on the window gradient. Its top is
+`max(titlebar + s12, (window height − setup_stage) / 2)`. The face rests at
+`setup_mark` (56) above a `setup_title` (22) and a muted `scene_line` (14).
+The subtitle reserves two lines to keep the card in place as the words
+change. Short windows scroll the entire column.
 
-Fields are `setup_field`: `setup_control` (36) tall, `field` with a
-`line_strong` border, `accent` while focused. The name field leads with a
-neutral `profile_mark` showing the first letter as it is typed; the orchestrator's
-leads with the `bot` icon in `muted`. Labels are `meta` in `muted`, `s6` above
-their control, groups `s16` apart. The main button is `setup_button`: the
-column's width, `setup_control` tall, `s20` above; off it stays legible in
-`field` and `muted`, busy it turns an arc. Quiet actions are `text_action`:
-`meta` in `muted`, `text` with a `hover` fill under the pointer, `s12` under
-the button at the column's ends.
+The raised card has 20 px of padding. Terms groups its three points in a
+recessed well. Fields and the primary button are `setup_control` (36) tall.
+The profile field shows its initial and the orchestrator field shows a bot.
+Change opens the Git name and email fields. Runs in shows two tools per row
+with a checked circle and accent border on the selection. More options sits
+above Start and expands in place.
 
-Name shows "Git commits as" the name and email on one `meta` line, the name in
-`text`, with Change at its end; Change, or a computer with no Git name, opens
-two fields. The orchestrator shows its Name, "Runs in" with `tool_card`s two to a row
-(`s8` apart; selected takes `accent_soft` and the `focus` ring; the state line
-is `meta`, with a trailing Install or Update), then Start, and More options
-opens one `panel` group with folder, instructions, model, hooks, greeting and orchestrator.
+A divider separates the footer from the form. The first-run footer tracks
+Terms, Profile and Orchestrator with checks for completed steps, an accent
+ring and dot for the current step and empty rings for later steps. The
+opposite end holds Quit or Skip for now. New profile tracks just Profile
+and Orchestrator with Cancel or Skip for now.
+
 Errors are `meta` in `attention_text` under the button. When something needs
 the person, the same shape holds the screen for it: under "Install tmux to
 continue" (or Git, or both) one button, Install tmux (Try again after a
@@ -358,8 +353,9 @@ whose reason is `meta` in the mono font on `field`. Without Agent Backbone,
 "Agent Backbone isn't installed" has Continue with terminals as its button and
 Check again as a text action.
 
-When the orchestrator's pane opens, the stage fades over `reveal_ms` and the
-navigation panel eases in from 24 px to the left. New profile, from the menu,
+When the orchestrator's pane opens, the card expands toward the focused pane
+as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px
+to the left. New profile, from the menu,
 shows the same screens across the content area.
 
 ## Interaction patterns

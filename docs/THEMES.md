@@ -169,7 +169,8 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
 | `card_title`, `step_mark` | An agent's name on its card in Plans; the `!` in a waiting mark |
-| `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
+| `scene_title`, `scene_line` | The app's name and tagline in the opening scene. Setup screens reuse the tagline style for their subtitles. |
+| `setup_title` | Titles on first-run and New profile screens |
 
 ### Spacing, radii and sizes (`space`, `radius`, `size`)
 

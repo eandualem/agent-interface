@@ -165,6 +165,8 @@ pub(in crate::desktop) struct Flow {
     adopted: Option<String>,
     /// What the profile's agents commit as, fixed when Continue was pressed.
     chosen: Option<Identity>,
+    /// Last on-screen card bounds for the transition into the first pane.
+    pub(in crate::desktop) card: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The screen last drawn, and when it arrived, for its fade.
     arrived: Option<(&'static str, std::time::Instant)>,
     /// Another profile is part of Pro: the profile held while signing in.
@@ -288,6 +290,7 @@ impl Flow {
             first_run_setup: None,
             adopted: None,
             chosen: None,
+            card: Default::default(),
             arrived: None,
             pro,
             has_profiles: false,
@@ -804,11 +807,7 @@ impl Flow {
     ) {
         let client = self.client.clone();
         let (first, connection) = (self.first, self.connection.clone());
-        let skip = if first {
-            "Use a terminal instead"
-        } else {
-            "Skip for now"
-        };
+        let skip = "Skip for now";
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
@@ -1097,20 +1096,25 @@ impl Flow {
                     .gap(px(t.space.s4))
                     .whitespace_nowrap()
                     .child(div().flex_shrink_0().child("Git commits as"))
-                    .child(div().flex_shrink_0().text_color(c.text).child(name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(c.text)
+                            .child(name.clone()),
+                    )
                     .when(!email.is_empty(), |el| {
                         el.child(
                             div()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(format!("<{email}>")),
+                                .child(email.clone()),
                         )
                     }),
             )
-            // The first profile commits as this computer does; its settings
-            // change later, inside the profile or with Git itself.
-            .when(!locked && !self.first, |el| {
+            .when(!locked, |el| {
                 el.child(
                     ui::text_action("git-change", "Change").on_click(cx.listener(
                         |flow, _, window, cx| {
@@ -1125,18 +1129,19 @@ impl Flow {
         } else {
             div().into_any_element()
         };
-        div()
+        let body = div()
             .id("profile-name")
             .w_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
+            .child(meta("Profile name".into(), c.muted).pb(px(t.space.s6)))
             .child(name_field)
             .child(git)
             .children(note.map(|note| div().pt(px(t.space.s16)).child(note)))
             .child(
                 div()
-                    .pt(px(if gated { t.space.s12 } else { t.space.s20 }))
+                    .pt(px(if gated { t.space.s12 } else { t.space.s16 }))
                     .child(
                         ui::setup_button(
                             "profile-flow-continue",
@@ -1159,38 +1164,32 @@ impl Flow {
                     .pt(px(t.space.s10))
                     .child(meta(error, c.attention_text).w_full().text_center())
             }))
-            .when(!self.first, |el| {
+            .when(!self.first && gated && !opening, |el| {
                 el.child(
-                    div()
-                        .pt(px(t.space.s12))
-                        .flex()
-                        .justify_center()
-                        .gap(px(t.space.s8))
-                        .when(gated && !opening, |el| {
-                            el.child(
-                                ui::text_action("profile-flow-sign-in", "Sign in")
-                                    .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
-                            )
-                        })
-                        .child(
-                            ui::text_action("profile-flow-cancel", "Cancel")
-                                .on_click(cx.listener(|flow, _, _, cx| flow.close(cx))),
-                        ),
+                    div().flex().justify_center().pt(px(t.space.s12)).child(
+                        ui::text_action("profile-flow-sign-in", "Sign in")
+                            .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
+                    ),
                 )
-            })
-            // First run whose setup failed, stalled or is still going: the
-            // terminals work without it, and setup goes on in Agent Backbone.
-            .when(
-                offers_terminals(self.first, self.busy, self.stalled.as_ref()),
-                |el| {
-                    el.child(
-                        div().pt(px(t.space.s12)).flex().justify_center().child(
-                            ui::text_action("terminals-only", "Continue with terminals")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal))),
-                        ),
-                    )
+            });
+        let exit = if self.first {
+            let stalled = offers_terminals(self.first, self.busy, self.stalled.as_ref());
+            ui::text_action(
+                "terminals-only",
+                if stalled {
+                    "Continue with terminals"
+                } else {
+                    "Skip for now"
                 },
             )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
+        } else {
+            ui::text_action("profile-flow-cancel", "Cancel")
+                .on_click(cx.listener(|flow, _, _, cx| flow.close(cx)))
+        };
+        ui::setup_card(body)
+            .id("profile-card")
+            .child(ui::setup_footer(self.first, ui::SetupStep::Profile, exit))
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
@@ -1287,7 +1286,15 @@ impl Flow {
             mark,
             fade(ui::setup_title(title).into_any_element()),
             fade(ui::setup_line(line).into_any_element()),
-            fade(body),
+            fade(body).relative().when(self.first, |el| {
+                let card = self.card.clone();
+                el.child(
+                    gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+            }),
         )
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
@@ -1656,13 +1663,12 @@ impl Render for Flow {
                 scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0).into_any_element(),
             )
         };
-        div().size_full().bg(colors().ground).child(self.stage(
-            "profile-flow",
-            top,
-            mark,
-            window,
-            cx,
-        ))
+        crate::desktop::design::with_lifted(|| {
+            crate::desktop::design::Lifted(
+                self.stage("profile-flow", top, mark, window, cx)
+                    .into_any_element(),
+            )
+        })
     }
 }
 
