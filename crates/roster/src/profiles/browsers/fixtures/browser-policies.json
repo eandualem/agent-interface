@@ -4,5 +4,6 @@
     "youtube.com",
     "studio.youtube.com"
   ],
-  "stop_before_last_button": true
+  "stop_before_last_button": true,
+  "expected_revision": 3
 }

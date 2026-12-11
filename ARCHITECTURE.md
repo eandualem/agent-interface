@@ -709,7 +709,11 @@ and follows their `browser.changed` events, with `agent.access` and `resync`, on
 stream on a worker of the pane's own while it lives. Its Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
-top card until it is saved or discarded. The pane applies each reply as Backbone returns
+top card until it is saved or discarded. A browser's limits are sent whole,
+only from a freshly read detail, with the `policies_revision` that detail was
+drawn from as `expected_revision`. Backbone refuses a change to limits that
+changed elsewhere since with `409 stale_revision` and the limits it holds now,
+which the card shows with a notice that the switch was not made. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,

@@ -9,7 +9,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     access::{Agent, Capability, Grant, GrantEntry},
-    browsers::{Browser, Create, Detail, Policies, Save, Session, State},
+    browsers::{Browser, Create, CurrentPolicies, Detail, Policies, Save, Session, State},
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
@@ -167,6 +167,15 @@ impl Browsing {
                 .then(|| detail.recent.last().map(|s| s.id))?
         } else {
             self.older_before
+        }
+    }
+
+    /// Show browser `id`'s policies as Backbone holds them `now`, if it is
+    /// the one shown.
+    pub fn policies_now(&mut self, id: &str, now: &CurrentPolicies) {
+        if let Some(detail) = self.detail.as_mut().filter(|d| d.browser.id == id) {
+            detail.policies = now.policies.clone();
+            detail.policies_revision = Some(now.revision);
         }
     }
 
@@ -434,20 +443,22 @@ impl Pane {
         );
     }
 
-    /// Change browser `id`'s limits to `policies`. They are sent whole, so
-    /// none is sent from a detail that is not freshly read: it would undo
-    /// a change made elsewhere since.
+    /// Change browser `id`'s limits to `policies`, drawn from their
+    /// `revision`. They are sent whole, so none is sent from a detail that
+    /// is not freshly read, and Backbone refuses them once the limits have
+    /// changed elsewhere since that revision.
     pub(super) fn set_policies(
         &mut self,
         key: &str,
         id: String,
         policies: Policies,
+        revision: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         if self.browsing.detail_fresh {
             self.send(
                 key.into(),
-                Change::Browser(BrowserChange::Policies(id, policies)),
+                Change::Browser(BrowserChange::Policies(id, policies, revision)),
                 cx,
             );
         }

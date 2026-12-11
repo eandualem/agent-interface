@@ -889,6 +889,7 @@ impl Pane {
             )
         };
         let id = &detail.browser.id;
+        let revision = detail.policies_revision;
         let fresh = self.browsing.detail_fresh;
         let switch = |key: &'static str, on: bool, changed: Policies| {
             if !fresh {
@@ -900,7 +901,7 @@ impl Pane {
             self.busy(
                 key,
                 ui::switch(key, on).on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.set_policies(key, id.clone(), changed.clone(), cx);
+                    pane.set_policies(key, id.clone(), changed.clone(), revision, cx);
                 })),
             )
         };

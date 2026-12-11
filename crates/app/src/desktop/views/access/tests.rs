@@ -18,6 +18,9 @@ const BROWSERS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/browsers/fixtures/browsers.json");
 const BROWSER_DETAIL_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser.json");
+const STALE_POLICIES_FIXTURE: &str = include_str!(
+    "../../../../../roster/src/profiles/browsers/fixtures/error-browser-policies-stale.json"
+);
 const BROWSER_SESSIONS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-sessions.json");
 
@@ -2329,23 +2332,70 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn a_browsers_limits_are_not_sent_from_a_stale_read(cx: &mut gpui::TestAppContext) {
+fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
+    cx: &mut gpui::TestAppContext,
+) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-limits-stale");
+    // Another client changed the limits: the PUT is refused with what they
+    // are now, and a read gives the same.
+    h.backbone.enqueue(
+        "PUT",
+        "/api/browsers/youtube/policies",
+        FakeReply::raw(409, STALE_POLICIES_FIXTURE),
+    );
+    let mut now: Value = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    now["policies_revision"] = json!(4);
+    h.backbone
+        .route("GET", "/api/browsers/youtube", FakeReply::ok(&now));
+    let cursor = h.backbone.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            let mut policies = pane.browsing.detail.as_ref().unwrap().policies.clone();
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            let revision = detail.policies_revision;
+            assert_eq!(revision, Some(3));
+            let mut policies = detail.policies.clone();
             policies.keep_on_sites = !policies.keep_on_sites;
             pane.browsing.detail_fresh = false;
             pane.set_policies(
                 "access-browser-keep",
                 "youtube".into(),
                 policies.clone(),
+                revision,
                 cx,
             );
             assert!(pane.sending.is_none(), "a stale read sent its limits");
             pane.browsing.detail_fresh = true;
-            pane.set_policies("access-browser-keep", "youtube".into(), policies, cx);
+            pane.set_policies(
+                "access-browser-keep",
+                "youtube".into(),
+                policies,
+                revision,
+                cx,
+            );
             assert_eq!(pane.sending.as_deref(), Some("access-browser-keep"));
+        })
+        .unwrap();
+    let put = drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "PUT",
+        "/api/browsers/youtube/policies",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(put.json()["expected_revision"], json!(3));
+    assert_eq!(put.json()["keep_on_sites"], json!(false));
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    draw_window(&mut h.visual);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let notice = pane.notice.as_ref().unwrap();
+            assert!(notice.text.contains("changed elsewhere"), "{}", notice.text);
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            assert!(detail.policies.keep_on_sites);
+            assert_eq!(detail.policies_revision, Some(4));
         })
         .unwrap();
     h.finish();

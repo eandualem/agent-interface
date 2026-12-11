@@ -111,7 +111,8 @@ enum BrowserChange {
     Show(String),
     Save(String, Save),
     Check(String),
-    Policies(String, Policies),
+    /// Its policies, as a change to the revision they were drawn from.
+    Policies(String, Policies, Option<u64>),
     TakeBack(String),
     Delete(String),
 }
@@ -1024,6 +1025,11 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
+        // The browser whose policies the change sets.
+        let policies_for = match &change {
+            Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
+            _ => None,
+        };
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1077,8 +1083,8 @@ impl Pane {
                     BrowserChange::Check(id) => connection
                         .check_browser(&id)
                         .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Policies(id, policies) => connection
-                        .set_browser_policies(&id, &policies)
+                    BrowserChange::Policies(id, policies, revision) => connection
+                        .set_browser_policies(&id, &policies, revision)
                         .map(|detail| Applied::Browser(Box::new(detail))),
                     BrowserChange::TakeBack(id) => connection
                         .take_back_browser(&id)
@@ -1471,6 +1477,14 @@ impl Pane {
                     Ok(Applied::Released(id, deleted)) => {
                         pane.released(&id, deleted, pending_draft, cx);
                         None
+                    }
+                    // Changed elsewhere since: shown as they are now, and
+                    // the person decides again.
+                    Err(Failure::StalePolicies(current)) => {
+                        if let (Some(id), Some(now)) = (&policies_for, &current) {
+                            pane.browsing.policies_now(id, now);
+                        }
+                        Some(Err(Failure::StalePolicies(current)))
                     }
                     Err(failure) if key == "access-browser-delete" => {
                         let message = refusal(failure.clone());
@@ -2017,6 +2031,11 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
     })
 }
 
+/// What the pane says when a browser's limits changed before a switch of
+/// them was made.
+const STALE_POLICIES: &str = "This browser's limits changed elsewhere, so the switch was not \
+                              changed. They are shown as they are now.";
+
 /// What the pane says when a read fails, over the records still drawn.
 fn failure(error: Error) -> String {
     match error {
@@ -2034,6 +2053,7 @@ pub(super) fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused_words(refused),
         Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
+        Failure::StalePolicies(_) => STALE_POLICIES.into(),
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Backbone did not make the change (HTTP {status}).")
         }
