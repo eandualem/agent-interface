@@ -106,10 +106,12 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = drag.text().filter(|_| !self.blocked) else {
+        let Some((text, files)) = drag.chat().filter(|_| !self.blocked) else {
             return;
         };
         self.field.update(cx, |field, cx| field.insert(&text, cx));
+        // Its images go along, in the order they stand in it.
+        self.attach(files.into_iter().map(images::Source::File).collect(), cx);
         drag.pasted(window, cx);
         let focus = self.field.read(cx).focus.clone();
         window.focus(&focus, cx);

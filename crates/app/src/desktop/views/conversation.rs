@@ -38,6 +38,11 @@ use crate::desktop::name::{NameEvent, NameField, PastedImages};
 mod attachments;
 mod history;
 mod images;
+/// Image reading shared with Notes.
+pub(in crate::desktop) use images::{
+    Source as ImageSource, THUMBNAIL, load as load_image, sources as image_sources,
+    still as image_still,
+};
 mod render;
 #[cfg(test)]
 mod tests;

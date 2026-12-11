@@ -1084,7 +1084,16 @@ window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520
 opened with or without a profile and kept open when the shown workspace's
 profile changes. Every window's pad edits one process-wide book of notes,
 kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
-note edited last first. Edits are written about 400 ms after typing pauses,
+note edited last first. A note's images are files in `notes-images/` beside
+it, read and converted by Doc Chat's image reader (`views::load_image`, the
+same limits and formats) on the background executor; the note lists them
+(`images`, left out of the file when empty, so an older app reads the file
+and drops only the list) and its text holds `[Image #n]` where each stands.
+An edit that takes a name out of the text drops that image from the note, and
+files no note holds are removed when the notes are next loaded, so a deleted
+note's Undo still finds its images. Dragged into a terminal or onto an agent,
+each name becomes its file's quoted path; into Doc Chat, the text keeps the
+names and the files are attached in their order. Edits are written about 400 ms after typing pauses,
 on the background executor, and at once when the app quits, owner-only; a
 failed write is tried again at the next, and the pad says why it failed
 until one succeeds. There is no lock between two app processes: the file's

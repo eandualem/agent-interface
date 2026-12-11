@@ -54,7 +54,9 @@ pub(super) mod peer_rows {
     };
 }
 mod conversation;
-pub(super) use conversation::{ImageCover, ReadCover};
+pub(super) use conversation::{
+    ImageCover, ImageSource, ReadCover, THUMBNAIL, image_sources, image_still, load_image,
+};
 mod document_list;
 mod documents;
 mod inbox;
