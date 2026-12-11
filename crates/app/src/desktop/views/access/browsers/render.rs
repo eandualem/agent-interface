@@ -1,5 +1,5 @@
-//! How the Browsers screen draws: the list, a browser's detail, who may
-//! use it, and the new browser sheet.
+//! How the Browsers screen draws: one column of cards, a card per browser,
+//! the chosen one open in place, and the new browser as the top card.
 
 use super::*;
 
@@ -8,411 +8,390 @@ impl Pane {
         let Some(model) = &self.model else {
             return div();
         };
-        let body = match &self.browsing.new {
-            Some(new) => self.new_browser(new, model, cx),
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.browser_list(model, cx))
-                .child(self.browser_detail(model, cx)),
-        };
+        let t = tokens();
+        let new_id = self.browsing.new.as_ref().and_then(|new| new.id.as_deref());
+        let mut column = div()
+            .w_full()
+            .max_w(px(t.size.browser_column))
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s12))
+            .px(px(t.space.s20))
+            .pt(px(t.space.s16))
+            .pb(px(t.space.s20))
+            .child(self.browsers_title(model, cx))
+            .children(
+                self.browsing
+                    .new
+                    .as_ref()
+                    .map(|new| self.new_browser(new, model, cx)),
+            );
+        // The browser being made is drawn as the new browser's card alone.
+        for browser in model
+            .browsers
+            .items
+            .iter()
+            .filter(|browser| Some(browser.id.as_str()) != new_id)
+        {
+            column = column.child(self.browser_card(browser, model, cx));
+        }
+        if model.browsers.items.is_empty() && self.browsing.new.is_none() {
+            column = column.child(
+                card_frame("access-browser-none").child(
+                    ui::text(
+                        div()
+                            .px(px(t.space.s16))
+                            .py(px(t.space.s14))
+                            .text_color(colors().muted),
+                        &t.text.row,
+                    )
+                    .child(
+                        "No browsers yet. Make one, sign in to a site once, and choose which \
+                         agents may use it.",
+                    ),
+                ),
+            );
+        }
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.browsers_header(cx))
-            .children(self.notice_band(cx))
-            .child(body)
-    }
-
-    fn browsers_header(&self, cx: &mut Context<Self>) -> Div {
-        let new = self.browsing.new.is_some();
-        self.header(
-            "globe",
-            "Browsers",
-            |profile| {
-                if new {
-                    "new browser".to_owned()
-                } else {
+            .child(self.header(
+                "shield",
+                "Access",
+                |profile| {
                     format!(
-                        "browsers you signed in to for {profile}, and which agents may use each"
+                        "the browsers you signed in to for {profile}, and which agents may use each"
                     )
-                }
-            },
-            cx,
-        )
+                },
+                cx,
+            ))
+            .children(self.notice_band(cx))
+            .child(
+                div()
+                    .id("access-browsers")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(column),
+            )
     }
 
-    fn browser_list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
+    /// "Browsers", what one is, this machine and New browser.
+    fn browsers_title(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let mut list = div()
-            .w(px(t.size.browser_list))
+        let local_id = self.connection.identity().installation_id.as_str();
+        div()
+            .flex()
             .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .p(px(t.space.s8))
-            .border_r(px(t.size.hairline))
-            .border_color(c.line);
-        let mut rows = div()
-            .id("access-browsers")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(t.size.hairline));
-        for (at, (machine, browsers)) in machines(&model.browsers.items).into_iter().enumerate() {
-            let name = browsers.first().and_then(|b| b.machine_name.clone());
-            rows =
-                rows.child(
-                    ui::text(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(t.space.s2))
-                            .h(px(t.size.browser_heading))
-                            .pl(px(t.space.s8))
-                            .text_color(c.muted),
-                        &t.text.label,
-                    )
-                    .child(div().flex_1().child("BROWSERS"))
-                    .children(
-                        model::machine_label(Some(machine.as_str()), name.as_deref(), None)
-                            .map(|label| ui::machine_chip(label).mr(px(t.space.s4))),
-                    )
-                    .when(at == 0, |el| {
-                        el.child(ui::icon_button("access-browser-new-plus", "plus").on_click(
-                            cx.listener(|pane, _, window, cx| pane.start_new(window, cx)),
-                        ))
-                    }),
-                );
-            rows = rows.children(
-                browsers
-                    .into_iter()
-                    .map(|browser| self.browser_row(browser, cx)),
-            );
-        }
-        if model.browsers.items.is_empty() {
-            rows = rows.child(
-                ui::text(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .h(px(t.size.browser_heading))
-                        .pl(px(t.space.s8))
-                        .text_color(c.muted),
-                    &t.text.label,
-                )
-                .child("BROWSERS"),
-            );
-        }
-        rows = rows.child(
-            ui::text(
-                div()
-                    .id("access-browser-new")
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s10))
-                    .h(px(t.size.group_row))
-                    .mt(px(t.space.s4))
-                    .px(px(t.space.s8))
-                    .rounded(px(t.radius.row))
-                    .border(px(t.size.hairline))
-                    .border_dashed()
-                    .border_color(c.line_strong)
-                    .text_color(c.muted)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(colors().hover)),
-                &t.text.row,
-            )
+            .items_center()
+            .gap(px(t.space.s10))
             .child(
                 div()
-                    .w(px(t.size.browser_mark))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .justify_center()
-                    .child(ui::icon("plus", t.size.icon, c.muted)),
+                    .flex_col()
+                    .gap(px(t.space.s2))
+                    .child(ui::text(div().text_color(c.text), &t.text.empty_title).child("Browsers"))
+                    .child(meta(
+                        "Each is a separate Chrome that stays signed in. The agents you choose use \
+                         its sessions."
+                            .into(),
+                    )),
             )
-            .child("New browser")
-            .on_click(cx.listener(|pane, _, window, cx| pane.start_new(window, cx))),
-        );
-        list = list.child(rows).child(
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .mx(px(-t.space.s8))
-                    .pt(px(t.space.s10))
-                    .px(px(t.space.s16))
-                    .pb(px(t.space.s4))
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line)
-                    .text_color(c.muted),
-                &t.text.meta,
+            .children(
+                model::machine_label(Some(local_id), self.local_machine_name(model), None)
+                    .map(ui::machine_chip),
             )
             .child(
-                "Each named browser is a separate Chrome profile. Agents given access use its \
-                 signed-in sessions.",
-            ),
-        );
-        list
-    }
-
-    fn browser_row(&self, browser: &Browser, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        let selected = self.browsing.chosen.as_deref() == Some(browser.id.as_str());
-        let id = browser.id.clone();
-        let (label, tone) = state_label(browser);
-        let color = match tone {
-            Tone::Accent => c.accent_text,
-            Tone::Attention => c.attention_text,
-            Tone::Muted => c.muted,
-        };
-        ui::row(
-            SharedString::from(format!("access-browser-{}", browser.id)),
-            selected,
-        )
-        .h(px(t.size.browser_row))
-        .px(px(t.space.s8))
-        .gap(px(t.space.s10))
-        .child(letter_mark(&browser.name, t.size.browser_mark, selected))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s4))
-                .child(
-                    ui::text(div(), &t.text.row)
-                        .text_color(if selected { c.text } else { c.text_2 })
-                        .when(selected, |el| el.font_weight(t.text.row_selected.weight()))
-                        .child(browser.name.clone()),
-                )
-                .child(
-                    ui::text(
-                        ui::mono(sites(browser)).overflow_hidden().text_ellipsis(),
-                        &t.text.key,
-                    )
-                    .text_color(c.muted),
-                ),
-        )
-        .child(
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s4 + 1.0))
-                    .text_color(color),
-                &t.text.meta,
+                ui::icon_label_button("access-browser-new", "plus", "New browser", Button::Primary)
+                    .on_click(cx.listener(|pane, _, window, cx| pane.start_new(window, cx))),
             )
-            .when(browser.state == State::InUse, |el| {
-                el.child(ui::sending_spinner(SharedString::from(format!(
-                    "browser-in-use-{}",
-                    browser.id
-                ))))
-            })
-            .child(label),
-        )
-        .on_click(cx.listener(move |pane, _, _, cx| pane.choose_browser(Some(id.clone()), cx)))
     }
 
-    fn browser_detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let Some(browser) = self
-            .browsing
-            .chosen
-            .as_deref()
-            .and_then(|id| model.browsers.items.iter().find(|b| b.id == id))
-        else {
-            return div().flex_1().child(ui::empty_state(
-                ui::empty_tile("globe", c.selected, c.muted),
-                "No browser chosen",
-                "Make a browser, sign in to a site once, and choose which agents may use it.",
-            ));
-        };
+    /// A browser's card: its head, and while it is the chosen one, what it
+    /// is signed in to, who may use it and give it out, its limits and
+    /// recent use.
+    fn browser_card(
+        &self,
+        browser: &Browser,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = colors();
+        let open = self.browsing.new.is_none()
+            && !self.browsing.closed
+            && self.browsing.chosen.as_deref() == Some(browser.id.as_str());
         let detail = self
             .browsing
             .detail
             .as_ref()
             .filter(|d| d.browser.id == browser.id);
-        // Backbone serves its DevTools endpoint while its Chrome runs, which
-        // can be reached only on its own machine.
-        let endpoint = detail
-            .and_then(|d| d.devtools.clone())
-            .filter(|devtools| watchable(devtools))
-            .filter(|_| self.on_this_machine(Some(&browser.machine)));
+        let mut card = card_frame(format!("access-browser-card-{}", browser.id))
+            .child(self.browser_head(browser, open, detail, cx));
+        let Some(detail) = detail.filter(|_| open) else {
+            return card;
+        };
         let now = chrono::Local::now().fixed_offset();
-        let signed_in = browser.state != State::SignedOut && browser.signed_in_since.is_some();
-        let since = browser
-            .signed_in_since
-            .as_deref()
-            .and_then(|at| model::time(at, &now))
-            .map(|at| format!("since {}", at.format("%-d %b")));
+        card = card
+            .child(self.signed_in_to(detail, &now, cx))
+            .child(self.who_may_use(detail, model, cx))
+            .child(self.who_may_give(detail, model, cx))
+            .child(self.limits(detail, cx))
+            .child(self.recent_use(detail, &now, cx));
+        match self.confirm_delete(browser, cx) {
+            Some(confirm) => card.child(confirm),
+            None => {
+                let id = browser.id.clone();
+                card.child(
+                    card_footer()
+                        .child(div().flex_1().min_w_0().child(
+                            "Taking a browser back closes the agent's tabs at once. Removing it \
+                             signs out and deletes this Chrome.",
+                        ))
+                        .child(
+                            ui::text_action("access-browser-remove", "Remove browser")
+                                .text_color(c.attention_text)
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.browsing.deleting.insert(id.clone(), None);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            }
+        }
+    }
+
+    /// A card's head: its mark, name and sites, which open or close it; who
+    /// is using it, or how many may, with what can be done about it now.
+    fn browser_head(
+        &self,
+        browser: &Browser,
+        open: bool,
+        detail: Option<&Detail>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
         let id = browser.id.clone();
-        let header = ui::text(
+        // A card other than the new browser's opens while none is being made.
+        let toggles = self.browsing.new.is_none();
+        let now = chrono::Local::now().fixed_offset();
+        let name = div()
+            .id(SharedString::from(format!("access-browser-{}", browser.id)))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .h_full()
+            .when(toggles, |el| el.cursor_pointer())
+            .child(letter_mark(&browser.name, t.size.browser_mark, true))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s2))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                ui::text(div().text_color(c.text), &t.text.row_selected)
+                                    .child(browser.name.clone()),
+                            )
+                            .when(!self.on_this_machine(Some(&browser.machine)), |el| {
+                                el.children(
+                                    model::machine_label(
+                                        Some(browser.machine.as_str()),
+                                        browser.machine_name.as_deref(),
+                                        None,
+                                    )
+                                    .map(ui::machine_chip),
+                                )
+                            }),
+                    )
+                    .child(
+                        ui::text(
+                            ui::mono(sites(browser)).overflow_hidden().text_ellipsis(),
+                            &t.text.key,
+                        )
+                        .text_color(c.text_2),
+                    ),
+            )
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |pane, _, _, cx| pane.toggle_browser(&id, cx)
+            }));
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        let mut head = ui::text(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s10))
-                .h(px(t.size.browser_header))
-                .pl(px(t.space.s20))
-                .pr(px(t.space.s14))
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
-                .whitespace_nowrap(),
+                .h(px(t.size.browser_head))
+                .pl(px(t.space.s14))
+                .pr(px(t.space.s12))
+                .whitespace_nowrap()
+                .text_color(c.text_2),
             &t.text.meta,
         )
-        .child(letter_mark(&browser.name, t.size.access_mark, true))
-        .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(browser.name.clone()))
-        .child(match browser.state {
-            State::SigningIn => ui::tag("Signing in", ui::Tone::Quiet),
-            _ if signed_in => ui::tag("Signed in", ui::Tone::Done),
-            _ => ui::tag("Signed out", ui::Tone::Attention),
-        })
-        .children(
-            since
-                .filter(|_| signed_in)
-                .map(|since| div().text_color(c.muted).child(since)),
-        )
-        .child(div().flex_1())
-        // A browser left signing in is finished in the new browser sheet.
-        .when(browser.state == State::SigningIn, |el| {
-            el.child(
-                ui::button(
-                    "access-browser-resume",
-                    "Finish signing in",
-                    Button::Secondary,
-                )
-                .h(px(t.size.chip + t.space.s4))
-                .on_click(cx.listener(|pane, _, window, cx| pane.resume_new(window, cx))),
-            )
-        })
-        .children(endpoint.map(|endpoint| {
-            let watch = WatchBrowser {
-                id: browser.id.clone(),
-                name: browser.name.clone(),
-                endpoint,
-                session: detail
-                    .and_then(|d| d.holder.as_ref())
-                    .and_then(|holder| holder.agent_browser_session.clone()),
-            };
-            ui::button("access-browser-watch", "Watch", Button::Secondary)
-                .h(px(t.size.chip + t.space.s4))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
-        }))
-        .child(
-            self.busy(
-                "access-browser-window",
-                ui::button(
-                    "access-browser-window",
-                    "Open it yourself",
-                    Button::Secondary,
-                )
-                .h(px(t.size.chip + t.space.s4))
-                .on_click(cx.listener({
+        .child(name);
+        match &browser.holder {
+            Some(holder) => {
+                let since = model::time(&holder.since, &now)
+                    .map(|at| format!(" · since {}", at.format("%H:%M")))
+                    .unwrap_or_default();
+                let tabs = format!(
+                    " · {} tab{}",
+                    holder.tabs,
+                    if holder.tabs == 1 { "" } else { "s" }
+                );
+                head = head
+                    .child(ui::sending_spinner(SharedString::from(format!(
+                        "browser-in-use-{id}"
+                    ))))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(match &holder.agent {
+                                Some(agent) => div()
+                                    .flex()
+                                    .gap(px(t.space.s4))
+                                    .child(
+                                        ui::text(ui::mono(agent.clone()), &t.text.status)
+                                            .text_color(c.text)
+                                            .font_weight(t.text.row_selected.weight()),
+                                    )
+                                    .child("is using it"),
+                                None => div().text_color(c.text).child("You are using it"),
+                            })
+                            .child(format!("{since}{tabs}")),
+                    );
+                // Backbone serves its DevTools endpoint while its Chrome
+                // runs, which can be reached only on its own machine.
+                let endpoint = detail
+                    .and_then(|d| d.devtools.clone())
+                    .filter(|devtools| watchable(devtools))
+                    .filter(|_| self.on_this_machine(Some(&browser.machine)));
+                head = head.children(endpoint.map(|endpoint| {
+                    let watch = WatchBrowser {
+                        id: browser.id.clone(),
+                        name: browser.name.clone(),
+                        endpoint,
+                        session: detail
+                            .and_then(|d| d.holder.as_ref())
+                            .and_then(|holder| holder.agent_browser_session.clone()),
+                    };
+                    small(ui::button(
+                        "access-browser-watch",
+                        "Watch",
+                        Button::Secondary,
+                    ))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
+                }));
+                if holder.agent.is_some() {
                     let id = id.clone();
-                    move |pane, _, _, cx| {
-                        if pane.sending.is_some() {
-                            return;
-                        }
-                        pane.browsing.pending_browser_draft = None;
-                        pane.send(
-                            "access-browser-window".into(),
-                            Change::Browser(BrowserChange::Show(id.clone())),
-                            cx,
-                        );
-                    }
-                })),
-            ),
-        )
-        .child(self.with_menu(
-            Menu::BrowserMore,
-            ui::icon_button("access-browser-more", "ellipsis"),
-            true,
-            |cx| {
-                vec![
-                    ui::menu_item("access-browser-delete", None, "Delete", None)
-                        .text_color(c.attention_text)
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |pane, _, _, cx| {
-                                pane.menu = None;
-                                pane.browsing.deleting.insert(id.clone(), None);
-                                cx.notify();
-                            }
-                        })),
-                ]
-            },
-            cx,
-        ));
-        let mut body = div()
-            .id(SharedString::from(format!(
-                "access-browser-detail-{}",
-                browser.id
-            )))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s16))
-            .px(px(t.space.s24))
-            .pt(px(t.space.s16))
-            .pb(px(t.space.s20));
-        if let Some(detail) = detail {
-            body = body
-                .children(self.holder_band(detail, &now, cx))
-                .child(self.who_may_use(detail, model, &now, cx))
-                .child(self.who_may_give(detail, model, cx))
-                .child(self.signed_in_to(detail, &now, cx))
-                .child(self.recent_use(detail, &now, cx));
+                    head = head.child(
+                        self.busy(
+                            "access-browser-take-back",
+                            small(ui::button(
+                                SharedString::from(format!("access-browser-take-back-{id}")),
+                                "Take it back",
+                                Button::Secondary,
+                            ))
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.send(
+                                        "access-browser-take-back".into(),
+                                        Change::Browser(BrowserChange::TakeBack(id.clone())),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                    );
+                }
+            }
+            None => {
+                let (label, warn) = state_label(browser);
+                head = head.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .when(warn, |el| el.text_color(c.attention_text))
+                        .child(label),
+                );
+                // A browser left signing in is finished as a new browser,
+                // from what was read of it.
+                if browser.state == State::SigningIn && detail.is_some() {
+                    head = head.child(
+                        small(ui::button(
+                            "access-browser-resume",
+                            "Finish signing in",
+                            Button::Secondary,
+                        ))
+                        .on_click(cx.listener(|pane, _, window, cx| pane.resume_new(window, cx))),
+                    );
+                } else if browser.state != State::SigningIn {
+                    head = head.child(
+                        self.busy(
+                            "access-browser-window",
+                            small(ui::button(
+                                SharedString::from(format!("access-browser-window-{id}")),
+                                "Open it yourself",
+                                Button::Secondary,
+                            ))
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |pane, _, _, cx| pane.open_yourself(&id, cx)
+                            })),
+                        ),
+                    );
+                }
+            }
         }
-        let given = model.browsers.items.iter().filter(|b| b.agents > 0).count();
-        let total = model.browsers.items.len();
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(header)
-            .children(self.confirm_delete(browser, cx))
-            .child(body)
-            .child(
-                ui::text(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(t.space.s16))
-                        .h(px(t.size.view_footer))
-                        .px(px(t.space.s20))
-                        .border_t(px(t.size.hairline))
-                        .border_color(c.line)
-                        .text_color(c.muted)
-                        .whitespace_nowrap(),
-                    &t.text.meta,
+        head.when(toggles, |el| {
+            el.child(
+                ui::icon_button(
+                    SharedString::from(format!("access-browser-fold-{id}")),
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .child("Taking a browser away closes the agent's tabs at once."),
-                )
-                .child(format!(
-                    "{given} of {total} browser{} {} given to an agent",
-                    if total == 1 { "" } else { "s" },
-                    if given == 1 { "is" } else { "are" },
-                )),
+                .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_browser(&id, cx))),
             )
+        })
     }
 
-    /// "Delete <name> and its sign-ins?" with Keep, the default, and Delete,
-    /// while the person decides: deleting loses every sign-in at once.
+    /// Open the browser `id`'s window for the person to use themselves.
+    fn open_yourself(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        self.browsing.pending_browser_draft = None;
+        self.send(
+            "access-browser-window".into(),
+            Change::Browser(BrowserChange::Show(id.to_owned())),
+            cx,
+        );
+    }
+
+    /// "Remove <name> and its sign-ins?" with Keep, the default, and
+    /// Remove, while the person decides: removing loses every sign-in at
+    /// once.
     fn confirm_delete(&self, browser: &Browser, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         if self.browsing.new.is_some() || !self.browsing.deleting.contains_key(&browser.id) {
@@ -426,152 +405,64 @@ impl Pane {
             .get(&browser.id)
             .and_then(|err| err.clone());
         Some(
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .flex_col()
-                    .gap(px(t.space.s4))
-                    .px(px(t.space.s20))
-                    .py(px(t.space.s6))
-                    .bg(c.attention_soft)
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line)
-                    .text_color(c.text),
-                &t.text.status,
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(div().flex_1().min_w_0().child(format!(
-                        "Delete {} and its sign-ins? This can't be undone.",
-                        browser.name
-                    )))
-                    .child(
-                        ui::button("access-browser-keep-it", "Keep", Button::Secondary)
-                            .h(px(t.size.chip + t.space.s4))
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.browsing.deleting.remove(&keep_id);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        self.busy(
-                            "access-browser-delete",
-                            ui::button("access-browser-delete-it", "Delete", Button::Danger)
+            card_footer()
+                .flex_col()
+                .items_stretch()
+                .bg(c.attention_soft)
+                .text_color(c.text)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(div().flex_1().min_w_0().child(format!(
+                            "Remove {} and its sign-ins? This can't be undone.",
+                            browser.name
+                        )))
+                        .child(
+                            ui::button("access-browser-keep-it", "Keep", Button::Secondary)
                                 .h(px(t.size.chip + t.space.s4))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
-                                        *err = None;
-                                    }
-                                    pane.browsing.pending_browser_delete = Some(delete_id.clone());
-                                    pane.send(
-                                        "access-browser-delete".into(),
-                                        Change::Browser(BrowserChange::Delete(delete_id.clone())),
-                                        cx,
-                                    );
+                                    pane.browsing.deleting.remove(&keep_id);
+                                    cx.notify();
                                 })),
+                        )
+                        .child(
+                            self.busy(
+                                "access-browser-delete",
+                                ui::button("access-browser-delete-it", "Remove", Button::Danger)
+                                    .h(px(t.size.chip + t.space.s4))
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        if pane.sending.is_some() {
+                                            return;
+                                        }
+                                        if let Some(err) =
+                                            pane.browsing.deleting.get_mut(&delete_id)
+                                        {
+                                            *err = None;
+                                        }
+                                        pane.browsing.pending_browser_delete =
+                                            Some(delete_id.clone());
+                                        pane.send(
+                                            "access-browser-delete".into(),
+                                            Change::Browser(BrowserChange::Delete(
+                                                delete_id.clone(),
+                                            )),
+                                            cx,
+                                        );
+                                    })),
+                            ),
                         ),
-                    ),
-            )
-            .children(error.map(super::super::inline_error)),
-        )
-    }
-
-    /// "<agent> is using it now · since 10:12 · 3 tabs", and Take it back.
-    fn holder_band(
-        &self,
-        detail: &Detail,
-        now: &DateTime<FixedOffset>,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let (t, c) = (tokens(), colors());
-        let holder = detail.holder.as_ref()?;
-        let since = model::time(&holder.since, now)
-            .map(|at| format!(" · since {}", at.format("%H:%M")))
-            .unwrap_or_default();
-        let tabs = format!(
-            " · {} tab{}",
-            holder.tabs,
-            if holder.tabs == 1 { "" } else { "s" }
-        );
-        let who = match &holder.agent {
-            Some(agent) => div()
-                .flex()
-                .gap(px(t.space.s4))
-                .child(ui::text(ui::mono(agent.clone()), &t.text.status))
-                .child("is using it now"),
-            None => div().child("You are using it now"),
-        };
-        let id = detail.browser.id.clone();
-        Some(
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s10))
-                    .h(px(t.size.browser_band))
-                    .px(px(t.space.s12))
-                    .rounded(px(t.radius.card))
-                    .bg(c.accent_soft)
-                    .border(px(t.size.hairline))
-                    .border_color(c.accent)
-                    .whitespace_nowrap()
-                    .text_color(c.text),
-                &t.text.row,
-            )
-            .child(ui::sending_spinner(SharedString::from(format!(
-                "browser-holder-{id}"
-            ))))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(who)
-                    .child(div().text_color(c.text_2).child(format!("{since}{tabs}"))),
-            )
-            .child(
-                ui::text(div().text_color(c.text_2), &t.text.meta)
-                    .child("One agent drives a browser at a time."),
-            )
-            .when(holder.agent.is_some(), |el| {
-                el.child(
-                    self.busy(
-                        "access-browser-take-back",
-                        ui::text_action("access-browser-take-back", "Take it back")
-                            .text_color(c.accent_text)
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(
-                                    "access-browser-take-back".into(),
-                                    Change::Browser(BrowserChange::TakeBack(id.clone())),
-                                    cx,
-                                );
-                            })),
-                    ),
                 )
-            }),
+                .children(error.map(super::super::inline_error)),
         )
     }
 
-    fn who_may_use(
-        &self,
-        detail: &Detail,
-        model: &model::Model,
-        now: &DateTime<FixedOffset>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (t, c) = (tokens(), colors());
+    fn who_may_use(&self, detail: &Detail, model: &model::Model, cx: &mut Context<Self>) -> Div {
+        let t = tokens();
+        let now = chrono::Local::now().fixed_offset();
         let browser = &detail.browser;
-        let mut card = ui::group_card();
-        let mut first = true;
+        let mut lines = div().flex().flex_col();
         for given in &detail.grants {
             let key = format!("access-browser-grant-{}", given.agent);
             // Backbone names no giver for the owner, nor for an agent since
@@ -581,9 +472,14 @@ impl Pane {
                 (None, None) => "given by you".to_owned(),
                 (None, Some(_)) => "given".to_owned(),
             };
-            let at = model::time(&given.given_at, now)
+            let at = model::time(&given.given_at, &now)
                 .map(|at| format!(" · {}", at.format("%-d %b")))
                 .unwrap_or_default();
+            let uses = format!(
+                " · used {} time{}",
+                given.uses,
+                if given.uses == 1 { "" } else { "s" }
+            );
             // Taken away by its ID, from the agent's own record, where that
             // record can be changed here.
             let revoked = model
@@ -593,21 +489,11 @@ impl Pane {
                 })
                 .map(|entry| entry.id.clone());
             let agent = given.agent.clone();
-            card = card.child(
-                line(first)
-                    .h(px(t.size.browser_line))
+            lines = lines.child(
+                item()
                     .child(ui::agent_mark(&given.agent, t.space.s20))
-                    .child(ui::text(
-                        ui::mono(given.agent.clone()).text_color(c.text),
-                        &t.text.status,
-                    ))
-                    .child(meta(format!("{by}{at}")))
-                    .child(div().flex_1())
-                    .child(meta(format!(
-                        "used {} time{}",
-                        given.uses,
-                        if given.uses == 1 { "" } else { "s" }
-                    )))
+                    .child(agent_name(&given.agent))
+                    .child(meta(format!("{by}{at}{uses}")).flex_1().min_w_0())
                     .children(revoked.map(|id| {
                         self.busy(
                             &key,
@@ -625,7 +511,9 @@ impl Pane {
                         )
                     })),
             );
-            first = false;
+        }
+        if detail.grants.is_empty() {
+            lines = lines.child(item().child("No agent may use it yet."));
         }
         let given: std::collections::HashSet<&str> =
             detail.grants.iter().map(|g| g.agent.as_str()).collect();
@@ -634,9 +522,9 @@ impl Pane {
             |agent: &&Agent| agent.access.writable() && !given.contains(agent.name.as_str());
         let has_choices = model.overview.agents.iter().any(|agent| choosable(&agent));
         let browser_id = browser.id.clone();
-        card = card.child(self.with_menu(
+        lines = lines.child(self.with_menu(
             Menu::BrowserUser,
-            add_line(first, "access-browser-give", "Let another agent use it"),
+            add_line("access-browser-give", "Let an agent use it"),
             has_choices,
             |cx| {
                 model
@@ -680,15 +568,10 @@ impl Pane {
                 .agent(agent_name)
                 .is_some_and(|agent| agent.access.writable())
                 .then(|| Change::Grant(agent_name.clone(), browser_grant(browser)));
-            card =
-                card.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
+            lines =
+                lines.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
-        let n = detail.grants.len();
-        section(
-            "WHO MAY USE IT",
-            Some(format!("{n} agent{}", if n == 1 { "" } else { "s" })),
-            card,
-        )
+        part("AGENTS", Some("who may use it, one at a time"), lines)
     }
 
     /// Why adding `agent_name` to the browser's `list` was refused, with
@@ -713,10 +596,7 @@ impl Pane {
             .flex()
             .items_start()
             .gap(px(t.space.s8))
-            .px(px(t.space.s12))
             .py(px(t.space.s8))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
             .child(super::super::inline_error(format!("{agent_name}: {err}")).flex_1())
             .when_some(retry, |el, change| {
                 el.child(
@@ -749,10 +629,9 @@ impl Pane {
     /// The agents that may give named browsers out, each by its
     /// `named_browsers` capability, which covers every browser.
     fn who_may_give(&self, detail: &Detail, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         let browser = &detail.browser;
-        let mut card = ui::group_card();
-        let mut first = true;
+        let mut lines = div().flex().flex_col();
         // Why the capability can't be changed now, if it can't.
         let held = |agent: Option<&Agent>| match agent {
             _ if !model.overview_fresh => Some("Waiting for a fresh read."),
@@ -786,24 +665,22 @@ impl Pane {
                     )
                     .into_any_element(),
             };
-            card = card.child(
-                line(first)
-                    .h(px(t.size.browser_line))
+            lines = lines.child(
+                item()
                     .child(ui::agent_mark(&giver.agent, t.space.s20))
-                    .child(ui::text(
-                        ui::mono(giver.agent.clone()).text_color(c.text),
-                        &t.text.status,
-                    ))
+                    .child(agent_name(&giver.agent))
                     .child(ui::pill(model::role_label(giver.role)))
-                    .child(meta(format!(
-                        "to the {} agent{} in its scope",
-                        giver.under,
-                        if giver.under == 1 { "" } else { "s" }
-                    )))
-                    .child(div().flex_1())
+                    .child(
+                        meta(format!(
+                            "to the {} agent{} in its scope",
+                            giver.under,
+                            if giver.under == 1 { "" } else { "s" }
+                        ))
+                        .flex_1()
+                        .min_w_0(),
+                    )
                     .child(trailing),
             );
-            first = false;
         }
         let givers: std::collections::HashSet<&str> =
             detail.givers.iter().map(|g| g.agent.as_str()).collect();
@@ -814,7 +691,6 @@ impl Pane {
             .any(|agent| !givers.contains(agent.name.as_str()));
         let browser_id = browser.id.clone();
         let add_row = add_line(
-            first,
             "access-browser-add-giver",
             "Let an agent give named browsers out",
         )
@@ -822,7 +698,7 @@ impl Pane {
             el.child(div().flex_1())
                 .child(meta("Waiting for a fresh read.".into()))
         });
-        card = card.child(self.with_menu(
+        lines = lines.child(self.with_menu(
             Menu::BrowserGiver,
             add_row,
             has_choices,
@@ -842,7 +718,7 @@ impl Pane {
                                 Some(why.to_owned()),
                             )
                             .font_family(t.font.mono.clone())
-                            .opacity(c.pane_dim)
+                            .opacity(colors().pane_dim)
                             .cursor_default()
                             .hover(|el| el);
                         }
@@ -878,16 +754,18 @@ impl Pane {
             let retry = held(model.agent(agent_name))
                 .is_none()
                 .then(|| Change::Capability(agent_name.clone(), Capability::NamedBrowsers, true));
-            card =
-                card.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
+            lines =
+                lines.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
         }
-        section(
-            "WHO MAY GIVE IT OUT",
-            Some("agents allowed to grant any named browser in their scope".into()),
-            card,
+        part(
+            "GIVEN OUT BY",
+            Some("agents that may grant any named browser"),
+            lines,
         )
     }
 
+    /// The sites it is signed in to, when that was last checked, and
+    /// signing in to another.
     fn signed_in_to(
         &self,
         detail: &Detail,
@@ -905,67 +783,67 @@ impl Pane {
                 || "check the session now".to_owned(),
                 |at| format!("session checked {}", at.format("%H:%M")),
             );
-        let mut card = ui::group_card();
-        let mut first = true;
-        for signed in &detail.signed_in_to {
-            card = card.child(
-                line(first)
-                    .pr(px(t.space.s12))
+        // A check closes a sign-in window first, so none is offered while
+        // the browser is signing in.
+        let check = |checked: String| {
+            let id = id.clone();
+            self.busy(
+                "access-browser-check",
+                ui::text_action("access-browser-check", checked).on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.send(
+                            "access-browser-check".into(),
+                            Change::Browser(BrowserChange::Check(id.clone())),
+                            cx,
+                        );
+                    },
+                )),
+            )
+        };
+        let mut lines = div().flex().flex_col();
+        for (at, signed) in detail.signed_in_to.iter().enumerate() {
+            lines = lines.child(
+                item()
                     .child(ui::icon("check", t.size.icon, c.ok))
-                    .child(ui::text(
-                        ui::mono(signed.domain.clone()).text_color(c.text),
-                        &t.text.status,
-                    ))
-                    .child(div().flex_1())
-                    // A check closes a sign-in window first, so none is
-                    // offered while the browser is signing in.
-                    .when(first && browser.state != State::SigningIn, |el| {
-                        let id = id.clone();
-                        el.child(self.busy(
-                            "access-browser-check",
-                            ui::text_action("access-browser-check", checked.clone()).on_click(
-                                cx.listener(move |pane, _, _, cx| {
-                                    pane.send(
-                                        "access-browser-check".into(),
-                                        Change::Browser(BrowserChange::Check(id.clone())),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        ))
+                    .child(
+                        ui::text(ui::mono(signed.domain.clone()), &t.text.status)
+                            .text_color(c.text)
+                            .flex_1(),
+                    )
+                    .when(at == 0 && browser.state != State::SigningIn, |el| {
+                        el.child(check(checked.clone()))
                     }),
             );
-            first = false;
         }
-        if first {
-            card = card.child(
-                line(true)
-                    .pr(px(t.space.s12))
+        if detail.signed_in_to.is_empty() {
+            lines = lines.child(
+                item()
                     .child(ui::icon("x", t.size.icon, c.attention_text))
-                    .child(
-                        div()
-                            .text_color(c.text_2)
-                            .child("Not signed in to any site"),
-                    )
-                    .child(div().flex_1())
-                    .child(self.busy(
-                        "access-browser-check",
-                        ui::text_action("access-browser-check", checked).on_click(cx.listener(
-                            move |pane, _, _, cx| {
-                                pane.send(
-                                    "access-browser-check".into(),
-                                    Change::Browser(BrowserChange::Check(id.clone())),
-                                    cx,
-                                );
-                            },
-                        )),
-                    )),
+                    .child(div().flex_1().child("Not signed in to any site"))
+                    .child(check(checked)),
             );
-            first = false;
         }
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
-            card = card.child(note_line(note));
+            lines = lines.child(note_line(note));
         }
+        let id = browser.id.clone();
+        lines = lines.child(
+            self.busy(
+                "access-browser-window",
+                add_line("access-browser-sign-in", "Sign in to another site"),
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
+        );
+        part(
+            "SIGNED IN TO",
+            Some("what an agent can act on as you"),
+            lines,
+        )
+    }
+
+    /// What its holder may do: keep to its sites, and stop before the last
+    /// button.
+    fn limits(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
         let policies = &detail.policies;
         let keep = Policies {
             keep_on_sites: !policies.keep_on_sites,
@@ -983,63 +861,10 @@ impl Pane {
                 policies.sites.join(" · ")
             )
         };
-        card = card
-            .child(self.policy(
-                first,
-                "access-browser-keep",
-                "Keep agents on these sites",
-                sites,
-                policies.keep_on_sites,
-                &browser.id,
-                keep,
-                cx,
-            ))
-            .child(self.policy(
-                false,
-                "access-browser-stop",
-                "Stop before the last button",
-                "Asks the agent's browser tool to wait for you before posting, sending or paying."
-                    .into(),
-                policies.stop_before_last_button,
-                &browser.id,
-                stop,
-                cx,
-            ));
-        section(
-            "SIGNED IN TO",
-            Some("what an agent holding this browser can act on as you".into()),
-            card,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn policy(
-        &self,
-        first: bool,
-        key: &'static str,
-        label: &'static str,
-        note: String,
-        on: bool,
-        id: &str,
-        changed: Policies,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (t, c) = (tokens(), colors());
-        let id = id.to_owned();
-        line(first)
-            .h(px(t.size.browser_band))
-            .pr(px(t.space.s12))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s2 + 1.0))
-                    .child(div().text_color(c.text).child(label))
-                    .child(meta(note).overflow_hidden().text_ellipsis()),
-            )
-            .child(self.busy(
+        let id = &detail.browser.id;
+        let switch = |key: &'static str, on: bool, changed: Policies| {
+            let id = id.clone();
+            self.busy(
                 key,
                 ui::switch(key, on).on_click(cx.listener(move |pane, _, _, cx| {
                     pane.send(
@@ -1048,7 +873,31 @@ impl Pane {
                         cx,
                     );
                 })),
-            ))
+            )
+        };
+        part(
+            "LIMITS",
+            Some("what its holder may do"),
+            div()
+                .flex()
+                .flex_col()
+                .child(limit(
+                    "Keep agents on these sites",
+                    sites,
+                    switch("access-browser-keep", policies.keep_on_sites, keep),
+                ))
+                .child(limit(
+                    "Stop before the last button",
+                    "Asks the agent's browser tool to wait for you before posting, sending or \
+                     paying."
+                        .into(),
+                    switch(
+                        "access-browser-stop",
+                        policies.stop_before_last_button,
+                        stop,
+                    ),
+                )),
+        )
     }
 
     fn recent_use(
@@ -1058,116 +907,207 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let (t, c) = (tokens(), colors());
-        let mut card = ui::group_card();
+        let mut lines = div().flex().flex_col();
         let sessions: Vec<&Session> = detail.recent.iter().chain(&self.browsing.older).collect();
-        for (at, session) in sessions.iter().enumerate() {
-            card = card.child(
-                line(at == 0)
-                    .pr(px(t.space.s12))
+        for session in &sessions {
+            lines = lines.child(
+                item()
                     .child(
                         meta(when(&session.started_at, now))
                             .w(px(t.size.browser_when))
                             .flex_shrink_0(),
                     )
-                    .child(match &session.agent {
-                        Some(agent) => {
-                            ui::text(ui::mono(agent.clone()).text_color(c.text), &t.text.status)
-                        }
-                        None => div().text_color(c.text).child("You"),
-                    })
                     .child(
-                        meta(used(session, now))
+                        div()
+                            .w(px(t.size.browser_when * 1.6))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(match &session.agent {
+                                Some(agent) => agent_name(agent),
+                                None => div().text_color(c.text).child("You"),
+                            }),
+                    )
+                    .child(
+                        div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_ellipsis(),
+                            .text_ellipsis()
+                            .child(used(session, now)),
                     ),
             );
         }
         if sessions.is_empty() {
-            card = card.child(line(true).child(meta("Nobody has used it yet.".into())));
+            lines = lines.child(item().child("Nobody has used it yet."));
         }
         let more = self.browsing.older_from();
         let id = detail.browser.id.clone();
-        section("RECENT USE", None, card).children(more.map(|before| {
-            ui::link(div().id("access-browser-older").child("Older use"))
-                .on_click(cx.listener(move |pane, _, _, cx| pane.read_older(&id, before, cx)))
-        }))
+        let latest = more.map(|_| format!("the latest {}", sessions.len()));
+        part(
+            "RECENT USE",
+            latest.as_deref(),
+            lines.children(more.map(|before| {
+                ui::link(div().id("access-browser-older").child("Older use"))
+                    .pt(px(t.space.s4))
+                    .on_click(cx.listener(move |pane, _, _, cx| pane.read_older(&id, before, cx)))
+            })),
+        )
     }
 
-    /// The new browser sheet: name it, sign in, choose who may use it.
-    fn new_browser(&self, new: &NewBrowser, model: &model::Model, cx: &mut Context<Self>) -> Div {
+    /// The new browser, drawn as the top card: name it and say where it
+    /// opens, then sign in in the window that opens, choose who may use it,
+    /// and save it.
+    fn new_browser(
+        &self,
+        new: &NewBrowser,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let detail = new
             .id
             .as_deref()
             .and_then(|id| self.browsing.detail.as_ref().filter(|d| d.browser.id == id));
         let (name, opens) = self.new_name(detail, cx);
-        let named = new.id.is_some() && !new.renaming;
-        // A browser made already is on its reported machine; before creation,
-        // look up this installation's machine name from Backbone's records,
-        // falling back to its machine ID.
-        let machine = |pane: &Self| -> Option<Div> {
-            match detail {
-                Some(d) => model::machine_label(
+        let made = new.id.is_some();
+        let naming = !made || new.renaming;
+        let creating = self.sending.as_deref() == Some("access-browser-create");
+        let saving = self.sending.as_deref() == Some("access-browser-save");
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        // A browser made elsewhere names its machine; the title names this
+        // one, where a new browser is made.
+        let machine = detail
+            .filter(|d| !self.on_this_machine(Some(&d.browser.machine)))
+            .and_then(|d| {
+                model::machine_label(
                     Some(d.browser.machine.as_str()),
                     d.browser.machine_name.as_deref(),
                     None,
                 )
-                .map(ui::machine_chip),
-                None => {
-                    let local_id = pane.connection.identity().installation_id.as_str();
-                    model::machine_label(Some(local_id), pane.local_machine_name(model), None)
-                        .map(ui::machine_chip)
-                }
-            }
-        };
-        let signed: Vec<&str> = detail
-            .map(|d| d.signed_in_to.iter().map(|s| s.domain.as_str()).collect())
-            .unwrap_or_default();
-        let creating = self.sending.as_deref() == Some("access-browser-create");
-        let saving = self.sending.as_deref() == Some("access-browser-save");
-        let step_name = if named {
-            let shown = name.clone();
+            });
+        let mut head = ui::text(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s8))
+                .gap(px(t.space.s12))
+                .h(px(t.size.browser_head))
+                .pl(px(t.space.s14))
+                .pr(px(t.space.s12))
                 .whitespace_nowrap()
-                .child(letter_mark(&shown, t.space.s20, true))
-                .child(div().text_color(c.text).child(shown))
-                .child(meta("opens at".into()))
-                .child(ui::text(ui::mono(opens).text_color(c.text_2), &t.text.meta))
-                .children(machine(self))
-                .child(div().flex_1())
-                .child(if saving {
-                    ui::text_action("access-browser-rename", "Change")
-                        .opacity(c.pane_dim)
-                        .cursor_default()
-                } else {
-                    ui::text_action("access-browser-rename", "Change").on_click(cx.listener(
-                        |pane, _, window, cx| {
-                            if pane.sending.as_deref() == Some("access-browser-save") {
+                .text_color(c.text_2),
+            &t.text.meta,
+        )
+        .child(letter_mark(
+            if name.is_empty() { "New" } else { &name },
+            t.size.browser_mark,
+            true,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.row_selected).child(
+                        if naming || name.is_empty() {
+                            "New browser".to_owned()
+                        } else {
+                            name.clone()
+                        },
+                    ),
+                )
+                .child(
+                    ui::text(
+                        ui::mono(if opens.is_empty() {
+                            "a separate Chrome that stays signed in".to_owned()
+                        } else {
+                            opens.clone()
+                        }),
+                        &t.text.key,
+                    )
+                    .text_color(c.text_2),
+                ),
+        );
+        head = head.children(machine.map(ui::machine_chip));
+        if made && !new.renaming {
+            head = head.child(if saving {
+                ui::text_action("access-browser-rename", "Rename")
+                    .opacity(c.pane_dim)
+                    .cursor_default()
+            } else {
+                ui::text_action("access-browser-rename", "Rename").on_click(cx.listener(
+                    |pane, _, window, cx| {
+                        if pane.sending.as_deref() == Some("access-browser-save") {
+                            return;
+                        }
+                        let kept = (
+                            pane.name_field.read(cx).value().to_owned(),
+                            pane.opens_field.read(cx).value().to_owned(),
+                        );
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.renaming = true;
+                            new.before_rename = Some(kept);
+                            new.error = None;
+                        }
+                        let field = pane.name_field.read(cx).focus.clone();
+                        pane.enter_field(field, window, cx);
+                    },
+                ))
+            });
+        }
+        if let Some(browser_id) = new.id.clone() {
+            head = head
+                .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
+                .child("Its Chrome opens in its own window")
+                .child(
+                    self.busy(
+                        "access-browser-window",
+                        small(ui::button(
+                            "access-browser-show",
+                            "Show the window",
+                            Button::Secondary,
+                        ))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if pane.sending.is_some() {
                                 return;
                             }
-                            let kept = (
-                                pane.name_field.read(cx).value().to_owned(),
-                                pane.opens_field.read(cx).value().to_owned(),
-                            );
+                            let mut draft_id = None;
                             if let Some(new) = &mut pane.browsing.new {
-                                new.renaming = true;
-                                new.before_rename = Some(kept);
                                 new.error = None;
+                                draft_id = Some(new.draft_id);
                             }
-                            let field = pane.name_field.read(cx).focus.clone();
-                            pane.enter_field(field, window, cx);
-                        },
-                    ))
-                })
+                            pane.browsing.pending_browser_draft = draft_id;
+                            pane.send(
+                                "access-browser-window".into(),
+                                Change::Browser(BrowserChange::Show(browser_id.clone())),
+                                cx,
+                            );
+                        })),
+                    ),
+                );
+        }
+        let intro = if made {
+            "Sign in there to whatever your agents should use. Sites appear below as you sign in. \
+             Nothing you type in that window passes through this app or any agent."
         } else {
-            // While it is named, two lines, so the address has the whole
-            // width: the name, its machine and Open it, then where it
-            // opens.
+            "Name it and say where it opens. Open it makes it on this machine and opens its own \
+             Chrome window, where you sign in once; the agents you choose then use that session."
+        };
+        let mut card = card_frame("access-browser-new-sheet").child(head).child(
+            ui::text(
+                div()
+                    .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
+                    .pr(px(t.space.s20))
+                    .pb(px(t.space.s14))
+                    .text_color(c.text_2),
+                &t.text.status,
+            )
+            .child(intro),
+        );
+        if naming {
             let name_line = div()
                 .flex()
                 .items_center()
@@ -1179,17 +1119,19 @@ impl Pane {
                         .h(px(t.size.chip + t.space.s4))
                         .child(hinted(&self.name_field, "Name", cx)),
                 )
-                .children(machine(self))
-                .when(new.id.is_none(), |el| {
+                .when(!made, |el| {
                     el.child(if creating {
                         ui::busy_button("access-browser-create", "Opening")
                     } else {
-                        ui::button("access-browser-create", "Open it", Button::Secondary)
-                            .h(px(t.size.chip + t.space.s4))
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.leave_field(window, cx);
-                                pane.create_browser(cx);
-                            }))
+                        small(ui::button(
+                            "access-browser-create",
+                            "Open it",
+                            Button::Secondary,
+                        ))
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.leave_field(window, cx);
+                            pane.create_browser(cx);
+                        }))
                     })
                 });
             let address_line = div()
@@ -1203,198 +1145,118 @@ impl Pane {
                         .h(px(t.size.chip + t.space.s4))
                         .child(hinted(&self.opens_field, "site.com", cx)),
                 );
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s8))
-                .child(name_line)
-                .child(address_line)
-        };
-        let mut steps = div().flex().flex_col().child(step(
-            "browser-setup-create",
-            Step::Done.or(new.id.is_none() || new.renaming),
-            new.id.is_some(),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s8))
-                .child(
-                    div()
-                        .text_color(c.text)
-                        .font_weight(t.text.row_selected.weight())
-                        .child("Name it"),
-                )
-                .child(step_name),
-        ));
-        if let Some(browser_id) = new.id.as_deref() {
-            let id = browser_id.to_owned();
-            let mut signing = div().flex().flex_col().gap(px(t.space.s8)).child(
+            card = card.child(part(
+                "NAME",
+                Some("and the site it opens at"),
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(t.space.s8))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(c.text)
-                            .font_weight(t.text.row_selected.weight())
-                            .child("Sign in in the window that opened, then Save browser"),
-                    )
-                    .child(
-                        self.busy(
-                            "access-browser-window",
-                            ui::button("access-browser-show", "Show the window", Button::Secondary)
-                                .h(px(t.size.chip))
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    let mut draft_id = None;
-                                    if let Some(new) = &mut pane.browsing.new {
-                                        new.error = None;
-                                        draft_id = Some(new.draft_id);
-                                    }
-                                    pane.browsing.pending_browser_draft = draft_id;
-                                    pane.send(
-                                        "access-browser-window".into(),
-                                        Change::Browser(BrowserChange::Show(id.clone())),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                    ),
-            );
-            if !signed.is_empty() {
-                signing = signing.child(
-                    ui::text(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .text_color(c.text_2),
-                        &t.text.status,
-                    )
-                    .child(ui::icon("check", t.size.icon - 1.0, c.ok))
-                    .child("Signed in to")
-                    .child(ui::text(
-                        ui::mono(signed.join(" · ")).text_color(c.text),
-                        &t.text.meta,
-                    )),
-                );
-            }
-            signing = signing
-                .children(
-                    detail
-                        .into_iter()
-                        .flat_map(|d| d.signed_in_to.iter())
-                        .filter_map(|s| s.note.clone())
-                        .map(warning_note),
-                )
-                .child(meta(
-                    "Nothing you typed there passed through this app or any agent.".into(),
-                ));
-            steps = steps.child(step(
-                "browser-setup-signin",
-                if signed.is_empty() {
-                    Step::Now
-                } else {
-                    Step::Done
-                },
-                true,
-                signing,
-            ));
-            steps = steps.child(step(
-                "browser-setup-finish",
-                if signed.is_empty() {
-                    Step::Later
-                } else {
-                    Step::Now
-                },
-                false,
-                self.choose_users(new, detail, &name, model, cx),
+                    .py(px(t.space.s4))
+                    .child(name_line)
+                    .child(address_line),
             ));
         }
-        let buttons = div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s8))
-            .pt(px(t.space.s2))
-            .whitespace_nowrap()
-            .when(new.id.is_some(), |el| {
-                el.child(if saving {
-                    ui::busy_button("access-browser-save", "Saving")
-                } else {
-                    ui::button("access-browser-save", "Save browser", Button::Primary)
-                        .on_click(cx.listener(|pane, _, window, cx| pane.save_new(window, cx)))
-                })
-            })
-            // While the browser is being made there is nothing yet to cancel.
-            .child(if creating {
-                ui::text_action("access-browser-cancel", "Cancel")
-                    .opacity(c.pane_dim)
-                    .cursor_default()
-            } else {
-                ui::text_action("access-browser-cancel", "Cancel")
-                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_new(window, cx)))
-            })
-            .child(div().flex_1())
-            .when(new.id.is_some(), |el| {
-                el.child(meta("Cancelling signs out and deletes this Chrome.".into()))
-            });
-        div().flex_1().min_h_0().flex().items_center().justify_center().p(px(t.space.s16)).child(
-            div()
-                .id("access-browser-new-sheet")
-                .w(px(t.size.browser_sheet))
-                .max_h_full()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s16))
-                .pt(px(t.space.s20 + t.space.s2))
-                .px(px(t.space.s24))
-                .pb(px(t.space.s20))
-                .rounded(px(t.radius.card + t.space.s2))
-                .bg(c.panel)
-                .border(px(t.size.hairline))
-                .border_color(c.line)
-                .child(
+        if made {
+            let now = chrono::Local::now().fixed_offset();
+            let found = detail
+                .and_then(|d| d.browser.checked_at.as_deref())
+                .and_then(|at| model::time(at, &now))
+                .map(|at| format!("found {}", at.format("%H:%M")));
+            let mut signed = div().flex().flex_col();
+            for (at, site) in detail
+                .into_iter()
+                .flat_map(|d| d.signed_in_to.iter())
+                .enumerate()
+            {
+                signed = signed.child(
+                    item()
+                        .child(ui::icon("check", t.size.icon, c.ok))
+                        .child(
+                            ui::text(ui::mono(site.domain.clone()), &t.text.status)
+                                .text_color(c.text)
+                                .flex_1(),
+                        )
+                        .when(at == 0, |el| el.children(found.clone().map(meta))),
+                );
+            }
+            if detail.is_none_or(|d| d.signed_in_to.is_empty()) {
+                signed = signed.child(item().child("Not signed in to any site yet."));
+            }
+            signed = signed.children(
+                detail
+                    .into_iter()
+                    .flat_map(|d| d.signed_in_to.iter())
+                    .filter_map(|s| s.note.clone())
+                    .map(warning_note),
+            );
+            card = card
+                .child(part(
+                    "SIGNED IN TO",
+                    Some("what an agent can act on as you"),
+                    signed,
+                ))
+                .child(part(
+                    "AGENTS",
+                    Some("who may use it, one at a time"),
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(t.space.s6))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(t.space.s8))
-                                .child(
-                                    ui::text(div().flex_1().text_color(c.text), &t.text.empty_title)
-                                        .child("New browser"),
-                                )
-                                .child(ui::keycap("esc")),
-                        )
-                        .child(meta(
-                            "A separate Chrome that stays signed in. You sign in once, in its own \
-                             window. The agents you choose then use that session."
-                                .into(),
-                        )),
-                )
-                .child(steps)
-                .children(new.error.clone().map(super::super::inline_error))
-                .child(buttons),
+                        .gap(px(t.space.s8))
+                        .py(px(t.space.s4))
+                        .when(new.chosen.is_empty(), |el| {
+                            el.child(div().child("No agent may use it yet."))
+                        })
+                        .child(self.new_chips(new, model, cx)),
+                ))
+                .child(self.new_limits(new, detail, cx));
+        }
+        card.children(new.error.clone().map(|error| {
+            div()
+                .px(px(t.space.s20))
+                .pb(px(t.space.s12))
+                .child(super::super::inline_error(error))
+        }))
+        .child(
+            card_footer()
+                .child(div().flex_1().min_w_0().child(if made {
+                    "Saving keeps it with the agents you chose. Discarding signs out and deletes \
+                     this Chrome."
+                } else {
+                    "Nothing is made until you open it."
+                }))
+                // While the browser is being made there is nothing yet to
+                // cancel.
+                .child(if creating {
+                    ui::text_action("access-browser-cancel", "Cancel")
+                        .opacity(c.pane_dim)
+                        .cursor_default()
+                } else {
+                    ui::text_action(
+                        "access-browser-cancel",
+                        if made { "Discard" } else { "Cancel" },
+                    )
+                    .when(made, |el| el.text_color(c.attention_text))
+                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_new(window, cx)))
+                })
+                .when(made, |el| {
+                    el.child(if saving {
+                        ui::busy_button("access-browser-save", "Saving")
+                    } else {
+                        small(ui::button(
+                            "access-browser-save",
+                            "Save browser",
+                            Button::Primary,
+                        ))
+                        .on_click(cx.listener(|pane, _, window, cx| pane.save_new(window, cx)))
+                    })
+                }),
         )
     }
 
-    /// The sheet's last step: the agents offered and keeping agents on the
-    /// browser's sites.
-    fn choose_users(
-        &self,
-        new: &NewBrowser,
-        detail: Option<&Detail>,
-        name: &str,
-        model: &model::Model,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The agents a new browser offers, each a chip that chooses it, and
+    /// another agent from a menu.
+    fn new_chips(&self, new: &NewBrowser, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let saving = self.sending.as_deref() == Some("access-browser-save");
         let mut chips = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
@@ -1430,7 +1292,7 @@ impl Pane {
         let other =
             |agent: &&Agent| agent.access.writable() && !offered.contains(agent.name.as_str());
         let has_others = model.overview.agents.iter().any(|agent| other(&agent));
-        chips = chips.child(
+        chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
                 ui::text(
@@ -1488,98 +1350,71 @@ impl Pane {
                 },
                 cx,
             ),
-        );
+        )
+    }
+
+    /// A new browser's limit: keeping agents on its sites, saved with it.
+    fn new_limits(&self, new: &NewBrowser, detail: Option<&Detail>, cx: &mut Context<Self>) -> Div {
+        let c = colors();
+        let saving = self.sending.as_deref() == Some("access-browser-save");
         let sites = match detail {
             Some(detail) if !detail.policies.sites.is_empty() => detail.policies.sites.join(" · "),
             Some(detail) => detail.browser.signed_in_to.join(" · "),
             None => String::new(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s10))
-            .child(
-                div()
-                    .text_color(c.text)
-                    .font_weight(t.text.row_selected.weight())
-                    .child("Choose who may use it"),
-            )
-            .child(chips)
-            .child(
-                ui::text(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s10))
-                        .py(px(t.space.s8))
-                        .px(px(t.space.s10))
-                        .rounded(px(t.radius.row))
-                        .bg(c.field)
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .whitespace_nowrap(),
-                    &t.text.row,
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(t.space.s2 + 1.0))
-                        .child(
-                            div()
-                                .text_color(c.text)
-                                .child(format!("Keep agents on {name}")),
-                        )
-                        .when(!sites.is_empty(), |el| {
-                            el.child(ui::text(ui::mono(sites).text_color(c.muted), &t.text.key))
-                        }),
-                )
-                .child({
-                    let switch = ui::switch("access-browser-new-keep", new.keep_on_sites);
-                    if saving {
-                        switch.opacity(c.pane_dim).cursor_default()
-                    } else {
-                        switch.on_click(cx.listener(|pane, _, _, cx| {
-                            if pane.sending.as_deref() == Some("access-browser-save") {
-                                return;
-                            }
-                            if let Some(new) = &mut pane.browsing.new {
-                                new.keep_on_sites = !new.keep_on_sites;
-                                new.error = None;
-                            }
-                            cx.notify();
-                        }))
-                    }
-                }),
-            )
+        let switch = ui::switch("access-browser-new-keep", new.keep_on_sites);
+        let switch = if saving {
+            switch.opacity(c.pane_dim).cursor_default()
+        } else {
+            switch.on_click(cx.listener(|pane, _, _, cx| {
+                if pane.sending.as_deref() == Some("access-browser-save") {
+                    return;
+                }
+                if let Some(new) = &mut pane.browsing.new {
+                    new.keep_on_sites = !new.keep_on_sites;
+                    new.error = None;
+                }
+                cx.notify();
+            }))
+        };
+        part(
+            "LIMITS",
+            Some("what its holder may do"),
+            limit(
+                "Keep agents on these sites",
+                if sites.is_empty() {
+                    "Limits top-level navigation to this browser's signed-in sites.".to_owned()
+                } else {
+                    format!("Limits top-level navigation to {sites}.")
+                },
+                switch,
+            ),
+        )
     }
 }
 
-/// How a state label is coloured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tone {
-    Accent,
-    Attention,
-    Muted,
-}
-
-/// A browser's state as its row says it: "in use", "1 agent", "nobody",
-/// "signed out".
-pub(super) fn state_label(browser: &Browser) -> (String, Tone) {
-    let plural = |n: u32, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+/// What a card's head says of a browser nobody is using: how many agents
+/// may use it, or that it is signing in or signed out, which warns.
+fn state_label(browser: &Browser) -> (String, bool) {
     match browser.state {
-        State::InUse => ("in use".into(), Tone::Accent),
-        State::Given => (plural(browser.agents, "agent"), Tone::Muted),
-        State::Nobody => ("nobody".into(), Tone::Muted),
-        State::SignedOut => ("signed out".into(), Tone::Attention),
-        State::SigningIn => ("signing in".into(), Tone::Muted),
-        State::Unknown => (String::new(), Tone::Muted),
+        State::SignedOut => ("signed out".into(), true),
+        State::SigningIn => ("signing in".into(), false),
+        State::InUse => ("in use".into(), false),
+        State::Unknown => (String::new(), false),
+        State::Given | State::Nobody => match browser.agents {
+            0 => ("no agent may use it".into(), false),
+            n => (
+                format!(
+                    "{n} agent{} may use it · nobody is using it",
+                    if n == 1 { "" } else { "s" }
+                ),
+                false,
+            ),
+        },
     }
 }
 
-/// The sites a browser's row names: what it is signed in to, or where it
+/// The sites a browser's card names: what it is signed in to, or where it
 /// opens before it is.
 pub(in crate::desktop::views::access) fn sites(browser: &Browser) -> String {
     if browser.signed_in_to.is_empty() {
@@ -1587,21 +1422,6 @@ pub(in crate::desktop::views::access) fn sites(browser: &Browser) -> String {
     } else {
         browser.signed_in_to.join(" · ")
     }
-}
-
-/// The browsers by machine, in the order each machine is first met.
-pub(super) fn machines(browsers: &[Browser]) -> Vec<(String, Vec<&Browser>)> {
-    let mut machines: Vec<(String, Vec<&Browser>)> = Vec::new();
-    for browser in browsers {
-        match machines
-            .iter_mut()
-            .find(|(machine, _)| machine == &browser.machine)
-        {
-            Some((_, list)) => list.push(browser),
-            None => machines.push((browser.machine.clone(), vec![browser])),
-        }
-    }
-    machines
 }
 
 /// What an agent's row for a browser says, from the browser's newest
@@ -1696,58 +1516,6 @@ pub(super) fn used(session: &Session, now: &DateTime<FixedOffset>) -> String {
     }
 }
 
-/// A step of the new browser sheet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    Done,
-    Now,
-    Later,
-}
-
-impl Step {
-    /// This step, or the one under way when `now` holds.
-    fn or(self, now: bool) -> Self {
-        if now { Self::Now } else { self }
-    }
-}
-
-/// A step's mark and the line down to the next, beside its content.
-fn step(spinner_id: &'static str, state: Step, more: bool, content: Div) -> Div {
-    let (t, c) = (tokens(), colors());
-    let mark: AnyElement = match state {
-        Step::Done => ui::icon("circle-check", t.size.icon, c.ok).into_any_element(),
-        Step::Now => ui::sending_spinner(spinner_id).into_any_element(),
-        Step::Later => ui::icon("circle", t.size.icon, c.muted).into_any_element(),
-    };
-    div()
-        .flex()
-        .gap(px(t.space.s12))
-        .child(
-            div()
-                .w(px(t.size.icon))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(mark)
-                .when(more, |el| {
-                    el.child(
-                        div()
-                            .w(px(t.size.hairline))
-                            .flex_1()
-                            .mt(px(t.space.s4))
-                            .bg(c.line_strong),
-                    )
-                }),
-        )
-        .child(
-            content
-                .flex_1()
-                .min_w_0()
-                .when(more, |el| el.pb(px(t.space.s16))),
-        )
-}
-
 /// A browser's mark: the first letter of its name on a tile, filled when
 /// chosen.
 pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, filled: bool) -> Div {
@@ -1812,37 +1580,128 @@ fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
     .child(agent.to_owned())
 }
 
-/// A card's last line, which opens a menu of agents.
-fn add_line(first: bool, id: &'static str, label: &'static str) -> Stateful<Div> {
+/// A browser's card: lifted off the column, its parts below its head.
+fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id.into())
+        .flex()
+        .flex_shrink_0()
+        .flex_col()
+        .rounded(px(t.radius.popover))
+        .bg(c.field)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .overflow_hidden()
+}
+
+/// A card's last line: a muted note and what can be done about it.
+fn card_footer() -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
-            .id(id)
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.group_row))
-            .px(px(t.space.s12))
-            .when(!first, |el| {
-                el.border_t(px(t.size.hairline)).border_color(c.line)
-            })
-            .text_color(c.muted)
-            .cursor_pointer()
-            .hover(|el| el.bg(colors().hover)),
+            .gap(px(t.space.s16))
+            .py(px(t.space.s10))
+            .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
+            .pr(px(t.space.s20))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+}
+
+/// One part of an open card: its label and what it is for at the left,
+/// under the browser's name, and its lines beside them.
+fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(t.space.s12))
+            .py(px(t.space.s10))
+            .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
+            .pr(px(t.space.s16))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.text_2),
         &t.text.row,
     )
     .child(
         div()
-            .w(px(t.space.s20))
+            .w(px(t.size.browser_label))
+            .flex_shrink_0()
             .flex()
-            .justify_center()
-            .child(ui::icon("plus", t.size.icon, c.muted)),
+            .flex_col()
+            .gap(px(t.space.s4))
+            .pt(px(t.space.s8))
+            .child(ui::text(div().text_color(c.muted), &t.text.label).child(label))
+            .children(note.map(|note| meta(note.to_owned()))),
     )
-    .child(label)
+    .child(lines.flex_1().min_w_0())
 }
 
-/// A note Backbone gives for a sign-in, on a card.
+/// A line of a card's part.
+fn item() -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s10))
+        .h(px(t.size.browser_line))
+        .whitespace_nowrap()
+}
+
+/// A limit: what it is, what it does, and its switch.
+fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
+    let (t, c) = (tokens(), colors());
+    item()
+        .h(px(t.size.browser_band))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2 + 1.0))
+                .child(div().text_color(c.text).child(label))
+                .child(meta(note).overflow_hidden().text_ellipsis()),
+        )
+        .child(switch)
+}
+
+/// An agent's name on a card.
+fn agent_name(agent: &str) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(ui::mono(agent.to_owned()), &t.text.status)
+        .text_color(c.text)
+        .font_weight(t.text.row_selected.weight())
+}
+
+/// A part's last line, which adds to it.
+fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    item()
+        .id(id)
+        .text_color(c.text_2)
+        .cursor_pointer()
+        .hover(|el| el.text_color(colors().text))
+        .child(
+            div()
+                .w(px(t.space.s20))
+                .flex()
+                .justify_center()
+                .child(ui::icon("plus", t.size.icon, c.muted)),
+        )
+        .child(label)
+}
+
+/// A note Backbone gives for a sign-in.
 fn note_line(note: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
@@ -1851,10 +1710,7 @@ fn note_line(note: String) -> Div {
             .flex_shrink_0()
             .items_start()
             .gap(px(t.space.s8))
-            .px(px(t.space.s12))
-            .py(px(t.space.s8))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
+            .py(px(t.space.s6))
             .text_color(c.text_2),
         &t.text.meta,
     )

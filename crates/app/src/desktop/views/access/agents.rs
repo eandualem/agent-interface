@@ -663,9 +663,7 @@ impl Pane {
                             .id(SharedString::from(format!("access-menu-{menu:?}")))
                             .absolute()
                             .top(px(t.size.icon_button + t.space.s4))
-                            // The More menu's button is at the right edge.
-                            .when(menu == Menu::BrowserMore, |el| el.right_0())
-                            .when(menu != Menu::BrowserMore, |el| el.left_0())
+                            .left_0()
                             .max_h(px(t.size.access_menu))
                             .overflow_y_scroll()
                             .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {

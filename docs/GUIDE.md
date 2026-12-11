@@ -911,23 +911,27 @@ Its **BROWSERS** section has a switch for each named browser. A named browser is
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
-In **Browsers**, **New browser** opens a setup sheet to **Name it**, choose the
-site it opens at and **Open it**, sign in inside that Chrome window, choose who
-may use it, and **Save browser** (before **Open it**, **Cancel** closes the
-draft; after **Open it**, **Cancel** signs out and deletes that Chrome, and a
-browser left in **Signing in** offers **Finish signing in** later). Each
-browser shows **Signed in**, **Signed out** or **Signing in**, **Open it
-yourself** (and **Watch** while it runs locally with a supported DevTools
-endpoint), and **Delete** under **⋯** to remove it and its sign-ins after
-confirmation. Only one agent drives a browser at a time; while one holds it,
-**Take it back** ends its hold, and taking a browser away closes the agent's
-tabs at once. Below the header, **WHO MAY USE IT** offers **Let another agent
-use it**, **WHO MAY GIVE IT OUT** offers **Let an agent give named browsers
-out** (which enables that agent's profile-wide **Named browsers** capability),
-**SIGNED IN TO** lists its signed-in sites with **Keep agents on these sites**
-and **Stop before the last button** (a policy asking the agent's browser tool
-to wait for you before posting, sending or paying), and **RECENT USE** lists
-its sessions.
+**Browsers** is one column of cards, one per browser, each naming its sites
+and who is using it now (**Take it back** ends an agent's hold and closes its
+tabs at once; **Watch** shows while it runs on this machine with a supported
+DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+Only one agent drives a browser at a time. Click a card to open it in place,
+closing the one open before; click it again to close it. An open card shows
+**SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
+another site**), **AGENTS** (who may use it, with **Let an agent use it**),
+**GIVEN OUT BY** (the agents with the profile-wide **Named browsers**
+capability, with **Let an agent give named browsers out**), **LIMITS**
+(**Keep agents on these sites**, and **Stop before the last button**, which
+asks the agent's browser tool to wait for you before posting, sending or
+paying), **RECENT USE**, and **Remove browser**, which asks before it signs
+out and deletes that Chrome.
+
+**New browser** adds a card at the top: name it, say where it opens and
+**Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
+(**Show the window** brings it back), choose the agents that may use it and
+whether to keep them on its sites, and **Save browser**. **Discard** signs out
+and deletes that Chrome, and a browser left signing in offers **Finish signing
+in** on its card later.
 
 The agent's **GITHUB** section starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or

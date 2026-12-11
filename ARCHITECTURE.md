@@ -706,7 +706,10 @@ changes Backbone's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows their `browser.changed` events, with `agent.access` and `resync`, on the push
-stream on a worker of the pane's own while it lives. The pane applies each reply as Backbone returns
+stream on a worker of the pane's own while it lives. Its Browsers view is one
+column of cards drawn from the browser list, with only the chosen card open,
+since one browser's detail is read at a time; a new browser is drawn as the
+top card until it is saved or discarded. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,

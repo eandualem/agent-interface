@@ -1,10 +1,7 @@
 //! Boards F and F2: the browsers the owner signed in to, a chosen one's
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
-use super::{
-    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, line, model,
-    section,
-};
+use super::{super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, model};
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -25,8 +22,10 @@ pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 /// The browsers view's own state.
 #[derive(Default)]
 pub(super) struct Browsing {
-    /// The chosen browser, by ID.
+    /// The chosen browser, by ID: its card is the one open.
     pub chosen: Option<String>,
+    /// Whether the person closed the chosen browser's card.
+    pub closed: bool,
     /// Its detail as last read or returned; none before the first read.
     pub detail: Option<Detail>,
     /// Whether `detail` reflects the latest read or write reply for the shown
@@ -138,6 +137,7 @@ impl Browsing {
     pub fn choose(&mut self, id: Option<String>) {
         if self.chosen != id {
             self.chosen = id;
+            self.closed = false;
             self.detail = None;
             self.detail_fresh = false;
             self.older.clear();
@@ -208,6 +208,21 @@ impl Pane {
         self.browsing.choose(first);
         // Its detail is read at once, after the read under way.
         self.again |= self.browsing.chosen.is_some();
+    }
+
+    /// A press on a browser card's head: open it, closing any other, or
+    /// close it when it is the open one. While a new browser is being made
+    /// its card stays the open one.
+    pub(super) fn toggle_browser(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.browsing.new.is_some() {
+            return;
+        }
+        if self.browsing.chosen.as_deref() == Some(id) {
+            self.browsing.closed = !self.browsing.closed;
+            cx.notify();
+            return;
+        }
+        self.choose_browser(Some(id.to_owned()), cx);
     }
 
     /// Choose the browser `id` and read it.

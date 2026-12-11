@@ -53,8 +53,6 @@ enum Shown {
 enum Menu {
     Role,
     Superior,
-    /// A browser's More menu.
-    BrowserMore,
     /// The agents a browser can be given to.
     BrowserUser,
     /// The agents that can be let give it out.
