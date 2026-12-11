@@ -6,13 +6,15 @@ use gpui::{AnyElement, Context, Div, SharedString, StyledText, Window, div, prel
 use super::super::{
     agent_groups::{self, MachineHeader},
     components as ui,
-    design::{colors, tokens},
+    design::{self, colors, tokens},
     views::{self, Section, peer_rows},
 };
 use super::{NewPane, Purpose, catalog::*};
 
-impl Render for NewPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl NewPane {
+    /// The finder's card: its prompt, rows and keys, in the colours it is
+    /// drawn in.
+    fn card(&mut self, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let rows = self.rows();
         let keys: Vec<String> = rows.iter().map(row_key).collect();
@@ -401,7 +403,9 @@ impl Render for NewPane {
             self.purpose.escape()
         };
         let footer = ui::hint_row(&hints, escape.map(|action| ("esc", action.into())));
-        let card = div()
+        // Lifted as a quick view is: a step lighter than the panes in a dark
+        // theme; a light theme keeps its field colour.
+        div()
             .w_full()
             .max_w(px(t.size.prompt_column))
             .min_h_0()
@@ -409,13 +413,24 @@ impl Render for NewPane {
             .flex_col()
             .rounded(px(t.radius.popover))
             .overflow_hidden()
-            .bg(c.field)
+            .bg(if t.light { c.field } else { c.surface })
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(if t.light { c.line_strong } else { c.line })
             .shadow(ui::popover_shadow())
             .child(prompt)
-            .child(list.p(px(t.space.s6)))
-            .child(footer);
+            .child(
+                list.pt(px(t.space.s6))
+                    .px(px(t.space.s8))
+                    .pb(px(t.space.s6)),
+            )
+            .child(footer)
+    }
+}
+
+impl Render for NewPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (t, c) = (tokens(), colors());
+        let card = design::Lifted(design::with_lifted(|| self.card(cx)).into_any_element());
         let caption = ui::text(
             div()
                 .flex_shrink_0()

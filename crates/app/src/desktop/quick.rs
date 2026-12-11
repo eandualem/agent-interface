@@ -17,10 +17,9 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Element, ElementId, Entity,
-    FocusHandle, GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point, prelude::*, px,
-    size,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Entity, FocusHandle, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point,
+    prelude::*, px, size,
 };
 
 use super::{
@@ -1081,8 +1080,8 @@ impl Browser {
             // A press stays in the view, and never focuses the panel itself.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(measure)
-            .child(Lifted(content))
-            .children(over.into_iter().map(Lifted))
+            .child(design::Lifted(content))
+            .children(over.into_iter().map(design::Lifted))
             .children(grips)
     }
 
@@ -1336,68 +1335,6 @@ fn reshaped(
         },
         area,
     )
-}
-
-/// What a quick view draws, in the lifted colours.
-struct Lifted(AnyElement);
-
-impl IntoElement for Lifted {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for Lifted {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (
-            design::with_lifted(|| self.0.request_layout(window, cx)),
-            (),
-        )
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        design::with_lifted(|| self.0.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        design::with_lifted(|| self.0.paint(window, cx));
-    }
 }
 
 #[cfg(test)]

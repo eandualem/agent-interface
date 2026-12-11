@@ -9,7 +9,10 @@
 
 use std::sync::{LazyLock, Mutex, RwLock};
 
-use gpui::{FontWeight, Pixels, Rgba, px};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Rgba, Window, px,
+};
 use toml::{Table, Value};
 
 const SOURCE: &str = include_str!("../../assets/design/tokens.toml");
@@ -553,6 +556,66 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
     let drawn = draw();
     LIFTED.with(|scope| scope.set(outer));
     drawn
+}
+
+/// An element drawn in the lifted colours, as a quick view or the new-pane
+/// card: views and entities inside it read them from [`colors`] unaware.
+pub struct Lifted(pub AnyElement);
+
+impl IntoElement for Lifted {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Lifted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (with_lifted(|| self.0.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        with_lifted(|| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        with_lifted(|| self.0.paint(window, cx));
+    }
 }
 
 /// A dark theme's colours for a lifted view: its page a step lighter than
