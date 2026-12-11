@@ -977,7 +977,10 @@ capability, with **Let an agent give named browsers out**), **LIMITS**
 (**Keep agents on these sites**, and **Stop before the last button**, which
 asks the agent's browser tool to wait for you before posting, sending or
 paying), **RECENT USE**, and **Remove browser**, which asks before it signs
-out and deletes that Chrome.
+out and deletes that Chrome. If another window or client changed a browser's
+limits after its card was drawn, a switch there is not made: the card shows
+the limits as they are now and says so, and you switch again if you still
+want to.
 
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens

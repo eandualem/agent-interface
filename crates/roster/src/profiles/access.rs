@@ -799,6 +799,9 @@ pub enum Failure {
     Refused(Refusal),
     /// The record changed since the change was drawn up: what it holds now.
     Stale(Box<AgentAccess>),
+    /// A browser's policies changed since the change was drawn up: what
+    /// they are now, when the refusal could be read.
+    StalePolicies(Option<Box<super::browsers::CurrentPolicies>>),
     /// The connection failed, the change could not be sent, or Backbone
     /// gave no reason; a refusal without one keeps its status.
     Connection(Error),
@@ -1057,6 +1060,8 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         code: String,
         #[serde(borrow, default)]
         current_access: Option<&'a RawValue>,
+        #[serde(borrow, default)]
+        current_policies: Option<&'a RawValue>,
     }
     let detail = serde_json::from_slice::<Body>(&response.body)
         .map(|body| body.detail.get())
@@ -1066,6 +1071,11 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
         && stale.code == "stale_revision"
     {
+        // A browser's policies, not an agent's record.
+        if stale.current_policies.is_some() {
+            let current = serde_json::from_str(detail).ok().map(Box::new);
+            return Err(Failure::StalePolicies(current));
+        }
         let current = stale
             .current_access
             .and_then(|raw| serde_json::from_str(raw.get()).ok())

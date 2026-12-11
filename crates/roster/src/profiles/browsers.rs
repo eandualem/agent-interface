@@ -5,7 +5,8 @@
 //! and changed with `POST /api/browsers`, `POST /api/browsers/{id}/window`,
 //! `.../save` and `.../check`, `DELETE /api/browsers/{id}`,
 //! `DELETE /api/browsers/{id}/hold` (taking it back) and
-//! `PUT /api/browsers/{id}/policies`; older use is read with
+//! `PUT /api/browsers/{id}/policies`, which names the revision of the
+//! policies it changes; older use is read with
 //! `GET /api/browsers/{id}/sessions`. Who may use one is the agents' grants of
 //! kind `browser` naming it, and who may give it out the agents with the
 //! `named_browsers` capability, both changed on the access routes. Each
@@ -135,6 +136,10 @@ pub struct Detail {
     /// What its holder may do there.
     #[serde(default)]
     pub policies: Policies,
+    /// The revision of `policies`, which a change to them names; none from
+    /// a service before it.
+    #[serde(default)]
+    pub policies_revision: Option<u64>,
     /// Its latest sessions, the newest first.
     #[serde(default)]
     pub recent: Vec<Session>,
@@ -200,6 +205,18 @@ pub struct Policies {
     pub sites: Vec<String>,
     /// Posting, sending and paying wait for the owner.
     pub stop_before_last_button: bool,
+}
+
+/// A browser's policies as Backbone holds them now, after a change drawn up
+/// from an older revision of them was refused.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CurrentPolicies {
+    /// Their revision now.
+    #[serde(rename = "current_revision")]
+    pub revision: u64,
+    /// The policies.
+    #[serde(rename = "current_policies")]
+    pub policies: Policies,
 }
 
 /// Why a session ended.
@@ -406,10 +423,34 @@ impl Connection {
         self.browser_change("POST", browser_path(id, "/check")?, None)
     }
 
-    /// Set what the browser `id`'s holder may do there. Runs on an I/O worker.
-    pub fn set_browser_policies(&self, id: &str, policies: &Policies) -> Result<Detail, Failure> {
+    /// Set what the browser `id`'s holder may do there, as a change to the
+    /// policies at `revision`: Backbone refuses it once they have changed
+    /// since. Runs on an I/O worker.
+    pub fn set_browser_policies(
+        &self,
+        id: &str,
+        policies: &Policies,
+        revision: Option<u64>,
+    ) -> Result<Detail, Failure> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(flatten)]
+            policies: &'a Policies,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expected_revision: Option<u64>,
+        }
         let path = browser_path(id, "/policies")?;
-        self.browser_change("PUT", path, Some(json(policies)?))
+        let body = Body {
+            policies,
+            expected_revision: revision,
+        };
+        // A stale refusal here is always of the policies, even one that
+        // carries no current policies.
+        self.browser_change("PUT", path, Some(json(&body)?))
+            .map_err(|failure| match failure {
+                Failure::Stale(_) => Failure::StalePolicies(None),
+                other => other,
+            })
     }
 
     /// Take the browser `id` back from whoever holds it, closing their tabs.
