@@ -37,6 +37,9 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// A draft's pane and what its header calls it: a slot waiting for a
+    /// choice, drawn with a dashed edge.
+    pub draft: Option<(&'a str, &'static str)>,
 }
 
 /// A cell's colour by its character; `None` is the theme's text colour.
@@ -210,7 +213,8 @@ impl Browser {
     pub(super) fn card(leaf: &Leaf, cards: &Cards<'_>, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let id = leaf.id.clone();
-        let focused = leaf.id == cards.focus;
+        let draft = cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
+        let focused = leaf.id == cards.focus && !draft;
         let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();
@@ -222,6 +226,8 @@ impl Browser {
                     .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
         {
             c.attention
+        } else if draft {
+            ui::rule_strong()
         } else if focused {
             c.focus
         } else {
@@ -283,7 +289,8 @@ impl Browser {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(c.surface)
+            .when(!draft, |el| el.bg(c.surface))
+            .when(draft, |el| el.border_dashed())
             .rounded(px(t.radius.pane))
             .border(px(t.size.hairline))
             .border_color(border)
@@ -321,11 +328,27 @@ impl Browser {
                         }
                     };
                     if event.button == gpui::MouseButton::Left {
+                        // A pane beside a new one, even the one it was begun
+                        // beside, is chosen over it. The keys leave its finder
+                        // first; a terminal clicked takes them after this.
+                        let left_draft = !draft && browser.draft.is_some();
+                        if left_draft {
+                            browser.leave_draft();
+                            if let Some(focus) = &browser.navigation {
+                                window.focus(focus, cx);
+                            }
+                            cx.notify();
+                        }
                         select(browser, cx);
                         // Every pane header occupies the same top strip, including
                         // headers owned by information views. Capture only arms the
                         // gesture: ordinary clicks on header controls still work.
-                        let in_header = (is_view || settings::pane_headers() != PaneHeaders::Off)
+                        // A draft's header carries no gesture: it is not
+                        // a pane yet; nor does the click that leaves it, on
+                        // panes laid out around it.
+                        let in_header = !draft
+                            && !left_draft
+                            && (is_view || settings::pane_headers() != PaneHeaders::Off)
                             && browser
                                 .pane_bounds
                                 .borrow()
@@ -349,9 +372,12 @@ impl Browser {
                         } else if in_header {
                             browser.begin_pane_drag(origin.as_ref(), &leaf, event.position);
                         }
-                        // A view takes no keys: stop a terminal beside it
-                        // from receiving them once the view is selected.
-                        if is_view && let Some(focus) = &browser.navigation {
+                        // A view takes no keys, and a draft's finder takes
+                        // them through the panel: stop a terminal beside it
+                        // from receiving them once it is selected.
+                        if (is_view || draft)
+                            && let Some(focus) = &browser.navigation
+                        {
                             window.focus(focus, cx);
                         }
                     } else {
@@ -373,7 +399,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(!focused, |el| el.opacity(c.pane_dim))
+                    .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
             )
             // In hover mode the header overlays the top of the pane while it is
@@ -487,13 +513,18 @@ impl Browser {
                 .gap(px(t.space.s8))
                 .h(px(t.size.pane_header))
                 .px(px(t.space.s12))
-                .bg(c.surface)
+                .when(
+                    !cards.draft.is_some_and(|(pane, _)| pane == leaf.id),
+                    |el| el.bg(c.surface),
+                )
                 .text_color(c.muted)
                 .overflow_hidden()
                 .whitespace_nowrap(),
             &t.text.status,
         );
-        row = row.cursor(gpui::CursorStyle::OpenHand);
+        if !cards.draft.is_some_and(|(pane, _)| pane == leaf.id) {
+            row = row.cursor(gpui::CursorStyle::OpenHand);
+        }
         let icon_color = if focused { c.accent } else { c.muted };
         let title_color = if focused { c.text } else { c.text_2 };
         let windows = terminal
@@ -617,11 +648,13 @@ impl Browser {
                         t.size.icon - t.space.s2 / 2.0,
                         icon_color,
                     ))
-                    .child(div().text_color(title_color).child(if leaf.empty {
-                        "New pane"
-                    } else {
-                        "Terminal"
-                    }))
+                    .child(div().text_color(title_color).child(
+                        match cards.draft.filter(|(pane, _)| *pane == leaf.id) {
+                            Some((_, label)) => label,
+                            None if leaf.empty => "New pane",
+                            None => "Terminal",
+                        },
+                    ))
                     .child(
                         div()
                             .min_w_0()

@@ -3211,8 +3211,25 @@ subscription for the destination workspace; events from the previous subscriptio
 generation expire while the view and its conversation state remain intact.
 
 New Tab and Split controls capture the displayed workspace, selection and connection
-epoch. They refuse stale callbacks and recheck after consuming a pending library
-update, before creating a save intent. Keyboard commands capture at dispatch;
+epoch. They open a draft (`desktop/draft.rs`) that nothing saves: an empty leaf
+with its own ID, drawn as a tab of its own or split beside the focused pane, whose
+finder takes the keys. The draft keeps its captured target and is dropped when that
+target is no longer current, on Escape with nothing typed, by Close pane or Close
+tab, or by keyboard navigation, a click on another pane (which takes the keys from
+its finder), or going to an agent, a swarm tab, a profile view or a browser, even
+when the selection does not move. The draft is what is selected: Attach, Detach
+and a new tab's Rename do nothing while it shows, from keys or menus, divider and
+pane-header gestures do not start, and focus mode does not hide it or its
+neighbours. Its finder is exempt
+from pane retirement, which only knows saved leaves. A choice waits while another
+save runs or a failed one awaits retry, and a draft takes one choice only; otherwise it turns the captured target into
+the save intent, the new leaf taking the draft's ID. The draft stays drawn until
+that save lands and moves the selection; then, while the leaf is still the
+selected, empty pane of the same owner, the choice is replayed into it. Connections
+chosen where the workspace already has its pane goes there without a save. A
+workspace without tabs shows its first tab's draft, except under the covering first
+run or the profile flow. Creation refuses stale callbacks and rechecks after
+consuming a pending library update, before creating a save intent. Keyboard commands capture at dispatch;
 rendered buttons, Jump commands and tab options retain their displayed destination.
 Tab-menu listeners also retain the menu generation, so a retired listener cannot
 consume a replacement menu or its creation target. Name editors and inline pane

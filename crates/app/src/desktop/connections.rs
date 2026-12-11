@@ -1,7 +1,7 @@
 //! Navigation to the selected workspace's profile connections.
 
 use super::{
-    Browser, Selection, creation_origin, peer_inbox::Summary, views::peer_rows::Badge,
+    Browser, Selection, creation_origin, peer_inbox, peer_inbox::Summary, views::peer_rows::Badge,
     workspace_profiles::Route,
 };
 use agent_interface_core::{Layout, View, ViewKind, Workspace};
@@ -208,6 +208,37 @@ impl Browser {
         matches!(self.workspace_profiles.route(space), Route::Bound(_)).then_some(space)
     }
 
+    /// Whether the shown workspace already has its Connections pane.
+    pub(super) fn has_connections(&self) -> bool {
+        self.connections_workspace()
+            .is_some_and(|space| existing_pane(space, ViewKind::Connections).is_some())
+    }
+
+    /// Connections as a finder chose it, in the finder's pane `chooser` or
+    /// where [`place`] says; once it shows, it selects the chosen row.
+    pub(super) fn open_connections_choice(
+        &mut self,
+        selection: &Option<peer_inbox::Selection>,
+        chooser: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Select the row's peer only if it took the request.
+        let peer = selection.clone().and_then(|selection| {
+            let space = self.connections_workspace()?;
+            let (key, _, _) = self.peer_inboxes.get(&space.id)?;
+            Some((
+                space.id.clone(),
+                key.clone(),
+                peer_inbox::Opening::Peer(selection),
+            ))
+        });
+        let target = self.creation_target();
+        if self.open_connections(target.as_ref(), chooser, false, window, cx) && peer.is_some() {
+            self.peer_to_open = peer;
+        }
+    }
+
     pub(super) fn open_profile_connections(
         &mut self,
         profile: &str,
@@ -228,6 +259,7 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return;
         };
+        self.draft = None;
         let existing = layout
             .model()
             .workspace()
@@ -362,6 +394,8 @@ impl Browser {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
+        // Even to the pane it was begun from: opening a view leaves a draft.
+        self.draft = None;
         match place {
             Place::Existing(tab, leaf) => {
                 let model = self.layout.as_mut().unwrap().model_mut();

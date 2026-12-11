@@ -6,10 +6,10 @@ use agent_interface_core::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
-    Beside, Browser, Copy, Create, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
-    SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
-    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
-    settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
+    Beside, Browser, Copy, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache, SelectAll,
+    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
+    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
+    terminal, views, window_controls, workspace_profiles,
 };
 
 impl Render for Browser {
@@ -103,6 +103,8 @@ impl Render for Browser {
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
+        // Before the keys are given back: a dropped draft may have had them.
+        self.sync_draft(window, cx);
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -739,13 +741,16 @@ impl Render for Browser {
                                         )
                                         && !browser.window_hidden
                                         && let Some(layout) = &mut browser.layout
+                                        // A draft shows the panes beside it.
                                         && (!layout.model().focus_mode()
+                                            || browser.draft.is_some()
                                             || layout
                                                 .model()
                                                 .tab()
                                                 .is_some_and(|tab| tab.focus == leaf))
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
+                                        browser.leave_draft();
                                         // GPUI also handles key equivalents forwarded by
                                         // child webviews. Leave any terminal's dispatch
                                         // path without changing AppKit's first responder.
@@ -763,13 +768,18 @@ impl Render for Browser {
             }
             self.reconcile.view_origins_key = origin_key;
         }
-        let focused = self.layout.as_ref().and_then(|layout| {
-            let model = layout.model();
-            model
-                .focus_mode()
-                .then(|| model.tab().map(|tab| tab.focus.clone()))
-                .flatten()
-        });
+        // A draft is drawn with the panes it stands among, expanded or not.
+        let focused = self
+            .layout
+            .as_ref()
+            .filter(|_| self.draft.is_none())
+            .and_then(|layout| {
+                let model = layout.model();
+                model
+                    .focus_mode()
+                    .then(|| model.tab().map(|tab| tab.focus.clone()))
+                    .flatten()
+            });
         // A workspace whose profile is unavailable shows no pane: its
         // browsers stop being watched.
         let shown_browsers = if self.profile_content_unavailable() {
@@ -855,7 +865,7 @@ impl Render for Browser {
                 let agents = self
                     .layout
                     .as_ref()
-                    .and_then(|layout| layout.model().workspace_for_pane(&id))
+                    .and(self.pane_workspace(&id))
                     .and_then(|space| self.workspace_agents(space))
                     .cloned()
                     .unwrap_or_default();
@@ -901,7 +911,11 @@ impl Render for Browser {
                             .map_or(workspace_profiles::Owner::Standalone, |c| {
                                 workspace_profiles::Owner::Bound(c.connection_key())
                             });
-                        if browser.pane_owner(&pane) != Some(expected) {
+                        if browser.pane_owner(&pane).as_ref() != Some(&expected) {
+                            return;
+                        }
+                        if browser.draft_pane(&pane).is_some() {
+                            browser.choose_in_draft(event, went, expected, window, cx);
                             return;
                         }
                         // What opens outside the pane's own place, such as a
@@ -914,108 +928,7 @@ impl Render for Browser {
                                     .and_then(|layout| layout.model().tab())
                                     .is_some_and(|selected| &selected.id == tab)
                         });
-                        match event {
-                            new_pane::NewPaneEvent::OpenTerminal => {
-                                browser.open_terminal_in_empty(&pane, window, cx)
-                            }
-                            new_pane::NewPaneEvent::Remote(name, remote) => {
-                                if browser.attach_into(
-                                    &pane,
-                                    name,
-                                    Some(remote.clone()),
-                                    window,
-                                    cx,
-                                ) && let Some((profile, agent)) = went.as_ref()
-                                {
-                                    recent_agents::went_to(profile, agent);
-                                }
-                            }
-                            new_pane::NewPaneEvent::Attach(name) => {
-                                if browser.attach_into(&pane, name, None, window, cx)
-                                    && let Some((profile, agent)) = went.as_ref()
-                                {
-                                    recent_agents::went_to(profile, agent);
-                                }
-                            }
-                            // Routed by the shown workspace's roster, so
-                            // only while the pane's workspace is shown.
-                            new_pane::NewPaneEvent::Browser(_) if !placed => {}
-                            new_pane::NewPaneEvent::Browser(agent) => {
-                                match browser.browser_route(agent) {
-                                    Some(browser_view::BrowserRoute::Clean) => {
-                                        browser.open_clean_browser(agent, Some(&pane), window, cx)
-                                    }
-                                    Some(browser_view::BrowserRoute::Session) => {
-                                        browser.show_agent_browser_in(&pane, agent, cx)
-                                    }
-                                    // A profile's roster not read yet: no
-                                    // session file stands in for its record.
-                                    None => {}
-                                }
-                            }
-                            new_pane::NewPaneEvent::Swarm {
-                                initiator,
-                                name,
-                                members,
-                            } => {
-                                if !placed {
-                                    return;
-                                }
-                                let target = browser.creation_target();
-                                browser.open_swarm_tab(
-                                    (initiator.as_str(), name.as_str(), members.as_slice()),
-                                    target.as_ref(),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            new_pane::NewPaneEvent::Connections(selection) => {
-                                if !placed {
-                                    return;
-                                }
-                                // Once the pane shows Connections, select the row's peer,
-                                // only if it took the request.
-                                let peer = selection.clone().and_then(|selection| {
-                                    let space = browser.connections_workspace()?;
-                                    let (key, _, _) = browser.peer_inboxes.get(&space.id)?;
-                                    Some((
-                                        space.id.clone(),
-                                        key.clone(),
-                                        peer_inbox::Opening::Peer(selection),
-                                    ))
-                                });
-                                let target = browser.creation_target();
-                                if browser.open_connections(
-                                    target.as_ref(),
-                                    Some(&pane),
-                                    false,
-                                    window,
-                                    cx,
-                                ) && peer.is_some()
-                                {
-                                    browser.peer_to_open = peer;
-                                }
-                            }
-                            new_pane::NewPaneEvent::OpenView(view) => {
-                                browser.open_view(&pane, view.clone(), window, cx);
-                            }
-                            new_pane::NewPaneEvent::OpenSection(section) => browser
-                                .open_workspace_on(
-                                    &pane,
-                                    views::Opening::Section(*section),
-                                    window,
-                                    cx,
-                                ),
-                            new_pane::NewPaneEvent::OpenLink(link) => browser.open_workspace_on(
-                                &pane,
-                                views::Opening::Link(link.clone()),
-                                window,
-                                cx,
-                            ),
-                            new_pane::NewPaneEvent::Settings => {
-                                window.dispatch_action(Box::new(OpenSettings), cx);
-                            }
-                        }
+                        browser.new_pane_choice(&pane, event, went, placed, window, cx);
                     });
                 self.new_panes.insert(id, (chooser, events));
             }
@@ -1029,9 +942,7 @@ impl Render for Browser {
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.model().workspace_for_pane(id))
+                .pane_workspace(id)
                 .and_then(|space| self.peer_inboxes.get(&space.id))
                 .and_then(|(_, inbox, _)| {
                     inbox
@@ -1041,7 +952,19 @@ impl Render for Browser {
                         .map(views::peer_rows::entries)
                 })
                 .unwrap_or_default();
+            let purpose = match self.draft_pane(id) {
+                Some(draft) if draft.split.is_some() => new_pane::Purpose::NewPane,
+                Some(_) if self.first_tab() => new_pane::Purpose::FirstTab(
+                    self.layout
+                        .as_ref()
+                        .and_then(|layout| layout.model().workspace())
+                        .map_or_else(Default::default, |space| space.name.clone().into()),
+                ),
+                Some(_) => new_pane::Purpose::NewTab,
+                None => new_pane::Purpose::Pane,
+            };
             chooser.update(cx, |chooser, cx| {
+                chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
                     !self.window_hidden && expanded.is_none_or(|focused| focused == id),
                     cx,
@@ -1050,6 +973,7 @@ impl Render for Browser {
                 chooser.set_connections(connections, cx);
             });
         }
+        self.open_draft_choice(window, cx);
         if let Some(request) = self.shell_to_open.take()
             && matches!(self.pane_connection(&request.id), Ok(None))
             && let Some(layout) = &self.layout
@@ -1302,8 +1226,10 @@ impl Render for Browser {
                     }
                     // Escape restores the pane layout before the reader or terminal
                     // handles it. Open dialogs and menus retain their own Escape above.
+                    // A draft's finder has its own Escape.
                     if key.key == "escape"
                         && !key.modifiers.modified()
+                        && browser.draft.is_none()
                         && (browser
                             .navigation
                             .as_ref()
@@ -1344,15 +1270,28 @@ impl Render for Browser {
                             true
                         }
                         Some(shortcuts::Command::NewTab) => {
-                            browser.create(Create::Tab, window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(None, target.as_ref(), window, cx);
                             true
                         }
                         Some(shortcuts::Command::SplitRight) => {
-                            browser.create(Create::Split(Direction::Right), window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(
+                                Some(Direction::Right),
+                                target.as_ref(),
+                                window,
+                                cx,
+                            );
                             true
                         }
                         Some(shortcuts::Command::SplitBelow) => {
-                            browser.create(Create::Split(Direction::Below), window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(
+                                Some(Direction::Below),
+                                target.as_ref(),
+                                window,
+                                cx,
+                            );
                             true
                         }
                         Some(shortcuts::Command::Attach) => {
@@ -1438,6 +1377,9 @@ impl Render for Browser {
                         .layout
                         .as_mut()
                         .is_some_and(|layout| layout.navigate_mut(|m| navigate_key(m, key)));
+                    if navigated {
+                        browser.leave_draft();
+                    }
                     if sidebar || navigated {
                         // Keyboard navigation needs the same native responder
                         // handoff as a click outside the HTML document.
@@ -1573,6 +1515,91 @@ pub(super) fn navigate_key(
 }
 
 impl Browser {
+    /// Open what was chosen in the empty pane `pane`. `placed`: its
+    /// workspace and tab are still shown, as what opens outside the pane's
+    /// own place, such as a tab, needs.
+    pub(super) fn new_pane_choice(
+        &mut self,
+        pane: &str,
+        event: &new_pane::NewPaneEvent,
+        went: Option<(String, String)>,
+        placed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let browser = self;
+        let pane = pane.to_owned();
+        match event {
+            new_pane::NewPaneEvent::OpenTerminal => {
+                browser.open_terminal_in_empty(&pane, window, cx)
+            }
+            new_pane::NewPaneEvent::Remote(name, remote) => {
+                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
+                    && let Some((profile, agent)) = went.as_ref()
+                {
+                    recent_agents::went_to(profile, agent);
+                }
+            }
+            new_pane::NewPaneEvent::Attach(name) => {
+                if browser.attach_into(&pane, name, None, window, cx)
+                    && let Some((profile, agent)) = went.as_ref()
+                {
+                    recent_agents::went_to(profile, agent);
+                }
+            }
+            // Routed by the shown workspace's roster, so
+            // only while the pane's workspace is shown.
+            new_pane::NewPaneEvent::Browser(_) if !placed => {}
+            new_pane::NewPaneEvent::Browser(agent) => {
+                match browser.browser_route(agent) {
+                    Some(browser_view::BrowserRoute::Clean) => {
+                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                    }
+                    Some(browser_view::BrowserRoute::Session) => {
+                        browser.show_agent_browser_in(&pane, agent, cx)
+                    }
+                    // A profile's roster not read yet: no
+                    // session file stands in for its record.
+                    None => {}
+                }
+            }
+            new_pane::NewPaneEvent::Swarm {
+                initiator,
+                name,
+                members,
+            } => {
+                if !placed {
+                    return;
+                }
+                let target = browser.creation_target();
+                browser.open_swarm_tab(
+                    (initiator.as_str(), name.as_str(), members.as_slice()),
+                    target.as_ref(),
+                    window,
+                    cx,
+                );
+            }
+            new_pane::NewPaneEvent::Connections(selection) => {
+                if placed {
+                    browser.open_connections_choice(selection, Some(&pane), window, cx);
+                }
+            }
+            new_pane::NewPaneEvent::OpenView(view) => {
+                browser.open_view(&pane, view.clone(), window, cx);
+            }
+            new_pane::NewPaneEvent::OpenSection(section) => {
+                browser.open_workspace_on(&pane, views::Opening::Section(*section), window, cx)
+            }
+            new_pane::NewPaneEvent::OpenLink(link) => {
+                browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
+            }
+            new_pane::NewPaneEvent::Settings => {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            }
+            // A saved empty pane is closed as any pane is.
+            new_pane::NewPaneEvent::Dismiss => {}
+        }
+    }
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that

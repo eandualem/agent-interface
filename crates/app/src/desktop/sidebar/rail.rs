@@ -9,7 +9,6 @@ use super::super::{
     design::{colors, tokens},
 };
 use super::tab_needs_you_in;
-use crate::desktop::layout_edit::Create;
 
 /// A rail button: a tab's number, an agent or Connections.
 fn rail_button(id: impl Into<SharedString>, selected: bool) -> gpui::Stateful<gpui::Div> {
@@ -180,7 +179,7 @@ impl Browser {
                 .mt(px(t.space.s6))
                 .tooltip(tip("New tab"))
                 .on_click(cx.listener(move |browser, _, window, cx| {
-                    browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                    browser.begin_draft(None, creation.as_ref(), window, cx)
                 })),
         )
         .into_any_element()

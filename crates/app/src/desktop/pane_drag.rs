@@ -431,11 +431,16 @@ impl Browser {
     }
 
     pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_core::Leaf> {
+        // A draft's panes stand in place of the selected tab's.
         let mut leaves: Vec<_> = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().tab())
-            .map(|tab| tab.tree.leaves().into_iter().cloned().collect())
+            .draft_tree()
+            .or_else(|| {
+                self.layout
+                    .as_ref()
+                    .and_then(|layout| layout.model().tab())
+                    .map(|tab| tab.tree.clone())
+            })
+            .map(|tree| tree.leaves().into_iter().cloned().collect())
             .unwrap_or_default();
         // As the layout has it now, wherever in the workspace it is.
         if let Some(visitor) = self.pane_drag.as_ref().and_then(Drag::visitor)

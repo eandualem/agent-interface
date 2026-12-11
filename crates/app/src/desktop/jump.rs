@@ -329,7 +329,11 @@ impl Browser {
             }
             Target::Agent(target) => self.go_to_agent_target(&target, window, cx),
             Target::Command(action, target) => {
-                self.create_from(action, target.as_ref(), window, cx)
+                let split = match action {
+                    Create::Tab => None,
+                    Create::Split(direction) => Some(direction),
+                };
+                self.begin_draft(split, target.as_ref(), window, cx);
             }
             Target::Connections(target) => {
                 self.open_connections(Some(&target), None, false, window, cx);

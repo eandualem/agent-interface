@@ -470,7 +470,7 @@ mod gpui_tests {
                 pane.placement = None;
                 let view = cx.entity();
                 cx.subscribe(&view, move |_, _, event, _| {
-                    events_sink.borrow_mut().push(clone_event(event));
+                    events_sink.borrow_mut().push(event.clone());
                 })
                 .detach();
                 pane
@@ -524,29 +524,6 @@ mod gpui_tests {
             });
             vcx.run_until_parked();
             drop(self.server);
-        }
-    }
-
-    fn clone_event(event: &NewPaneEvent) -> NewPaneEvent {
-        match event {
-            NewPaneEvent::OpenTerminal => NewPaneEvent::OpenTerminal,
-            NewPaneEvent::Attach(s) => NewPaneEvent::Attach(s.clone()),
-            NewPaneEvent::Remote(a, b) => NewPaneEvent::Remote(a.clone(), b.clone()),
-            NewPaneEvent::OpenView(v) => NewPaneEvent::OpenView(v.clone()),
-            NewPaneEvent::OpenSection(s) => NewPaneEvent::OpenSection(*s),
-            NewPaneEvent::Settings => NewPaneEvent::Settings,
-            NewPaneEvent::Browser(s) => NewPaneEvent::Browser(s.clone()),
-            NewPaneEvent::Swarm {
-                initiator,
-                name,
-                members,
-            } => NewPaneEvent::Swarm {
-                initiator: initiator.clone(),
-                name: name.clone(),
-                members: members.clone(),
-            },
-            NewPaneEvent::Connections(s) => NewPaneEvent::Connections(s.clone()),
-            NewPaneEvent::OpenLink(link) => NewPaneEvent::OpenLink(link.clone()),
         }
     }
 

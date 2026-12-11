@@ -49,6 +49,10 @@ impl Browser {
         if self.quick.open().is_some() {
             return self.close_quick(cx);
         }
+        // A new tab or pane waiting for a choice goes before anything saved.
+        if self.drop_draft(cx) {
+            return;
+        }
         if self.saving || self.save_failed || self.close_pending {
             return;
         }
@@ -158,7 +162,8 @@ impl Browser {
     }
 
     pub(super) fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed || self.settings.is_some() {
+        // A draft is what is selected: it has no session to detach.
+        if self.saving || self.save_failed || self.settings.is_some() || self.draft.is_some() {
             return;
         }
         self.close_quick_for_command(window, cx);
@@ -233,6 +238,9 @@ impl Browser {
             return;
         }
         self.close_quick_for_command(window, cx);
+        if self.drop_draft(cx) {
+            return;
+        }
         self.close_tab_id(None, window, cx);
     }
 
@@ -628,7 +636,12 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving || self.save_failed || self.editing.is_some() {
+        // A new tab's draft, selected in place of the tab, has no name yet.
+        let drafting = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.split.is_none());
+        if self.saving || self.save_failed || self.editing.is_some() || tab && drafting {
             return;
         }
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
@@ -803,6 +816,7 @@ impl Browser {
         self.save(cx);
     }
 
+    #[cfg(test)]
     pub(super) fn create(&mut self, action: Create, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.creation_target();
         self.create_from(action, target.as_ref(), window, cx);
@@ -812,6 +826,18 @@ impl Browser {
         &mut self,
         action: Create,
         target: Option<&creation_origin::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_with(action, target, None, window, cx);
+    }
+
+    /// [`Self::create_from`], the new pane taking the identity `pane` when given.
+    pub(super) fn create_with(
+        &mut self,
+        action: Create,
+        target: Option<&creation_origin::Target>,
+        pane: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -843,7 +869,7 @@ impl Browser {
             return;
         };
         self.creation_from = Some(Selection::capture(layout.model()));
-        self.pending_creation = Some((action, cwd));
+        self.pending_creation = Some((action, cwd, pane));
         self.editing = None;
         self.chooser = None;
         self.tab_menu = None;
@@ -934,6 +960,8 @@ impl Browser {
             return;
         };
         if let Some(tab) = existing {
+            // Even the tab it was begun from: going there leaves the draft.
+            self.draft = None;
             self.reset_focus |= layout.model_mut().choose_tab(&tab);
             cx.notify();
             return;
@@ -1341,6 +1369,7 @@ impl Browser {
             self.openings.remove(&pane);
         }
         self.pending_creation = None;
+        self.draft_choice = None;
         self.unsaved_feeds.clear();
         self.feeds_saving = false;
         self.creation_from = None;

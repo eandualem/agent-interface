@@ -1,8 +1,6 @@
 //! Backbone view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
-use gpui::{
-    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative,
-};
+use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
 use super::{icon, key_hint, keycap, selection_ring, text};
@@ -1060,33 +1058,6 @@ pub fn choice_peek_slot() -> Div {
     div().flex_shrink_0().w(px(tokens().size.icon_button))
 }
 
-/// The new-pane prompt's frame: a field with the accent border and halo.
-pub fn prompt_frame() -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.prompt))
-            .px(px(t.space.s12))
-            .rounded(px(t.radius.pane))
-            .bg(c.field)
-            .border(px(t.size.hairline))
-            .border_color(c.accent)
-            .shadow(vec![BoxShadow {
-                color: c.focus_halo.into(),
-                offset: gpui::point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(t.size.focus_halo),
-                inset: false,
-            }])
-            .text_color(c.text),
-        &t.text.row,
-    )
-}
-
 /// The frame of a chooser row: transparent, or filled with the accent ring
 /// when selected.
 pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
@@ -1138,20 +1109,31 @@ pub fn filter_frame() -> Div {
     .child(icon("search", t.size.icon, c.muted))
 }
 
-/// A centred row of keys and what they do, then a closing note. A hint
-/// marked `true` is in the accent: what its key does on the selected row.
-pub fn hint_bar(
+/// A row of keys and what they do, then at its far end one more: what
+/// Escape does. A hint marked `true` is in the accent: what its key does on
+/// the selected row.
+pub fn hint_row(
     hints: &[(&'static str, SharedString, bool)],
-    note: impl Into<SharedString>,
+    end: Option<(&'static str, SharedString)>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
-    let mut bar = text(
+    let hint = |key: &'static str, action: SharedString, accent: bool| {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .when(accent, |hint| hint.text_color(c.accent_text))
+            .child(key_hint(key).text_color(if accent { c.accent_text } else { c.text_2 }))
+            .child(action)
+    };
+    let mut row = text(
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s16))
-            .px(px(t.space.s10))
+            .px(px(t.space.s14))
             .h(px(t.size.hint_bar))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -1159,31 +1141,12 @@ pub fn hint_bar(
             .overflow_hidden()
             .whitespace_nowrap(),
         &t.text.meta,
-    )
-    // Centred by two spacers that close up in a narrow pane, so the keys
-    // then start at its left edge instead of running off both.
-    .child(div().flex_1());
+    );
     for (key, action, accent) in hints {
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s4))
-                .when(*accent, |hint| hint.text_color(c.accent_text))
-                .child(key_hint(*key).text_color(if *accent { c.accent_text } else { c.text_2 }))
-                .child(action.clone()),
-        );
+        row = row.child(hint(key, action.clone(), *accent));
     }
-    // The note gives way first, so a narrow pane keeps the keys.
-    bar.child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(note.into()),
-    )
-    .child(div().flex_1())
+    row.child(div().flex_1())
+        .children(end.map(|(key, action)| hint(key, action, false)))
 }
 
 /// A label and its value, one line of an agent's facts.

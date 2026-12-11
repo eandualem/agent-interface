@@ -114,17 +114,24 @@ fn identity() -> String {
 }
 
 fn leaf(cwd: String, empty: bool) -> Leaf {
-    Leaf {
-        id: identity(),
-        attachment: None,
-        cwd: Some(cwd),
-        empty,
-        view: None,
+    Leaf::new(cwd, empty)
+}
+
+impl Leaf {
+    /// A new pane with a fresh identity: an ordinary shell in `cwd`, or the
+    /// new-pane chooser when `empty`.
+    pub fn new(cwd: String, empty: bool) -> Self {
+        Self {
+            id: identity(),
+            attachment: None,
+            cwd: Some(cwd),
+            empty,
+            view: None,
+        }
     }
 }
 
-fn tab(name: Option<String>, cwd: String, empty: bool) -> Tab {
-    let pane = leaf(cwd, empty);
+fn tab(name: Option<String>, pane: Leaf) -> Tab {
     Tab {
         id: identity(),
         name: name
@@ -142,7 +149,7 @@ impl Layout {
     /// shell reference. `cwd` must be an absolute, NUL-free working directory.
     /// This creates records only; it does not initialize a database or shell.
     pub fn initial(cwd: String) -> Self {
-        let tab = tab(None, cwd, false);
+        let tab = tab(None, leaf(cwd, false));
         let space = Workspace {
             id: identity(),
             name: "Workspace 1".into(),
@@ -564,10 +571,15 @@ impl Layout {
     /// by the caller; persisted-schema validation remains required before saving.
     /// Returns false only when there is no workspace.
     pub fn add_tab(&mut self, name: Option<String>, cwd: String, empty: bool) -> bool {
+        self.add_tab_with(name, leaf(cwd, empty))
+    }
+
+    /// [`Self::add_tab`] with the tab's one pane given.
+    pub fn add_tab_with(&mut self, name: Option<String>, pane: Leaf) -> bool {
         let Some(space) = self.workspace_mut() else {
             return false;
         };
-        let tab = tab(name, cwd, empty);
+        let tab = tab(name, pane);
         space.selected = tab.id.clone();
         space.tabs.push(tab);
         true
@@ -684,21 +696,18 @@ impl Layout {
     /// The caller supplies cwd and checks schema limits before persisting.
     /// Returns false if the arrangement has no workspace or focused leaf.
     pub fn split(&mut self, direction: Direction, cwd: String, empty: bool) -> bool {
+        self.split_with(direction, leaf(cwd, empty))
+    }
+
+    /// [`Self::split`] with the new pane given.
+    pub fn split_with(&mut self, direction: Direction, pane: Leaf) -> bool {
         let Some(tab) = self.tab_mut() else {
-            return self.add_tab(None, cwd, empty);
+            return self.add_tab_with(None, pane);
         };
-        let Some(target) = find_leaf(&mut tab.tree, &tab.focus) else {
+        let focus = pane.id.clone();
+        if !tab.tree.split_at(&tab.focus.clone(), direction, pane) {
             return false;
-        };
-        let added = leaf(cwd, empty);
-        let focus = added.id.clone();
-        *target = Node::Split {
-            id: identity(),
-            direction,
-            ratio: 0.5,
-            first: Box::new(target.clone()),
-            second: Box::new(Node::Leaf(added)),
-        };
+        }
         tab.focus = focus;
         tab.expanded = false;
         true
@@ -943,6 +952,22 @@ fn find_leaf<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Node> {
 }
 
 impl Node {
+    /// Put `pane` beside the leaf `target`, in a new split of equal halves
+    /// with `target` first. False when the tree has no such leaf.
+    pub fn split_at(&mut self, target: &str, direction: Direction, pane: Leaf) -> bool {
+        let Some(target) = find_leaf(self, target) else {
+            return false;
+        };
+        *target = Node::Split {
+            id: identity(),
+            direction,
+            ratio: 0.5,
+            first: Box::new(target.clone()),
+            second: Box::new(Node::Leaf(pane)),
+        };
+        true
+    }
+
     /// This tree without the leaf `target`: its sibling takes the place of
     /// their split. `None` when the tree was only that leaf.
     pub fn without_leaf(self, target: &str) -> Option<Node> {

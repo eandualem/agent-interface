@@ -261,7 +261,7 @@ group!(
         view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
-        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number,
+        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number, finder_top: f32 = number,
         prompt_field: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
         filter: f32 = number,
         choice_row: f32 = number, hint_bar: f32 = number,

@@ -446,7 +446,8 @@ impl Browser {
     }
 
     pub(super) fn open_attach(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        // A draft is what is selected: its finder offers what to attach.
+        if self.saving || self.save_failed || self.draft.is_some() {
             return;
         }
         let origin = self.pane_navigation_origin(pane);
@@ -639,7 +640,8 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving || self.save_failed {
+        // A draft's panes are drawn, not the tab's: no edit while it shows.
+        if self.saving || self.save_failed || self.draft.is_some() {
             return;
         }
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
