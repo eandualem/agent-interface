@@ -90,8 +90,7 @@ impl Browser {
         let (t, c) = (tokens(), colors());
         let name = entry.name.as_deref();
         let unnamed = name.is_none_or(|s| s.trim().is_empty());
-        let mark = ui::profile_mark(name.unwrap_or_default(), t.size.agent_symbol)
-            .when(unnamed, |mark| mark.border_dashed().border_color(c.faint));
+        let mark = peer_rows::peer_mark(name, t.size.agent_symbol);
         if let Some(edit) = self.peer_edit.as_ref().filter(|e| e.target.matches(&entry)) {
             let field = edit.field.clone();
             let input = ui::field_frame(true)
@@ -286,11 +285,6 @@ impl Browser {
                     ui::mono(peer_rows::fingerprint(&row.peer_id)),
                 ))
                 .child(ui::menu_rule())
-                .child(item(
-                    "arrow-up-right",
-                    "Open in Connections",
-                    Action::Open(false),
-                ))
                 .when(row.renamable, |m| {
                     m.child(item("pencil", "Rename…", Action::Rename))
                 })

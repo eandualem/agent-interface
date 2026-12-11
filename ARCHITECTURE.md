@@ -2674,6 +2674,11 @@ concurrent edits that would leave two Connections panes in one workspace. It
 saves the pane as an extension on an empty chooser so earlier schema-v2 readers
 can reopen the library. Folded sidebar sections retain their state in each window's Browser.
 
+The sidebar and new-pane chooser use the shared inbox's set of connected
+profile IDs to omit superseded requests and disconnected generations.
+They compare full IDs and keep pending requests and reviews. The pane
+builds its list from the complete overview, including earlier generations.
+
 The sidebar (`peer_panel.rs`) defers a single click on a renamable row for
 the system double-click interval on macOS and GPUI's interval on Linux.
 Another press cancels the pending open. Menu actions and edits recheck the

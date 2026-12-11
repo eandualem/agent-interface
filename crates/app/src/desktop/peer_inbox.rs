@@ -67,6 +67,7 @@ pub(super) enum Opening {
 pub(super) struct Summary {
     pub overview: api::Overview,
     counts: HashMap<String, usize>,
+    connected: HashSet<String>,
 }
 
 impl Summary {
@@ -77,7 +78,17 @@ impl Summary {
 
     /// A summary from records already at hand, such as the pane's preview.
     pub(super) fn with_counts(overview: api::Overview, counts: HashMap<String, usize>) -> Self {
-        Self { overview, counts }
+        let connected = overview
+            .connections
+            .iter()
+            .filter(|p| p.state == "connected")
+            .map(|p| p.connection.peer_id.clone())
+            .collect();
+        Self {
+            overview,
+            counts,
+            connected,
+        }
     }
 
     fn read(c: &Connection) -> Result<Self, Error> {
@@ -106,7 +117,11 @@ impl Summary {
                 before = Some(cursor);
             }
         }
-        Ok(Self { overview, counts })
+        Ok(Self::with_counts(overview, counts))
+    }
+
+    pub fn is_connected(&self, peer_id: &str) -> bool {
+        self.connected.contains(peer_id)
     }
 
     /// Messages and shares from peers waiting for the owner's review.
@@ -131,7 +146,11 @@ impl Summary {
         self.overview
             .invitations
             .iter()
-            .filter(|r| r.direction == api::Direction::Outgoing && r.state == "declined")
+            .filter(|r| {
+                r.direction == api::Direction::Outgoing
+                    && r.state == "declined"
+                    && !self.is_connected(&r.peer_id)
+            })
             .count()
     }
 

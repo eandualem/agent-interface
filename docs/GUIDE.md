@@ -781,18 +781,21 @@ header says **Couldn't close it**, and pointing at that gives the reason. When t
 **Connections** shows a profile's links with other Agent Backbone profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
 by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
-section lists each connection and request by name with what waits on you.
+section lists connections and requests by name with what waits on you.
+When a profile is connected, earlier ended requests and connections for
+the same ID stay in the pane under **Ended**. Pending requests and reviews
+remain in the sidebar.
 Clicking one opens it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
 pane you are in, and Option-click opens it in a new tab instead.
 
-Unnamed sidebar rows show the first and last four characters of the ID.
-Right-click a row or point to it and click **⋯** to open it in Connections
-or copy the full connection ID. For a connected profile, **Disconnect…**
-opens a confirmation in the pane. You can rename a connected profile or a
-pending request you sent by double-clicking the row or choosing **Rename…**.
-Press Enter to save or Escape to cancel. If saving fails, the field keeps
-your text and shows the reason and **Try again**.
+Unnamed sidebar rows show a link icon and the first and last four characters
+of the ID. Double-click a connected profile or a pending request you sent
+to rename it right in the sidebar. You can also right-click the row or click
+**⋯** and choose **Rename…**. Press Enter to save or Escape to cancel.
+If saving fails, the field keeps your text and shows the reason and **Try again**.
+The same menu lets you copy the full connection ID. For a connected profile,
+**Disconnect…** opens a confirmation in the pane.
 
 The pane opens on a list of every connection and request, grouped as **Needs
 you** (a request to answer, or messages waiting for your review), **Connected**,
