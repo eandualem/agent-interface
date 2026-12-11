@@ -278,7 +278,8 @@ shows why under that secret.
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
 small or too large, such as a 4K display under WSL. **Themes.** Settings ›
-Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
+Appearance groups themes into dark and light previews. It includes the two
+defaults, twelve popular themes (Dracula, One Dark,
 Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
 your own. Click one to use it everywhere at once. **Customize…** copies the
 chosen theme into a JSON file of your own and opens it in the editor (for your
@@ -286,10 +287,9 @@ own themes, **Edit JSON** opens it in the editor), where
 you can change any colour, the interface and terminal fonts, type sizes and
 spacing; Command-S (Control-S on Linux) saves and applies it, **Revert**
 restores the editor's last saved text, and the editor
-shows a mistake, marking its line when it can. When VS Code is installed,
-**Import from VS Code** brings in the colour theme you use there in one
-click (its tooltip names it); **Import VS Code theme file…** does the same for any colour theme file
-you choose. Your themes are files in `agent-interface/themes/` beside the
+shows a mistake, marking its line when it can. Choose **Import → From VS Code**
+to bring in the active theme when the app can find it, or **Import → VS Code
+theme file…** to choose a file. Your themes are files in `agent-interface/themes/` beside the
 settings file; [Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their
 colours remain from the previous theme, finish the current work and restart

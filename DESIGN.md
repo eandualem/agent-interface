@@ -374,6 +374,9 @@ shows the same screens across the content area.
   saved when the drag ends.
 - Settings (Command-comma or the switcher's sliders) apply at once to every
   window and are saved in `~/.config/agent-interface/settings.toml`.
+  The page list and grouped cards use the panel colour on the lifted surface.
+  A rule separates the page title from its scrolling content. Appearance shows
+  up to five miniature windows per row, grouped by the resolved theme type.
 
 ## Icons
 

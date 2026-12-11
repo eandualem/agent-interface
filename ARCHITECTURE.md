@@ -604,6 +604,9 @@ the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
 appearance changes, never per cell. Files are saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.
+The Appearance picker keeps each readable theme’s resolved colours and light
+or dark type together. It refreshes those previews on opening Settings and
+after a theme is created, imported or saved, without re-reading files on paint.
 
 Agent Backbone is reached only through a profile the service serves. The
 `roster::profiles` adapter reads `backbone profiles list --json` and

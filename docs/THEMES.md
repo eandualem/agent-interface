@@ -15,12 +15,13 @@ the editor; when one of your own themes is selected, **Edit JSON** opens it in
 the editor. In the editor, **Revert** restores the editor's last saved
 text, and choosing **Back**, closing Settings or quitting with unsaved changes
 asks you to confirm with **Discard changes** (or a second close or quit);
-switching to another Settings page keeps the open editor as it is. The import
-buttons make a theme from a VS Code colour theme: **Import from VS Code**
-for the theme you use there (its name is in the tooltip), or **Import VS Code theme file…** for any theme
-file. You can also write a file yourself. Settings reads the folder when you
-open it, so close and reopen Settings to see a file you added there
-yourself.
+switching to another Settings page keeps the open editor as it is.
+
+The **Import** menu offers **From VS Code** when the app finds your current
+VS Code colour theme. Its tooltip names the theme. Choose **VS Code theme file…**
+to import a file instead. You can also write a file yourself. Settings reads
+the folder when you open it, so close and reopen Settings to see a file you
+added there yourself.
 
 ## The theme file
 
