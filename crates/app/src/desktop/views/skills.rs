@@ -405,7 +405,10 @@ fn detail(
         (None, Some((_, place))) => facts.child(format!("every {} agent", place.label)),
         (None, None) => facts,
     }
-    .child(mono(folder.clone()).text_color(c.muted));
+    // A skill kept without a folder has only its name.
+    .when(folder != &name, |el| {
+        el.child(mono(folder.clone()).text_color(c.muted))
+    });
     let card = ui::info_card()
         .child(div().text_color(c.text_2).child(line(&description)))
         .child(facts);
