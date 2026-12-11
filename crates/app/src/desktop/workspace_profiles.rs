@@ -332,12 +332,17 @@ impl Registry {
 }
 
 impl Browser {
+    /// The workspace holding `pane`: the shown one for a draft's pane.
+    pub(super) fn pane_workspace(&self, pane: &str) -> Option<&Workspace> {
+        let model = self.layout.as_ref()?.model();
+        match self.draft_pane(pane) {
+            Some(_) => model.workspace(),
+            None => model.workspace_for_pane(pane),
+        }
+    }
+
     pub(super) fn pane_connection(&self, pane: &str) -> Result<Option<Connection>, ()> {
-        let space = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace_for_pane(pane))
-            .ok_or(())?;
+        let space = self.pane_workspace(pane).ok_or(())?;
         match self.workspace_profiles.route(space) {
             Route::Standalone => Ok(None),
             Route::Bound(connection) => Ok(Some(connection.clone())),
@@ -346,7 +351,7 @@ impl Browser {
     }
 
     pub(super) fn pane_owner(&self, pane: &str) -> Option<Owner> {
-        let space = self.layout.as_ref()?.model().workspace_for_pane(pane)?;
+        let space = self.pane_workspace(pane)?;
         self.workspace_owner(space)
     }
 
@@ -518,7 +523,11 @@ impl Browser {
         if self.profile_content_unavailable() {
             return None;
         }
-        self.layout.as_ref()?.model().pane()
+        // A draft's finder takes the keys while it is open.
+        match &self.draft {
+            Some(draft) => Some(&draft.leaf),
+            None => self.layout.as_ref()?.model().pane(),
+        }
     }
 
     pub(super) fn retire_profile_panes(&mut self) {

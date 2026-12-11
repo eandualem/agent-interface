@@ -3211,8 +3211,15 @@ subscription for the destination workspace; events from the previous subscriptio
 generation expire while the view and its conversation state remain intact.
 
 New Tab and Split controls capture the displayed workspace, selection and connection
-epoch. They refuse stale callbacks and recheck after consuming a pending library
-update, before creating a save intent. Keyboard commands capture at dispatch;
+epoch. They open a draft (`desktop/draft.rs`) that nothing saves: an empty leaf
+with its own ID, drawn as a tab of its own or split beside the focused pane, whose
+finder takes the keys. The draft keeps its captured target and is dropped when that
+target is no longer current, on Escape with nothing typed, or by Close pane or Close
+tab. A choice turns the captured target into the save intent, the new leaf taking
+the draft's ID; once that save lands and the leaf is still the selected, empty pane
+of the same owner, the choice is replayed into it. A workspace without tabs always
+shows its first tab's draft. Creation refuses stale callbacks and rechecks after
+consuming a pending library update, before creating a save intent. Keyboard commands capture at dispatch;
 rendered buttons, Jump commands and tab options retain their displayed destination.
 Tab-menu listeners also retain the menu generation, so a retired listener cannot
 consume a replacement menu or its creation target. Name editors and inline pane

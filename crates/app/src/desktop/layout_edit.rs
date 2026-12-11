@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_core::{Direction, Layout, Node, Tab};
+use agent_interface_core::{Direction, Layout, Leaf, Node, Tab};
 
 use crate::library;
 use agent_interface_store::{Document, Error, Reconciliation, Store};
@@ -44,10 +44,25 @@ pub(super) enum Create {
     Split(Direction),
 }
 
+/// A tab or split to make in the next save: what, the launch directory, and
+/// the identity its new pane takes, when a draft chose one.
+pub(super) type Creation = (Create, String, Option<String>);
+
 impl Create {
-    pub fn apply(self, model: &mut Layout, launch_directory: &str) -> bool {
+    /// Make the tab or split, its new pane showing the new-pane chooser.
+    pub fn apply(self, model: &mut Layout, launch_directory: &str, pane: Option<&str>) -> bool {
+        let pane = |cwd: String| {
+            let leaf = Leaf::new(cwd, true);
+            match pane {
+                Some(id) => Leaf {
+                    id: id.to_owned(),
+                    ..leaf
+                },
+                None => leaf,
+            }
+        };
         match self {
-            Self::Tab => model.add_tab(None, launch_directory.into(), true),
+            Self::Tab => model.add_tab_with(None, pane(launch_directory.into())),
             Self::Split(direction) => {
                 let cwd = model
                     .pane()
@@ -55,7 +70,7 @@ impl Create {
                     .filter(|cwd| !cwd.is_empty())
                     .unwrap_or(launch_directory)
                     .to_owned();
-                model.split(direction, cwd, true)
+                model.split_with(direction, pane(cwd))
             }
         }
     }
@@ -69,7 +84,7 @@ pub(super) fn save(
     local: &mut Layout,
     previous: Option<&Tab>,
     profile_shells: Option<&Path>,
-    creation: Option<(Create, String)>,
+    creation: Option<Creation>,
 ) -> Result<Reconciliation, Error> {
     let started = Instant::now();
     let directory = library::library_directory(directory);
@@ -106,8 +121,8 @@ pub(super) fn save(
             library::remember_shell_directory,
         );
     }
-    if let Some((action, cwd)) = creation {
-        action.apply(local, &cwd);
+    if let Some((action, cwd, pane)) = creation {
+        action.apply(local, &cwd, pane.as_deref());
     }
     let result = directory
         .and_then(|directory| Store::open_existing_writable(&directory))
@@ -333,7 +348,7 @@ mod tests {
                 &mut local,
                 previous.as_ref(),
                 None,
-                Some((Create::Tab, "/launch".into()))
+                Some((Create::Tab, "/launch".into(), None))
             )
             .is_err()
         );
@@ -382,7 +397,7 @@ mod tests {
             &mut local,
             previous.as_ref(),
             None,
-            Some((Create::Split(Direction::Right), "/launch".into())),
+            Some((Create::Split(Direction::Right), "/launch".into(), None)),
         )
         .unwrap();
         assert!(original.unchanged(window.model()));

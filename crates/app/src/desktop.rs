@@ -13,6 +13,7 @@ mod browser_view;
 mod chooser;
 mod chooser_source;
 mod creation_origin;
+mod draft;
 mod layout_edit;
 mod name;
 mod new_pane;
@@ -596,7 +597,7 @@ struct Browser {
     unsaved_feeds: std::collections::HashSet<String>,
     /// Whether the save under way is only `unsaved_feeds`.
     feeds_saving: bool,
-    pending_creation: Option<(Create, String)>,
+    pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
     /// Agents whose started work is listed under them in the navigation panel.
     expanded_agents: std::collections::HashSet<String>,
@@ -623,6 +624,10 @@ struct Browser {
     shell_environment: Option<Result<agent_interface_tmux::shells::Environment, String>>,
     shell_after_save: Option<Leaf>,
     shell_to_open: Option<Leaf>,
+    /// A new tab or pane whose finder is open; nothing of it is saved.
+    draft: Option<draft::Draft>,
+    /// A choice made in a draft, opened in its pane once that is saved.
+    draft_choice: Option<draft::Choice>,
     /// The profile's shells of panes being closed, ended once the close is
     /// saved and no pane holds them.
     shells_after_close: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,

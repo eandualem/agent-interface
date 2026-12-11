@@ -10,7 +10,6 @@ use super::{
     design::{colors, tokens},
     icons, settings,
 };
-use crate::desktop::layout_edit::Create;
 use ui::AgentState;
 
 mod agents;
@@ -789,7 +788,7 @@ impl Browser {
                 ui::nav_icon_button("new-tab", "plus", false)
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New tab")).into())
                     .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                        browser.begin_draft(None, creation.as_ref(), window, cx)
                     })),
             )
             .children(
@@ -872,13 +871,20 @@ impl Browser {
         let origin = self.navigation_origin(&space.id);
         let attention = self.workspace_attention_context(space);
         let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
+        // A new tab's draft stands at the list's end, selected in place of
+        // the tab it was begun from.
+        let drafting = !space.tabs.is_empty()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.split.is_none());
         for (index, tab) in space.tabs.iter().enumerate() {
             if index == pinned_count {
                 list = list.child(self.pin_line(&space.id, cx));
             }
             let origin = origin.clone();
             let id = tab.id.clone();
-            let selected = space.selected == id;
+            let selected = space.selected == id && !drafting;
             let editing = selected && self.editing.as_ref().is_some_and(|edit| edit.tab);
             let group: SharedString = format!("tab-group-{id}").into();
             let name: AnyElement = if editing {
@@ -1093,6 +1099,33 @@ impl Browser {
         if pinned_count == space.tabs.len() {
             list = list.child(self.pin_line(&space.id, cx));
         }
+        if drafting {
+            list = list.child(
+                ui::nav_row("draft-tab", false)
+                    .border(px(t.size.hairline))
+                    .border_dashed()
+                    .border_color(ui::rule_strong())
+                    .child(
+                        ui::text(
+                            div()
+                                .w(px(t.size.pane_number_width))
+                                .flex_shrink_0()
+                                .font_family(t.font.mono.clone())
+                                .text_color(c.muted),
+                            &t.text.key,
+                        )
+                        .child((space.tabs.len() + 1).to_string()),
+                    )
+                    .child(
+                        ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
+                            .child("New tab"),
+                    )
+                    .child(
+                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                            .child("choosing"),
+                    ),
+            );
+        }
         if space.tabs.is_empty() {
             list = list.child(
                 ui::nav_row("no-tabs", false)
@@ -1105,7 +1138,7 @@ impl Browser {
                         super::shortcuts::Command::NewTab,
                     )))
                     .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                        browser.begin_draft(None, creation.as_ref(), window, cx)
                     })),
             );
         }

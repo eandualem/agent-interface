@@ -37,6 +37,9 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// A draft's pane and what its header calls it: a slot waiting for a
+    /// choice, drawn with a dashed edge.
+    pub draft: Option<(&'a str, &'static str)>,
 }
 
 /// A cell's colour by its character; `None` is the theme's text colour.
@@ -210,7 +213,8 @@ impl Browser {
     pub(super) fn card(leaf: &Leaf, cards: &Cards<'_>, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let id = leaf.id.clone();
-        let focused = leaf.id == cards.focus;
+        let draft = cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
+        let focused = leaf.id == cards.focus && !draft;
         let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();
@@ -222,6 +226,8 @@ impl Browser {
                     .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
         {
             c.attention
+        } else if draft {
+            ui::rule_strong()
         } else if focused {
             c.focus
         } else {
@@ -283,7 +289,8 @@ impl Browser {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(c.surface)
+            .when(!draft, |el| el.bg(c.surface))
+            .when(draft, |el| el.border_dashed())
             .rounded(px(t.radius.pane))
             .border(px(t.size.hairline))
             .border_color(border)
@@ -487,7 +494,10 @@ impl Browser {
                 .gap(px(t.space.s8))
                 .h(px(t.size.pane_header))
                 .px(px(t.space.s12))
-                .bg(c.surface)
+                .when(
+                    !cards.draft.is_some_and(|(pane, _)| pane == leaf.id),
+                    |el| el.bg(c.surface),
+                )
                 .text_color(c.muted)
                 .overflow_hidden()
                 .whitespace_nowrap(),
@@ -617,11 +627,13 @@ impl Browser {
                         t.size.icon - t.space.s2 / 2.0,
                         icon_color,
                     ))
-                    .child(div().text_color(title_color).child(if leaf.empty {
-                        "New pane"
-                    } else {
-                        "Terminal"
-                    }))
+                    .child(div().text_color(title_color).child(
+                        match cards.draft.filter(|(pane, _)| *pane == leaf.id) {
+                            Some((_, label)) => label,
+                            None if leaf.empty => "New pane",
+                            None => "Terminal",
+                        },
+                    ))
                     .child(
                         div()
                             .min_w_0()

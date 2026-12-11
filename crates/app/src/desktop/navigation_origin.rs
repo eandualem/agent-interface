@@ -291,10 +291,14 @@ impl Browser {
         if !valid {
             return false;
         }
-        layout.navigate_mut(|model| {
+        let selected = layout.navigate_mut(|model| {
             model.choose_workspace(&origin.workspace)
                 && model.choose_tab(tab)
                 && pane.is_none_or(|pane| model.choose_pane(pane))
-        })
+        });
+        // Going anywhere, even back to the tab it was begun from, leaves a
+        // new tab or pane that is still choosing.
+        self.draft = None;
+        selected
     }
 }

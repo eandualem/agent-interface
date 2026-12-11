@@ -403,21 +403,28 @@ keeps running in tmux. Ordinary shells become
 shells of the profile; the shells they showed keep running, and the app says
 how to list them when their panes close.
 
-Click **+** under the pinned tabs or press Command-T to add an empty tab.
-Command-D splits right; Command-Shift-D splits below.
+Click **+** under the pinned tabs or press Command-T for a new tab.
+Command-D splits right; Command-Shift-D splits below. Each opens the finder in a
+tab or pane that is not made yet: the panel ends with a dashed **New tab ·
+choosing** row, or a dashed pane stands beside the one you were in. Choosing
+makes the tab or pane and opens your choice in it. Escape with nothing typed,
+Close pane, or going to another tab drops it and leaves your tabs as they were.
+A workspace without tabs shows its first tab's finder straight away: press
+Enter for a terminal.
 Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
 selection stays where it was.
-The existing pane remains intact and the new pane asks what it should run,
-with one prompt over one list. Enter alone opens a terminal, the first row.
+The finder, in a new tab or pane and in any empty pane, is one prompt over one
+list on a card. Enter alone opens a terminal, the first row.
 Type to search everything the pane can open at once: a view, an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five rows of a kind (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
-the prompt. The end of the prompt says what Enter will do. Nothing is created
+the prompt; with nothing typed it drops a new tab or pane, as the card's last
+key says. The end of the prompt says what Enter will do. Nothing is created
 until you choose. New tabs
 use the launch directory, or your home folder when the app was opened from the
 Dock or Finder; splits inherit the ordinary shell’s remembered directory.

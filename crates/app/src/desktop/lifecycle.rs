@@ -49,6 +49,10 @@ impl Browser {
         if self.quick.open().is_some() {
             return self.close_quick(cx);
         }
+        // A new tab or pane waiting for a choice goes before anything saved.
+        if self.drop_draft(cx) {
+            return;
+        }
         if self.saving || self.save_failed || self.close_pending {
             return;
         }
@@ -233,6 +237,9 @@ impl Browser {
             return;
         }
         self.close_quick_for_command(window, cx);
+        if self.drop_draft(cx) {
+            return;
+        }
         self.close_tab_id(None, window, cx);
     }
 
@@ -803,6 +810,7 @@ impl Browser {
         self.save(cx);
     }
 
+    #[cfg(test)]
     pub(super) fn create(&mut self, action: Create, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.creation_target();
         self.create_from(action, target.as_ref(), window, cx);
@@ -812,6 +820,18 @@ impl Browser {
         &mut self,
         action: Create,
         target: Option<&creation_origin::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_with(action, target, None, window, cx);
+    }
+
+    /// [`Self::create_from`], the new pane taking the identity `pane` when given.
+    pub(super) fn create_with(
+        &mut self,
+        action: Create,
+        target: Option<&creation_origin::Target>,
+        pane: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -843,7 +863,7 @@ impl Browser {
             return;
         };
         self.creation_from = Some(Selection::capture(layout.model()));
-        self.pending_creation = Some((action, cwd));
+        self.pending_creation = Some((action, cwd, pane));
         self.editing = None;
         self.chooser = None;
         self.tab_menu = None;

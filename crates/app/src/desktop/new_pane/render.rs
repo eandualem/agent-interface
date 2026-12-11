@@ -9,7 +9,7 @@ use super::super::{
     design::{colors, tokens},
     views::{self, Section, peer_rows},
 };
-use super::{NewPane, catalog::*};
+use super::{NewPane, Purpose, catalog::*};
 
 impl Render for NewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -38,7 +38,6 @@ impl Render for NewPane {
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
-            .pb(px(t.space.s12))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         let connections_by_selection: std::collections::HashMap<
@@ -99,7 +98,11 @@ impl Render for NewPane {
                 Row::Terminal => ui::choice_frame(id, selected)
                     .child(ui::choice_tile(">_", selected, false))
                     .child(ui::choice_label(marked(TERMINAL, &self.query_lower)))
-                    .child(ui::choice_description(TERMINAL_DESCRIPTION))
+                    .child(ui::choice_description(if self.purpose.tab() {
+                        "a shell in the launch directory"
+                    } else {
+                        TERMINAL_DESCRIPTION
+                    }))
                     .child(ui::key_hint(if cfg!(target_os = "macos") {
                         "⌘↵"
                     } else {
@@ -318,55 +321,66 @@ impl Render for NewPane {
             None if bound => "Type a view, an agent, a document or a sheet",
             None => "Type a session's name",
         };
-        let prompt = ui::prompt_frame()
-            .child(
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.accent_text),
-                    &t.text.row_selected,
-                )
-                .child("›"),
+        // The prompt row heads the card, ruled off from its list.
+        let prompt = ui::text(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s10))
+                .h(px(t.size.prompt))
+                .px(px(t.space.s14))
+                .border_b(px(t.size.hairline))
+                .border_color(c.line)
+                .text_color(c.text),
+            &t.text.row,
+        )
+        .child(
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .font_family(t.font.mono.clone())
+                    .text_color(c.accent_text),
+                &t.text.row_selected,
             )
-            .children(
-                self.scope
-                    .map(|scope| ui::tag(scope.label(), ui::Tone::Tag)),
+            .child("›"),
+        )
+        .children(
+            self.scope
+                .map(|scope| ui::tag(scope.label(), ui::Tone::Tag)),
+        )
+        .child(
+            peer_rows::hinted(&self.field, placeholder, cx)
+                .flex_basis(px(t.size.prompt_field))
+                .font_family(t.font.mono.clone()),
+        )
+        // Enter does nothing while no row is chosen. In a narrow pane
+        // its words give way to the text.
+        .when(!enter.is_empty(), |prompt| {
+            prompt.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .child(ui::keycap("↵"))
+                    .child(
+                        ui::text(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(enter),
+                    ),
             )
-            .child(
-                peer_rows::hinted(&self.field, placeholder, cx)
-                    .flex_basis(px(t.size.prompt_field))
-                    .font_family(t.font.mono.clone()),
-            )
-            // Enter does nothing while no row is chosen. In a narrow pane
-            // its words give way to the text.
-            .when(!enter.is_empty(), |prompt| {
-                prompt.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .child(ui::keycap("↵"))
-                        .child(
-                            ui::text(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(c.muted),
-                                &t.text.meta,
-                            )
-                            .child(enter),
-                        ),
-                )
-            });
-        let mut hints: Vec<(&'static str, SharedString, bool)> = vec![
-            ("↑↓", "move".into(), false),
-            ("↵", "open here".into(), false),
-        ];
+        });
+        let mut hints: Vec<(&'static str, SharedString, bool)> =
+            vec![("↑↓", "move".into(), false), ("↵", "open".into(), false)];
         if bound {
             hints.push((
                 "⇥",
@@ -377,39 +391,81 @@ impl Render for NewPane {
                 inside.is_some(),
             ));
         }
-        // Escape clears the text, then leaves the group: with neither it
-        // has nothing to do here.
-        if searching {
-            hints.push(("esc", "clear".into(), false));
+        // Escape clears the text, then leaves the group, then does what the
+        // finder is open for, if anything.
+        let escape = if searching {
+            Some("clear")
         } else if self.scope.is_some() {
-            hints.push(("esc", "back to everything".into(), false));
-        }
+            Some("back to everything")
+        } else {
+            self.purpose.escape()
+        };
+        let footer = ui::hint_row(&hints, escape.map(|action| ("esc", action.into())));
+        let card = div()
+            .w_full()
+            .max_w(px(t.size.prompt_column))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .rounded(px(t.radius.popover))
+            .overflow_hidden()
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .shadow(ui::popover_shadow())
+            .child(prompt)
+            .child(list.p(px(t.space.s6)))
+            .child(footer);
+        let caption = ui::text(
+            div()
+                .flex_shrink_0()
+                .pt(px(t.space.s12))
+                .text_center()
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(self.purpose.caption());
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
+            .items_center()
+            .px(px(t.space.s24))
+            .pb(px(t.space.s24))
+            // Room above the card, which a short pane takes back first.
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .justify_center()
-                    .pt(px(t.space.s28))
-                    .px(px(t.space.s24))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(t.size.prompt_column))
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s10))
-                            .child(prompt)
-                            .child(list),
-                    ),
+                    .flex_basis(px(t.size.finder_top))
+                    .flex_shrink(4.0)
+                    .min_h(px(t.space.s12)),
             )
-            .child(ui::hint_bar(&hints, "Nothing is created until you choose."))
+            // A saved pane's finder fills it; a draft's shows what is behind.
+            .when(self.purpose == Purpose::Pane, |el| el.bg(c.surface))
+            .when_some(self.purpose.first_tab(), |el, name| {
+                el.child(
+                    ui::text(
+                        div().flex_shrink_0().text_color(c.text),
+                        &t.text.empty_title,
+                    )
+                    .child(format!("{name} has no tabs")),
+                )
+                .child(
+                    ui::text(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(t.space.s6))
+                            .pb(px(t.space.s20))
+                            .text_color(c.muted),
+                        &t.text.body,
+                    )
+                    .child(
+                        "Choose what the first tab opens with. \
+                         New tabs start in the launch directory.",
+                    ),
+                )
+            })
+            .child(card)
+            .child(caption)
             .capture_key_down(cx.listener(|chooser, event: &gpui::KeyDownEvent, _, cx| {
                 if chooser.field.read(cx).composing() {
                     return;

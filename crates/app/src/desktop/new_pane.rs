@@ -39,6 +39,7 @@ mod tests;
 use catalog::*;
 
 /// What the person chose.
+#[derive(Clone)]
 pub(super) enum NewPaneEvent {
     OpenTerminal,
     Attach(String),
@@ -60,6 +61,60 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
     /// The workspace pane, opening this document or sheet in its section.
     OpenLink(Link),
+    /// Escape with nothing typed: a draft's finder drops its tab or pane.
+    Dismiss,
+}
+
+/// What the finder is open for: it says where Open terminal starts, what
+/// Escape does with nothing typed, and the line under the finder.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// A saved empty pane.
+    #[default]
+    Pane,
+    /// The first tab of the workspace so named, which has no tabs.
+    FirstTab(SharedString),
+    /// A new tab, made once something is chosen.
+    NewTab,
+    /// A new pane beside the selected one, made once something is chosen.
+    NewPane,
+}
+
+impl Purpose {
+    fn tab(&self) -> bool {
+        matches!(self, Self::FirstTab(_) | Self::NewTab)
+    }
+
+    /// The name of the workspace whose first tab it is for.
+    fn first_tab(&self) -> Option<&SharedString> {
+        match self {
+            Self::FirstTab(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// What Escape does with nothing typed, if anything.
+    fn escape(&self) -> Option<&'static str> {
+        match self {
+            Self::NewTab => Some("drop the new tab"),
+            Self::NewPane => Some("close the slot"),
+            // Its draft stays while the workspace has no tabs.
+            Self::FirstTab(_) => Some("leave it empty"),
+            Self::Pane => None,
+        }
+    }
+
+    fn caption(&self) -> &'static str {
+        match self {
+            Self::FirstTab(_) => {
+                "Press ↵ straight away for a terminal. Nothing is created until you choose."
+            }
+            Self::NewTab => {
+                "The tab is created when you choose. Esc leaves your tabs as they were."
+            }
+            Self::NewPane | Self::Pane => "Nothing is created until you choose.",
+        }
+    }
 }
 
 pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
@@ -73,6 +128,7 @@ pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
 
 pub(super) struct NewPane {
     pub(super) placement: Option<(super::navigation_origin::Origin, String)>,
+    purpose: Purpose,
     agents: super::agent_status::LiveAgents,
     origin: Origin,
     /// The agent last chosen here, for the workspace to count as gone to
@@ -230,6 +286,7 @@ impl NewPane {
         });
         let mut chooser = Self {
             placement: None,
+            purpose: Purpose::default(),
             agents,
             pane,
             field,
@@ -310,6 +367,13 @@ impl NewPane {
                 | keep(&mut self.sheets_count, Some(count));
         }
         if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_purpose(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        if self.purpose != purpose {
+            self.purpose = purpose;
             cx.notify();
         }
     }
@@ -1081,6 +1145,7 @@ impl NewPane {
             "enter" => self.activate(cx),
             "escape" if !empty => self.clear(cx),
             "escape" | "backspace" if empty && self.scope.is_some() => self.leave(false, cx),
+            "escape" if empty && self.purpose.escape().is_some() => cx.emit(NewPaneEvent::Dismiss),
             digit if empty && self.scope.is_none() && digit.len() == 1 => {
                 match digit.parse::<usize>() {
                     Ok(number) if number > 0 => self.choose_number(number, cx),

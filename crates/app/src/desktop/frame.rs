@@ -9,7 +9,6 @@ use gpui::{AnyElement, App, Context, IntoElement, Window, div, prelude::*, px};
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
-    layout_edit::Create,
     shortcuts::{self, Command},
     split_resize,
 };
@@ -105,6 +104,15 @@ impl Browser {
                 )
                 .into_any_element();
         }
+        // A workspace without tabs shows its first tab's finder.
+        if self.first_tab()
+            && let Some((chooser, _)) = self
+                .draft
+                .as_ref()
+                .and_then(|draft| self.new_panes.get(&draft.leaf.id))
+        {
+            return area.child(chooser.clone()).into_any_element();
+        }
         let Some(tab) = model.tab() else {
             let creation = self.creation_target();
             let name = model
@@ -120,7 +128,7 @@ impl Browser {
                     .child(
                         ui::button("first-tab", "New tab", ui::Button::Primary)
                             .child(ui::key_hint(shortcuts::label(Command::NewTab)).text_color(c.on_accent))
-                            .on_click(cx.listener(move |browser, _, window, cx| browser.create_from(Create::Tab, creation.as_ref(), window, cx))),
+                            .on_click(cx.listener(move |browser, _, window, cx| browser.begin_draft(None, creation.as_ref(), window, cx))),
                     ),
                 )
                 .into_any_element();
@@ -141,7 +149,12 @@ impl Browser {
         self.painted_pane_focus = Some(tab.focus.clone());
         let cards = super::pane_cards::Cards {
             origin: self.selected_navigation_origin(),
-            focus: &tab.focus,
+            // A new pane beside the selected one takes the focus from it.
+            focus: self
+                .draft
+                .as_ref()
+                .filter(|draft| draft.split.is_some())
+                .map_or(&tab.focus, |draft| &draft.leaf.id),
             focus_changed,
             accessibility_active: window.is_a11y_active(),
             terminals: &self.terminals,
@@ -153,9 +166,20 @@ impl Browser {
             pane_bounds: &self.pane_bounds,
             leaf_states,
             leaf_agents,
+            draft: self.draft.as_ref().map(|draft| {
+                let label = if draft.split.is_some() {
+                    "New pane"
+                } else {
+                    "New tab"
+                };
+                (draft.leaf.id.as_str(), label)
+            }),
         };
-        let node = tree
+        // A draft's panes stand in place of the tab's.
+        let drafted = self.draft_tree();
+        let node = drafted
             .as_ref()
+            .or(tree.as_ref())
             .or_else(|| {
                 self.pane_drag
                     .as_ref()
