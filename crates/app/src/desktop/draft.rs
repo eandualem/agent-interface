@@ -185,7 +185,15 @@ impl Browser {
                 window.dispatch_action(Box::new(super::OpenSettings), cx);
             }
             // Another save first: the draft waits for a choice after it.
-            _ if self.saving || self.save_failed => {}
+            // Once chosen, or once its save has moved the selection, it
+            // takes no other choice.
+            _ if self.saving
+                || self.save_failed
+                || self.draft_choice.is_some()
+                || self
+                    .draft
+                    .as_ref()
+                    .is_none_or(|draft| !self.creation_is_current(&draft.target)) => {}
             NewPaneEvent::Swarm {
                 initiator,
                 name,
@@ -418,6 +426,28 @@ mod tests {
         });
         harness.wait_until(&mut vcx, |browser| browser.draft.is_none());
         assert_eq!(tabs(&harness.reload_model()), 1);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn a_new_tab_draft_is_not_renamed_or_detached(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, Snapshot::default(), cx);
+        let before = harness.reload_model();
+        begin(&harness, &mut vcx, None);
+        // As the menus ask, not only the keys.
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.begin_name(true, window, cx);
+                browser.detach_focused(window, cx);
+                assert!(browser.editing.is_none());
+                assert!(!browser.saving);
+            })
+            .unwrap();
+        assert_eq!(
+            harness.reload_model().tab().unwrap().tree,
+            before.tab().unwrap().tree
+        );
         harness.close(&mut vcx);
     }
 

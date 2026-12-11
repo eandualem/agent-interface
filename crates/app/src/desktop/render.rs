@@ -741,13 +741,16 @@ impl Render for Browser {
                                         )
                                         && !browser.window_hidden
                                         && let Some(layout) = &mut browser.layout
+                                        // A draft shows the panes beside it.
                                         && (!layout.model().focus_mode()
+                                            || browser.draft.is_some()
                                             || layout
                                                 .model()
                                                 .tab()
                                                 .is_some_and(|tab| tab.focus == leaf))
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
+                                        browser.leave_draft();
                                         // GPUI also handles key equivalents forwarded by
                                         // child webviews. Leave any terminal's dispatch
                                         // path without changing AppKit's first responder.
@@ -1249,16 +1252,7 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
-                    // A draft is what is selected: it has no session to
-                    // attach or detach, and a new tab's no name yet.
-                    let drafting = browser.draft.as_ref().map(|draft| draft.split.is_none());
                     let handled = match command {
-                        Some(shortcuts::Command::Detach | shortcuts::Command::Attach)
-                            if drafting.is_some() =>
-                        {
-                            true
-                        }
-                        Some(shortcuts::Command::RenameTab) if drafting == Some(true) => true,
                         Some(shortcuts::Command::ClosePane) => {
                             browser.close_pane(window, cx);
                             true

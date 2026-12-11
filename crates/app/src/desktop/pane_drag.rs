@@ -349,7 +349,6 @@ impl Browser {
         }
         if self.saving
             || self.save_failed
-            || self.draft.is_some()
             || self.resize.is_some()
             || self.sidebar_drag.is_some()
             || self.chooser.is_some()

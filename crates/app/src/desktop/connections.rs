@@ -259,6 +259,7 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return;
         };
+        self.draft = None;
         let existing = layout
             .model()
             .workspace()
@@ -393,10 +394,10 @@ impl Browser {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
+        // Even to the pane it was begun from: opening a view leaves a draft.
+        self.draft = None;
         match place {
             Place::Existing(tab, leaf) => {
-                // Even the pane it was begun from: going there leaves it.
-                self.draft = None;
                 let model = self.layout.as_mut().unwrap().model_mut();
                 model.choose_tab(&tab);
                 model.choose_pane(&leaf);

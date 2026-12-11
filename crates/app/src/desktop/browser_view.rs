@@ -2313,6 +2313,8 @@ impl super::Browser {
                 .map(|leaf| leaf.id.clone())
         });
         self.close_menus();
+        // Even to the pane it was begun from: opening a browser leaves a draft.
+        self.draft = None;
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }

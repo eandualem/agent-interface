@@ -3215,12 +3215,14 @@ epoch. They open a draft (`desktop/draft.rs`) that nothing saves: an empty leaf
 with its own ID, drawn as a tab of its own or split beside the focused pane, whose
 finder takes the keys. The draft keeps its captured target and is dropped when that
 target is no longer current, on Escape with nothing typed, by Close pane or Close
-tab, or by keyboard navigation, a click on another pane, or an agent or Connections
-target, even when the selection does not move. The draft is what is selected:
-Attach and Detach do nothing while it shows, divider and pane-header gestures do
-not start, and focus mode does not hide it or its neighbours. Its finder is exempt
+tab, or by keyboard navigation, a click on another pane (which takes the keys from
+its finder), or going to an agent, a swarm tab, a profile view or a browser, even
+when the selection does not move. The draft is what is selected: Attach, Detach
+and a new tab's Rename do nothing while it shows, from keys or menus, divider and
+pane-header gestures do not start, and focus mode does not hide it or its
+neighbours. Its finder is exempt
 from pane retirement, which only knows saved leaves. A choice waits while another
-save runs or a failed one awaits retry; otherwise it turns the captured target into
+save runs or a failed one awaits retry, and a draft takes one choice only; otherwise it turns the captured target into
 the save intent, the new leaf taking the draft's ID. The draft stays drawn until
 that save lands and moves the selection; then, while the leaf is still the
 selected, empty pane of the same owner, the choice is replayed into it. Connections

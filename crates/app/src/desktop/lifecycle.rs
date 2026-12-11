@@ -162,7 +162,8 @@ impl Browser {
     }
 
     pub(super) fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed || self.settings.is_some() {
+        // A draft is what is selected: it has no session to detach.
+        if self.saving || self.save_failed || self.settings.is_some() || self.draft.is_some() {
             return;
         }
         self.close_quick_for_command(window, cx);
@@ -635,7 +636,12 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving || self.save_failed || self.editing.is_some() {
+        // A new tab's draft, selected in place of the tab, has no name yet.
+        let drafting = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.split.is_none());
+        if self.saving || self.save_failed || self.editing.is_some() || tab && drafting {
             return;
         }
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
@@ -954,6 +960,8 @@ impl Browser {
             return;
         };
         if let Some(tab) = existing {
+            // Even the tab it was begun from: going there leaves the draft.
+            self.draft = None;
             self.reset_focus |= layout.model_mut().choose_tab(&tab);
             cx.notify();
             return;

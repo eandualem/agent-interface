@@ -329,9 +329,14 @@ impl Browser {
                     };
                     if event.button == gpui::MouseButton::Left {
                         // A pane beside a new one, even the one it was begun
-                        // beside, is chosen over it.
-                        if !draft && browser.draft.is_some() {
+                        // beside, is chosen over it. The keys leave its finder
+                        // first; a terminal clicked takes them after this.
+                        let left_draft = !draft && browser.draft.is_some();
+                        if left_draft {
                             browser.leave_draft();
+                            if let Some(focus) = &browser.navigation {
+                                window.focus(focus, cx);
+                            }
                             cx.notify();
                         }
                         select(browser, cx);
@@ -339,8 +344,10 @@ impl Browser {
                         // headers owned by information views. Capture only arms the
                         // gesture: ordinary clicks on header controls still work.
                         // A draft's header carries no gesture: it is not
-                        // a pane yet.
+                        // a pane yet; nor does the click that leaves it, on
+                        // panes laid out around it.
                         let in_header = !draft
+                            && !left_draft
                             && (is_view || settings::pane_headers() != PaneHeaders::Off)
                             && browser
                                 .pane_bounds
