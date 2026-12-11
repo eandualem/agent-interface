@@ -161,28 +161,6 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
     groups
 }
 
-/// Who a row says the agent answers to.
-pub(super) fn answers_to(agent: &Agent) -> String {
-    match &agent.superior {
-        None => "answers to you".into(),
-        Some(superior) => format!("under {superior}"),
-    }
-}
-
-/// How many repositories a row says the agent reaches.
-pub(super) fn reach_label(reach: &Reach) -> String {
-    let items = match reach {
-        Reach::Profile { .. } => return "every repository".into(),
-        Reach::Repositories { items } => items.len(),
-        Reach::Unknown => return "repositories not known".into(),
-    };
-    match items {
-        0 => "no repository".into(),
-        1 => "1 repository".into(),
-        n => format!("{n} repositories"),
-    }
-}
-
 /// Put `record` in place of `shown` unless `shown` has a newer revision. The
 /// list leaves out the sentences only an agent's own read carries, so a
 /// record of the same revision without them keeps those shown.

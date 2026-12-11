@@ -53,7 +53,7 @@ impl Pane {
             format!("It manages {}.", model::scope_note(scope.kind))
         };
         let mut card =
-            ui::group_card().child(labelled(true, "Scope").child(control).child(end_meta(note)));
+            super::fold_card().child(labelled(true, "Scope").child(control).child(end_meta(note)));
         if scope.kind == ScopeKind::Team {
             for member in &scope.agents {
                 let key = format!("access-scope-agent-{member}");
@@ -98,7 +98,7 @@ impl Pane {
                 card = card.child(self.scope_add(agent, model, cx));
             }
         }
-        section("SCOPE", Some("the agents it may manage".into()), card)
+        card
     }
 
     /// The line that adds an agent of the profile to the team.
@@ -167,7 +167,7 @@ impl Pane {
     /// switched only once its sentence has been read.
     pub(super) fn capabilities(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let access = &agent.access;
-        let mut card = ui::group_card();
+        let mut card = super::fold_card();
         for (at, capability) in Capability::ALL.into_iter().enumerate() {
             let key = capability.key();
             let on = access.capabilities.get(key).copied();

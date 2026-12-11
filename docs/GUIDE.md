@@ -842,25 +842,30 @@ Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents** and **Browsers**.
 
-The agent list groups configured agents under **ORCHESTRATORS**, **COORDINATORS**,
+The agent list, under a find field, shows one line per agent, grouped with
+counts under **ORCHESTRATORS**, **COORDINATORS**,
 **MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
 with an unrecognized role, or swarm agents with neither a usable swarm tag nor
 a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **Show N
-more agents**. Choose an agent to see and change its role (including
-**Reviewer**) and place, then its access in two parts. Role and **Answers to**
+that are running come first, so none of them is folded away under **and N
+more**. Choose an agent to see its access as one row per kind: **Runs**,
+**GitHub**, **Folders**, **Browsers**, **Secrets**, **Other** (only when it
+holds grants this version can't change), **Manages** and **Role**, each saying
+what it holds in one line. Click a row to open its controls in place, closing
+the one open before. Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
 throughout Access use the machine name or ID reported by Agent Backbone rather
 than assuming the local host.
 
-Choosing a role first shows what an agent of that role manages and the
-capabilities it starts with; **Make it ROLE** confirms it.
+**Role** changes its role (including **Reviewer**) and place. Choosing a role
+first shows what an agent of that role manages and the capabilities it starts
+with; **Make it ROLE** confirms it.
 
-**PERSONAL EXECUTION ACCESS** is what the agent itself may reach:
+The rows from **Runs** to **Secrets** are what the agent itself may reach:
 
-- **CONFINEMENT**: **Sandboxed** keeps it OS-confined to its workspace and its
+- **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
@@ -869,13 +874,13 @@ capabilities it starts with; **Make it ROLE** confirms it.
   Agent Backbone), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,
   neither OS confinement nor permission prompts protect the machine it runs on.
-- **GITHUB**: who it acts as, and its repositories at **Read**, **Read +
+- **GitHub**: who it acts as, and its repositories at **Read**, **Read +
   issues** or **Write**. **Read + issues** is chosen first when adding one,
   as recommended for collaboration, and a granted repository moves to
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- **BROWSERS**, **FOLDERS** and **SECRETS AND DOCKER**: a folder is granted
+- **Browsers**, **Folders** and **Secrets** (with Docker): a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
   outside a Dedicated Workspace Root. **Add a secret** takes a name, a value and the
@@ -895,41 +900,46 @@ the grant was added after its current launch started), **Path missing**,
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
-**MANAGEMENT SCOPE & CAPABILITIES** is what the agent may do for others:
+**Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
 there), or the whole profile, and the eleven capabilities, each with Agent
 Backbone's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
-**Bulk edit**, in the agent list's toolbar, makes one change to several agents:
+**Bulk edit**, in the agent list's toolbar of the Access pane (not the quick
+view, which also leaves out the filter chips), makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability.
 **Apply** shows each agent's result, and lists any chosen agent it was not
 sent to, with why. Agents this version can't change can't be chosen.
 
-Its **BROWSERS** section has a switch for each named browser. A named browser is a separate
+Its **Browsers** row has a switch for each named browser. A named browser is a separate
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
-In **Browsers**, **New browser** opens a setup sheet to **Name it**, choose the
-site it opens at and **Open it**, sign in inside that Chrome window, choose who
-may use it, and **Save browser** (before **Open it**, **Cancel** closes the
-draft; after **Open it**, **Cancel** signs out and deletes that Chrome, and a
-browser left in **Signing in** offers **Finish signing in** later). Each
-browser shows **Signed in**, **Signed out** or **Signing in**, **Open it
-yourself** (and **Watch** while it runs locally with a supported DevTools
-endpoint), and **Delete** under **⋯** to remove it and its sign-ins after
-confirmation. Only one agent drives a browser at a time; while one holds it,
-**Take it back** ends its hold, and taking a browser away closes the agent's
-tabs at once. Below the header, **WHO MAY USE IT** offers **Let another agent
-use it**, **WHO MAY GIVE IT OUT** offers **Let an agent give named browsers
-out** (which enables that agent's profile-wide **Named browsers** capability),
-**SIGNED IN TO** lists its signed-in sites with **Keep agents on these sites**
-and **Stop before the last button** (a policy asking the agent's browser tool
-to wait for you before posting, sending or paying), and **RECENT USE** lists
-its sessions.
+**Browsers** is one column of cards, one per browser, each naming its sites
+and who is using it now (**Take it back** ends an agent's hold and closes its
+tabs at once; on the open card, **Watch** shows while it runs on this machine
+with a supported DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+Only one agent drives a browser at a time. Click a card to open it in place,
+closing the one open before; click it again to close it. An open card shows
+**SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
+another site**), **AGENTS** (who may use it, with **Let an agent use it**),
+**GIVEN OUT BY** (the agents with the profile-wide **Named browsers**
+capability, with **Let an agent give named browsers out**), **LIMITS**
+(**Keep agents on these sites**, and **Stop before the last button**, which
+asks the agent's browser tool to wait for you before posting, sending or
+paying), **RECENT USE**, and **Remove browser**, which asks before it signs
+out and deletes that Chrome.
 
-The agent's **GITHUB** section starts with **Acts as** once the profile has a
+**New browser** adds a card at the top: name it, say where it opens and
+**Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
+(**Show the window** brings it back), choose the agents that may use it and
+whether to keep them on its sites, and **Save browser**. **Discard** signs out
+and deletes that Chrome, and a browser left signing in offers **Finish signing
+in** on its card later.
+
+The agent's **GitHub** row starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
 **You** set this agent apart from it. Agent Backbone enforces who may change it
 and shows its refusal if a change isn't allowed; agents below it don't inherit
@@ -951,7 +961,7 @@ Access displays the whole record read-only rather than hiding it or letting you
 overwrite it. An unrecognized role, scope, repository reach, extra capability,
 grant, status, access level or GitHub identity locks only the affected control,
 row or section read-only (with unrecognized grants, and browser grants not in
-the currently read browsers list, listed under **OTHER ACCESS**). If an
+the currently read browsers list, listed under **Other**). If an
 access-record read returns an unreadable success reply or wrong-agent reply, or
 an access-record or bulk change returns an unreadable success reply,
 wrong-agent reply, omitted bulk result or uncertain (`outcome_unknown` /

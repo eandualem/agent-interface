@@ -1,10 +1,7 @@
 //! Boards F and F2: the browsers the owner signed in to, a chosen one's
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
-use super::{
-    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, line, model,
-    section,
-};
+use super::{super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, model};
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -25,8 +22,10 @@ pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 /// The browsers view's own state.
 #[derive(Default)]
 pub(super) struct Browsing {
-    /// The chosen browser, by ID.
+    /// The chosen browser, by ID: its card is the one open.
     pub chosen: Option<String>,
+    /// Whether the person closed the chosen browser's card.
+    pub closed: bool,
     /// Its detail as last read or returned; none before the first read.
     pub detail: Option<Detail>,
     /// Whether `detail` reflects the latest read or write reply for the shown
@@ -138,6 +137,7 @@ impl Browsing {
     pub fn choose(&mut self, id: Option<String>) {
         if self.chosen != id {
             self.chosen = id;
+            self.closed = false;
             self.detail = None;
             self.detail_fresh = false;
             self.older.clear();
@@ -145,13 +145,17 @@ impl Browsing {
         }
     }
 
-    /// Whether the chosen browser's detail asks to confirm its deletion.
+    /// Whether the browser `id`'s card is open: it is the chosen one, the
+    /// person has not closed it, and no new browser is being made.
+    pub fn is_open(&self, id: &str) -> bool {
+        self.new.is_none() && !self.closed && self.chosen.as_deref() == Some(id)
+    }
+
+    /// Whether the open card asks to confirm its browser's deletion.
     pub fn confirming(&self) -> bool {
-        self.new.is_none()
-            && self
-                .chosen
-                .as_deref()
-                .is_some_and(|id| self.deleting.contains_key(id))
+        self.chosen
+            .as_deref()
+            .is_some_and(|id| self.is_open(id) && self.deleting.contains_key(id))
     }
 
     /// The session older use is read from next, while more is there.
@@ -208,6 +212,21 @@ impl Pane {
         self.browsing.choose(first);
         // Its detail is read at once, after the read under way.
         self.again |= self.browsing.chosen.is_some();
+    }
+
+    /// A press on a browser card's head: open it, closing any other, or
+    /// close it when it is the open one. While a new browser is being made
+    /// its card stays the open one.
+    pub(super) fn toggle_browser(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.browsing.new.is_some() {
+            return;
+        }
+        if self.browsing.chosen.as_deref() == Some(id) {
+            self.browsing.closed = !self.browsing.closed;
+            cx.notify();
+            return;
+        }
+        self.choose_browser(Some(id.to_owned()), cx);
     }
 
     /// Choose the browser `id` and read it.
@@ -275,11 +294,16 @@ impl Pane {
         self.enter_field(field, window, cx);
     }
 
-    /// Open the new browser sheet again for the chosen browser, which was
-    /// made and not saved: its name and address as Backbone has them. If an
+    /// Open the new browser sheet again for `browser`, which was made and
+    /// not saved: its name and address as Backbone has them. If an
     /// uncancelled draft already exists, switch to it instead of overwriting
     /// it.
-    pub(super) fn resume_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn resume_new(
+        &mut self,
+        browser: &Browser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.browsing.new.is_some() {
             self.shown = Shown::Browsers;
             self.menu = None;
@@ -287,12 +311,12 @@ impl Pane {
             cx.notify();
             return;
         }
-        if self.browser_sheet_in_flight() {
+        // Not while a change is under way, such as removing this browser.
+        if self.sending.is_some() {
             return;
         }
-        let Some(detail) = self.browsing.detail.clone() else {
-            return;
-        };
+        // Its detail is read for the sheet, as for the new browser's.
+        self.browsing.choose(Some(browser.id.clone()));
         let agents = self
             .model
             .as_ref()
@@ -301,7 +325,7 @@ impl Pane {
         let draft_id = self.browsing.allocate_draft_id();
         self.browsing.new = Some(NewBrowser {
             draft_id,
-            id: Some(detail.browser.id.clone()),
+            id: Some(browser.id.clone()),
             renaming: false,
             before_rename: None,
             opens_given: String::new(),
@@ -310,10 +334,7 @@ impl Pane {
             keep_on_sites: true,
             error: None,
         });
-        let (name, opens) = (
-            detail.browser.name.clone(),
-            host(&detail.browser.opens_at).to_owned(),
-        );
+        let (name, opens) = (browser.name.clone(), host(&browser.opens_at).to_owned());
         if let Some(new) = &mut self.browsing.new {
             new.opens_given = opens.clone();
         }
@@ -322,6 +343,7 @@ impl Pane {
         self.menu = None;
         self.notice = None;
         self.leave_field(window, cx);
+        self.read(cx);
         cx.notify();
     }
 
@@ -561,6 +583,8 @@ impl Pane {
                     self.name_field.update(cx, |field, cx| field.clear(cx));
                     self.opens_field.update(cx, |field, cx| field.clear(cx));
                     self.browsing.choose(Some(id));
+                    // The saved browser's card opens, even one closed before.
+                    self.browsing.closed = false;
                 }
                 _ => {}
             }

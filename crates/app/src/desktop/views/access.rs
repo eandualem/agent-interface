@@ -53,8 +53,6 @@ enum Shown {
 enum Menu {
     Role,
     Superior,
-    /// A browser's More menu.
-    BrowserMore,
     /// The agents a browser can be given to.
     BrowserUser,
     /// The agents that can be let give it out.
@@ -231,6 +229,8 @@ pub(super) struct Pane {
     width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
     all_main: bool,
+    /// The chosen agent's row opened in place, if any.
+    fold: Option<agents::Fold>,
     /// This profile's name, for the header.
     profile_name: Option<String>,
     menu: Option<Menu>,
@@ -550,6 +550,7 @@ impl Pane {
             open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
+            fold: None,
             profile_name: None,
             quick: false,
             menu: None,
@@ -936,11 +937,38 @@ impl Pane {
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.menu = None;
         self.adding = None;
         self.active_add_gen = 0;
         self.add_error = None;
         if self.shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
+        }
+        self.fold = self.draft_fold();
+    }
+
+    /// The row of the chosen agent's kept form: an add draft, else a
+    /// secret being stored for it.
+    fn draft_fold(&self) -> Option<agents::Fold> {
+        self.adding.map(agents::Fold::of).or_else(|| {
+            self.secret
+                .as_ref()
+                .filter(|form| self.selected.as_deref() == Some(form.agent.as_str()))
+                .map(|_| agents::Fold::Secrets)
+        })
+    }
+
+    /// A refused form's message: shown in the form when it is `drawn` and
+    /// its `row` can open without closing another, else as a notice too.
+    fn refused_in(&mut self, row: agents::Fold, drawn: bool, message: String) {
+        if drawn && self.fold.is_none_or(|open| open == row) {
+            self.fold = Some(row);
+            self.notice = None;
+        } else {
+            self.notice = Some(Notice {
+                text: message,
+                refused: true,
+            });
         }
     }
 
@@ -1236,8 +1264,12 @@ impl Pane {
                     && let Err(failure) = &result
                     && let Some(form) = &mut pane.secret
                 {
-                    form.error = Some(refusal(failure.clone()));
-                    pane.notice = None;
+                    let message = refusal(failure.clone());
+                    form.error = Some(message.clone());
+                    let drawn = pane.shown == Shown::Agents
+                        && pane.bulk.is_none()
+                        && pane.selected.as_deref() == Some(form.agent.as_str());
+                    pane.refused_in(agents::Fold::Secrets, drawn, message);
                     // A failure can leave the agent read-only until read
                     // again, and only then does the form show its refusal.
                     pane.read(cx);
@@ -1328,11 +1360,15 @@ impl Pane {
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: current_text,
-                                                error: Some(message),
+                                                error: Some(message.clone()),
                                                 generation: submit_gen,
                                             },
                                         );
-                                        pane.notice = None;
+                                        pane.refused_in(
+                                            agents::Fold::of(sent_adding),
+                                            true,
+                                            message,
+                                        );
                                     } else {
                                         pane.notice = Some(Notice {
                                             text: message,
@@ -1417,8 +1453,7 @@ impl Pane {
                                 *slot = Some(message.clone());
                             }
                             let inline = pane.shown == Shown::Browsers
-                                && pane.browsing.new.is_none()
-                                && pane.browsing.chosen.as_deref() == Some(deleted_id.as_str())
+                                && pane.browsing.is_open(&deleted_id)
                                 && pane.browsing.deleting.contains_key(&deleted_id);
                             (!inline).then_some(Err(failure))
                         } else {
@@ -1619,6 +1654,8 @@ impl Pane {
 
     /// Open the add field for `adding`, or change the access it will add.
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        // The form is drawn in its row, open while it is.
+        self.fold = Some(agents::Fold::of(adding));
         let is_repo = matches!(adding, Adding::Repository(_));
         let same_kind = self
             .adding
@@ -1706,6 +1743,10 @@ impl Pane {
         self.add_error = None;
         if shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
+            // A kept form is drawn in its row.
+            if let Some(fold) = self.draft_fold() {
+                self.fold = Some(fold);
+            }
         }
         self.leave_field(window, cx);
         self.read(cx);
@@ -1739,7 +1780,11 @@ impl Pane {
                 cx.notify();
                 return true;
             }
-            if self.adding.is_some() {
+            // Only a form that is drawn: one in a closed row stays kept.
+            if self
+                .adding
+                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            {
                 self.cancel_add(window, cx);
                 return true;
             }
@@ -1853,9 +1898,7 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
         Err(failure) => {
             let message = refusal(failure);
             if let Some((browser_id, agent_name)) = pending {
-                let inline = pane.shown == Shown::Browsers
-                    && pane.browsing.new.is_none()
-                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
+                let inline = pane.shown == Shown::Browsers && pane.browsing.is_open(&browser_id);
                 pane.browsing
                     .add_errors(list)
                     .insert(browser_id, (agent_name, message.clone()));
@@ -2280,6 +2323,25 @@ fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
                 ),
         )
         .child(card)
+}
+
+/// The lines an agent's row shows when it opens in place: flat, each
+/// separated from the one above by a hairline.
+fn fold_card() -> Div {
+    div().flex().flex_shrink_0().flex_col()
+}
+
+/// A muted sentence under an opened row's lines.
+fn fold_note(note: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .pt(px(t.space.s6))
+            .pl(px(t.space.s12))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(note)
 }
 
 /// One line on a section's card, separated from the line above by a hairline.

@@ -1,7 +1,8 @@
 //! Board A: the agents grouped by role, and the chosen agent's place and
 //! access, one section per kind, each with its changes.
 use super::{
-    Adding, Change, Menu, Pane, Placing, SecretForm, Shown, Switching, line, model, section,
+    Adding, Change, Menu, Pane, Placing, SecretForm, Shown, Switching, fold_card, fold_note, line,
+    model,
 };
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -41,7 +42,7 @@ impl Pane {
                 |profile| format!("what each agent in {profile} may reach, and who is above whom"),
                 cx,
             ))
-            .child(self.toolbar(model, cx))
+            .when(!self.quick, |el| el.child(self.toolbar(model, cx)))
             .child({
                 // Too narrow for both side by side, the list goes above
                 // the detail, which then has the pane's whole width.
@@ -94,12 +95,12 @@ impl Pane {
             ui::icon_button("access-leave", "layout-grid")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(super::super::Leave)))
         });
-        let header = if self.quick {
-            ui::quick_header(title)
-        } else {
-            ui::view_header_led(leave, icon, title)
-        };
-        header
+        if self.quick {
+            return ui::quick_header(title)
+                .child(div().flex_1())
+                .when(!sheet, |el| el.child(self.tabs(cx)));
+        }
+        ui::view_header_led(leave, icon, title)
             .child(
                 div()
                     .flex_1()
@@ -144,7 +145,6 @@ impl Pane {
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
         let agents = &model.overview.agents;
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
@@ -164,13 +164,6 @@ impl Pane {
             }))
         });
         ui::wrapping_view_toolbar()
-            .child(
-                ui::field_frame(false)
-                    .w(px(t.size.access_filter))
-                    .h(px(t.size.chip + t.space.s2))
-                    .child(ui::icon("search", t.size.icon - 1.0, c.muted))
-                    .child(hinted(&self.query, "Filter agents", cx)),
-            )
             .children(chips)
             .child(div().flex_1())
             .child(
@@ -185,7 +178,32 @@ impl Pane {
             )
     }
 
-    fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The agents by role, under the field that finds one.
+    fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        div()
+            .w(px(t.size.access_list))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .border_r(px(t.size.hairline))
+            .border_color(c.line)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s10))
+                    .child(
+                        ui::field_frame(false)
+                            .h(px(t.size.chip + t.space.s4))
+                            .child(ui::icon("search", t.size.icon - 1.0, c.muted))
+                            .child(hinted(&self.query, "Find an agent", cx)),
+                    ),
+            )
+            .child(self.agent_groups(model, cx))
+    }
+
+    fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let query = self.query.read(cx).value().to_owned();
         let groups = model::matching(&model.overview, self.filter, &query);
@@ -207,21 +225,19 @@ impl Pane {
         };
         let mut list = div()
             .id("access-agents")
-            .w(px(t.size.access_list))
-            .flex_shrink_0()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(t.size.hairline))
-            .px(px(t.space.s8))
+            .px(px(t.space.s6))
             .py(px(t.space.s6))
-            .border_r(px(t.size.hairline))
-            .border_color(c.line)
             .overflow_y_scroll();
         let mut first = true;
         if !groups.orchestrators.is_empty() {
             list = list.child(heading(
                 "ORCHESTRATORS",
-                format!("{} · above every other agent", groups.orchestrators.len()),
+                groups.orchestrators.len().to_string(),
                 first,
             ));
             first = false;
@@ -230,10 +246,7 @@ impl Pane {
         if !groups.coordinators.is_empty() {
             list = list.child(heading(
                 "COORDINATORS",
-                format!(
-                    "{} · above the agents under them",
-                    groups.coordinators.len()
-                ),
+                groups.coordinators.len().to_string(),
                 first,
             ));
             first = false;
@@ -262,13 +275,12 @@ impl Pane {
                 list = list.child(
                     ui::row("access-more-main", false)
                         .h(px(t.size.row))
-                        .pl(px(t.space.s10 + t.size.access_mark + t.space.s8))
-                        .text_color(c.text_2)
-                        .child(ui::text(div().flex_1(), &t.text.meta).child(format!(
-                            "Show {more} more agent{}",
-                            if more == 1 { "" } else { "s" }
-                        )))
-                        .child(ui::icon("chevron-right", t.size.icon - 1.0, c.muted))
+                        .px(px(t.space.s10))
+                        .text_color(c.muted)
+                        .child(
+                            ui::text(div().flex_1(), &t.text.meta)
+                                .child(format!("and {more} more")),
+                        )
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.all_main = true;
                             cx.notify();
@@ -349,56 +361,30 @@ impl Pane {
             None => self.selected.as_deref() == Some(agent.name.as_str()),
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
-        let secrets = model::secrets(agent);
-        let browsers = model::browsers(agent);
         let name = agent.name.clone();
-        let count = |icon: &'static str, n: usize| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s2 + 1.0))
-                .child(ui::icon(icon, t.size.icon - 2.0, c.muted))
-                .child(n.to_string())
-        };
-        self.row_frame(
+        ui::row(
             SharedString::from(format!("access-agent-{}", agent.name)),
             selected,
         )
-        .child(ui::agent_mark(&agent.name, t.size.access_mark))
-        .child(two_lines(
-            &agent.name,
-            format!(
-                "{} · {}",
-                model::answers_to(agent),
-                model::reach_label(&agent.access.execution_access.reach)
-            ),
-            selected,
-        ))
-        .when(agent.access.mode == Mode::Unsandboxed, |row| {
-            // Board A's chip on a row: smaller than a tag elsewhere, so the
-            // name keeps its room beside the counts.
-            row.child(
-                ui::tag("unsandboxed", Tone::Quiet)
-                    .flex()
-                    .items_center()
-                    .h(px(t.size.keycap))
-                    .px(px(t.space.s6))
-                    .text_size(t.text.key.size()),
+        .h(px(t.size.row))
+        .px(px(t.space.s10))
+        .gap(px(t.space.s8))
+        .child(
+            ui::text(
+                ui::mono(agent.name.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                &t.text.status,
             )
-        })
-        .when(browsers + secrets > 0, |row| {
+            .text_color(if selected { c.text } else { c.text_2 })
+            .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
+        )
+        .when(agent.access.mode == Mode::Unsandboxed, |row| {
             row.child(
-                ui::text(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .when(browsers > 0, |el| el.child(count("globe", browsers)))
-                .when(secrets > 0, |el| el.child(count("lock", secrets))),
+                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                    .child("unsandboxed"),
             )
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
@@ -429,6 +415,7 @@ impl Pane {
             self.add_error = None;
             self.notice = None;
             self.restore_add_draft_for_agent(cx);
+            self.fold = self.draft_fold();
             self.leave_field(window, cx);
         }
         cx.notify();
@@ -449,10 +436,13 @@ impl Pane {
             .items_center()
             .gap(px(t.space.s4 + 1.0))
             .text_color(c.muted)
-            .child("answers to");
+            .child(format!(
+                "{} · answers to",
+                agent.role.map_or("No role", model::role_label)
+            ));
         for name in &chain {
             above = above
-                .child(ui::mono(name.clone()).text_color(c.text_2))
+                .child(div().text_color(c.text_2).child(name.clone()))
                 .child(ui::icon("chevron-right", t.size.icon - 3.0, c.muted));
         }
         above = above.child(div().text_color(c.text_2).child("you"));
@@ -463,30 +453,61 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s10))
                 .h(px(t.size.access_header))
-                .pl(px(t.space.s24))
-                .pr(px(t.space.s16))
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
                 .overflow_hidden()
                 .whitespace_nowrap(),
             &t.text.meta,
         )
-        .child(ui::agent_mark(&agent.name, t.size.access_mark_large))
         .child(ui::text(
             ui::mono(agent.name.clone())
                 .flex_shrink_0()
                 .text_color(c.text),
             &t.text.empty_title,
         ))
-        .children(agent.role.map(|role| ui::pill(model::role_label(role))))
-        .children(model::agent_machine_label(agent).map(ui::machine_chip))
-        .child(above);
+        .child(above)
+        .children(model::agent_machine_label(agent).map(ui::machine_chip));
+        let open = self.fold;
+        let mut folds = div().flex().flex_shrink_0().flex_col();
+        for fold in Fold::ALL {
+            let Some((summary, tone)) = fold_summary(fold, agent, model) else {
+                continue;
+            };
+            let is_open = open == Some(fold);
+            let body = is_open.then(|| match fold {
+                Fold::Runs => self.confinement(agent, cx),
+                Fold::GitHub => self.github(agent, cx),
+                Fold::Folders => self.folders(agent, cx),
+                Fold::Browsers => self.browsers_section(agent, model, cx),
+                Fold::Secrets => self.secrets_and_docker(agent, model, cx),
+                Fold::Other => self.other_access(agent, model).unwrap_or_else(div),
+                Fold::Manages => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s16))
+                    .child(self.scope(agent, model, cx))
+                    .child(self.capabilities(agent, cx)),
+                Fold::Role => self.role_and_place(agent, model, cx),
+            });
+            folds = folds.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .flex_col()
+                    .border_b(px(t.size.hairline))
+                    .border_color(c.line)
+                    .child(self.fold_head(fold, summary, tone, is_open, cx))
+                    .children(body.map(|body| {
+                        div()
+                            .pl(px(t.size.access_label - t.space.s12))
+                            .pb(px(t.space.s14))
+                            .child(body)
+                    })),
+            );
+        }
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(header)
             .children(self.notice_band(cx))
             .child(
                 div()
@@ -496,32 +517,94 @@ impl Pane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(t.space.s16))
                     .px(px(t.space.s24))
-                    .pt(px(t.space.s16))
+                    .pt(px(t.space.s8))
                     .pb(px(t.space.s20))
-                    .child(self.role_and_place(agent, model, cx))
+                    .child(header)
+                    .child(div().border_t(px(t.size.hairline)).border_color(c.line))
+                    .child(folds)
                     .when(!agent.access.writable(), |el| {
                         el.child(
-                            ui::text(div().px(px(t.space.s2)).text_color(c.muted), &t.text.meta)
+                            ui::text(div().pt(px(t.space.s12)).text_color(c.muted), &t.text.meta)
                                 .child("This version can't change this agent's access."),
                         )
-                    })
-                    .child(part("PERSONAL EXECUTION ACCESS"))
-                    .child(self.confinement(agent, cx))
-                    .child(self.github(agent, cx))
-                    .child(self.browsers_section(agent, model, cx))
-                    .child(self.folders(agent, cx))
-                    .child(self.secrets_and_docker(agent, model, cx))
-                    .children(self.other_access(agent, model))
-                    .child(part("MANAGEMENT SCOPE & CAPABILITIES"))
-                    .child(self.scope(agent, model, cx))
-                    .child(self.capabilities(agent, cx)),
+                    }),
             )
-            .child(ui::note_footer(
-                "Changes save to Agent Backbone immediately.",
-                format!("backbone access show {}", agent.name),
-            ))
+            .when(!self.quick, |el| {
+                el.child(ui::note_footer(
+                    "Changes save to Agent Backbone immediately.",
+                    format!("backbone access show {}", agent.name),
+                ))
+            })
+    }
+
+    /// An agent's row as it is closed: its label, what it holds in one
+    /// line, and the chevron that opens it in place, closing any other.
+    fn fold_head(
+        &self,
+        fold: Fold,
+        summary: String,
+        tone: Summary,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (t, c) = (tokens(), colors());
+        ui::text(
+            div()
+                .id(SharedString::from(format!("access-fold-{}", fold.label())))
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(fold.label())
+                .aria_expanded(open)
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s10))
+                .h(px(t.size.group_row + t.space.s2))
+                .px(px(t.space.s8))
+                .cursor_pointer()
+                .hover(|el| el.bg(colors().hover))
+                .whitespace_nowrap(),
+            &t.text.row,
+        )
+        .child(
+            div()
+                .w(px(t.size.access_label - t.space.s20))
+                .flex_shrink_0()
+                .text_color(c.text_2)
+                .child(fold.label()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(match tone {
+                    Summary::Plain => c.text,
+                    Summary::Quiet => c.muted,
+                    Summary::Warm => c.accent_text,
+                })
+                .child(summary),
+        )
+        .child(ui::icon(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            t.size.icon - 2.0,
+            c.muted,
+        ))
+        .on_click(cx.listener(move |pane, _, window, cx| {
+            pane.fold = if pane.fold == Some(fold) {
+                None
+            } else {
+                Some(fold)
+            };
+            pane.menu = None;
+            // A field in the row that closed is no longer drawn.
+            pane.leave_field(window, cx);
+        }))
     }
 
     /// A control, dimmed while its change is under way.
@@ -584,9 +667,7 @@ impl Pane {
                             .id(SharedString::from(format!("access-menu-{menu:?}")))
                             .absolute()
                             .top(px(t.size.icon_button + t.space.s4))
-                            // The More menu's button is at the right edge.
-                            .when(menu == Menu::BrowserMore, |el| el.right_0())
-                            .when(menu != Menu::BrowserMore, |el| el.left_0())
+                            .left_0()
                             .max_h(px(t.size.access_menu))
                             .overflow_y_scroll()
                             .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
@@ -618,33 +699,14 @@ impl Pane {
                 Some(name) => ui::text(ui::mono(name.clone()).text_color(c.text), &t.text.status),
                 None => ui::text(div().text_color(c.text).child("you"), &t.text.status),
             };
-            return section(
-                "ROLE AND PLACE",
-                None,
-                ui::group_card()
-                    .child(
-                        labelled(true, "Role")
-                            .child(ui::tag(
-                                agent.role.map_or("No role", model::role_label),
-                                Tone::Quiet,
-                            ))
-                            .child(
-                                ui::text(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .flex()
-                                        .justify_end()
-                                        .text_color(c.muted),
-                                    &t.text.meta,
-                                )
-                                .child(held),
-                            ),
-                    )
-                    .child(
-                        labelled(false, "Answers to").child(superior_value).child(
+            return fold_card()
+                .child(
+                    labelled(true, "Role")
+                        .child(ui::tag(
+                            agent.role.map_or("No role", model::role_label),
+                            Tone::Quiet,
+                        ))
+                        .child(
                             ui::text(
                                 div()
                                     .flex_1()
@@ -658,8 +720,23 @@ impl Pane {
                             )
                             .child(held),
                         ),
+                )
+                .child(
+                    labelled(false, "Answers to").child(superior_value).child(
+                        ui::text(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .flex()
+                                .justify_end()
+                                .text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(held),
                     ),
-            );
+                );
         }
         let role_text = match agent.role {
             Some(role) => model::role_label(role),
@@ -771,14 +848,10 @@ impl Pane {
             .as_ref()
             .filter(|placing| placing.agent == agent.name)
             .map(|placing| self.placing_panel(placing, superior, cx));
-        section(
-            "ROLE AND PLACE",
-            None,
-            ui::group_card()
-                .child(role_row)
-                .children(placing)
-                .child(superior_row),
-        )
+        fold_card()
+            .child(role_row)
+            .children(placing)
+            .child(superior_row)
     }
 
     /// Weigh the role `role` for the agent `name`: read what it starts with,
@@ -927,8 +1000,8 @@ impl Pane {
             )
             .into_any_element()
         };
-        let mut card = ui::group_card().child(
-            labelled(true, "Runs")
+        let mut card = fold_card().child(
+            labelled(true, "Mode")
                 .child(control)
                 .child(end_meta(reaches)),
         );
@@ -972,11 +1045,7 @@ impl Pane {
         if let Some(warning) = &access.warning {
             card = card.child(attention(warning.clone()));
         }
-        section(
-            "CONFINEMENT",
-            Some("whether the OS confines this agent".into()),
-            card,
-        )
+        card.child(fold_note("Switching starts a fresh CLI session."))
     }
 
     /// Weigh switching the agent `name` to `mode`: ask Backbone what the
@@ -1340,19 +1409,8 @@ impl Pane {
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let reach = &agent.access.execution_access.reach;
-        let note = match reach {
-            Reach::Profile { .. } => {
-                "every repository, through the profile's GitHub connection".to_owned()
-            }
-            Reach::Repositories { .. } => format!(
-                "{}, through the profile's GitHub connection",
-                model::reach_label(reach)
-            ),
-            Reach::Unknown => "what it reaches is not known".to_owned(),
-        };
         let rows = model::github_rows(agent);
-        let mut card = ui::group_card();
+        let mut card = fold_card();
         let reach_unknown = !offers_add_repo(agent);
         let acts_as = agent
             .github
@@ -1451,12 +1509,11 @@ impl Pane {
             );
             has_rows = true;
         }
-        let card = if reach_unknown {
+        if reach_unknown {
             card
         } else {
             card.child(self.add_line(!has_rows, true, cx))
-        };
-        section("GITHUB", Some(note), card)
+        }
     }
 
     /// Who the agent `name` acts as on GitHub: the profile's default, or
@@ -1524,7 +1581,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let items = &model.browsers.items;
         let now = chrono::Local::now().fixed_offset();
-        let mut card = ui::group_card();
+        let mut card = fold_card();
         if items.is_empty() {
             // Until the browsers are read, none listed does not mean none.
             if !model.browsers_read {
@@ -1533,7 +1590,7 @@ impl Pane {
                         .text_color(c.muted)
                         .child("The browsers have not been read yet."),
                 );
-                return section("BROWSERS", None, card);
+                return card;
             }
             card = card.child(
                 line(true)
@@ -1548,12 +1605,10 @@ impl Pane {
                             })),
                     ),
             );
-            return section("BROWSERS", Some("none yet".into()), card);
+            return card;
         }
-        let mut given = 0;
         for (at, browser) in items.iter().enumerate() {
             let granted = super::browsers::browser_entry(agent, &browser.id);
-            given += usize::from(granted.is_some());
             let note = super::browsers::row_note(
                 model.newest.get(&browser.id),
                 &agent.name,
@@ -1625,22 +1680,15 @@ impl Pane {
                     })),
             );
         }
-        let note = format!(
-            "{given} of {} named browser{}",
-            items.len(),
-            if items.len() == 1 { "" } else { "s" }
-        );
-        section("BROWSERS", Some(note), card).child(
-            ui::text(div().px(px(t.space.s2)).text_color(c.muted), &t.text.meta).child(
-                "Lets this agent use these signed-in Chrome profiles. An agent holding a \
-                     browser can act in its signed-in sessions.",
-            ),
-        )
+        card.child(fold_note(
+            "Lets this agent use these signed-in Chrome profiles. An agent holding a browser \
+             can act in its signed-in sessions.",
+        ))
     }
 
     fn folders(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let mut card = ui::group_card();
+        let mut card = fold_card();
         let mut first = true;
         for entry in model::grants(agent) {
             let Grant::Folder {
@@ -1691,12 +1739,11 @@ impl Pane {
             );
             first = false;
         }
-        let card = if agent.access.writable() {
+        if agent.access.writable() {
             card.child(self.add_line(first, false, cx))
         } else {
             card
-        };
-        section("FOLDERS", Some("beyond its own folder".into()), card)
+        }
     }
 
     fn secrets_and_docker(
@@ -1835,7 +1882,7 @@ impl Pane {
                     .into_any_element(),
             );
         }
-        let mut card = ui::group_card().children(rows);
+        let mut card = fold_card().children(rows);
         if agent.access.writable() {
             card = card.child(
                 match self.secret.as_ref().filter(|form| form.agent == agent.name) {
@@ -1868,11 +1915,7 @@ impl Pane {
             );
             card = card.child(self.existing_secret(agent, model, cx));
         }
-        section(
-            "SECRETS AND DOCKER",
-            model::agent_machine_label(agent).map(|m| format!("on {m}")),
-            card,
-        )
+        card
     }
 
     /// A menu of the secrets other agents hold, each granted to `agent` as
@@ -1961,6 +2004,8 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The form is drawn in the Secrets row, open while it is.
+        self.fold = Some(Fold::Secrets);
         // The value field takes the keys as it is made: what had them
         // before gets them back when the form closes.
         if !self.in_field(window, cx) {
@@ -2195,7 +2240,7 @@ impl Pane {
         if items.is_empty() {
             return None;
         }
-        let mut card = ui::group_card();
+        let mut card = fold_card();
         for (at, entry) in items.iter().enumerate() {
             let (icon, label, machine, why) = match &entry.grant {
                 Grant::Browser {
@@ -2239,7 +2284,7 @@ impl Pane {
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(why)),
             );
         }
-        Some(section("OTHER ACCESS", None, card))
+        Some(card)
     }
 }
 
@@ -2343,19 +2388,6 @@ pub(super) fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<
     )
     .child(value)
     .child(ui::icon("chevrons-up-down", t.size.icon - 2.0, c.muted))
-}
-
-/// A title over the sections of one part of an agent's access.
-fn part(title: &'static str) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .pt(px(t.space.s8))
-            .px(px(t.space.s2))
-            .text_color(c.text),
-        &t.text.empty_title,
-    )
-    .child(title)
 }
 
 /// A grant's status badge.
@@ -2502,4 +2534,222 @@ pub(super) fn offers_add_repo(agent: &Agent) -> bool {
 /// The space a row without a remove mark keeps, so access controls line up.
 fn no_remove() -> Div {
     div().w(px(tokens().size.icon_button)).flex_shrink_0()
+}
+
+/// One row of the chosen agent's access, which opens in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fold {
+    Runs,
+    GitHub,
+    Folders,
+    Browsers,
+    Secrets,
+    /// Grants this version does not change, shown only when there are any.
+    Other,
+    Manages,
+    Role,
+}
+
+impl Fold {
+    const ALL: [Self; 8] = [
+        Self::Runs,
+        Self::GitHub,
+        Self::Folders,
+        Self::Browsers,
+        Self::Secrets,
+        Self::Other,
+        Self::Manages,
+        Self::Role,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Runs => "Runs",
+            Self::GitHub => "GitHub",
+            Self::Folders => "Folders",
+            Self::Browsers => "Browsers",
+            Self::Secrets => "Secrets",
+            Self::Other => "Other",
+            Self::Manages => "Manages",
+            Self::Role => "Role",
+        }
+    }
+
+    /// The row an add form for `adding` sits in.
+    pub(super) fn of(adding: Adding) -> Self {
+        match adding {
+            Adding::Repository(_) => Self::GitHub,
+            Adding::Folder(_) | Adding::ExternalFolder => Self::Folders,
+        }
+    }
+}
+
+/// How a closed row's summary reads: as held, as nothing, or as something
+/// to keep an eye on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Summary {
+    Plain,
+    Quiet,
+    Warm,
+}
+
+/// What a closed row says the agent holds, in one line; none for a row
+/// with nothing to show.
+pub(super) fn fold_summary(
+    fold: Fold,
+    agent: &Agent,
+    model: &model::Model,
+) -> Option<(String, Summary)> {
+    let access = &agent.access;
+    let grants = model::grants(agent);
+    let joined = |parts: Vec<String>, none: &str| {
+        if parts.is_empty() {
+            (none.to_owned(), Summary::Quiet)
+        } else {
+            (parts.join(", "), Summary::Plain)
+        }
+    };
+    Some(match fold {
+        Fold::Runs => match access.mode {
+            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+                "Unsandboxed · runs commands without asking".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => (
+                "Unsandboxed · asks before running commands".into(),
+                Summary::Warm,
+            ),
+            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+        },
+        Fold::GitHub => {
+            let (reach, tone) = match &access.execution_access.reach {
+                Reach::Profile { .. } => ("Every repository".to_owned(), Summary::Plain),
+                // The grants its reach leaves out are counted too.
+                Reach::Repositories { .. } => joined(
+                    model::github_rows(agent)
+                        .iter()
+                        .map(|row| {
+                            format!(
+                                "{} ({})",
+                                row.repo,
+                                repository_label(row.access).to_lowercase()
+                            )
+                        })
+                        .collect(),
+                    "No repository",
+                ),
+                Reach::Unknown => ("Not known".to_owned(), Summary::Quiet),
+            };
+            let acts = match agent.github.map(|github| github.mode) {
+                Some(identity::Mode::Bot) => " · acts as the bot",
+                Some(identity::Mode::Personal) => " · acts as you",
+                _ => "",
+            };
+            (format!("{reach}{acts}"), tone)
+        }
+        Fold::Folders => joined(
+            grants
+                .iter()
+                .filter_map(|entry| match &entry.grant {
+                    Grant::Folder { path, access, .. } => Some(match access {
+                        Access::Read => format!("{path} (read)"),
+                        Access::Write => format!("{path} (write)"),
+                        Access::Unknown => path.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            "Only its own folder",
+        ),
+        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
+            ("Not read yet".into(), Summary::Quiet)
+        }
+        Fold::Browsers => joined(
+            grants
+                .iter()
+                .filter_map(|entry| match &entry.grant {
+                    Grant::Browser { browser, .. } => model
+                        .browsers
+                        .items
+                        .iter()
+                        .find(|b| &b.id == browser)
+                        .map(|b| b.name.clone()),
+                    _ => None,
+                })
+                .collect(),
+            "None",
+        ),
+        Fold::Secrets => {
+            let docker = grants
+                .iter()
+                .any(|entry| matches!(entry.grant, Grant::Docker { .. }));
+            let secrets = match model::secrets(agent) {
+                0 => "No secret".to_owned(),
+                1 => "1 secret".to_owned(),
+                n => format!("{n} secrets"),
+            };
+            let tone = if docker {
+                Summary::Warm
+            } else if model::secrets(agent) > 0 {
+                Summary::Plain
+            } else {
+                Summary::Quiet
+            };
+            (
+                if docker {
+                    format!("{secrets} · Docker")
+                } else {
+                    secrets
+                },
+                tone,
+            )
+        }
+        Fold::Other => {
+            let entries = other_access_entries(agent, model);
+            let n = entries.len();
+            if n == 0 {
+                return None;
+            }
+            // Until the browsers are read, an unlisted one may be there.
+            let unread = !model.browsers_read
+                && entries
+                    .iter()
+                    .any(|entry| matches!(entry.grant, Grant::Browser { .. }));
+            let what = if unread {
+                "waiting for a fresh read"
+            } else {
+                "this version can't change"
+            };
+            (
+                format!("{n} grant{} {what}", if n == 1 { "" } else { "s" }),
+                Summary::Quiet,
+            )
+        }
+        Fold::Manages => {
+            let on = access.capabilities.values().filter(|on| **on).count();
+            let capabilities = format!("{on} capabilit{}", if on == 1 { "y" } else { "ies" });
+            match access.target_scope.kind {
+                ScopeKind::None if on == 0 => ("No other agent".into(), Summary::Quiet),
+                ScopeKind::None => (format!("No other agent · {capabilities}"), Summary::Plain),
+                ScopeKind::Team => (
+                    format!("The agents of its team · {capabilities}"),
+                    Summary::Plain,
+                ),
+                ScopeKind::Profile => (
+                    format!("Every agent in the profile · {capabilities}"),
+                    Summary::Plain,
+                ),
+                ScopeKind::Unknown => ("Not known".into(), Summary::Quiet),
+            }
+        }
+        Fold::Role => (
+            format!(
+                "{} · answers to {}",
+                agent.role.map_or("No role", model::role_label),
+                agent.superior.as_deref().unwrap_or("you")
+            ),
+            Summary::Plain,
+        ),
+    })
 }
