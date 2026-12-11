@@ -189,8 +189,13 @@ impl Book {
     }
 }
 
-static BOOK: LazyLock<Mutex<Book>> =
-    LazyLock::new(|| Mutex::new(views::seen::load_beside_settings(FILE)));
+static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
+    let (book, writable) = path().map_or_else(|| (Book::default(), true), |path| load_from(&path));
+    KEEP_OFF.store(!writable, Ordering::SeqCst);
+    Mutex::new(book)
+});
+/// `notes.json` could not be read nor kept aside: it is never written over.
+static KEEP_OFF: AtomicBool = AtomicBool::new(false);
 /// Changed since it was last written.
 static DIRTY: AtomicBool = AtomicBool::new(false);
 /// A write is waiting for typing to pause.
@@ -221,26 +226,67 @@ fn save_soon() {
 /// Write what changed now, as when the app quits.
 pub(super) fn flush() {
     let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    if !DIRTY.swap(false, Ordering::SeqCst) {
+    let book = book();
+    if KEEP_OFF.load(Ordering::SeqCst) || !DIRTY.swap(false, Ordering::SeqCst) {
         return;
     }
-    let Some(path) = super::settings::path().map(|path| path.with_file_name(FILE)) else {
+    let (Some(path), Ok(json)) = (path(), serde_json::to_vec_pretty(&*book)) else {
         return;
     };
-    let Ok(json) = serde_json::to_vec_pretty(&*book()) else {
-        return;
-    };
-    views::seen::write_to(&path, FILE, &json);
+    drop(book);
+    if views::seen::write_to(&path, FILE, &json).is_err() {
+        // Tried again at the next pause or on quit.
+        DIRTY.store(true, Ordering::SeqCst);
+    }
 }
 
-/// Told when a note changes, so every window's pad shows it.
+fn path() -> Option<std::path::PathBuf> {
+    super::settings::path().map(|path| path.with_file_name(FILE))
+}
+
+/// The notes kept at `path`, and whether it may be written. A file there
+/// that can't be read is first kept under another name, so the notes saved
+/// next lose nothing; one that can't be moved either is left alone.
+fn load_from(path: &std::path::Path) -> (Book, bool) {
+    let error = match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Book::default(), true);
+        }
+        Err(error) => error.to_string(),
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(book) => return (book, true),
+            Err(error) => error.to_string(),
+        },
+    };
+    let kept = path.with_file_name(format!("{FILE}.unreadable-{}", now()));
+    let moved = std::fs::rename(path, &kept).is_ok();
+    tracing::warn!(
+        event = "notes_unreadable",
+        %error,
+        kept = %kept.display(),
+        moved,
+        "Could not read notes.json"
+    );
+    (Book::default(), moved)
+}
+
+/// Told when a note changes, so every window's pad shows it; `by` is the
+/// pad that changed it, which shows it already.
 #[derive(Default)]
-struct Changed;
+struct Changed {
+    by: Option<EntityId>,
+}
 impl gpui::Global for Changed {}
 
-fn changed(cx: &mut App) {
-    cx.default_global::<Changed>();
+fn changed(by: Option<EntityId>, cx: &mut App) {
+    cx.set_global(Changed { by });
     save_soon();
+}
+
+/// Note `id` went to `agent`, whether or not its pad is still there.
+pub(super) fn mark_sent(id: u64, agent: &str, cx: &mut App) {
+    book().sent(id, agent);
+    changed(None, cx);
 }
 
 fn now() -> i64 {
@@ -377,7 +423,8 @@ impl NotesPad {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| NameField::bare_filter(window, cx));
-        let title = cx.new(|cx| NameField::bare("", window, cx).with_limit(200));
+        // Up to 80 characters; a longer paste is cut.
+        let title = cx.new(|cx| NameField::bare("", window, cx));
         let body = cx.new(|cx| NameField::feedback(window, cx).filling());
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |pad, _, event, window, cx| match event {
@@ -429,6 +476,14 @@ impl NotesPad {
         self.body.read(cx).focus.clone()
     }
 
+    /// Whether one of its fields has the keys, asked of the fields
+    /// themselves, so it holds before the pad is first drawn.
+    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        [&self.search, &self.title, &self.body]
+            .iter()
+            .any(|field| field.read(cx).focus.is_focused(window))
+    }
+
     /// The notes the list shows.
     fn shown(&self) -> Vec<Note> {
         book()
@@ -446,7 +501,7 @@ impl NotesPad {
             if book.get(left).is_some_and(Note::is_empty) {
                 book.remove(left);
                 drop(book);
-                changed(cx);
+                changed(Some(cx.entity_id()), cx);
             }
         }
         self.selected = id;
@@ -464,19 +519,15 @@ impl NotesPad {
         }
     }
 
-    /// Follow a change another window made: a field being typed in keeps
-    /// its text.
+    /// Follow a change made elsewhere, as by another window's pad: the
+    /// fields show the note as it is now, so what they hold is never typed
+    /// over it or into another note.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let note = self.selected.and_then(note);
-        if note.is_none() && self.selected.is_some() {
+        if self.selected.is_some_and(|id| note(id).is_none()) {
             self.selected = book().notes.first().map(|note| note.id);
         }
-        let note = self.selected.and_then(self::note).unwrap_or_default();
-        for (field, text) in [(&self.title, note.title), (&self.body, note.body)] {
-            let typing = field.read(cx).focus.is_focused(window);
-            if !typing && field.read(cx).value() != text {
-                field.update(cx, |field, cx| field.set_value(&text, cx));
-            }
+        if cx.global::<Changed>().by != Some(cx.entity_id()) {
+            self.load(window, cx);
         }
         cx.notify();
     }
@@ -499,7 +550,7 @@ impl NotesPad {
             }
         }
         drop(book);
-        changed(cx);
+        changed(Some(cx.entity_id()), cx);
         cx.notify();
     }
 
@@ -529,7 +580,7 @@ impl NotesPad {
     /// A new note named `name`, open with its text taking the keys.
     fn add(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = book().add(name, "", now());
-        changed(cx);
+        changed(Some(cx.entity_id()), cx);
         self.search.update(cx, |field, cx| field.set_value("", cx));
         self.select(Some(id), window, cx);
         self.focus_body(window, cx);
@@ -542,7 +593,7 @@ impl NotesPad {
         let Some((at, note)) = book().remove(id) else {
             return;
         };
-        changed(cx);
+        changed(Some(cx.entity_id()), cx);
         let next = {
             let shown = self.shown();
             shown
@@ -561,7 +612,7 @@ impl NotesPad {
         };
         let id = note.id;
         book().restore(at, note);
-        changed(cx);
+        changed(Some(cx.entity_id()), cx);
         self.select(Some(id), window, cx);
     }
 
@@ -577,22 +628,26 @@ impl NotesPad {
             attention,
             undo,
         });
-        self._flash = cx.spawn(async move |pad, cx| {
-            cx.background_executor().timer(FLASH_FOR).await;
-            let _ = pad.update(cx, |pad, cx| {
-                pad.flash = None;
-                cx.notify();
-            });
-        });
+        // A word that needs reading, as a refusal, stays until the next.
+        self._flash = if attention {
+            Task::ready(())
+        } else {
+            cx.spawn(async move |pad, cx| {
+                cx.background_executor().timer(FLASH_FOR).await;
+                let _ = pad.update(cx, |pad, cx| {
+                    pad.flash = None;
+                    cx.notify();
+                });
+            })
+        };
         cx.notify();
     }
 
-    /// Say what became of note `id` sent to `agent`.
-    pub(super) fn sent(&mut self, id: u64, agent: &str, outcome: Outcome, cx: &mut Context<Self>) {
+    /// Say what became of the note sent to `agent`.
+    pub(super) fn sent(&mut self, agent: &str, outcome: Outcome, cx: &mut Context<Self>) {
         match outcome {
+            // Marked sent by the caller, which outlives a closed window.
             Outcome::Accepted(_) => {
-                book().sent(id, agent);
-                changed(cx);
                 self.say(
                     format!("Sent to {agent} · the note stays here").into(),
                     false,
@@ -1051,5 +1106,80 @@ mod tests {
         assert_eq!(when(now - 24 * 3_600, now), "yesterday");
         assert_eq!(when(now - 3 * 86_400, now), "Tue");
         assert_eq!(when(now - 9 * 86_400, now), "2 Dec");
+    }
+
+    #[test]
+    fn notes_that_cannot_be_read_are_kept_aside_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, b"{\"notes\": [ broken").unwrap();
+        let (book, writable) = load_from(&path);
+        assert!(book.notes.is_empty() && writable);
+        assert!(
+            !path.exists(),
+            "the unreadable file was left to be saved over"
+        );
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept, [b"{\"notes\": [ broken".to_vec()]);
+    }
+
+    fn pad(window: &mut Window, cx: &mut App) -> Entity<NotesPad> {
+        cx.new(|cx| NotesPad::new(WeakEntity::new_invalid(), window, cx))
+    }
+
+    fn text(field: &Entity<NameField>, cx: &App) -> String {
+        field.read(cx).value().to_owned()
+    }
+
+    #[gpui::test]
+    fn a_pad_shows_what_another_window_changed_even_where_it_has_the_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Two pads, as in two windows, on the same note; this one's text
+        // keeps the keys while the other pad edits.
+        let (mine, vcx) =
+            cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
+        mine.update_in(vcx, |pad, window, cx| {
+            pad.write(None, Some("Ship release"), cx);
+            pad.select(None, window, cx);
+            pad.write(None, Some("Agenda"), cx);
+            pad.focus_body(window, cx);
+        });
+        let other = vcx.update(pad);
+        let agenda = mine.read_with(vcx, |pad, _| pad.selected);
+        other.update_in(vcx, |pad, window, cx| {
+            pad.select(agenda, window, cx);
+            pad.write(None, Some("Agenda, then lunch"), cx);
+        });
+        vcx.run_until_parked();
+        mine.read_with(vcx, |pad, cx| {
+            assert_eq!(text(&pad.body, cx), "Agenda, then lunch");
+        });
+
+        // The other pad deletes it: this one opens the note left, with
+        // that note's own text, so typing on goes into that note alone.
+        other.update_in(vcx, |pad, window, cx| pad.delete(window, cx));
+        vcx.run_until_parked();
+        mine.read_with(vcx, |pad, cx| {
+            assert_eq!(pad.selected.and_then(note).unwrap().body, "Ship release");
+            assert_eq!(text(&pad.body, cx), "Ship release");
+        });
+    }
+
+    #[gpui::test]
+    fn a_title_typed_past_its_length_is_cut_never_emptied(cx: &mut gpui::TestAppContext) {
+        let (pad, vcx) =
+            cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
+        pad.update_in(vcx, |pad, window, cx| {
+            let focus = pad.title.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_input(&"x".repeat(200));
+        vcx.simulate_input("y");
+        vcx.run_until_parked();
+        assert_eq!(all_for_test()[0].title, "x".repeat(80));
     }
 }

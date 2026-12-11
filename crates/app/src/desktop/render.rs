@@ -82,6 +82,7 @@ impl Render for Browser {
             }
         }
         self.pane_bounds.borrow_mut().clear();
+        self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {

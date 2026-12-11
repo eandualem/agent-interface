@@ -230,9 +230,13 @@ impl QuickViews {
     /// Whether a field in the view shown has the keys.
     pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.open.is_some()
-            && self.focus.as_ref().is_some_and(|focus| {
+            && (self.focus.as_ref().is_some_and(|focus| {
                 focus.contains_focused(window, cx) && !focus.is_focused(window)
-            })
+            }) || self.open == Some(Quick::Notes)
+                && self
+                    .notes
+                    .as_ref()
+                    .is_some_and(|(pad, _)| pad.read(cx).has_keys(window, cx)))
     }
 
     /// Whether `focus` is the panel's own handle, which only marks what is
@@ -748,6 +752,14 @@ impl Browser {
         self.quick.note_drag.is_some() && cx.has_active_drag()
     }
 
+    /// A note let go of anywhere but an agent, or cancelled, is no longer
+    /// held, so a later drag of something else is not taken for one.
+    pub(super) fn forget_note_drag(&mut self, cx: &App) {
+        if !cx.has_active_drag() {
+            self.quick.note_drag = None;
+        }
+    }
+
     /// The held note is `over` agent `name`'s row, or has left it.
     pub(super) fn note_over(&mut self, name: &str, over: bool, cx: &mut Context<Self>) {
         let Some(under) = &mut self.quick.note_drag else {
@@ -820,7 +832,13 @@ impl Browser {
                     })
                     .await
             };
-            let _ = pad.update(cx, |pad, cx| pad.sent(note.id, &agent, outcome, cx));
+            if matches!(
+                outcome,
+                agent_interface_roster::feedback::Outcome::Accepted(_)
+            ) {
+                cx.update(|cx| notes::mark_sent(note.id, &agent, cx));
+            }
+            let _ = pad.update(cx, |pad, cx| pad.sent(&agent, outcome, cx));
         })
         .detach();
     }

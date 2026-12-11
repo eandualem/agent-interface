@@ -136,7 +136,8 @@ impl Browser {
                 (window.viewport_size().height * 0.4)
                     .min(px(t.size.row * 9.0 + t.size.hairline * 8.0)),
             )
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.agents_scroll);
         match &entries {
             None if observed && not_answering => {
                 let read = self.active_agents().and_then(|agents| agents.observed_at());
@@ -244,6 +245,7 @@ impl Browser {
                         let options_name = name.to_owned();
                         let click_name = name.to_owned();
                         let (note_over, note_to) = (name.to_owned(), name.to_owned());
+                        let here = cx.entity_id();
                         // Why its deliveries are held, as the row's tooltip.
                         let held = status.as_ref().and_then(|status| status.held);
                         let tag = machine.map(|machine| {
@@ -413,10 +415,21 @@ impl Browser {
                             )
                             .children(chevron)
                             .child(options)
-                            .drag_over::<NoteDrag>(|style, _, _, _| style.bg(colors().accent_soft))
+                            // Only this window's pad's notes land here.
+                            .drag_over::<NoteDrag>(move |style, drag, _, _| {
+                                if drag.browser == here {
+                                    style.bg(colors().accent_soft)
+                                } else {
+                                    style
+                                }
+                            })
                             .on_drag_move(cx.listener(
                                 move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
-                                    let over = event.bounds.contains(&event.event.position);
+                                    // A row scrolled out of the list is not under it.
+                                    let at = event.event.position;
+                                    let over = event.drag(cx).browser == cx.entity_id()
+                                        && event.bounds.contains(&at)
+                                        && browser.agents_scroll.bounds().contains(&at);
                                     browser.note_over(&note_over, over, cx);
                                 },
                             ))

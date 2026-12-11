@@ -1456,7 +1456,7 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .child(Self::note(
-                "What sits in the row under your panes. Drag to reorder. A view you switch off still opens in a pane.",
+                "What sits in the row under your panes. Drag to reorder. A view you switch off still opens in a pane, except Notes.",
             ))
             .child(Self::group("Quick views").pt(px(t.space.s14)));
         for (kind, on) in chosen.views.iter().copied() {
