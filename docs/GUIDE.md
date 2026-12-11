@@ -1158,8 +1158,9 @@ the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
 An open Document, or a Response opened from a link, has a
-conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
-as a card beside the record; choose the card's minimize button, press **C**
+conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
+as a card lifted beside the record, headed with who it is with and what it is
+about; choose **Chat** again, the card's minimize button, press **C**
 outside the message field, or press Esc in the message field, to close it again, keeping the draft. Enter sends
 (as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
 its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
@@ -1175,7 +1176,7 @@ When Agent Backbone knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with an **N new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
-closed, when its pill counts what is new. **Earlier messages** loads older
+closed, when **Chat** counts what is new. **Earlier messages** loads older
 ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier
 message's images finish uploading); for unconfirmed one-way feedback, the app
@@ -1406,7 +1407,7 @@ several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
 Agent Backbone supports discussing it. Choose a message to read it. When Agent
-Backbone supports a discussion for that message, **Discuss** and **Ask about
+Backbone supports a discussion for that message, **Chat** and **Ask about
 this message** open the conversation panel to discuss it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress

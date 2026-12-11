@@ -410,19 +410,19 @@ pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut C
 }
 
 /// A reader's frame: the header and toolbar across the top, then the record
-/// with its footer, and its conversation on the right. A closed
-/// conversation is a pill at the toolbar's end, where it covers nothing.
+/// with its footer, and its conversation on the right. The word that opens
+/// and closes it sits at the toolbar's end, where it covers nothing.
 pub(super) fn reader_frame(
     pane: &ViewPane,
     toolbar: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let pill = pane
+    let chat = pane
         .conversation
         .clone()
-        .and_then(|conversation| conversation.update(cx, |c, cx| c.collapsed(cx)));
-    let toolbar = toolbar.children(pill);
+        .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
+    let toolbar = toolbar.children(chat);
     div()
         .size_full()
         .flex()

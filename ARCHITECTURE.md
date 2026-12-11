@@ -1147,8 +1147,9 @@ in the record reader, with its conversation, and draws its blocks the same
 way.
 
 Every reader places one native conversation (`views/conversation.rs`) beside
-the authored content: a pill at the end of the reader's toolbar while
-closed, a card with a thread and a message box while open.
+the authored content: a card lifted over the reader's right side with a
+thread and a message box while open, and a **Chat** button at the end of the
+reader's toolbar that opens and closes it, counting new replies while closed.
 No authored HTML can reach it. It retains its thread and draft by provider,
 author and record identity while its saved pane exists, including hidden tabs.
 Hidden readers pause polling. One the layout hides, as on switching tabs, keeps
@@ -2458,7 +2459,7 @@ A failed state refresh retains earlier observations with a stale notice.
 
 The original is selectable plain text. Follow-up questions use the existing
 stored conversation component with kind `interaction`, pinned to the provider
-and immutable message ID. A closed discussion is a pill in the reader's toolbar
+and immutable message ID. A closed discussion is a **Chat** button in the reader's toolbar
 from the first supported selection, before the thread is opened; it takes no width.
 The reader keeps direction, participants and navigation in one header, with the
 timestamp beneath; delivery evidence and technical attempts have separate sections,

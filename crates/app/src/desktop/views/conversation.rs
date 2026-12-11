@@ -1,6 +1,6 @@
 //! The conversation beside an authored record. Every reader shows this one
-//! component: a pill while closed, a card with a thread and a message box
-//! while open.
+//! component: a "Chat" button in its reader's toolbar that opens and closes a
+//! card with a thread and a message box.
 //!
 //! When Agent Backbone keeps the record's conversation, the thread is the
 //! stored one: the owner's and agents' messages and the record's own events,
@@ -434,7 +434,7 @@ const OWN_LINES: usize = 6;
 const OWN_LINE_CHARS: usize = 32;
 
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for the pill's count.
+/// replies, and slowly while closed, for its button's count.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -498,7 +498,10 @@ impl Conversation {
         conversation.agents = agents;
         conversation.visible = visible;
         conversation.agent = item.author.clone();
-        conversation.anchor = Some(format!("#{}", item.id));
+        conversation.anchor = Some(match item.content {
+            ReportContent::Document(_) => format!("rev #{}", item.id),
+            _ => format!("#{}", item.id),
+        });
         let feedback =
             feedback::Client::new(connection.clone(), connection.identity(), item.clone())
                 .expect("original record binding");
@@ -975,7 +978,7 @@ impl Conversation {
         Some(sleep)
     }
 
-    /// The person can see this conversation's pill or panel.
+    /// The person can see this conversation's button or panel.
     fn shown(&self) -> bool {
         self.active && self.visible.get()
     }
@@ -1487,11 +1490,14 @@ impl Conversation {
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
         }
+        // Closed from its reader's toolbar, the keys stay where they are.
+        let inside = self.has_focus(window, cx) || self.viewer_focus.is_focused(window);
         match self.return_focus.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => window.blur(cx),
+            Some(focus) if inside => window.focus(&focus, cx),
+            None if inside => window.blur(cx),
+            _ => {}
         }
-        if let Some(surface) = &self.surface {
+        if inside && let Some(surface) = &self.surface {
             surface.borrow().focus();
         }
         cx.notify();

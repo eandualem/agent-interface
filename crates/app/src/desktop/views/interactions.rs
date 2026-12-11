@@ -685,7 +685,7 @@ impl Interactions {
         use crate::desktop::{components as ui, design::tokens};
         let t = tokens();
         let open = self.discussion_open(cx);
-        // A closed discussion is a pill in the reader's toolbar and takes no width.
+        // A closed discussion is only its Chat word in the reader's toolbar and takes no width.
         let discussion = if open {
             ui::conversation_panel_width(self.width.get())
         } else {

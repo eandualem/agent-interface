@@ -490,6 +490,38 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn closing_from_the_readers_toolbar_leaves_the_keys_where_they_are(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let mut harness = ConvHarness::open(
+            "conv-close-focus",
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    &path,
+                    FakeReply::ok(conversation_page(vec![], None, None)),
+                );
+            },
+            cx,
+        );
+        // Opened without a toggle, as a remembered Document panel is: there is
+        // no focus to return to.
+        let reader = harness.visual.update(|_, cx| cx.focus_handle());
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                assert!(c.open && c.return_focus.is_none());
+                window.focus(&reader, cx);
+                c.toggle(window, cx);
+                assert!(!c.open);
+                assert!(reader.is_focused(window), "the reader lost its keys");
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn sending_conversation_message_clears_draft_on_acceptance(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
         let path = format!("{base}?limit=50");
