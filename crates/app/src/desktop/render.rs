@@ -735,11 +735,15 @@ impl Render for Browser {
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
+                                    // A press on a page beside Settings is a
+                                    // press beside it: it closes Settings.
+                                    browser.dismiss_settings(cx);
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
                                     // Only a pane drawn now: not one an expanded
                                     // pane hides, nor in a hidden window.
-                                    if !browser.web_content_occluded()
+                                    if browser.settings.is_none()
+                                        && !browser.web_content_occluded()
                                         && !views::ImageCover::covers(
                                             window.window_handle().window_id(),
                                             cx,
@@ -853,9 +857,16 @@ impl Render for Browser {
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
         let occluded = self.web_content_occluded() || covered;
-        // A quick view is cut out of the pages it lies over, which stay
-        // shown around it.
-        let lifted = self.quick_panel_bounds();
+        // A quick view and Settings are cut out of the pages they lie over,
+        // which stay shown around them; both open, the space they span is.
+        let settings = self
+            .settings
+            .as_ref()
+            .and_then(|(settings, _)| settings.read(cx).drawn());
+        let lifted = match (self.quick_panel_bounds(), settings) {
+            (Some(quick), Some(settings)) => Some(quick.union(&settings)),
+            (quick, settings) => quick.or(settings),
+        };
         let mut shown = Vec::new();
         for (view, _) in self.views.values() {
             let pane = view.read(cx);

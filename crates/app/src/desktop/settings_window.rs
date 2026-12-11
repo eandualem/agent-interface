@@ -115,6 +115,8 @@ pub struct SettingsWindow {
     theme_note: Option<String>,
     /// The theme file open in the editor.
     editing: Option<Editing>,
+    /// Where its card is drawn in the window, as last drawn.
+    drawn: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     _keys: gpui::Subscription,
 }
 
@@ -384,6 +386,22 @@ pub(super) fn layer(
     let top = (height * SETTINGS_TOP).max(clear);
     let room = (height - top - inset).max(0.0);
     let editing = view.read(cx).fills();
+    let drawn = view.read(cx).drawn.clone();
+    // A document page under the card has the card cut out of it where it
+    // was last drawn: drawn elsewhere, draw again on the next frame (a
+    // refresh while drawing is dropped) to cut it where it is now.
+    let measure = gpui::canvas(
+        move |bounds, window, _| {
+            if drawn.replace(Some(bounds)) != Some(bounds) {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     div()
         .id("settings-layer")
         .absolute()
@@ -419,12 +437,18 @@ pub(super) fn layer(
                     inset: false,
                 }])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(design::Lifted(view.into_any_element())),
+                .child(design::Lifted(view.into_any_element()))
+                .child(measure),
         )
         .into_any_element()
 }
 
 impl SettingsWindow {
+    /// Where its card is drawn in the window, as last drawn.
+    pub(super) fn drawn(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.drawn.get()
+    }
+
     fn build(
         origin: super::settings_profiles::Origin,
         vscode: Option<themes::vscode::Chosen>,
@@ -456,6 +480,7 @@ impl SettingsWindow {
             }
         });
         SettingsWindow {
+            drawn: Default::default(),
             origin,
             page: Page::Appearance,
             profiles: None,
