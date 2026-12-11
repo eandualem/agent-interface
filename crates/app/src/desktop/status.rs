@@ -179,6 +179,9 @@ impl Browser {
                             None => "Changes not saved".to_owned(),
                         }),
                 );
+        } else if self.peer_edit.is_some() {
+            left = left.child("Only you see this name");
+            keys = vec![("↵".into(), "save"), ("esc".into(), "cancel")];
         } else if let Some((tab, new)) = editing {
             let (doing, hint) = match (tab, new) {
                 (true, _) => ("Rename tab", "type a new name"),

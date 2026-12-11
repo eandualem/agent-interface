@@ -2674,6 +2674,13 @@ concurrent edits that would leave two Connections panes in one workspace. It
 saves the pane as an extension on an empty chooser so earlier schema-v2 readers
 can reopen the library. Folded sidebar sections retain their state in each window's Browser.
 
+The sidebar (`peer_panel.rs`) defers a single click on a renamable row for
+the system double-click interval on macOS and GPUI's interval on Linux.
+Another press cancels the pending open. Menu actions and edits recheck the
+workspace selection, connection key, peer ID and request or generation against
+the shared inbox. Rename writes only the local alias and refreshes that inbox.
+Disconnect passes the generation to the pane for confirmation.
+
 The pane reads peer records through the workspace profile's verified owner
 socket. A separate reader follows the profile event stream, preserving the
 last cursor across reconnects. Its hello and change events trigger a fresh

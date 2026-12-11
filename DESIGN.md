@@ -136,7 +136,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `dot` | Small filled mark: needs you on tabs and slots, the saved light |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
-| `menu`, `menu_item`, `menu_heading`, `menu_rule` | Popover frame on `field` with shadow; item with mark slot, label and key; uppercase heading; rule |
+| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips use the lifted page with a `line` edge and shadow. A subject header pairs the name with its state or ID. Only section labels use uppercase. Items align the mark, label and key. |
 | `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?" |
 | `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |

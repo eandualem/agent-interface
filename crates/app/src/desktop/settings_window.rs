@@ -1314,8 +1314,6 @@ impl SettingsWindow {
             }));
         if self.import_open {
             let mut menu = ui::menu()
-                .bg(c.surface)
-                .border_color(c.line)
                 .absolute()
                 .top(px(t.size.icon_button + t.space.s4))
                 .right_0()

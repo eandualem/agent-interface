@@ -786,6 +786,14 @@ Clicking one opens it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
 pane you are in, and Option-click opens it in a new tab instead.
 
+Unnamed sidebar rows show the first and last four characters of the ID.
+Right-click a row or point to it and click **⋯** to open it in Connections
+or copy the full connection ID. For a connected profile, **Disconnect…**
+opens a confirmation in the pane. You can rename a connected profile or a
+pending request you sent by double-clicking the row or choosing **Rename…**.
+Press Enter to save or Escape to cancel. If saving fails, the field keeps
+your text and shows the reason and **Try again**.
+
 The pane opens on a list of every connection and request, grouped as **Needs
 you** (a request to answer, or messages waiting for your review), **Connected**,
 **Waiting for them** and **Ended**; a group with nothing in it is left out.

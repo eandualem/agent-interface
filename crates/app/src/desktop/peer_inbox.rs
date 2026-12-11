@@ -1,5 +1,5 @@
 //! One owner-bound overview and invalidation stream per verified profile connection.
-use agent_interface_roster::profiles::{Connection, ConnectionKey, Error, peers as api};
+use agent_interface_roster::profiles::{AddError, Connection, ConnectionKey, Error, peers as api};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, Global, Task, WeakEntity};
 use std::{
@@ -58,6 +58,7 @@ pub(super) enum Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Opening {
     Peer(Selection),
+    Disconnect(api::Generation),
     /// The connect popover.
     Connect,
 }
@@ -289,6 +290,26 @@ impl Inbox {
             dirty: false,
             _events: events,
         }
+    }
+
+    /// Both editors use the same profile-bound write and refusal wording.
+    pub fn rename(
+        &self,
+        peer: String,
+        name: Option<String>,
+        cx: &App,
+    ) -> Task<Result<Option<String>, String>> {
+        let service = self.service.clone();
+        cx.background_executor().spawn(async move {
+            let key = uuid::Uuid::now_v7().simple().to_string();
+            match service.rename_peer(&peer, name.as_deref(), &key) {
+                Ok(saved) if saved.peer_id == peer => Ok(saved.local_name),
+                Ok(_) => Err(failure(Error::Invalid)),
+                Err(AddError::Refused(reason)) => Err(reason),
+                Err(AddError::NeedsPro(feature)) => Err(feature.needs_pro().into()),
+                Err(AddError::Connection(error)) => Err(failure(error)),
+            }
+        })
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

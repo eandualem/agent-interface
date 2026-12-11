@@ -498,10 +498,14 @@ pub(in crate::desktop) fn display_name(name: Option<&str>) -> &str {
 }
 
 /// A connection ID shortened to its first 8 and last 4 hex characters.
-pub(super) fn fingerprint(id: &str) -> String {
+pub(in crate::desktop) fn fingerprint(id: &str) -> String {
+    short_id(id, 8)
+}
+
+pub(in crate::desktop) fn short_id(id: &str, prefix: usize) -> String {
     let hex = id.strip_prefix("v1:").unwrap_or(id);
-    match (hex.get(..8), hex.get(hex.len().saturating_sub(4)..)) {
-        (Some(start), Some(end)) if hex.len() > 12 => format!("{start}…{end}"),
+    match (hex.get(..prefix), hex.get(hex.len().saturating_sub(4)..)) {
+        (Some(start), Some(end)) if hex.len() > prefix + 4 => format!("{start}…{end}"),
         _ => hex.to_owned(),
     }
 }

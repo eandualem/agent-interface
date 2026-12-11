@@ -774,6 +774,28 @@ impl Pane {
         self.pick(Some(target), cx);
     }
 
+    /// The sidebar can open the question, never submit the change.
+    pub(in crate::desktop) fn ask_disconnect(
+        &mut self,
+        peer: api::Generation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inbox = self.live.inbox.read(cx);
+        if inbox.error.is_some()
+            || !inbox.summary.as_ref().is_some_and(|s| {
+                s.overview
+                    .connections
+                    .iter()
+                    .any(|p| p.connection == peer && p.state == "connected")
+            })
+        {
+            return;
+        }
+        self.pick_peer(Selection::Peer(peer.clone()), cx);
+        self.show_form(Form::Disconnect(peer.generation), window, cx);
+    }
+
     /// Open the connect popover on the list, as the panel's "Connect a
     /// profile" asks.
     pub(in crate::desktop) fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2284,8 +2306,13 @@ mod tests {
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
-                    p.show_form(Form::Disconnect(GEN_ID.into()), window, cx);
-                    assert!(matches!(p.live.form, Some(Form::Disconnect(_))));
+                    let mut old = peer_generation();
+                    old.generation = "old".into();
+                    p.ask_disconnect(old, window, cx);
+                    assert!(p.live.form.is_none());
+                    p.ask_disconnect(peer_generation(), window, cx);
+                    assert!(matches!(&p.live.form, Some(Form::Disconnect(id)) if id == GEN_ID));
+                    assert!(!p.live.sending);
                     p.change(Change::Disconnect(GEN_ID.into()), cx);
                 });
             });

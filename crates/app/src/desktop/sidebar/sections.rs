@@ -129,33 +129,10 @@ impl Browser {
                     format!("connection-request-{r}")
                 }
             };
-            let name = peer_rows::display_name(entry.name.as_deref()).to_owned();
-            section = section.child(
-                open(
-                    id.into(),
-                    Some(super::super::peer_inbox::Opening::Peer(
-                        entry.selection.clone(),
-                    )),
-                )
-                .child(peer_rows::peer_mark(
-                    entry.name.as_deref(),
-                    t.size.agent_symbol,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(peer_rows::name_color(entry.name.as_deref()))
-                        .child(name),
-                )
-                .children(
-                    entry
-                        .badge
-                        .map(|(label, badge)| peer_rows::badge(&label, badge)),
-                ),
-            );
+            if let (Some(origin), Some(key)) = (&target, &key) {
+                section =
+                    section.child(self.peer_row(id.into(), origin.clone(), key.clone(), entry, cx));
+            }
         }
         if more > 0 {
             section = section.child(

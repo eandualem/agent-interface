@@ -105,6 +105,8 @@ pub(in crate::desktop) struct Entry {
     pub name: Option<String>,
     pub peer_id: String,
     pub connected: bool,
+    pub local_name: Option<String>,
+    pub renamable: bool,
     pub badge: Option<(String, Badge)>,
     /// Whether it waits on the person: a review or a request, never a
     /// refusal, which only takes the attention colour.
@@ -149,6 +151,8 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
                 name: r.name().map(str::to_owned),
                 peer_id: r.peer_id.clone(),
                 connected: false,
+                local_name: r.local_name.clone(),
+                renamable: r.direction == Direction::Outgoing && r.state == "pending",
                 needs: badge.1 == Badge::Waiting,
                 badge: Some(badge),
             }
@@ -177,6 +181,8 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
             name: p.name().map(str::to_owned),
             peer_id: p.connection.peer_id.clone(),
             connected: p.state == "connected",
+            local_name: p.local_name.clone(),
+            renamable: p.state == "connected",
             badge,
             needs: count > 0,
         }
@@ -373,6 +379,11 @@ mod tests {
         let peer_b = Selection::Peer(overview.connections[1].connection.clone());
         let peer_d = Selection::Peer(overview.connections[2].connection.clone());
 
+        assert!(entry_of(&req_out).renamable);
+        assert!(entry_of(&peer_a).renamable);
+        for closed in [&req_in, &req_dec, &peer_b, &peer_d] {
+            assert!(!entry_of(closed).renamable);
+        }
         assert!(entry_of(&req_in).needs);
         assert!(!entry_of(&req_out).needs);
         assert!(!entry_of(&req_dec).needs);

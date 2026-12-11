@@ -272,6 +272,8 @@ impl Browser {
             self.tab_options(cx)
         } else if self.agent_menu.is_some() {
             self.agent_options(cx)
+        } else if let Some(target) = self.peer_menu.clone() {
+            self.peer_options(target, cx)?
         } else if let Some((workspace, connection)) = &self.presence_menu {
             // A picker whose workspace, profile or presence is no longer
             // shown closes.
