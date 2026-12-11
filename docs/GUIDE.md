@@ -196,7 +196,8 @@ note as context instead, drag it into a terminal or a Document's conversation:
 its name and text are pasted where you let go, and nothing is sent until you
 send it yourself. A terminal takes a note of more than one line only at a
 prompt that takes pasted text whole, such as an agent's; elsewhere its first
-line would run at once, so the pane says why it refused. When notes can't
+line would run at once, so the pane refuses it and says why (as it does while
+it doesn't yet know how the program takes pasted text). When notes can't
 be saved, the pad says **Not saved** and why under the list until a save works.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added

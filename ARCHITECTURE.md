@@ -1095,7 +1095,8 @@ over an earlier copy, and once per version of that file however often the
 write is retried) before this one writes, so neither loses what it saved and
 a failed write leaves `notes.json` whole. Two processes saving at the same instant can
 still both pass the check; the last rename wins. A `notes.json` that can't be
-read is first renamed to an unused `notes.json.unreadable-<seconds>[-<n>]`, and one
+read is first renamed to an unused `notes.json.unreadable-<seconds>-<pid>[-<n>]`
+(the process ID, so two copies of the app never pick one name), and one
 that can't be moved either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open
 note's fields, so a pad in a window not in front never types stale text back

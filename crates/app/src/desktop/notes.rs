@@ -298,6 +298,8 @@ pub(super) fn flush() {
     match views::seen::write_to(&path, FILE, &json) {
         Ok(()) => {
             *on_disk = stamp(&path);
+            // Replaced now: a file with that stamp seen again is new to keep.
+            *lock(&KEPT) = None;
             *lock(&UNSAVED) = None;
         }
         Err(error) => {
@@ -338,14 +340,17 @@ fn load_from(path: &std::path::Path) -> (Book, bool) {
 
 /// Keep the notes file at `path` under a new name beside it,
 /// `notes.json.<why>-<seconds>[-<n>]`, never over one kept before. `moved`
-/// takes the file itself away; otherwise a copy is kept and it stays, linked
-/// where the disk allows it.
+/// takes the file itself away, named `<why>-<seconds>-<process>[-<n>]`;
+/// otherwise a copy is kept and it stays, linked where the disk allows it.
 fn keep_aside(
     path: &std::path::Path,
     why: &str,
     moved: bool,
 ) -> std::io::Result<std::path::PathBuf> {
-    let at = now();
+    let at = match moved {
+        true => format!("{}-{}", now(), std::process::id()),
+        false => now().to_string(),
+    };
     for n in 0..100 {
         let kept = path.with_file_name(match n {
             0 => format!("{FILE}.{why}-{at}"),
@@ -353,7 +358,8 @@ fn keep_aside(
         });
         let done = if moved {
             // A rename replaces what it lands on, so the name is checked
-            // first; it moves whatever notes.json is when it runs.
+            // first, and holds this process's ID: two copies of the app
+            // moving files aside at once never land on one name.
             if kept.symlink_metadata().is_ok() {
                 continue;
             }
