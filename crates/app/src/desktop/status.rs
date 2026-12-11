@@ -210,12 +210,15 @@ impl Browser {
             ];
         } else if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
             if model.workspace().is_some() {
+                // The rule before the quick views follows what comes first.
+                let mut leading = false;
                 // Where you are shows in the panel; this row says what you
                 // can set and what runs, as Settings chooses. First the
                 // profile's presence, which only the person sets.
                 if let Some((state, workspace, connection)) =
                     self.status_bar_presence().filter(|_| chosen.presence)
                 {
+                    leading = true;
                     left = left.child(
                         div()
                             .id("presence")
@@ -257,15 +260,18 @@ impl Browser {
                 // views of the profile.
                 if chosen.agents_switch && self.active_agents().is_some() {
                     left = left.child(self.agents_switch(cx));
+                    leading = true;
                 }
                 if self.quick_connection().is_some() && chosen.shown().next().is_some() {
-                    left = left.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(t.size.hairline))
-                            .h(px(t.size.chip - t.space.s8))
-                            .bg(ui::rule_strong()),
-                    );
+                    left = left.when(leading, |left| {
+                        left.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(t.size.hairline))
+                                .h(px(t.size.chip - t.space.s8))
+                                .bg(ui::rule_strong()),
+                        )
+                    });
                     let open = self.quick.open();
                     for kind in chosen.shown() {
                         let count = self.quick_count(kind, cx);

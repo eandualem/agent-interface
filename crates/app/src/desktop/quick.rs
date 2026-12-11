@@ -188,10 +188,13 @@ impl Counts {
         })
     }
 
+    /// Read while `active`, each count only while the status row shows it.
     fn set_active(&self, active: bool) {
+        let chosen = super::settings::status_row();
+        let shows = |kind| active && chosen.shown().any(|shown| shown == kind);
         if let Some((decisions, responses)) = &self.sources {
-            decisions.set_active(active);
-            responses.set_active(active);
+            decisions.set_active(shows(Quick::Decisions));
+            responses.set_active(shows(Quick::Responses));
         }
     }
 
@@ -566,7 +569,13 @@ impl Browser {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
         let owner = connection.map(|c| c.connection_key());
-        if owner.is_none() || self.profile_content_unavailable() {
+        // A view switched off in Settings leaves the row, so it closes.
+        let switched_off = self.quick.open().is_some_and(|open| {
+            !super::settings::status_row()
+                .shown()
+                .any(|kind| kind == open)
+        });
+        if owner.is_none() || self.profile_content_unavailable() || switched_off {
             self.close_quick(cx);
         }
         self.forget_quick_views_of_other_profiles(owner, cx);

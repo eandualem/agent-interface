@@ -1463,3 +1463,35 @@ fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) 
     assert!(open.is_none(), "Escape left the quick view open");
     close_browser(window, &mut vcx);
 }
+
+/// A quick view switched off in Settings leaves the status row, so it
+/// closes rather than stay open with nothing to close it from.
+#[gpui::test]
+fn a_quick_view_switched_off_closes(cx: &mut TestAppContext) {
+    use crate::desktop::{quick::Quick, settings::Settings};
+    let backbone = FakeBackbone::start("quick-switched-off");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open quick Usage");
+    vcx.run_until_parked();
+
+    let mut settings = Settings::current();
+    settings.status_row.set_view(Quick::Usage, false);
+    settings.apply();
+    window
+        .update(&mut vcx, |_, window, _| window.refresh())
+        .expect("refresh");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "a switched-off quick view stayed open");
+    close_browser(window, &mut vcx);
+}

@@ -958,8 +958,17 @@ impl SettingsWindow {
                             .into(),
                     ),
                 )
-                .child(Self::value(library))
                 .child(
+                    // The path and its button sit close, so a narrow page
+                    // keeps some of the path.
+                    div()
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s10))
+                        .child(Self::value(library))
+                        .child(
                     ui::button("open-library", "Open another", ui::Button::Secondary)
                         .h(px(t.size.button - t.space.s4))
                         .px(px(t.space.s10))
@@ -971,6 +980,7 @@ impl SettingsWindow {
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(super::OpenLibrary), cx)
                         }),
+                ),
                 ),
             )
             .child(Self::setting("Settings file", None).child(Self::value(file)))
@@ -1459,16 +1469,28 @@ impl SettingsWindow {
                 })
                 .drag_over::<StatusRowDrag>(|style, _, _, _| style.bg(colors().hover))
                 .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
-                    view.change(|settings| settings.status_row.move_view(drag.0, kind), cx)
+                    if drag.0 != kind {
+                        view.change(|settings| settings.status_row.move_view(drag.0, kind), cx)
+                    }
                 }))
                 .child(
                     ui::switch(
                         SharedString::from(format!("status-row-{}-on", kind.id())),
                         on,
                     )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.change(|settings| settings.status_row.set_view(kind, !on), cx)
-                    })),
+                    .on_click(cx.listener(
+                        move |view, event: &gpui::ClickEvent, _, cx| {
+                            // The row owns the drag, so GPUI still clicks the
+                            // switch a drag began and ended on.
+                            if let gpui::ClickEvent::Mouse(press) = event
+                                && (press.up.position - press.down.position).magnitude()
+                                    > DRAG_THRESHOLD
+                            {
+                                return;
+                            }
+                            view.change(|settings| settings.status_row.set_view(kind, !on), cx)
+                        },
+                    )),
                 ),
             );
         }
@@ -1769,6 +1791,9 @@ type SetItem = fn(&mut settings::StatusRow, bool);
 #[derive(Clone)]
 struct StatusRowDrag(Quick);
 
+/// How far a press moves before GPUI takes it as a drag.
+const DRAG_THRESHOLD: f64 = 2.0;
+
 impl Render for StatusRowDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         super::sidebar::drag_preview("dragged-status-item", self.0.label().to_owned())
@@ -1779,7 +1804,10 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let rail = compact(window);
+        // A short window scrolls the pages rather than hide the last.
         let mut nav = div()
+            .id("settings-nav")
+            .overflow_y_scroll()
             .w(px(if rail { RAIL } else { t.size.settings_nav }))
             .flex_shrink_0()
             .flex()
@@ -1908,9 +1936,12 @@ impl Render for SettingsWindow {
                 .track_focus(&self.focus)
                 // Pages that go back on Esc take it first; it never closes
                 // Settings over something under way.
-                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        if !view.keeps_open(cx) {
+                        // Escape first lets go of a dragged row where it began.
+                        if cx.has_active_drag() {
+                            cx.stop_active_drag(window);
+                        } else if !view.keeps_open(cx) {
                             cx.emit(Dismiss);
                         }
                         cx.stop_propagation();
