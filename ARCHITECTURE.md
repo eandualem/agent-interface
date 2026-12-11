@@ -1090,14 +1090,21 @@ reader (`views::load_image`, the same limits and formats) on the background
 executor, at most 10 a paste or drop and one paste or drop at a time. The
 note lists them (`images`, left out of the file when empty) and its text
 holds `[Image #n]` where each stands, `n` past every image and name the note
-already has. The name goes in at the caret the moment the image is pasted,
-so typing meanwhile never moves it; one that can't be kept is taken out
-again and the pad says why. A file named in `notes.json` is used only as a
+already has and every number still being read for it in any window (a
+process-wide list). The name goes in at the caret the moment the image is
+pasted, apart from a word before it, so typing meanwhile never moves it; one
+that can't be kept is taken out again and the pad says why, and when none of
+a paste was kept the text it replaced comes back. The result is applied to
+the book even when the pasting window has closed. While a note's images are
+being read it is not dragged anywhere (an agent drop says why), and a note
+deleted meanwhile finds them by their file names on Undo. An open note draws
+at most 24 thumbnails. A file named in `notes.json` is used only as a
 plain name in that folder. On load, an image whose name left the text is
 dropped from the list, and a name with no entry, as an older app saving the
 file leaves, is matched again to its file by the note and number in the
-file's name. Then, on a thread of its own and only when notes were read, the
-app's image files that no note holds and that are over a day old are
+file's name (the newest of that number). Then, on a thread of its own and
+only when notes were read, the app's image files that no note holds, that no
+`notes.json.*` copy kept aside names, and that are over a day old are
 removed, so another copy of the app or a deleted note's Undo still finds
 recent ones. Dragged into a terminal or onto an agent, each name becomes its
 file's quoted path; into a Doc Chat that takes images and has room for all

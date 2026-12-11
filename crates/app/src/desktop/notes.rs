@@ -37,6 +37,10 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// The most images one paste or drop puts in a note.
 const IMAGES_AT_ONCE: usize = 10;
 
+/// The most thumbnails an open note draws, so a note of many images holds
+/// only a few in memory.
+const THUMBS_KEPT: usize = 24;
+
 /// How long a word about what just happened stays under the list.
 const FLASH_FOR: Duration = Duration::from_secs(5);
 
@@ -109,14 +113,18 @@ fn image_file(note: u64, n: u32, kind: &str) -> String {
     format!("{note}-{n}-{stamp}.{kind}")
 }
 
-/// The note and number of an image file this app named.
-fn image_of(file: &str) -> Option<(u64, u32)> {
+/// The note, number and time of an image file this app named.
+fn image_of(file: &str) -> Option<(u64, u32, u128)> {
     let (stem, kind) = file.rsplit_once('.')?;
     let mut parts = stem.splitn(3, '-');
     let (note, n, stamp) = (parts.next()?, parts.next()?, parts.next()?);
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    (digits(stamp) && !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| Some((note.parse().ok()?, n.parse().ok()?)))
+    let plain = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !plain(note) || !plain(n) || !plain(stamp) || kind.is_empty() {
+        return None;
+    }
+    kind.bytes()
+        .all(|b| b.is_ascii_alphanumeric())
+        .then(|| Some((note.parse().ok()?, n.parse().ok()?, stamp.parse().ok()?)))
         .flatten()
 }
 
@@ -219,16 +227,26 @@ impl Note {
         placed
     }
 
-    /// The number the next image put in it gets, past every image it holds
-    /// and every name in `text`, its text as being edited.
-    fn next_image(&self, text: &str) -> u32 {
-        self.images
+    /// The numbers the next `count` images put in it get, past every image
+    /// it holds, every name in `text` (its text as being edited) and every
+    /// image still being added to it; none when they would run out.
+    fn next_images(&self, text: &str, count: usize) -> Option<Vec<u32>> {
+        let adding = lock(&ADDING);
+        let top = self
+            .images
             .iter()
             .map(|image| image.id)
             .chain(named_images(text).map(|(_, n)| n))
+            .chain(
+                adding
+                    .iter()
+                    .filter(|(note, _)| *note == self.id)
+                    .map(|(_, n)| *n),
+            )
             .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+            .unwrap_or(0);
+        let last = top.checked_add(u32::try_from(count).ok()?)?;
+        Some((top + 1..=last).collect())
     }
 
     /// Its images' files, in the order they stand in its text.
@@ -341,10 +359,14 @@ impl Book {
     /// Settle each note's images as loaded: one no longer named in its text
     /// is dropped, and one named but left out of the list, as an older app
     /// saving the file does, is found again among `files` by its name.
-    fn settle_images(&mut self, files: impl FnOnce() -> Vec<String>) {
+    /// `only` settles that note alone, as one brought back by Undo.
+    fn settle_images(&mut self, only: Option<u64>, files: impl FnOnce() -> Vec<String>) {
         let mut files = Some(files);
         let mut found: Vec<String> = Vec::new();
         for note in &mut self.notes {
+            if only.is_some_and(|only| only != note.id) {
+                continue;
+            }
             let Note { body, images, .. } = note;
             images.retain(|image| named_images(body).any(|(_, n)| n == image.id));
             for (_, n) in named_images(body) {
@@ -354,9 +376,13 @@ impl Book {
                 if let Some(files) = files.take() {
                     found = files();
                 }
+                // The newest, should an earlier one of that number remain.
                 if let Some(file) = found
                     .iter()
-                    .find(|file| image_of(file) == Some((note.id, n)))
+                    .filter_map(|file| Some((file, image_of(file)?)))
+                    .filter(|(_, (of, at, _))| (*of, *at) == (note.id, n))
+                    .max_by_key(|(_, (_, _, stamp))| *stamp)
+                    .map(|(file, _)| file)
                 {
                     images.push(NoteImage {
                         id: n,
@@ -378,7 +404,7 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
     let (mut book, writable) =
         path().map_or_else(|| (Book::default(), true), |path| load_from(&path));
     KEEP_OFF.store(!writable, Ordering::SeqCst);
-    book.settle_images(image_files);
+    book.settle_images(None, image_files);
     // Notes read whole are what the images are swept against: none after a
     // file kept aside as unreadable, or with no notes at all.
     if writable && !book.notes.is_empty() {
@@ -394,6 +420,15 @@ static KEEP_OFF: AtomicBool = AtomicBool::new(false);
 /// `notes.json` as this app last read or wrote it, so a file written since
 /// by another copy of the app is kept aside rather than written over.
 static ON_DISK: Mutex<Option<Stamp>> = Mutex::new(None);
+/// Images being read for a note, by note and number: their numbers are
+/// taken, and the note is not carried anywhere until they are in it.
+static ADDING: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+
+/// Whether images are still being added to note `id`.
+pub(super) fn adding_to(id: u64) -> bool {
+    lock(&ADDING).iter().any(|(note, _)| *note == id)
+}
+
 /// The other copy's `notes.json` last kept aside, so it is kept only once.
 static KEPT: Mutex<Option<Stamp>> = Mutex::new(None);
 /// Why the last write failed, until one succeeds.
@@ -538,6 +573,23 @@ fn sweep_images(book: &Book) {
         .flat_map(|note| note.images.iter().map(|image| image.file.clone()))
         .collect();
     std::thread::spawn(move || {
+        // Notes kept aside, as replaced or unreadable, hold their images too:
+        // any name written in one counts, read or not.
+        let kept: Vec<String> = folder
+            .parent()
+            .and_then(|parent| std::fs::read_dir(parent).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&format!("{FILE}.")))
+            })
+            .filter_map(|entry| std::fs::read(entry.path()).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect();
         let Ok(entries) = std::fs::read_dir(&folder) else {
             return;
         };
@@ -554,7 +606,11 @@ fn sweep_images(book: &Book) {
                         .and_then(|at| at.elapsed().ok())
                         .is_some_and(|age| age > UNHELD_FOR)
             });
-            if old && image_of(&name).is_some() && !held.contains(&name) {
+            if old
+                && image_of(&name).is_some()
+                && !held.contains(&name)
+                && !kept.iter().any(|copy| copy.contains(&name))
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -563,6 +619,71 @@ fn sweep_images(book: &Book) {
 
 /// An image kept beside the notes: its file's name and its thumbnail.
 type Kept = (String, std::sync::Arc<gpui::RenderImage>);
+
+/// What became of the images of one paste or drop into note `id`, and the
+/// text their names were put over.
+struct Added {
+    id: u64,
+    kept: Vec<(u32, Result<Kept, String>)>,
+    replaced: String,
+}
+
+/// Hold `added`'s kept images in its note, and take out the names of those
+/// that could not be kept, through `open`, the field showing the note, if
+/// any; when none was kept, the text they were put over comes back. Returns
+/// why one was refused and the thumbnails of those held.
+fn place(
+    added: Added,
+    open: Option<&Entity<NameField>>,
+    cx: &mut App,
+) -> (Option<String>, Vec<Kept>) {
+    let Added { id, kept, replaced } = added;
+    lock(&ADDING).retain(|(note, n)| *note != id || !kept.iter().any(|(at, _)| at == n));
+    let mut back = kept
+        .iter()
+        .all(|(_, kept)| kept.is_err())
+        .then_some(replaced);
+    let (mut refused, mut held) = (None, Vec::new());
+    for (n, kept) in kept {
+        match kept {
+            // A note deleted meanwhile finds it again by name on Undo.
+            Ok((file, thumb)) => {
+                if book().add_image(id, n, &file) {
+                    held.push((file, thumb));
+                }
+            }
+            Err(why) => {
+                refused = refused.or(Some(why));
+                let with = back.take().unwrap_or_default();
+                let (name, spaced) = (token(n), format!("{} ", token(n)));
+                match open {
+                    Some(field) => {
+                        field.update(cx, |field, cx| {
+                            field.replace_first(&spaced, &with, cx)
+                                || field.replace_first(&name, &with, cx)
+                        });
+                    }
+                    None => {
+                        if let Some(note) = note(id) {
+                            let name = if note.body.contains(&spaced) {
+                                spaced
+                            } else {
+                                name
+                            };
+                            book().edit(
+                                id,
+                                None,
+                                Some(&note.body.replacen(&name, &with, 1)),
+                                now(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (refused, held)
+}
 
 /// Read `source` as an image and keep it beside the notes as image `n` of
 /// note `note`, or say why it can't be kept. Reads and writes files, so it
@@ -724,8 +845,10 @@ pub(super) struct NoteDrag {
 impl NoteDrag {
     /// What is pasted where the note is let go: the words an agent would
     /// be sent, each image's file where the image stands.
+    /// None while images are still being added to it.
     pub(super) fn text(&self) -> Option<String> {
         note(self.note)
+            .filter(|_| !adding_to(self.note))
             .map(|note| note.message())
             .filter(|text| !text.is_empty())
     }
@@ -734,7 +857,7 @@ impl NoteDrag {
     /// still named where it stands, and its images' files in that order to
     /// attach.
     pub(super) fn chat(&self) -> Option<(String, Vec<std::path::PathBuf>)> {
-        let note = note(self.note)?;
+        let note = note(self.note).filter(|_| !adding_to(self.note))?;
         let (text, files) = (note.text(), note.image_files());
         (!text.is_empty() || !files.is_empty()).then_some((text, files))
     }
@@ -1029,12 +1152,23 @@ impl NotesPad {
                 id
             }
         };
-        let first = note(id)
+        let field = self.body.read(cx);
+        let Some(numbers) = note(id)
             .unwrap_or_default()
-            .next_image(self.body.read(cx).value());
-        let numbers: Vec<u32> = (first..).take(sources.len()).collect();
+            .next_images(field.value(), sources.len())
+        else {
+            self.tell("This note has no image numbers left", cx);
+            return;
+        };
         // Each name stands apart, so a terminal takes each file whole.
-        let names: String = numbers.iter().map(|n| format!("{} ", token(*n))).collect();
+        let apart = field
+            .before_caret()
+            .is_some_and(|before| !before.is_whitespace());
+        let replaced = field.selected().to_owned();
+        let names: String = std::iter::once(if apart { " " } else { "" }.to_owned())
+            .chain(numbers.iter().map(|n| format!("{} ", token(*n))))
+            .collect();
+        lock(&ADDING).extend(numbers.iter().map(|n| (id, *n)));
         self.body.update(cx, |field, cx| field.insert(&names, cx));
         self.adding = true;
         cx.spawn(async move |pad, cx| {
@@ -1048,79 +1182,46 @@ impl NotesPad {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let _ = pad.update(cx, |pad, cx| pad.place_images(id, kept, cx));
+            let added = Added { id, kept, replaced };
+            // Kept in the note even when the window it came from has closed.
+            cx.update(|cx| match pad.upgrade() {
+                Some(pad) => pad.update(cx, |pad, cx| pad.place_images(added, cx)),
+                None => {
+                    place(added, None, cx);
+                    changed(None, cx);
+                }
+            });
         })
         .detach();
         if cut {
-            self.tell(
-                &format!("Only the first {IMAGES_AT_ONCE} images were added"),
+            self.tell_later(
+                format!("Only the first {IMAGES_AT_ONCE} images were added"),
                 cx,
             );
         }
     }
 
-    /// Hold the images kept for note `id` where their names stand; take out
-    /// the names of those that could not be kept, and say why.
-    fn place_images(
-        &mut self,
-        id: u64,
-        kept: Vec<(u32, Result<Kept, String>)>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Hold the images kept for a paste or drop where their names stand,
+    /// take out the names of those that could not be kept, and say why.
+    fn place_images(&mut self, added: Added, cx: &mut Context<Self>) {
         self.adding = false;
-        let mut refused = None;
-        let mut failed = Vec::new();
-        for (n, kept) in kept {
-            match kept {
-                Ok((file, thumb)) => {
-                    // A note deleted meanwhile takes it back with its Undo.
-                    let held = book().add_image(id, n, &file)
-                        || self
-                            .flash
-                            .as_mut()
-                            .and_then(|flash| flash.undo.as_mut())
-                            .filter(|(_, note)| note.id == id)
-                            .is_some_and(|(_, note)| {
-                                note.images.push(NoteImage {
-                                    id: n,
-                                    file: file.clone(),
-                                });
-                                true
-                            });
-                    if held {
-                        self.thumbs.insert(file, Some(thumb));
-                    }
-                }
-                Err(why) => {
-                    refused = refused.or(Some(why));
-                    failed.push(n);
-                }
-            }
-        }
-        for n in failed {
-            let (name, spaced) = (token(n), format!("{} ", token(n)));
-            if self.selected == Some(id) {
-                self.body.update(cx, |field, cx| {
-                    field.take_out(&spaced, cx) || field.take_out(&name, cx)
-                });
-            } else if let Some(note) = note(id) {
-                let name = if note.body.contains(&spaced) {
-                    spaced
-                } else {
-                    name
-                };
-                book().edit(id, None, Some(&note.body.replacen(&name, "", 1)), now());
-            }
-        }
-        // Said after the names taken out are written, which clears a word.
+        let open = (self.selected == Some(added.id)).then(|| self.body.clone());
+        let (refused, thumbs) = place(added, open.as_ref(), cx);
+        self.thumbs
+            .extend(thumbs.into_iter().map(|(file, thumb)| (file, Some(thumb))));
         if let Some(why) = refused {
-            let pad = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = pad.update(cx, |pad, cx| pad.tell(&why, cx));
-            });
+            self.tell_later(why, cx);
         }
         changed(Some(cx.entity_id()), cx);
         cx.notify();
+    }
+
+    /// Say `why` once the edits just made are written, which clear a word.
+    fn tell_later(&self, why: String, cx: &mut Context<Self>) {
+        let pad = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = pad.update(cx, |pad, cx| pad.tell(&why, cx));
+        });
     }
 
     /// Say `why`, unless a deleted note's Undo is standing, which a word
@@ -1265,7 +1366,11 @@ impl NotesPad {
             return;
         };
         let id = note.id;
-        book().restore(at, note);
+        let mut book = book();
+        book.restore(at, note);
+        // Images that finished after the note went are found by their name.
+        book.settle_images(Some(id), image_files);
+        drop(book);
         changed(Some(cx.entity_id()), cx);
         self.select(Some(id), window, cx);
     }
@@ -1653,7 +1758,8 @@ impl Render for NotesPad {
             .as_ref()
             .map(|note| note.placed_images().into_iter().cloned().collect())
             .unwrap_or_default();
-        self.read_thumbs(&pictures, window, cx);
+        // Only the first few are drawn; the rest are named by number.
+        self.read_thumbs(&pictures[..pictures.len().min(THUMBS_KEPT)], window, cx);
         let strip = (!pictures.is_empty()).then(|| {
             let side = px(t.size.send_button * 2.0);
             let gap = px(t.space.s6);
@@ -1857,8 +1963,9 @@ mod tests {
                 quoted("a.png")
             )
         );
-        // The next image goes past every name, held or not.
-        assert_eq!(note.next_image(&note.body), 10);
+        // The next images go past every name, held or not, and never wrap.
+        assert_eq!(note.next_images(&note.body, 2), Some(vec![10, 11]));
+        assert_eq!(note.next_images(&token(u32::MAX), 1), None);
     }
 
     #[test]
@@ -1868,8 +1975,11 @@ mod tests {
         assert!(book.add_image(id, 1, "gone.png"));
         // Image 2 is named, but an older app saving the file left it out.
         assert!(book.edit(id, None, Some(&token(2)), 1));
-        let file = image_file(id, 2, "png");
-        book.settle_images(|| vec![image_file(id + 1, 2, "png"), file.clone()]);
+        // Of two files of that number, the newer is the one.
+        let (older, file) = (format!("{id}-2-5.png"), format!("{id}-2-9.png"));
+        book.settle_images(None, || {
+            vec![image_file(id + 1, 2, "png"), file.clone(), older]
+        });
         assert_eq!(book.get(id).unwrap().images, [NoteImage { id: 2, file }]);
     }
 
@@ -1879,7 +1989,10 @@ mod tests {
             assert!(image_path(file).is_none(), "{file:?}");
         }
         assert!(image_path(&image_file(1, 1, "png")).is_some());
-        assert_eq!(image_of(&image_file(3, 4, "png")), Some((3, 4)));
+        assert!(matches!(
+            image_of(&image_file(3, 4, "png")),
+            Some((3, 4, _))
+        ));
         assert_eq!(image_of("notes.json"), None);
     }
 
@@ -2055,6 +2168,36 @@ mod tests {
         let [image] = note.image_files().try_into().unwrap();
         assert!(image.is_file());
         assert!(note.message().contains(&*image.to_string_lossy()));
+    }
+
+    #[gpui::test]
+    fn a_paste_stands_apart_and_one_that_fails_gives_back_what_it_replaced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::desktop::tests::allow_external_wakes(cx);
+        let (pad, vcx) =
+            cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        pad.update_in(vcx, |pad, window, cx| {
+            pad.select(None, window, cx);
+            pad.body.update(cx, |field, cx| field.insert("word", cx));
+            pad.add_images(vec![views::ImageSource::Bytes(png)], cx);
+        });
+        vcx.run_until_parked();
+        pad.update(vcx, |pad, cx| {
+            assert_eq!(text(&pad.body, cx), "word [Image #1] ");
+            pad.body.update(cx, |field, cx| field.select_all(cx));
+            pad.add_images(vec![views::ImageSource::Refused("Not an image")], cx);
+            assert_eq!(text(&pad.body, cx), "[Image #2] ");
+        });
+        vcx.run_until_parked();
+        pad.read_with(vcx, |pad, cx| {
+            assert_eq!(text(&pad.body, cx), "word [Image #1] ");
+            assert_eq!(pad.hint().0, "Not an image");
+        });
     }
 
     fn pad(window: &mut Window, cx: &mut App) -> Entity<NotesPad> {
