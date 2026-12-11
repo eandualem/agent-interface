@@ -1483,12 +1483,22 @@ impl Pane {
                     // the person decides again.
                     Err(Failure::StalePolicies(current)) => {
                         let id = policies_for.clone().unwrap_or_default();
-                        let shown = pane.browsing.policies_now(&id, current.as_deref());
-                        let name = pane
-                            .model
-                            .as_ref()
-                            .and_then(|model| model.browsers.items.iter().find(|b| b.id == id))
-                            .map_or(id, |browser| browser.name.clone());
+                        let shown = pane.browsing.policies_now(&id, current.as_deref())
+                            && pane.shown == Shown::Browsers
+                            && pane.browsing.is_open(&id);
+                        // By its name, with its ID when another shares it.
+                        let items = pane.model.as_ref().map(|m| &m.browsers.items[..]);
+                        let name = match items.and_then(|items| items.iter().find(|b| b.id == id)) {
+                            Some(b)
+                                if items.is_some_and(|items| {
+                                    items.iter().any(|o| o.id != b.id && o.name == b.name)
+                                }) =>
+                            {
+                                format!("{} ({id})", b.name)
+                            }
+                            Some(b) => b.name.clone(),
+                            None => id,
+                        };
                         stale_policies = Some(format!(
                             "The limits of {name} changed elsewhere, so the switch was not made.{}",
                             if shown {
