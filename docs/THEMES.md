@@ -115,10 +115,10 @@ built-in settings that a theme file cannot override.
 | --- | --- |
 | `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one made from its own colours: `ground` for a light theme whose ground stands apart from `surface` (a contrast of at least 1.1), otherwise `surface` mixed 9% toward `text`. A window colour a parent theme sets itself is kept |
 | `ground` | The setup screens' window, veils over the window and recessed wells inside views |
-| `panel` | Settings navigation, bars and cards inside views |
+| `panel` | Settings navigation, bars and cards inside views, and a conversation's message box |
 | `surface` | Panes and Settings pages |
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
-| `field` | Inputs, keycaps, popovers |
+| `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |

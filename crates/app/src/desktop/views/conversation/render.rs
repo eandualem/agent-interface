@@ -144,13 +144,19 @@ impl Conversation {
         };
         let label = match (self.open, self.unchosen()) {
             (true, _) => "Minimize the conversation".to_owned(),
-            (false, true) => "Open the conversation".to_owned(),
+            (false, true) => format!("Open the conversation{said}"),
             (false, false) => format!("Open the conversation with {agent}{said}"),
         };
         let button = div()
             .id("conversation-open")
             .role(gpui::accesskit::Role::Button)
             .aria_label(label)
+            .aria_expanded(self.open)
+            .focusable()
+            .focus_visible(|el| {
+                el.border(px(tokens().size.focus_ring))
+                    .border_color(colors().focus)
+            })
             .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
         ui::conversation_toggle(button, self.open, unread, state).into_any_element()
     }

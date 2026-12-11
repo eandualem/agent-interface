@@ -1,6 +1,6 @@
 //! The conversation beside an authored record. Every reader shows this one
-//! component: a "Chat" button while closed, a card with a thread and a message box
-//! while open.
+//! component: a "Chat" button in its reader's toolbar that opens and closes a
+//! card with a thread and a message box.
 //!
 //! When Agent Backbone keeps the record's conversation, the thread is the
 //! stored one: the owner's and agents' messages and the record's own events,
@@ -1490,11 +1490,14 @@ impl Conversation {
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
         }
+        // Closed from its reader's toolbar, the keys stay where they are.
+        let inside = self.has_focus(window, cx) || self.viewer_focus.is_focused(window);
         match self.return_focus.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => window.blur(cx),
+            Some(focus) if inside => window.focus(&focus, cx),
+            None if inside => window.blur(cx),
+            _ => {}
         }
-        if let Some(surface) = &self.surface {
+        if inside && let Some(surface) = &self.surface {
             surface.borrow().focus();
         }
         cx.notify();

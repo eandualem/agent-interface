@@ -3,7 +3,7 @@ use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's bar: back to the shelf, its title, the revision
-    /// being read, and Copy values and Export on the right. The shelf has
+    /// being read, and Copy values, Export and Chat on the right. The shelf has
     /// none; the section bar serves it.
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Some(open) = self.open.as_ref() else {
@@ -112,7 +112,14 @@ impl Sheets {
                             .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
                         )
                         .child(self.share.clone())
-                        .child(export),
+                        .child(export)
+                        // Revision history hides the conversation.
+                        .when(self.history.is_none(), |end| {
+                            end.child(
+                                self.conversation
+                                    .update(cx, |conversation, cx| conversation.toggle_button(cx)),
+                            )
+                        }),
                 ),
         )
     }

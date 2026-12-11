@@ -1,4 +1,4 @@
-//! Shared conversation UI primitives: avatar, pill, panel, thread items,
+//! Shared conversation UI primitives: avatar, Chat toggle, panel, thread items,
 //! message bubbles, composer and sending spinner.
 
 use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
@@ -54,7 +54,10 @@ pub fn conversation_toggle(
     state: AgentState,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let tail = if unread > 0 {
+    // Open, the card itself shows the thread and the agent's state.
+    let tail = if open {
+        None
+    } else if unread > 0 {
         Some(
             text(
                 div()
@@ -137,7 +140,7 @@ pub fn conversation_card() -> Div {
         .overflow_hidden()
         .rounded(px(t.radius.card))
         .border(px(t.size.hairline))
-        .border_color(rule_strong())
+        .border_color(c.line_strong)
         .bg(c.field)
         .shadow(vec![BoxShadow {
             color: c.shadow.into(),
@@ -160,7 +163,9 @@ pub fn conversation_header(
     let (t, c) = (tokens(), colors());
     let with = (!agent.is_empty()).then(|| {
         div()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
             .font_family(t.font.mono.clone())
             .text_color(c.text_2)
             .child(SharedString::from(agent.to_owned()))
@@ -205,7 +210,11 @@ pub fn conversation_header(
         )
         .children(status.map(|status| {
             text(
-                status.flex().min_w_0().items_center().gap(px(t.space.s4)),
+                status
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s4)),
                 &t.text.meta,
             )
         }))
