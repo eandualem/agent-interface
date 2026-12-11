@@ -226,6 +226,10 @@ fn save_soon() {
 /// Write what changed now, as when the app quits.
 pub(super) fn flush() {
     let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Nothing changed, as when Notes was never opened: the file is not read.
+    if !DIRTY.load(Ordering::SeqCst) {
+        return;
+    }
     let book = book();
     if KEEP_OFF.load(Ordering::SeqCst) || !DIRTY.swap(false, Ordering::SeqCst) {
         return;
@@ -1124,6 +1128,15 @@ mod tests {
             .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
             .collect();
         assert_eq!(kept, [b"{\"notes\": [ broken".to_vec()]);
+    }
+
+    #[test]
+    fn quitting_without_using_notes_leaves_the_file_alone() {
+        let path = path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"half written").unwrap();
+        flush();
+        assert_eq!(std::fs::read(&path).unwrap(), b"half written");
     }
 
     fn pad(window: &mut Window, cx: &mut App) -> Entity<NotesPad> {
