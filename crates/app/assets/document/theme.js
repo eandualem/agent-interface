@@ -135,17 +135,8 @@
   // custom property, where a colour close to the page is taken as a fill.
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
-    let at = Math.min(1, (l - page.from) / page.span);
-    // A translucent neutral fill toward the text is placed by how it looks on
-    // the document's own page, and drawn solid: black at 22% on a white page
-    // is a pale grey, not the text colour laid thinly over the theme's page.
-    // One away from the text stays a translucent raised card. Only a known
-    // background: a custom property may be ink, or lie over a picture.
-    if (color.a < 1 && at > 0 && fill === true && !(c >= 0.045 && hues.length)) {
-      const seen = oklch(mix(page.color, color, color.a)).l;
-      at = Math.min(1, (seen - page.from) / page.span);
-      color = { ...color, a: 1 };
-    }
+    // Map the colour only. The browser composites it over the actual backdrop.
+    const at = Math.min(1, (l - page.from) / page.span);
     if (c >= 0.045 && hues.length) {
       const turn = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
       const hue = hues.reduce((best, next) => (turn(next.h - h) < turn(best.h - h) ? next : best));
@@ -462,9 +453,9 @@
     // Text too close to its page says nothing about which end is which.
     page = Math.abs(text - from) < 0.2
       ? text > 0.5
-        ? { color: black, from: 0, span: 1 }
-        : { color: white, from: 1, span: -1 }
-      : { color: fill, from, span: text - from };
+        ? { from: 0, span: 1 }
+        : { from: 1, span: -1 }
+      : { from, span: text - from };
   };
 
   const host = () => {

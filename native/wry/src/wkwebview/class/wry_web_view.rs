@@ -29,6 +29,8 @@ pub struct WryWebViewIvars {
   pub(crate) drag_drop_handler: Box<dyn Fn(DragDropEvent) -> bool>,
   #[cfg(target_os = "macos")]
   pub(crate) accept_first_mouse: objc2::runtime::Bool,
+  #[cfg(target_os = "macos")]
+  pub(crate) host_handles_drops: std::cell::Cell<bool>,
   /// A rectangle cut out of the view, in its own coordinates, where pointer
   /// input goes to what is beneath.
   #[cfg(target_os = "macos")]
@@ -77,6 +79,21 @@ define_class!(
         }
       }
       unsafe { objc2::msg_send![super(self), hitTest: point] }
+    }
+
+    // WebKit also performs a separate drag hit test, even for a view
+    // with no registered types. Its point is a pointer, unlike hitTest:.
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(_hitTest:dragTypes:))]
+    fn drag_hit_test(
+      &self,
+      point: *mut objc2_core_foundation::CGPoint,
+      types: *mut objc2::runtime::AnyObject,
+    ) -> *mut objc2::runtime::AnyObject {
+      if self.ivars().host_handles_drops.get() {
+        return std::ptr::null_mut();
+      }
+      unsafe { objc2::msg_send![super(self), _hitTest: point, dragTypes: types] }
     }
 
     #[cfg(target_os = "ios")]
@@ -167,5 +184,15 @@ impl WryWebView {
       .unwrap()
       .get(&task_id)
       .cloned()
+  }
+}
+
+#[cfg(target_os = "macos")]
+impl WryWebView {
+  /// Leave drops anywhere over this document, including panel cutouts,
+  /// to the host window for the lifetime of the view.
+  pub fn refuse_drops(&self) {
+    self.ivars().host_handles_drops.set(true);
+    self.unregisterDraggedTypes();
   }
 }

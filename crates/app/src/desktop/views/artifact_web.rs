@@ -658,8 +658,7 @@ impl Surface {
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
-                    let webview = view.webview();
-                    gpui_macos::refuse_drops(&webview);
+                    view.webview().refuse_drops();
                 }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.

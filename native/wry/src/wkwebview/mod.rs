@@ -351,6 +351,8 @@ impl InnerWebView {
         #[cfg(target_os = "macos")]
         accept_first_mouse: Bool::new(attributes.accept_first_mouse),
         #[cfg(target_os = "macos")]
+        host_handles_drops: std::cell::Cell::new(false),
+        #[cfg(target_os = "macos")]
         hole: std::cell::Cell::new(None),
         #[cfg(target_os = "ios")]
         input_accessory_view_builder: pl_attrs.input_accessory_view_builder,

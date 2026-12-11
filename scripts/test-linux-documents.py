@@ -58,12 +58,22 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
-body { font: 24px sans-serif; padding: 24px; } button { font: inherit; margin: 12px; border: 0; padding: 8px; }
-</style></head><body><h1>DOCUMENTREADY</h1><p id="result">WAITING</p>
+body { background: white; color: black; font: 24px sans-serif; padding: 24px; } button { font: inherit; margin: 12px; border: 0; padding: 8px; }
+</style></head><body><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p>
 <script>
+// Read after the host has applied its palette, not the authored CSS alone.
+window.addEventListener('load', () => {
+  const fill = getComputedStyle(result).backgroundColor;
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fillStyle = fill;
+  ctx.fillRect(0, 0, 1, 1);
+  const alpha = ctx.getImageData(0, 0, 1, 1).data[3];
+  if (getComputedStyle(document.documentElement).getPropertyValue('--ai-background')
+      && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
+});
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}
 fetch('TARGET/fetch').then(()=>result.textContent='NETWORKFAILED',()=>result.textContent=rtc?'RTCFAILED':'ISOLATIONPASSED');
 let image = new Image(); image.src='TARGET/image';
@@ -192,7 +202,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             click('Documents')
             wait_for(lambda: any(p.startswith('/api/documents?') for p in requests), 'document list request')
             click('Renderer')
-            wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML')
+            wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML with translucent background')
             wait_for(lambda: find('ISOLATIONPASSED'), 'native WebRTC restriction and CSP')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
             if SCALE == 100 and DPI == 96:
@@ -223,14 +233,14 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 click('Renderer')
                 wait_for(lambda: 'Documents require the WebKit sandbox' in ' '.join(w.get('text') or '' for w in words()),
                          'sandbox override refused in native error view')
-                assert not find('DOCUMENTREADY'), 'unsafe override rendered authored content'
+                assert not (find('THEMING') or find('DOCUMENTREADY')), 'unsafe override rendered authored content'
                 assert not sandboxed_processes(), 'override started a web process'
                 command('import', '-window', window, str(OUTPUT / 'override-refused.png'))
                 command('xdotool', 'windowactivate', '--sync', window)
                 command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
                 assert app.wait(timeout=15) == 0
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
-                'Document API load', 'HTML render',
+                'Document API load', 'HTML render', 'authored fill opacity',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
