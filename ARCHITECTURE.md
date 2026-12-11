@@ -1014,12 +1014,12 @@ one is not known. It follows the `before_id` cursor for up to four pages of
 when the pane closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
-Quick views (`quick.rs`) are Decisions, Responses, Access, Usage, Activity and
-Team, opened from the status row as one panel lifted over the panes. Which of
+Quick views (`quick.rs`) are Decisions, Responses, Notes, Access, Usage,
+Activity and Team, opened from the status row as one panel lifted over the panes. Which of
 them the row shows, in what order, and whether it shows the presence, the
 Agents switch and Saved is `[status_row]` in `settings.toml` (`order`, then
 `off`); a view the file does not name shows after those it does, so a new
-view appears without a migration. Each is an
+view appears without a migration. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
 which trims its header and footers; it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and
@@ -1035,6 +1035,27 @@ Settings).
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
+Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
+window keeps one `NotesPad` in the same lifted panel (at most 780 by 520),
+opened with or without a profile and kept open when the shown workspace's
+profile changes. Every window's pad edits one process-wide book of notes,
+kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
+note edited last first. Edits are written about 400 ms after typing pauses,
+on a thread of its own, and at once when the app quits, owner-only; a failed
+write is tried again at the next. A `notes.json` that can't be read is first
+renamed `notes.json.unreadable-<seconds>`, and one that can't be renamed
+either is never written over. A changed note tells every window's pad through
+a GPUI global naming the pad that changed it; every other pad reloads the open
+note's fields, so a pad in a window not in front never types stale text back
+over a note. A note dragged from the list (a `NoteDrag`) onto an agent
+row in the Agents section is sent by `roster::feedback::tell` as
+`POST /api/messages` from `agent-interface-app` to that agent of the shown
+workspace's profile, the route feedback on a record already uses, so no
+Backbone contract changes. An accepted message marks the note sent to that
+agent, even when its window has closed; a refused or uncertain one is said
+under the list until the pad says something else, and the note is left as it
+was. Only the dragging window's agent rows take a note, and only where the
+Agents list shows them.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

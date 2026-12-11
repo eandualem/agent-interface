@@ -17,6 +17,7 @@ mod draft;
 mod layout_edit;
 mod name;
 mod new_pane;
+mod notes;
 mod swarm_stage;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
@@ -615,6 +616,7 @@ struct Browser {
     watched_swarms: HashMap<(String, String), (String, std::collections::HashSet<String>)>,
     tabs_scroll: gpui::ScrollHandle,
     workspaces_scroll: gpui::ScrollHandle,
+    agents_scroll: gpui::ScrollHandle,
     /// The tab or workspace a drag is over, and whether it lands after it.
     reorder_target: Option<(String, bool)>,
     /// A drop made while a save ran, applied when that save finishes.

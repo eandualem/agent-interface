@@ -145,15 +145,35 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         return refused("This author is no longer registered. Your feedback has not been sent.");
     };
     let message = format!("{}\n\n{text}", reference(item));
+    deliver(connection, &target, &message, "feedback")
+}
+
+/// Send `text` to `agent` of `connection`'s profile, as this app: a note
+/// the person dropped on the agent. Runs on an I/O worker.
+pub fn tell(connection: &Connection, agent: &str, text: &str) -> Outcome {
+    if text.trim().is_empty() {
+        return Outcome::Refused("Write something in the note before sending it.".into());
+    }
+    if !valid_agent(agent) {
+        return Outcome::Refused(format!("{agent} is not an agent's name."));
+    }
+    deliver(connection, agent, text, "note")
+}
+
+/// Post `message` to `target` once; `what` names it in a refusal.
+fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> Outcome {
+    let refused = |text: String| Outcome::Refused(text);
     let body = serde_json::to_vec(&serde_json::json!({
         "target_session": target,
         "from_entity": "agent-interface-app",
         "message": message,
         "priority": false,
     }))
-    .expect("feedback JSON");
+    .expect("message JSON");
     let unknown = || {
-        Outcome::Unknown("Delivery could not be confirmed. Your text is kept here; check with the author before sending it again.".into())
+        Outcome::Unknown(format!(
+            "Delivery could not be confirmed. Your text is kept here; check with {target} before sending it again."
+        ))
     };
     let body = match fetch(
         connection,
@@ -164,17 +184,19 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     ) {
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
-            return refused(
-                "Agent Backbone refused this app's access. Your feedback has not been sent.",
-            );
+            return refused(format!(
+                "Agent Backbone refused this app's access. Your {what} has not been sent."
+            ));
         }
         Err(Error::Refused(404 | 413 | 422)) => {
-            return refused("Agent Backbone refused this feedback. Your text is kept here.");
+            return refused(format!(
+                "Agent Backbone refused this {what}. Your text is kept here."
+            ));
         }
         Err(Error::BindingRequired | Error::BindingMismatch) => {
-            return refused(
-                "The Agent Backbone profile binding was refused. Your feedback has not been sent.",
-            );
+            return refused(format!(
+                "The Agent Backbone profile binding was refused. Your {what} has not been sent."
+            ));
         }
         Err(_) => return unknown(),
     };
@@ -441,6 +463,47 @@ mod tests {
             posted["message"],
             "Feedback on response #42 (source=/api/responses/42).\n\nPlease add benchmarks"
         );
+    }
+
+    #[test]
+    fn a_note_goes_to_the_agent_it_was_dropped_on_as_written() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![(
+                200,
+                serde_json::json!({
+                    "ok": false,
+                    "queued": true,
+                    "outcome": "agent_working",
+                    "detail": "Kept for leo"
+                })
+                .to_string(),
+            )],
+        );
+        let outcome = tell(&connection, "leo", "P3 follow-ups\n\nAsk leo first.");
+        let requests = server.join().unwrap();
+        assert_eq!(outcome, Outcome::Accepted("Kept for leo".into()));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[0].2).unwrap();
+        assert_eq!(posted["target_session"], "leo");
+        assert_eq!(posted["from_entity"], "agent-interface-app");
+        assert_eq!(posted["message"], "P3 follow-ups\n\nAsk leo first.");
+    }
+
+    #[test]
+    fn an_empty_note_or_a_name_that_is_no_agents_is_refused_before_io() {
+        let (_dir, connection, listener) = served_connection();
+        assert!(matches!(
+            tell(&connection, "leo", " \n "),
+            Outcome::Refused(_)
+        ));
+        assert!(matches!(
+            tell(&connection, "../leo", "hi"),
+            Outcome::Refused(_)
+        ));
+        assert_no_io(&listener);
     }
 
     #[test]

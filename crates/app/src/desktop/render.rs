@@ -82,6 +82,7 @@ impl Render for Browser {
             }
         }
         self.pane_bounds.borrow_mut().clear();
+        self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
@@ -1174,7 +1175,7 @@ impl Render for Browser {
                     }
                     // A quick view has the keys before the panes under it;
                     // Escape closes it once it has none of its own to close.
-                    if let Some(quick) = browser.quick.shown() {
+                    if browser.quick.open().is_some() {
                         // Nothing focused, as when a field closes under
                         // the keys, counts as the view's own, as does the
                         // panel's own handle.
@@ -1194,7 +1195,9 @@ impl Render for Browser {
                             if navigating
                                 && shortcuts::command_for(key).is_none()
                                 && !(event.is_held && escape)
-                                && quick.update(cx, |view, cx| view.key(key, window, cx))
+                                && browser.quick.shown().is_some_and(|quick| {
+                                    quick.update(cx, |view, cx| view.key(key, window, cx))
+                                })
                             {
                                 cx.stop_propagation();
                                 return;

@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use super::super::{
     Browser, agent_groups, components as ui,
     design::{colors, tokens},
+    notes::NoteDrag,
 };
 use super::section_toggle;
 use ui::AgentState;
@@ -96,12 +97,18 @@ impl Browser {
                 c.muted,
             ),
         };
-        let heading = section_toggle("AGENTS", self.agents_collapsed)
-            .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
-            .on_click(cx.listener(|browser, _, _, cx| {
-                browser.agents_collapsed = !browser.agents_collapsed;
-                cx.notify();
-            }));
+        // A note held over the panel goes to the agent it is dropped on.
+        let note = self.note_dragging(cx);
+        let heading = section_toggle(
+            if note { "DROP ON AN AGENT" } else { "AGENTS" },
+            self.agents_collapsed,
+        )
+        .when(note, |heading| heading.text_color(c.accent_text))
+        .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
+        .on_click(cx.listener(|browser, _, _, cx| {
+            browser.agents_collapsed = !browser.agents_collapsed;
+            cx.notify();
+        }));
         if self.agents_collapsed {
             return Some(heading.into_any_element());
         }
@@ -129,7 +136,8 @@ impl Browser {
                 (window.viewport_size().height * 0.4)
                     .min(px(t.size.row * 9.0 + t.size.hairline * 8.0)),
             )
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.agents_scroll);
         match &entries {
             None if observed && not_answering => {
                 let read = self.active_agents().and_then(|agents| agents.observed_at());
@@ -236,6 +244,8 @@ impl Browser {
                         let menu_name = name.to_owned();
                         let options_name = name.to_owned();
                         let click_name = name.to_owned();
+                        let (note_over, note_to) = (name.to_owned(), name.to_owned());
+                        let here = cx.entity_id();
                         // Why its deliveries are held, as the row's tooltip.
                         let held = status.as_ref().and_then(|status| status.held);
                         let tag = machine.map(|machine| {
@@ -405,6 +415,27 @@ impl Browser {
                             )
                             .children(chevron)
                             .child(options)
+                            // Only this window's pad's notes land here.
+                            .drag_over::<NoteDrag>(move |style, drag, _, _| {
+                                if drag.browser == here {
+                                    style.bg(colors().accent_soft)
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drag_move(cx.listener(
+                                move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                                    // A row scrolled out of the list is not under it.
+                                    let at = event.event.position;
+                                    let over = event.drag(cx).browser == cx.entity_id()
+                                        && event.bounds.contains(&at)
+                                        && browser.agents_scroll.bounds().contains(&at);
+                                    browser.note_over(&note_over, over, cx);
+                                },
+                            ))
+                            .on_drop(cx.listener(move |browser, dragged: &NoteDrag, _, cx| {
+                                browser.send_note(dragged, &note_to, cx)
+                            }))
                             .on_click(cx.listener(
                                 move |browser, event: &gpui::ClickEvent, window, cx| {
                                     if state == AgentState::Offline {

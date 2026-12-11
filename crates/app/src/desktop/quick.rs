@@ -1,7 +1,9 @@
-//! Quick views: Decisions, Responses, Access, Usage, Activity and Team, opened
-//! from the status row and lifted over the panes, closed as easily. Each is the
-//! view a pane shows, kept while the workspace's profile stays, so it opens
-//! again where it was left; pop out moves it into a pane.
+//! Quick views: Decisions, Responses, Notes, Access, Usage, Activity and Team,
+//! opened from the status row and lifted over the panes, closed as easily. Each
+//! but Notes is the view a pane shows, kept while the workspace's profile
+//! stays, so it opens again where it was left; pop out moves it into a pane.
+//! Notes is the window's notes pad, kept on this computer, so it opens with
+//! or without a profile.
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
@@ -22,7 +24,7 @@ use gpui::{
 use super::{
     Beside, Browser, components as ui,
     design::{colors, tokens},
-    peer_inbox,
+    notes, peer_inbox,
     views::{self, source::Source},
     workspace_profiles::Route,
 };
@@ -35,6 +37,7 @@ const COUNTS_EVERY: Duration = Duration::from_secs(30);
 pub(super) enum Quick {
     Decisions,
     Responses,
+    Notes,
     Access,
     Usage,
     Activity,
@@ -43,9 +46,10 @@ pub(super) enum Quick {
 
 impl Quick {
     /// In the status row's first order.
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Decisions,
         Self::Responses,
+        Self::Notes,
         Self::Access,
         Self::Usage,
         Self::Activity,
@@ -56,6 +60,7 @@ impl Quick {
         match self {
             Self::Decisions => "Decisions",
             Self::Responses => "Responses",
+            Self::Notes => "Notes",
             Self::Access => "Access",
             Self::Usage => "Usage",
             Self::Activity => "Activity",
@@ -68,6 +73,7 @@ impl Quick {
         match self {
             Self::Decisions => "decisions",
             Self::Responses => "responses",
+            Self::Notes => "notes",
             Self::Access => "access",
             Self::Usage => "usage",
             Self::Activity => "activity",
@@ -80,6 +86,7 @@ impl Quick {
         match self {
             Self::Decisions => "What agents are waiting on you for",
             Self::Responses => "Answers to what you asked, and follow-ups",
+            Self::Notes => "Notes kept on this computer, to drop on an agent",
             Self::Access => "What each agent and browser may reach",
             Self::Usage => "Tokens and cost by agent, model and CLI",
             Self::Activity => "When agents worked and what was delivered",
@@ -96,15 +103,16 @@ impl Quick {
         }
     }
 
-    /// The view it shows, as a pane would.
-    fn view(self) -> View {
-        View::of(match self {
+    /// The view it shows, as a pane would; Notes is no pane's.
+    fn view(self) -> Option<View> {
+        Some(View::of(match self {
             Self::Decisions | Self::Responses => ViewKind::Reports,
+            Self::Notes => return None,
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
             Self::Activity => ViewKind::Activity,
             Self::Team => ViewKind::Team,
-        })
+        }))
     }
 }
 
@@ -122,6 +130,10 @@ pub(super) struct QuickViews {
     /// The lifted panel's, so a field typed into in it is told apart from
     /// one under or beside it.
     focus: Option<FocusHandle>,
+    /// The notes pad, once opened, with its events.
+    notes: Option<(Entity<notes::NotesPad>, Subscription)>,
+    /// A note is being dragged, and the agent it is over.
+    note_drag: Option<Option<String>>,
 }
 
 /// What the status row counts beside Decisions and Responses for one
@@ -218,9 +230,13 @@ impl QuickViews {
     /// Whether a field in the view shown has the keys.
     pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.open.is_some()
-            && self.focus.as_ref().is_some_and(|focus| {
+            && (self.focus.as_ref().is_some_and(|focus| {
                 focus.contains_focused(window, cx) && !focus.is_focused(window)
-            })
+            }) || self.open == Some(Quick::Notes)
+                && self
+                    .notes
+                    .as_ref()
+                    .is_some_and(|(pad, _)| pad.read(cx).has_keys(window, cx)))
     }
 
     /// Whether `focus` is the panel's own handle, which only marks what is
@@ -266,9 +282,11 @@ impl Browser {
     }
 
     pub(super) fn open_quick(&mut self, kind: Quick, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.quick_connection() else {
+        let connection = self.quick_connection();
+        let view = kind.view();
+        if view.is_some() && connection.is_none() {
             return;
-        };
+        }
         if self.quick.open.is_none() && self.settings.is_none() {
             self.focus_before_overlay = window
                 .focused(cx)
@@ -276,12 +294,15 @@ impl Browser {
                 .map(|focus| (focus.downgrade(), self.selected_pane_id()));
         }
         self.close_menus();
+        let (Some(view), Some(connection)) = (view, connection) else {
+            return self.open_notes(window, cx);
+        };
         self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
         self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
             Some((pane, _)) => pane.clone(),
             None => {
-                let pane = self.new_quick_view(kind, connection, window, cx);
+                let pane = self.new_quick_view(kind, view, connection, window, cx);
                 let events =
                     cx.subscribe_in(&pane, window, move |browser, pane, event, window, cx| {
                         browser.quick_event(kind, pane, event, window, cx)
@@ -305,9 +326,31 @@ impl Browser {
         cx.notify();
     }
 
+    /// Open the notes pad, its open note's text taking the keys.
+    fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_quick(cx);
+        let pad = match &self.quick.notes {
+            Some((pad, _)) => pad.clone(),
+            None => {
+                let browser = cx.entity().downgrade();
+                let pad = cx.new(|cx| notes::NotesPad::new(browser, window, cx));
+                let events = cx.subscribe(&pad, |browser, _, event, cx| match event {
+                    notes::PadEvent::Close => browser.close_quick(cx),
+                });
+                self.quick.notes = Some((pad.clone(), events));
+                pad
+            }
+        };
+        self.quick.open = Some(Quick::Notes);
+        let focus = pad.read(cx).body_focus(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
     fn new_quick_view(
         &self,
         kind: Quick,
+        view: View,
         connection: Connection,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -322,7 +365,7 @@ impl Browser {
         });
         cx.new(|cx| {
             let mut pane =
-                views::ViewPane::new_bound(kind.view(), connection, agents, folders, window, cx);
+                views::ViewPane::new_bound(view, connection, agents, folders, window, cx);
             pane.make_quick(cx);
             if let Some(section) = kind.section() {
                 pane.open_on(views::Opening::Section(section), window, cx);
@@ -378,7 +421,10 @@ impl Browser {
         if self.quick.owner == owner {
             return;
         }
-        self.close_quick(cx);
+        // The notes are this computer's, not a profile's.
+        if self.quick.open != Some(Quick::Notes) {
+            self.close_quick(cx);
+        }
         for (pane, _) in self.quick.kept.values() {
             pane.read(cx).set_visible(false, true, cx);
         }
@@ -556,9 +602,10 @@ impl Browser {
             return;
         };
         self.close_quick(cx);
-        let content = match kind.section() {
-            Some(section) => Beside::Opening(views::Opening::Section(section)),
-            None => Beside::View(kind.view()),
+        let content = match (kind.section(), kind.view()) {
+            (Some(section), _) => Beside::Opening(views::Opening::Section(section)),
+            (None, Some(view)) => Beside::View(view),
+            (None, None) => return,
         };
         self.open_from_quick(content, window, cx);
     }
@@ -575,7 +622,8 @@ impl Browser {
                 .shown()
                 .any(|kind| kind == open)
         });
-        if owner.is_none() || self.profile_content_unavailable() || switched_off {
+        let notes = self.quick.open == Some(Quick::Notes);
+        if (!notes && (owner.is_none() || self.profile_content_unavailable())) || switched_off {
             self.close_quick(cx);
         }
         self.forget_quick_views_of_other_profiles(owner, cx);
@@ -588,6 +636,18 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let focus = self
+            .quick
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let t = tokens();
+        if self.quick.open == Some(Quick::Notes) {
+            let (pad, _) = self.quick.notes.as_ref()?;
+            let panel = lifted_panel(&focus, t.size.notes_width, t.size.notes_height, cx)
+                .child(pad.clone());
+            return Some(self.lifted_layer(panel, cx));
+        }
         let pane = self.quick.shown()?;
         // Access says which profile it shows, which may load after it opens.
         let profile = self.layout.as_ref().and_then(|layout| {
@@ -607,12 +667,6 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
-        let focus = self
-            .quick
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let (t, c) = (tokens(), colors());
         let can_pop_out = self
             .layout
             .as_ref()
@@ -639,64 +693,37 @@ impl Browser {
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
-        let panel = div()
-            .id("quick-view")
-            .track_focus(&focus)
-            .relative()
-            .w_full()
-            .max_w(px(t.size.quick_width))
-            .h_full()
-            .max_h(px(t.size.quick_height))
-            .rounded(px(t.radius.popover))
-            .overflow_hidden()
-            .border(px(t.size.hairline))
-            .border_color(c.line_strong)
-            .bg(c.surface)
-            .shadow(vec![BoxShadow {
-                color: c.shadow.into(),
-                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
-            // A click in the view gives it the keys, unless a field in it
-            // takes them.
-            .capture_any_mouse_down(cx.listener(
-                |browser, event: &gpui::MouseDownEvent, window, cx| {
-                    if event.button == MouseButton::Left
-                        && let Some(focus) = &browser.navigation
-                    {
-                        window.focus(focus, cx);
-                    }
-                },
-            ))
-            // A press stays in the view, and never focuses the panel itself.
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        let panel = lifted_panel(&focus, t.size.quick_width, t.size.quick_height, cx)
             .child(pane)
             .child(actions);
-        Some(
-            div()
-                .id("quick-layer")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom(px(t.size.status_row))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_center()
-                .pt(px(t.space.s24))
-                .px(px(t.space.s24))
-                .pb(px(t.space.s16))
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|browser, _, _, cx| browser.close_quick(cx)),
-                )
-                .child(panel)
-                .into_any_element(),
-        )
+        Some(self.lifted_layer(panel, cx))
+    }
+
+    /// The layer a quick view is lifted in, above the status row; a press
+    /// beside the view closes it.
+    fn lifted_layer(&self, panel: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        div()
+            .id("quick-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom(px(t.size.status_row))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .items_center()
+            .pt(px(t.space.s24))
+            .px(px(t.space.s24))
+            .pb(px(t.space.s16))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|browser, _, _, cx| browser.close_quick(cx)),
+            )
+            .child(panel)
+            .into_any_element()
     }
 
     /// As the panel's Connect a profile: Connections opens on its connect
@@ -711,4 +738,151 @@ impl Browser {
             self.peer_to_open = connect;
         }
     }
+}
+
+impl Browser {
+    /// A note is on its way to an agent: none is under it yet.
+    pub(super) fn note_drag_began(&mut self, cx: &mut Context<Self>) {
+        self.quick.note_drag = Some(None);
+        cx.notify();
+    }
+
+    /// Whether the pointer holds a note.
+    pub(super) fn note_dragging(&self, cx: &App) -> bool {
+        self.quick.note_drag.is_some() && cx.has_active_drag()
+    }
+
+    /// A note let go of anywhere but an agent, or cancelled, is no longer
+    /// held, so a later drag of something else is not taken for one.
+    pub(super) fn forget_note_drag(&mut self, cx: &App) {
+        if !cx.has_active_drag() {
+            self.quick.note_drag = None;
+        }
+    }
+
+    /// The held note is `over` agent `name`'s row, or has left it.
+    pub(super) fn note_over(&mut self, name: &str, over: bool, cx: &mut Context<Self>) {
+        let Some(under) = &mut self.quick.note_drag else {
+            return;
+        };
+        let here = under.as_deref() == Some(name);
+        if over && !here {
+            *under = Some(name.to_owned());
+            cx.notify();
+        } else if !over && here {
+            *under = None;
+            cx.notify();
+        }
+    }
+
+    /// What the held note says under its name, and whether it is over an
+    /// agent.
+    pub(super) fn note_drop_hint(&self) -> (String, bool) {
+        if let Some(Some(agent)) = &self.quick.note_drag {
+            return (format!("Release to send to {agent}"), true);
+        }
+        let shown = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.model().show_agents);
+        let hint = if !shown || self.active_agents().is_none() {
+            "Turn Agents on to drop it on one"
+        } else if self.agents_collapsed {
+            "Open the Agents list to drop it on one"
+        } else {
+            "Drop it on an agent"
+        };
+        (hint.into(), false)
+    }
+
+    /// Send the note dropped on `agent`, through the shown workspace's
+    /// profile, whose agents the list shows; the pad says what became of it.
+    pub(super) fn send_note(
+        &mut self,
+        drag: &notes::NoteDrag,
+        agent: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick.note_drag = None;
+        if drag.browser != cx.entity_id() {
+            return;
+        }
+        let (Some((pad, _)), Some(note)) = (&self.quick.notes, notes::note(drag.note)) else {
+            return;
+        };
+        let pad = pad.clone();
+        let Some(connection) = self.quick_connection() else {
+            pad.update(cx, |pad, cx| {
+                pad.say_why(
+                    "This workspace has no profile to reach its agents through.",
+                    cx,
+                )
+            });
+            return;
+        };
+        let (agent, text) = (agent.to_owned(), note.message());
+        pad.update(cx, |pad, cx| pad.say_sending(&agent, cx));
+        let pad = pad.downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = {
+                let agent = agent.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        agent_interface_roster::feedback::tell(&connection, &agent, &text)
+                    })
+                    .await
+            };
+            if matches!(
+                outcome,
+                agent_interface_roster::feedback::Outcome::Accepted(_)
+            ) {
+                cx.update(|cx| notes::mark_sent(note.id, &agent, cx));
+            }
+            let _ = pad.update(cx, |pad, cx| pad.sent(&agent, outcome, cx));
+        })
+        .detach();
+    }
+}
+
+/// The lifted panel a quick view is drawn in, at most `width` by `height`.
+fn lifted_panel(
+    focus: &FocusHandle,
+    width: f32,
+    height: f32,
+    cx: &mut Context<Browser>,
+) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id("quick-view")
+        .track_focus(focus)
+        .relative()
+        .w_full()
+        .max_w(px(width))
+        .h_full()
+        .max_h(px(height))
+        .rounded(px(t.radius.popover))
+        .overflow_hidden()
+        .border(px(t.size.hairline))
+        .border_color(c.line_strong)
+        .bg(c.surface)
+        .shadow(vec![BoxShadow {
+            color: c.shadow.into(),
+            offset: point(px(0.0), px(t.size.popover_shadow_offset)),
+            blur_radius: px(t.size.popover_shadow_blur),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        // A click in the view gives it the keys, unless a field in it
+        // takes them.
+        .capture_any_mouse_down(
+            cx.listener(|browser, event: &gpui::MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left
+                    && let Some(focus) = &browser.navigation
+                {
+                    window.focus(focus, cx);
+                }
+            }),
+        )
+        // A press stays in the view, and never focuses the panel itself.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }

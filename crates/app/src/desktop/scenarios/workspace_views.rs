@@ -1495,3 +1495,61 @@ fn a_quick_view_switched_off_closes(cx: &mut TestAppContext) {
     assert!(open.is_none(), "a switched-off quick view stayed open");
     close_browser(window, &mut vcx);
 }
+
+/// The notes pad opens from the status row with its text taking the keys,
+/// keeps what is typed, closes on Escape, and a note dropped on an agent
+/// goes to it through Agent Backbone and is marked sent.
+#[gpui::test]
+fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &mut TestAppContext) {
+    use crate::desktop::{notes, quick::Quick};
+    let backbone = FakeBackbone::start("notes-pad");
+    route_default_backbone(&backbone);
+    backbone.route(
+        "POST",
+        "/api/messages",
+        FakeReply::ok(json!({
+            "ok": true,
+            "queued": false,
+            "outcome": "delivered",
+            "detail": "Delivered to worker"
+        })),
+    );
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Notes, window, cx)
+        })
+        .expect("open Notes");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("a s k space l e o");
+    vcx.run_until_parked();
+    let kept = notes::all_for_test();
+    assert_eq!(kept.len(), 1, "typing in the empty pad starts one note");
+    assert_eq!(kept[0].body, "ask leo");
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Escape in the note left the pad open");
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Notes, window, cx);
+            let drag = notes::NoteDrag::for_test(&cx.entity(), kept[0].id);
+            browser.send_note(&drag, "worker", cx);
+        })
+        .expect("drop the note on worker");
+    let since = 0;
+    let posted = wait_for_request(&backbone, &mut vcx, since, "POST", "/api/messages").json();
+    assert_eq!(posted["target_session"], "worker");
+    assert_eq!(posted["message"], "ask leo");
+    wait_until(&mut vcx, window, |_, _| {
+        notes::all_for_test()[0].sent.as_deref() == Some("worker")
+    });
+    close_browser(window, &mut vcx);
+}

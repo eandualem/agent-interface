@@ -164,13 +164,27 @@ panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**, and
 **Team** once you switch it on. **Settings → Status row** chooses which views
 the row shows and in what order (drag one to move it), and whether it shows your
 presence, the **Agents** switch and **Saved**; saving and its problems always
-show. A view switched off there still opens in a pane.
+show. A view switched off there still opens in a pane, except **Notes**, which
+opens only from the row.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and again, Escape, the down arrow in its corner or a click
 beside it to close it; it opens again where you left it. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
 one beside it.
+
+**Notes** opens the notes pad, in any workspace, with or without a profile.
+Notes are kept on this computer as you type, beside the settings, and the
+newest edited comes first. Search the list, start a note with **+** (or press
+Enter in the search to start one named as you typed), and delete one with the
+bin; **Undo** brings it back for a few seconds. The panel button beside
+**Notes** hides the list, leaving the open note's name as a chip to drag. To
+send a note to an agent, drag it from the list (or the chip) onto the agent in
+the Agents section: it goes through Agent Backbone as a message from the app,
+the list then says which agent it was sent to, and the note stays in the pad.
+When the agent can't be reached, or it is unclear whether the note arrived, the
+pad says so under the list until something else happens there.
+Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
