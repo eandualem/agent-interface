@@ -585,8 +585,13 @@ impl Browser {
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.views
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
-        self.new_panes
-            .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
+        // A draft's finder is not saved: it goes with its draft, which goes
+        // once its workspace's connection changes.
+        let draft = self.draft.as_ref().map(|draft| draft.leaf.id.as_str());
+        self.new_panes.retain(|id, _| {
+            draft == Some(id.as_str())
+                || self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id)
+        });
         self.pane_owners = owners;
         self.reconcile.retire_key = Some(key);
         if !changed.is_empty() {

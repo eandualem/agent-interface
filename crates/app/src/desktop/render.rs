@@ -103,11 +103,12 @@ impl Render for Browser {
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
+        // Before the keys are given back: a dropped draft may have had them.
+        self.sync_draft(window, cx);
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
-        self.sync_draft();
         // A new entity owns each connection generation. Results from a removed
         // leaf cannot install a view or accept keys in its replacement.
         let drawn = self.drawn_leaves();
@@ -764,13 +765,18 @@ impl Render for Browser {
             }
             self.reconcile.view_origins_key = origin_key;
         }
-        let focused = self.layout.as_ref().and_then(|layout| {
-            let model = layout.model();
-            model
-                .focus_mode()
-                .then(|| model.tab().map(|tab| tab.focus.clone()))
-                .flatten()
-        });
+        // A draft is drawn with the panes it stands among, expanded or not.
+        let focused = self
+            .layout
+            .as_ref()
+            .filter(|_| self.draft.is_none())
+            .and_then(|layout| {
+                let model = layout.model();
+                model
+                    .focus_mode()
+                    .then(|| model.tab().map(|tab| tab.focus.clone()))
+                    .flatten()
+            });
         // A workspace whose profile is unavailable shows no pane: its
         // browsers stop being watched.
         let shown_browsers = if self.profile_content_unavailable() {
@@ -1217,8 +1223,10 @@ impl Render for Browser {
                     }
                     // Escape restores the pane layout before the reader or terminal
                     // handles it. Open dialogs and menus retain their own Escape above.
+                    // A draft's finder has its own Escape.
                     if key.key == "escape"
                         && !key.modifiers.modified()
+                        && browser.draft.is_none()
                         && (browser
                             .navigation
                             .as_ref()
@@ -1241,7 +1249,16 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
+                    // A draft is what is selected: it has no session to
+                    // attach or detach, and a new tab's no name yet.
+                    let drafting = browser.draft.as_ref().map(|draft| draft.split.is_none());
                     let handled = match command {
+                        Some(shortcuts::Command::Detach | shortcuts::Command::Attach)
+                            if drafting.is_some() =>
+                        {
+                            true
+                        }
+                        Some(shortcuts::Command::RenameTab) if drafting == Some(true) => true,
                         Some(shortcuts::Command::ClosePane) => {
                             browser.close_pane(window, cx);
                             true
@@ -1366,6 +1383,9 @@ impl Render for Browser {
                         .layout
                         .as_mut()
                         .is_some_and(|layout| layout.navigate_mut(|m| navigate_key(m, key)));
+                    if navigated {
+                        browser.leave_draft();
+                    }
                     if sidebar || navigated {
                         // Keyboard navigation needs the same native responder
                         // handoff as a click outside the HTML document.
@@ -1566,25 +1586,8 @@ impl Browser {
                 );
             }
             new_pane::NewPaneEvent::Connections(selection) => {
-                if !placed {
-                    return;
-                }
-                // Once the pane shows Connections, select the row's peer,
-                // only if it took the request.
-                let peer = selection.clone().and_then(|selection| {
-                    let space = browser.connections_workspace()?;
-                    let (key, _, _) = browser.peer_inboxes.get(&space.id)?;
-                    Some((
-                        space.id.clone(),
-                        key.clone(),
-                        peer_inbox::Opening::Peer(selection),
-                    ))
-                });
-                let target = browser.creation_target();
-                if browser.open_connections(target.as_ref(), Some(&pane), false, window, cx)
-                    && peer.is_some()
-                {
-                    browser.peer_to_open = peer;
+                if placed {
+                    browser.open_connections_choice(selection, Some(&pane), window, cx);
                 }
             }
             new_pane::NewPaneEvent::OpenView(view) => {

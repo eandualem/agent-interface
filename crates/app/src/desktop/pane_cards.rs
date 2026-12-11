@@ -328,11 +328,20 @@ impl Browser {
                         }
                     };
                     if event.button == gpui::MouseButton::Left {
+                        // A pane beside a new one, even the one it was begun
+                        // beside, is chosen over it.
+                        if !draft && browser.draft.is_some() {
+                            browser.leave_draft();
+                            cx.notify();
+                        }
                         select(browser, cx);
                         // Every pane header occupies the same top strip, including
                         // headers owned by information views. Capture only arms the
                         // gesture: ordinary clicks on header controls still work.
-                        let in_header = (is_view || settings::pane_headers() != PaneHeaders::Off)
+                        // A draft's header carries no gesture: it is not
+                        // a pane yet.
+                        let in_header = !draft
+                            && (is_view || settings::pane_headers() != PaneHeaders::Off)
                             && browser
                                 .pane_bounds
                                 .borrow()
@@ -356,9 +365,12 @@ impl Browser {
                         } else if in_header {
                             browser.begin_pane_drag(origin.as_ref(), &leaf, event.position);
                         }
-                        // A view takes no keys: stop a terminal beside it
-                        // from receiving them once the view is selected.
-                        if is_view && let Some(focus) = &browser.navigation {
+                        // A view takes no keys, and a draft's finder takes
+                        // them through the panel: stop a terminal beside it
+                        // from receiving them once it is selected.
+                        if (is_view || draft)
+                            && let Some(focus) = &browser.navigation
+                        {
                             window.focus(focus, cx);
                         }
                     } else {
@@ -380,7 +392,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(!focused, |el| el.opacity(c.pane_dim))
+                    .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
             )
             // In hover mode the header overlays the top of the pane while it is
@@ -503,7 +515,9 @@ impl Browser {
                 .whitespace_nowrap(),
             &t.text.status,
         );
-        row = row.cursor(gpui::CursorStyle::OpenHand);
+        if !cards.draft.is_some_and(|(pane, _)| pane == leaf.id) {
+            row = row.cursor(gpui::CursorStyle::OpenHand);
+        }
         let icon_color = if focused { c.accent } else { c.muted };
         let title_color = if focused { c.text } else { c.text_2 };
         let windows = terminal

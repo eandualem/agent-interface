@@ -5,7 +5,7 @@
 //! layout as it was. A workspace without tabs shows its first tab's draft.
 
 use agent_interface_core::{Direction, Leaf, Node};
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 
 use super::{
     Browser, creation_origin::Target, layout_edit::Create, new_pane::NewPaneEvent,
@@ -85,23 +85,38 @@ impl Browser {
         true
     }
 
-    /// Before drawing: drop a draft whose selection changed, and show the
-    /// first tab's draft in a workspace without tabs.
-    pub(super) fn sync_draft(&mut self) {
+    /// Before drawing: drop a draft whose selection changed, as its own
+    /// save does once it lands, and show the first tab's draft in a
+    /// workspace without tabs.
+    pub(super) fn sync_draft(&mut self, window: &Window, cx: &App) {
         if self
             .draft
             .as_ref()
             .is_some_and(|draft| !self.creation_is_current(&draft.target))
+            && let Some(draft) = self.draft.take()
         {
-            self.draft = None;
+            // Keys typed into its finder go back to the panes; a pane
+            // clicked away to keeps them.
+            self.reset_focus |= self
+                .new_panes
+                .get(&draft.leaf.id)
+                .is_some_and(|(chooser, _)| chooser.read(cx).has_keys(window, cx));
         }
         let tabless = self
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
             .is_some_and(|space| space.tabs.is_empty());
+        // First run and the profile flow cover the window: nothing under
+        // them looks for sessions yet.
+        let covered = self
+            .onboarding
+            .as_ref()
+            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+            || self.profile_flow_here(cx);
         if self.draft.is_none()
             && tabless
+            && !covered
             && !self.profile_content_unavailable()
             && let Some(target) = self.creation_target()
             && let Some(cwd) = self.launch_directory()
@@ -142,9 +157,18 @@ impl Browser {
             .then_some(tree)
     }
 
+    /// Leave the draft for what a command or a click goes to instead; the
+    /// first tab's stays while its workspace has none.
+    pub(super) fn leave_draft(&mut self) {
+        if !self.first_tab() {
+            self.draft = None;
+        }
+    }
+
     /// A choice in the draft's finder: make its tab or split, then open
     /// what was chosen in that pane. A swarm opens as a tab of its own, so
-    /// it needs neither.
+    /// it needs neither, nor does Connections where the workspace has it.
+    /// The draft stays drawn until the save lands and selects what it made.
     pub(super) fn choose_in_draft(
         &mut self,
         event: &NewPaneEvent,
@@ -160,12 +184,14 @@ impl Browser {
             NewPaneEvent::Settings => {
                 window.dispatch_action(Box::new(super::OpenSettings), cx);
             }
+            // Another save first: the draft waits for a choice after it.
+            _ if self.saving || self.save_failed => {}
             NewPaneEvent::Swarm {
                 initiator,
                 name,
                 members,
             } => {
-                let target = self.draft.take().map(|draft| draft.target);
+                let target = self.draft.as_ref().map(|draft| draft.target.clone());
                 self.open_swarm_tab(
                     (initiator.as_str(), name.as_str(), members.as_slice()),
                     target.as_ref(),
@@ -173,18 +199,29 @@ impl Browser {
                     cx,
                 );
             }
+            NewPaneEvent::Connections(selection) if self.has_connections() => {
+                self.draft = None;
+                self.open_connections_choice(selection, None, window, cx);
+            }
             event => {
-                let Some(draft) = self.draft.take() else {
+                let Some(draft) = &self.draft else {
                     return;
                 };
-                let action = draft.split.map_or(Create::Tab, Create::Split);
+                let (action, target, pane) = (
+                    draft.split.map_or(Create::Tab, Create::Split),
+                    draft.target.clone(),
+                    draft.leaf.id.clone(),
+                );
                 self.draft_choice = Some(Choice {
-                    pane: draft.leaf.id.clone(),
+                    pane: pane.clone(),
                     event: event.clone(),
                     went,
                     owner,
                 });
-                self.create_with(action, Some(&draft.target), Some(draft.leaf.id), window, cx);
+                self.create_with(action, Some(&target), Some(pane), window, cx);
+                if !self.saving {
+                    self.draft_choice = None;
+                }
             }
         }
     }
@@ -192,7 +229,8 @@ impl Browser {
     /// Once its save is done, open a draft's choice in the pane it made:
     /// only while that pane is the shown tab's selected one and still empty.
     pub(super) fn open_draft_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        // A failed save may yet be retried.
+        if self.saving || self.save_failed {
             return;
         }
         let Some(choice) = self.draft_choice.take() else {
@@ -293,6 +331,14 @@ mod tests {
         assert!(!harness.window.read_with(&vcx, |b, _| b.saving).unwrap());
 
         choose(&harness, &mut vcx, &pane, NewPaneEvent::OpenTerminal);
+        // Drawn until the save lands, so it never snaps back meanwhile.
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.saving);
+                assert!(browser.draft_pane(&pane).is_some());
+            })
+            .unwrap();
         opened_shell(&harness, &mut vcx, &pane);
         let saved = harness.reload_model();
         assert_eq!(tabs(&saved), 2);
@@ -363,7 +409,71 @@ mod tests {
                 assert!(browser.draft.is_none());
             })
             .unwrap();
+        // The key for the first tab, the one shown, as well.
+        begin(&harness, &mut vcx, None);
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-1"
+        } else {
+            "alt-1"
+        });
+        harness.wait_until(&mut vcx, |browser| browser.draft.is_none());
         assert_eq!(tabs(&harness.reload_model()), 1);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn a_draft_over_an_expanded_pane_lists_and_escape_drops_only_it(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, Snapshot::default(), cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, _, _| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .model_mut()
+                    .set_focus_mode(true);
+            })
+            .unwrap();
+        let pane = begin(&harness, &mut vcx, Some(Direction::Right));
+        harness
+            .window
+            .read_with(&vcx, |browser, cx| {
+                assert!(browser.new_panes[&pane].0.read(cx).is_visible());
+            })
+            .unwrap();
+        vcx.simulate_keystrokes("escape");
+        harness.wait_until(&mut vcx, |browser| browser.draft.is_none());
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.layout.as_ref().unwrap().model().focus_mode());
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn retiring_panes_keeps_the_drafts_finder(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, Snapshot::default(), cx);
+        let pane = begin(&harness, &mut vcx, None);
+        let finder = |vcx: &mut VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, _| browser.new_panes[&pane].0.entity_id())
+                .unwrap()
+        };
+        let before = finder(&mut vcx);
+        // As a save elsewhere or a profile change asks.
+        harness
+            .window
+            .update(&mut vcx, |browser, _, _| {
+                browser.reconcile.retire_key = None;
+                browser.retire_profile_panes();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        assert_eq!(finder(&mut vcx), before);
         harness.close(&mut vcx);
     }
 

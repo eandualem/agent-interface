@@ -143,18 +143,19 @@ impl Browser {
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
+        // A new pane beside the selected one takes the focus from it.
+        let focus = self
+            .draft
+            .as_ref()
+            .filter(|draft| draft.split.is_some())
+            .map_or(&tab.focus, |draft| &draft.leaf.id);
         // Cached paint already contains inherited opacity. Repaint once
         // when pane focus changes so dimming follows the new selection.
-        let focus_changed = self.painted_pane_focus.as_ref() != Some(&tab.focus);
-        self.painted_pane_focus = Some(tab.focus.clone());
+        let focus_changed = self.painted_pane_focus.as_ref() != Some(focus);
+        self.painted_pane_focus = Some(focus.clone());
         let cards = super::pane_cards::Cards {
             origin: self.selected_navigation_origin(),
-            // A new pane beside the selected one takes the focus from it.
-            focus: self
-                .draft
-                .as_ref()
-                .filter(|draft| draft.split.is_some())
-                .map_or(&tab.focus, |draft| &draft.leaf.id),
+            focus,
             focus_changed,
             accessibility_active: window.is_a11y_active(),
             terminals: &self.terminals,

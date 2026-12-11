@@ -99,8 +99,7 @@ impl Purpose {
             Self::NewTab => Some("drop the new tab"),
             Self::NewPane => Some("close the slot"),
             // Its draft stays while the workspace has no tabs.
-            Self::FirstTab(_) => Some("leave it empty"),
-            Self::Pane => None,
+            Self::FirstTab(_) | Self::Pane => None,
         }
     }
 
@@ -1020,6 +1019,11 @@ impl NewPane {
         if let Some(row) = numbered_row(&self.presented, number, self.choices()) {
             self.choose(row, cx);
         }
+    }
+
+    /// Whether its prompt has the keys.
+    pub(super) fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.field.read(cx).focus.is_focused(window)
     }
 
     #[cfg(test)]

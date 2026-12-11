@@ -1361,6 +1361,7 @@ impl Browser {
             self.openings.remove(&pane);
         }
         self.pending_creation = None;
+        self.draft_choice = None;
         self.unsaved_feeds.clear();
         self.feeds_saving = false;
         self.creation_from = None;

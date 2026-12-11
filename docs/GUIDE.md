@@ -408,7 +408,7 @@ Command-D splits right; Command-Shift-D splits below. Each opens the finder in a
 tab or pane that is not made yet: the panel ends with a dashed **New tab ·
 choosing** row, or a dashed pane stands beside the one you were in. Choosing
 makes the tab or pane and opens your choice in it. Escape with nothing typed,
-Close pane, or going to another tab drops it and leaves your tabs as they were.
+Close pane, or going to another tab or pane drops it and leaves your tabs as they were.
 A workspace without tabs shows its first tab's finder straight away: press
 Enter for a terminal.
 Drag a tab in the sidebar above or below another tab, or a workspace in the

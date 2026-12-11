@@ -231,6 +231,8 @@ impl Browser {
         let Some((workspace, tab, pane)) = destination else {
             return false;
         };
+        // Even the pane it was begun from: going there leaves the draft.
+        self.draft = None;
         let model = self.layout.as_mut().unwrap().model_mut();
         model.choose_workspace(&workspace) && model.choose_tab(&tab) && model.choose_pane(&pane)
     }
