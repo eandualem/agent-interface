@@ -735,6 +735,30 @@ impl Render for Browser {
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
+                                    // Page IPC is asynchronous: a click notification can
+                                    // arrive after a native overlay has taken focus.
+                                    // Only a pane drawn now, in the window in use: not
+                                    // one an expanded pane hides, nor in a hidden or
+                                    // inactive window.
+                                    let drawn = window.is_window_active()
+                                        && !browser.web_content_occluded()
+                                        && !views::ImageCover::covers(
+                                            window.window_handle().window_id(),
+                                            cx,
+                                        )
+                                        && !browser.window_hidden
+                                        && browser.layout.as_ref().is_some_and(|layout| {
+                                            // A draft shows the panes beside it.
+                                            !layout.model().focus_mode()
+                                                || browser.draft.is_some()
+                                                || layout
+                                                    .model()
+                                                    .tab()
+                                                    .is_some_and(|tab| tab.focus == leaf)
+                                        });
+                                    if !drawn {
+                                        return;
+                                    }
                                     // A press on a page beside Settings is a
                                     // press beside it: it closes Settings, or,
                                     // kept open, Settings keeps the keyboard.
@@ -747,26 +771,8 @@ impl Render for Browser {
                                     }
                                     // As a press beside a quick view does, it
                                     // takes the keys from the view.
-                                    browser.quick_lets_go(cx);
-                                    // Page IPC is asynchronous: a click notification can
-                                    // arrive after a native overlay has taken focus.
-                                    // Only a pane drawn now: not one an expanded
-                                    // pane hides, nor in a hidden window.
-                                    if browser.settings.is_none()
-                                        && !browser.web_content_occluded()
-                                        && !views::ImageCover::covers(
-                                            window.window_handle().window_id(),
-                                            cx,
-                                        )
-                                        && !browser.window_hidden
-                                        && let Some(layout) = &mut browser.layout
-                                        // A draft shows the panes beside it.
-                                        && (!layout.model().focus_mode()
-                                            || browser.draft.is_some()
-                                            || layout
-                                                .model()
-                                                .tab()
-                                                .is_some_and(|tab| tab.focus == leaf))
+                                    browser.quick_lets_go(window, cx);
+                                    if let Some(layout) = &mut browser.layout
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
                                         browser.leave_draft();
@@ -866,7 +872,13 @@ impl Render for Browser {
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
-        let occluded = self.web_content_occluded() || covered;
+        // A quick view's menu can reach past the panel cut out of the pages.
+        let occluded = self.web_content_occluded()
+            || covered
+            || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).menu_open(cx));
         // A quick view and Settings are cut out of the pages they lie over,
         // which stay shown around them; both open, the space they span is.
         let settings = self
@@ -1241,7 +1253,7 @@ impl Render for Browser {
                             // Something under or beside the view took the
                             // keys, as a terminal opened from the sidebar:
                             // it keeps them, and the view stays open.
-                            browser.quick_lets_go(cx);
+                            browser.quick_lets_go(window, cx);
                         } else {
                             if navigating
                                 && shortcuts::command_for(key).is_none()

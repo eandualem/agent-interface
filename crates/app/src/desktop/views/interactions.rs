@@ -203,6 +203,11 @@ fn counterparty<'a>(item: &'a Interaction, agent: &str) -> &'a Actor {
 }
 
 impl Interactions {
+    /// Whether its menu is open.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.custom || self.peer_menu
+    }
+
     pub fn new(
         source: Source,
         visible: Rc<Cell<bool>>,

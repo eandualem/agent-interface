@@ -537,9 +537,15 @@ impl Browser {
     }
 
     /// The quick view lets go of the keys and stays open, as when a press
-    /// lands beside it: what had them keeps them.
-    pub(super) fn quick_lets_go(&mut self, cx: &mut Context<Self>) {
+    /// lands beside it: what the press focuses takes them, else no field
+    /// in the view keeps them.
+    pub(super) fn quick_lets_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick.keyed() {
+            if self.quick.has_keys(window, cx)
+                && let Some(focus) = &self.navigation
+            {
+                window.focus(focus, cx);
+            }
             self.quick.keyed = false;
             self.focus_before_overlay = None;
             cx.notify();
@@ -892,7 +898,7 @@ impl Browser {
             |_, _, _| (),
             move |_, (), window, _| {
                 let (pressed, beside) = (pressed.clone(), beside.clone());
-                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture {
                         return;
                     }
@@ -908,7 +914,7 @@ impl Browser {
                             // Settings or the profile picker over it takes
                             // its own presses; the view's keys wait for it.
                             if browser.settings.is_none() && browser.profile_picker.is_none() {
-                                browser.quick_lets_go(cx);
+                                browser.quick_lets_go(window, cx);
                             }
                         });
                     }
@@ -996,6 +1002,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), design::with_lifted(colors));
+        let hairline = px(t.size.hairline);
         let drawn = self.quick.drawn.clone();
         let measure = gpui::canvas(
             move |bounds, window, _| {
@@ -1010,10 +1017,12 @@ impl Browser {
             },
             |_, (), _, _| {},
         )
+        // Over its border too: the card is moved, sized and cut out whole.
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        .top(-hairline)
+        .left(-hairline)
+        .right(-hairline)
+        .bottom(-hairline);
         let [_, layer] = self.quick.drawn.get();
         let placed = self.quick.placed[usize::from(notes)]
             .zip(layer)
@@ -1068,7 +1077,7 @@ impl Browser {
             })
             .rounded(px(t.radius.popover))
             .overflow_hidden()
-            .border(px(t.size.hairline))
+            .border(hairline)
             .border_color(c.line)
             .bg(c.surface)
             .shadow(vec![BoxShadow {
@@ -1089,6 +1098,11 @@ impl Browser {
                     }
                     browser.save_keys_for_quick(window, cx);
                     browser.quick.keyed = true;
+                    // A page pressed before holds the native keyboard (X11
+                    // gives it to the page's own window): take it back.
+                    for (view, _) in browser.views.values() {
+                        view.read(cx).release_native();
+                    }
                     if let Some(focus) = &browser.navigation {
                         window.focus(focus, cx);
                     }
@@ -1237,6 +1251,11 @@ impl Browser {
     ) {
         let over = over && !self.hidden_by_panel(at);
         self.note_under(NoteUnder::Input(input), over, cx);
+    }
+
+    /// Whether a note held is over an input, to be pasted there.
+    pub(super) fn note_pasting(&self) -> bool {
+        matches!(self.quick.note_drag, Some(Some(NoteUnder::Input(_))))
     }
 
     fn note_under(&mut self, target: NoteUnder, over: bool, cx: &mut Context<Self>) {

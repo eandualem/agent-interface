@@ -413,10 +413,12 @@ pub(super) fn layer(
         },
         |_, (), _, _| {},
     )
+    // Over its border too, so the whole card is cut out.
     .absolute()
-    .top_0()
-    .left_0()
-    .size_full();
+    .top(px(-t.size.hairline))
+    .left(px(-t.size.hairline))
+    .right(px(-t.size.hairline))
+    .bottom(px(-t.size.hairline));
     div()
         .id("settings-layer")
         .absolute()
@@ -1361,6 +1363,7 @@ impl SettingsWindow {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s8))
                     .pt(px(t.space.s12))

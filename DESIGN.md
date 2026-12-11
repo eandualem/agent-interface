@@ -132,7 +132,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border), `Danger` (attention text) |
+| `button` | `Primary` (accent fill), `Secondary` (field with border), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
 | `dot` | Small filled mark: needs you on tabs and slots, the saved light |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |

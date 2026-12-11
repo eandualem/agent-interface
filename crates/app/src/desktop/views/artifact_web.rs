@@ -221,7 +221,7 @@ impl Surface {
 
     /// Give focus back to the window only if the page may hold it: a hidden
     /// page in an inactive window must not pull focus to that window.
-    fn release_focus(&self) {
+    pub fn release_focus(&self) {
         if self.focused.get() {
             self.focus_parent();
         }
@@ -310,6 +310,12 @@ impl Surface {
             return;
         };
         let scale = self.scale;
+        // Wry places the page at whole points (pixels on Linux), rounded:
+        // the hole is cut against where it stands.
+        let page = Bounds::new(
+            gpui::point(page.origin.x.round(), page.origin.y.round()),
+            page.size,
+        );
         let hole = self.over.and_then(|over| {
             let over = Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),

@@ -1050,11 +1050,16 @@ bounding and input shape on Linux), so the rest of the page stays live and
 the panel shows and takes the pointer where it lies over the page. The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
+menu of the quick view (Access's choices, Decisions' and Responses' filters) is deferred and
+can reach past the panel, so pages are hidden while one is open
+(`ViewPane::menu_open`), as for any other popover. A
 press on a page beside Settings reaches only the page, which reports it
-(`ViewEvent::Focus`); it closes Settings as a press beside it does, but
+(`ViewEvent::Focus`); a report is acted on only for a page drawn in the
+active window. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings, open or kept open, takes
-the native keyboard back from the page (`focus_native`).
+the native keyboard back from the page (`focus_native`), and so does a press
+in the quick view after a press on a page (`release_native`).
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without

@@ -392,6 +392,21 @@ impl gpui::EventEmitter<Connected> for LiveTerminal {}
 impl gpui::EventEmitter<crate::view::Focus> for LiveTerminal {}
 
 impl LiveTerminal {
+    /// Whether a note let go on it is pasted: it is connected and typed
+    /// into, not a run's view nor a terminal shared to watch only.
+    fn takes_paste(&self) -> bool {
+        self.view.is_some()
+            && !self.connecting
+            && self.error.is_none()
+            && !self.target.is_run_view()
+            && !matches!(
+                self.access,
+                Some(agent_interface_roster::profiles::terminal::Access::Watch)
+            )
+    }
+}
+
+impl LiveTerminal {
     /// Follow the saved directory, so an automatic shell restart uses it.
     pub fn set_cwd(&mut self, leaf: &Leaf) {
         if self.target.matches_leaf(leaf) {
@@ -1233,13 +1248,7 @@ impl Render for LiveTerminal {
                     .on_drag_move(cx.listener(
                         |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
                             let at = event.event.position;
-                            // A terminal shared to watch only takes no paste.
-                            let watch = matches!(
-                                terminal.access,
-                                Some(agent_interface_roster::profiles::terminal::Access::Watch)
-                            );
-                            let over =
-                                terminal.view.is_some() && !watch && event.bounds.contains(&at);
+                            let over = terminal.takes_paste() && event.bounds.contains(&at);
                             event
                                 .drag(cx)
                                 .clone()
@@ -1247,6 +1256,9 @@ impl Render for LiveTerminal {
                         },
                     ))
                     .on_drop(cx.listener(|terminal, drag: &NoteDrag, window, cx| {
+                        if !terminal.takes_paste() {
+                            return;
+                        }
                         if let (Some(view), Some(text)) = (terminal.view.clone(), drag.text()) {
                             view.update(cx, |view, cx| view.paste_at_pointer(text, window, cx));
                         }

@@ -936,17 +936,15 @@ impl TerminalView {
             // Let go on the inset or a divider, it goes to the pane typed in.
             let typed = Some(self.input.unwrap_or(self.initial_input))
                 .filter(|id| grid.layout.iter().any(|pane| pane.id == *id));
-            grid.bounds
-                .and_then(|bounds| {
-                    hit_pane(
-                        &grid.layout,
-                        &grid.screens,
-                        grid.cell,
-                        bounds,
-                        window.mouse_position(),
-                    )
-                })
-                .or(typed)
+            let at = window.mouse_position();
+            match grid
+                .bounds
+                .and_then(|bounds| pane_at(&grid.layout, grid.cell, bounds, at))
+            {
+                // Over a pane not drawn yet, it goes nowhere.
+                Some(pane) => grid.screens.contains_key(&pane.id).then_some(pane.id),
+                None => typed,
+            }
         };
         let Some(input) = input else { return false };
         self.input = Some(input);
@@ -1643,22 +1641,30 @@ fn hit_pane(
     bounds: Bounds<Pixels>,
     position: gpui::Point<Pixels>,
 ) -> Option<PaneId> {
+    pane_at(layout, cell, bounds, position)
+        .map(|pane| pane.id)
+        .filter(|id| screens.contains_key(id))
+}
+
+/// The pane laid out at `position`, drawn yet or not.
+fn pane_at(
+    layout: &[PaneLayout],
+    cell: Size<Pixels>,
+    bounds: Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> Option<&PaneLayout> {
     if !bounds.contains(&position) {
         return None;
     }
     let position = position - bounds.origin;
     let col = f32::from(position.x) / f32::from(cell.width);
     let row = f32::from(position.y) / f32::from(cell.height);
-    layout
-        .iter()
-        .find(|pane| {
-            screens.contains_key(&pane.id)
-                && col >= f32::from(pane.left)
-                && col < f32::from(pane.left) + f32::from(pane.cols)
-                && row >= f32::from(pane.top)
-                && row < f32::from(pane.top) + f32::from(pane.rows)
-        })
-        .map(|pane| pane.id)
+    layout.iter().find(|pane| {
+        col >= f32::from(pane.left)
+            && col < f32::from(pane.left) + f32::from(pane.cols)
+            && row >= f32::from(pane.top)
+            && row < f32::from(pane.top) + f32::from(pane.rows)
+    })
 }
 
 fn pointer_at(
@@ -2677,6 +2683,16 @@ mod tests {
                 &sent[1].1,
                 Input::Paste(text) if text == "'/tmp/plain.txt' '/tmp/my file'\\''s.txt'"
             ));
+
+            // Over a pane laid out but not drawn yet, it goes to no pane.
+            view.update(vcx, |term, _| {
+                term.grid.borrow_mut().screens.remove(&right_pane);
+            });
+            let pasted = view.update_in(vcx, |term, window, cx| {
+                term.paste_at_pointer("x".into(), window, cx)
+            });
+            assert!(!pasted);
+            assert_eq!(backend.sent.lock().unwrap().len(), 2);
         }
 
         #[gpui::test]

@@ -567,6 +567,8 @@ impl NameField {
         if self.text.value != before {
             cx.emit(NameEvent::Changed(self.text.value.clone()));
         }
+        // A key that moves the caret shows it, even where it already was.
+        self.followed = None;
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();

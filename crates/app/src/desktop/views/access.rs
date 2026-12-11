@@ -293,6 +293,11 @@ impl Drop for BrowserStream {
 }
 
 impl Pane {
+    /// Whether one of its menus is open.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn agent_access(
         &self,
