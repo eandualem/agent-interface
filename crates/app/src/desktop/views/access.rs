@@ -231,6 +231,8 @@ pub(super) struct Pane {
     width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
     all_main: bool,
+    /// The chosen agent's row opened in place, if any.
+    fold: Option<agents::Fold>,
     /// This profile's name, for the header.
     profile_name: Option<String>,
     menu: Option<Menu>,
@@ -550,6 +552,7 @@ impl Pane {
             open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
+            fold: None,
             profile_name: None,
             quick: false,
             menu: None,
@@ -1619,6 +1622,8 @@ impl Pane {
 
     /// Open the add field for `adding`, or change the access it will add.
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        // The form is drawn in its row, open while it is.
+        self.fold = Some(agents::Fold::of(adding));
         let is_repo = matches!(adding, Adding::Repository(_));
         let same_kind = self
             .adding
@@ -2280,6 +2285,25 @@ fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
                 ),
         )
         .child(card)
+}
+
+/// The lines an agent's row shows when it opens in place: flat, each
+/// separated from the one above by a hairline.
+fn fold_card() -> Div {
+    div().flex().flex_shrink_0().flex_col()
+}
+
+/// A muted sentence under an opened row's lines.
+fn fold_note(note: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .pt(px(t.space.s6))
+            .pl(px(t.space.s12))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(note)
 }
 
 /// One line on a section's card, separated from the line above by a hairline.
