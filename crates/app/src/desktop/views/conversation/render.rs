@@ -120,8 +120,10 @@ impl Conversation {
         self.needs_recipient() && self.recipient.is_none()
     }
 
-    /// The closed conversation: a pill that opens it.
-    pub(super) fn pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The word that opens and closes the conversation, which its reader
+    /// places at the end of its toolbar or header: floating over the reader
+    /// would cover the reader's own controls, or a document's system view.
+    pub fn toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let agent = self.agent();
         let unread = self
             .stored
@@ -140,28 +142,17 @@ impl Conversation {
         } else {
             String::new()
         };
+        let label = match (self.open, self.unchosen()) {
+            (true, _) => "Minimize the conversation".to_owned(),
+            (false, true) => "Open the conversation".to_owned(),
+            (false, false) => format!("Open the conversation with {agent}{said}"),
+        };
         let button = div()
             .id("conversation-open")
             .role(gpui::accesskit::Role::Button)
-            .aria_label(if self.unchosen() {
-                "Open the conversation".to_owned()
-            } else {
-                format!("Open the conversation with {agent}{said}")
-            })
+            .aria_label(label)
             .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
-        if self.unchosen() {
-            ui::conversation_pill(button, "", "Ask", unread, state)
-        } else {
-            ui::conversation_pill(button, &agent, agent.clone(), unread, state)
-        }
-        .into_any_element()
-    }
-
-    /// The closed conversation's pill, which its reader places at the end of
-    /// its toolbar or header: floating over the reader would cover the
-    /// reader's own controls, or a document's system view.
-    pub fn collapsed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (!self.open).then(|| self.pill(cx))
+        ui::conversation_toggle(button, self.open, unread, state).into_any_element()
     }
 
     /// With nobody responsible, the agents the person can ask, one chosen.
@@ -888,7 +879,7 @@ impl Conversation {
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
-        // Its reader places the pill: see `collapsed`.
+        // Its reader places the button that opens it: see `toggle_button`.
         if !self.open {
             return div().into_any_element();
         }
@@ -961,9 +952,9 @@ impl Conversation {
         let card = ui::conversation_card()
             .child(ui::conversation_header(
                 if self.unchosen() { "" } else { &agent },
-                agent.clone(),
+                self.about,
                 status,
-                ui::icon_button("conversation-close", "minus")
+                ui::icon_button("conversation-close", "chevron-down")
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Minimize conversation")
                     .on_click(

@@ -203,9 +203,9 @@ impl Sheets {
         .child(div().flex_1())
         .child(ui::icon("lock", t.size.icon - 1.0, c.muted))
         .child("Read-only")
-        .children(
+        .child(
             self.conversation
-                .update(cx, |conversation, cx| conversation.collapsed(cx)),
+                .update(cx, |conversation, cx| conversation.toggle_button(cx)),
         )
     }
 

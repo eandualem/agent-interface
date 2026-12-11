@@ -1,5 +1,5 @@
 //! The conversation beside an authored record. Every reader shows this one
-//! component: a pill while closed, a card with a thread and a message box
+//! component: a "Chat" button while closed, a card with a thread and a message box
 //! while open.
 //!
 //! When Agent Backbone keeps the record's conversation, the thread is the
@@ -434,7 +434,7 @@ const OWN_LINES: usize = 6;
 const OWN_LINE_CHARS: usize = 32;
 
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for the pill's count.
+/// replies, and slowly while closed, for its button's count.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -498,7 +498,10 @@ impl Conversation {
         conversation.agents = agents;
         conversation.visible = visible;
         conversation.agent = item.author.clone();
-        conversation.anchor = Some(format!("#{}", item.id));
+        conversation.anchor = Some(match item.content {
+            ReportContent::Document(_) => format!("rev #{}", item.id),
+            _ => format!("#{}", item.id),
+        });
         let feedback =
             feedback::Client::new(connection.clone(), connection.identity(), item.clone())
                 .expect("original record binding");
@@ -975,7 +978,7 @@ impl Conversation {
         Some(sleep)
     }
 
-    /// The person can see this conversation's pill or panel.
+    /// The person can see this conversation's button or panel.
     fn shown(&self) -> bool {
         self.active && self.visible.get()
     }

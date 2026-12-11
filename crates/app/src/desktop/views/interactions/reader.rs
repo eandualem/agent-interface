@@ -400,11 +400,11 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             })),
         );
     }
-    // The discussion's closed pill sits beside the navigation it would cover.
-    let pill = match &view.conversation {
-        Some(conversation) => conversation.update(cx, |c, cx| c.collapsed(cx)),
+    // The word that opens the discussion sits beside the navigation it would cover.
+    let chat = match &view.conversation {
+        Some(conversation) => Some(conversation.update(cx, |c, cx| c.toggle_button(cx))),
         None if item.conversation.supported => Some(
-            ui::conversation_pill(
+            ui::conversation_toggle(
                 div()
                     .id("interaction-discussion-open")
                     .role(gpui::accesskit::Role::Button)
@@ -412,8 +412,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
                     .focusable()
                     .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
                     .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
-                "",
-                "Discuss",
+                false,
                 0,
                 ui::AgentState::Unknown,
             )
@@ -421,7 +420,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         ),
         None => None,
     };
-    navigation = navigation.children(pill);
+    navigation = navigation.children(chat);
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();
