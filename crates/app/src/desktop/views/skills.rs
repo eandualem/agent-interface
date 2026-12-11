@@ -466,14 +466,22 @@ mod tests {
                 backbone.route(
                     "GET",
                     "/api/skills",
+                    // As the service answers: no folders, so no paths.
                     FakeReply::ok(json!({
-                        "store": "/shared/skills",
+                        "total": 2,
                         "items": [{
+                            "name": "go-lint",
+                            "description": "Lint Go modules.",
+                            "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b91",
+                            "tags": ["all"],
+                            "error": null,
+                            "reaches": ["builder"]
+                        }, {
                             "name": "rust-audit",
                             "description": "Audit Rust crates for safety.",
-                            "path": "/shared/skills/rust-audit/SKILL.md",
                             "artifact_id": skill_id,
                             "tags": ["all"],
+                            "error": null,
                             "reaches": ["builder"]
                         }]
                     })),
@@ -504,7 +512,7 @@ mod tests {
             let Some(Data::Skills(library)) = &pane.data else {
                 panic!("expected skills library");
             };
-            targets(pane, library)[0].clone()
+            targets(pane, library)[1].clone()
         });
 
         let since = harness.backbone.requests().len();

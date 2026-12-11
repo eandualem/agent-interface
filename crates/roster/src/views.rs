@@ -385,7 +385,8 @@ impl Team {
         #[serde(default)]
         struct RawSwarm {
             name: String,
-            repo: String,
+            // `null` for a swarm with neither an issue nor a GitHub remote.
+            repo: Option<String>,
             issue_number: Option<u64>,
             status: String,
             members: Vec<Box<RawValue>>,
@@ -396,7 +397,7 @@ impl Team {
             .filter(|swarm| !matches!(swarm.status.as_str(), "done" | "disbanded" | "failed"))
             .map(|swarm| Swarm {
                 name: swarm.name,
-                repo: swarm.repo,
+                repo: swarm.repo.unwrap_or_default(),
                 issue: swarm.issue_number,
                 members: swarm
                     .members
@@ -872,7 +873,14 @@ impl Skills {
     fn decode(body: &[u8]) -> Result<Self, &'static str> {
         let document = document(body)?;
         // A policy limit's own words would not be about skills.
-        let items: Vec<Skill> = bounded_items(&document).map_err(|_| UNREADABLE)?;
+        let mut items: Vec<Skill> = bounded_items(&document).map_err(|_| UNREADABLE)?;
+        // The Rust service keeps store skills without folders, as in a
+        // loadout: each is told apart by its name where the path was.
+        for skill in &mut items {
+            if skill.path.is_empty() {
+                skill.path = skill.name.clone();
+            }
+        }
         if !bounded_groups(items.iter().map(|skill| {
             (
                 skill.tags.len().max(1),
@@ -1475,6 +1483,20 @@ pub(crate) mod tests {
             super::Instructions::decode(br#"{"sources":[null]}"#).unwrap_err(),
             super::UNREADABLE
         );
+    }
+
+    /// A swarm with neither an issue nor a GitHub remote has a `null`
+    /// repository, and is still listed.
+    #[test]
+    fn a_swarm_without_a_repository_is_kept() {
+        let team = super::Team::decode(
+            br#"{"items":[]}"#,
+            br#"{"items":[{"name":"s1","repo":null,"issue_number":null,"status":"active","members":["worker"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(team.swarms.len(), 1);
+        assert_eq!(team.swarms[0].repo, "");
+        assert_eq!(team.swarms[0].members, ["worker"]);
     }
 
     use super::*;
