@@ -6,6 +6,8 @@ use std::{collections::HashMap, sync::Mutex};
 
 #[cfg(target_os = "macos")]
 use objc2::runtime::ProtocolObject;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSSet, NSString, ns_string};
 use objc2::{DeclaredClass, define_class, rc::Retained, runtime::Bool};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSDraggingDestination, NSEvent};
@@ -88,9 +90,19 @@ define_class!(
     fn drag_hit_test(
       &self,
       point: *mut objc2_core_foundation::CGPoint,
-      types: *mut objc2::runtime::AnyObject,
+      types: Option<&NSSet<NSString>>,
     ) -> *mut objc2::runtime::AnyObject {
-      if self.ivars().host_handles_drops.get() {
+      // Only intercept types the host window handles. In-page HTML
+      // drags (e.g. reordering a list) still need WebKit as a target.
+      if self.ivars().host_handles_drops.get() && types.is_some_and(|types| {
+        [
+          ns_string!("NSFilenamesPboardType"),
+          ns_string!("public.file-url"),
+          ns_string!("public.png"),
+          ns_string!("public.tiff"),
+          ns_string!("public.jpeg"),
+        ].iter().any(|kind| types.containsObject(kind))
+      }) {
         return std::ptr::null_mut();
       }
       unsafe { objc2::msg_send![super(self), _hitTest: point, dragTypes: types] }
@@ -189,7 +201,7 @@ impl WryWebView {
 
 #[cfg(target_os = "macos")]
 impl WryWebView {
-  /// Leave drops anywhere over this document, including panel cutouts,
+  /// Leave file and image drops anywhere over this document, including panel cutouts,
   /// to the host window for the lifetime of the view.
   pub fn refuse_drops(&self) {
     self.ivars().host_handles_drops.set(true);

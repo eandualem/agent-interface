@@ -126,9 +126,8 @@
     [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
-  // The document's own page colour, and its page and text lightness,
-  // measured before mapping.
-  let page = { color: { r: 1, g: 1, b: 1 }, from: 1, span: -1 };
+  // Page lightness and distance to text, measured before mapping.
+  let page = { from: 1, span: -1 };
 
   // `color` in the theme. `fill` says whether it is a background (true), a
   // foreground such as text or a border (false), or unknown (null), as in a

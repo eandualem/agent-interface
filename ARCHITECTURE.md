@@ -938,7 +938,8 @@ A drop no view takes is logged (`file_drop_refused`, with the file count), to
 tell it from one that never reached the window. A drop that misses every pane
 of a terminal, on its inset or a divider, goes to the pane that has the keys.
 On macOS the patched Wry view unregisters a document’s dragged types and
-returns no target from WebKit’s separate `_hitTest:dragTypes:` hook. This
+declines file and image types in WebKit’s separate `_hitTest:dragTypes:` hook.
+Other drags, including in-page text drags, still reach WebKit. This
 per-view setting survives page reloads and reattachment. The window routes
 drops over the entire page, including floating inputs above it.
 

@@ -70,8 +70,8 @@ window.addEventListener('load', () => {
   const ctx = document.createElement('canvas').getContext('2d');
   ctx.fillStyle = fill;
   ctx.fillRect(0, 0, 1, 1);
-  const alpha = ctx.getImageData(0, 0, 1, 1).data[3];
-  if (getComputedStyle(document.documentElement).getPropertyValue('--ai-background')
+  const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+  if (r + g + b > 0
       && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
 });
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}

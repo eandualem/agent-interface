@@ -1,4 +1,4 @@
-# Wry 0.57.1 Linux embedding patches
+# Wry 0.57.1 embedding patches
 
 This is the crates.io Wry 0.57.1 source under MIT OR Apache-2.0, with both
 licences retained; trailing whitespace in SECURITY.md is normalized. The patches:
@@ -17,6 +17,8 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
   the view so a native panel drawn beneath shows and takes the pointer there.
   macOS masks the view's layer and returns no view from `hitTest:` inside it;
   X11 sets the container window's bounding and input shapes through XFixes.
+- On macOS, let document views decline file and image drags in WebKit’s
+  separate drag hit test. Other drag types still use the WebKit implementation.
 - Hold a weak WebView reference in its content manager's IPC handler, avoiding a
   reference cycle after a document is closed or its revision changes.
 
