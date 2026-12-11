@@ -5,7 +5,7 @@
 //! Notes is the window's notes pad, kept on this computer, so it opens with
 //! or without a profile.
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 use agent_interface_core::{Attachment, View, ViewKind};
 use agent_interface_roster::{
@@ -17,13 +17,15 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Entity, FocusHandle, MouseButton, Subscription, Task,
-    Window, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Element, ElementId, Entity,
+    FocusHandle, GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point, prelude::*, px,
+    size,
 };
 
 use super::{
     Beside, Browser, components as ui,
-    design::{colors, tokens},
+    design::{self, colors, tokens},
     new_pane::NewPaneEvent,
     notes, peer_inbox,
     views::{self, source::Source},
@@ -135,7 +137,97 @@ pub(super) struct QuickViews {
     notes: Option<(Entity<notes::NotesPad>, Subscription)>,
     /// A note is being dragged, and the agent it is over.
     note_drag: Option<Option<String>>,
+    /// Where the lifted panel was moved or sized to, in the window: the
+    /// views share one place and Notes has its own. None keeps it centred.
+    placed: [Option<Bounds<Pixels>>; 2],
+    /// A press moving or sizing the panel.
+    gesture: Option<Gesture>,
+    /// The panel's and its layer's bounds, as last drawn.
+    drawn: Rc<Cell<[Option<Bounds<Pixels>>; 2]>>,
 }
+
+/// Which edges of the lifted panel a press holds; none moves it whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Grip {
+    left: bool,
+    top: bool,
+    right: bool,
+    bottom: bool,
+}
+
+/// A press on the lifted panel that moves or sizes it.
+struct Gesture {
+    grip: Grip,
+    /// Where the press began, and the panel then.
+    from: Point<Pixels>,
+    start: Bounds<Pixels>,
+    /// Whether the pointer has gone far enough to be a move, not a click.
+    moved: bool,
+}
+
+/// How far the lifted panel keeps from the edges of the space it lifts in.
+const PANEL_MARGIN: f32 = 8.0;
+/// The smallest the lifted panel is sized to.
+const PANEL_MIN: (f32, f32) = (420.0, 260.0);
+/// How far the pointer travels before a press in the header moves the panel.
+const MOVE_AFTER: f32 = 3.0;
+/// How wide the edges that size the panel are.
+const GRIP_EDGE: f32 = 5.0;
+
+impl Grip {
+    const fn edges(left: bool, top: bool, right: bool, bottom: bool) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+}
+
+/// The edges and corners that size the lifted panel, with their pointers.
+const GRIPS: [(&str, Grip, CursorStyle); 8] = [
+    (
+        "quick-grip-left",
+        Grip::edges(true, false, false, false),
+        CursorStyle::ResizeLeftRight,
+    ),
+    (
+        "quick-grip-right",
+        Grip::edges(false, false, true, false),
+        CursorStyle::ResizeLeftRight,
+    ),
+    (
+        "quick-grip-top",
+        Grip::edges(false, true, false, false),
+        CursorStyle::ResizeUpDown,
+    ),
+    (
+        "quick-grip-bottom",
+        Grip::edges(false, false, false, true),
+        CursorStyle::ResizeUpDown,
+    ),
+    (
+        "quick-grip-top-left",
+        Grip::edges(true, true, false, false),
+        CursorStyle::ResizeUpLeftDownRight,
+    ),
+    (
+        "quick-grip-bottom-right",
+        Grip::edges(false, false, true, true),
+        CursorStyle::ResizeUpLeftDownRight,
+    ),
+    (
+        "quick-grip-top-right",
+        Grip::edges(false, true, true, false),
+        CursorStyle::ResizeUpRightDownLeft,
+    ),
+    (
+        "quick-grip-bottom-left",
+        Grip::edges(true, false, false, true),
+        CursorStyle::ResizeUpRightDownLeft,
+    ),
+];
 
 /// What the status row counts beside Decisions and Responses for one
 /// profile: its open decisions and its newest responses, read every half
@@ -678,8 +770,14 @@ impl Browser {
         let t = tokens();
         if self.quick.open == Some(Quick::Notes) {
             let (pad, _) = self.quick.notes.as_ref()?;
-            let panel = lifted_panel(&focus, t.size.notes_width, t.size.notes_height, cx)
-                .child(pad.clone());
+            let panel = self.lifted_panel(
+                &focus,
+                size(px(t.size.notes_width), px(t.size.notes_height)),
+                true,
+                pad.clone().into_any_element(),
+                Vec::new(),
+                cx,
+            );
             return Some(self.lifted_layer(panel, cx));
         }
         let pane = self.quick.shown()?;
@@ -727,9 +825,14 @@ impl Browser {
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
-        let panel = lifted_panel(&focus, t.size.quick_width, t.size.quick_height, cx)
-            .child(pane)
-            .child(actions);
+        let panel = self.lifted_panel(
+            &focus,
+            size(px(t.size.quick_width), px(t.size.quick_height)),
+            false,
+            pane.into_any_element(),
+            vec![actions.into_any_element()],
+            cx,
+        );
         Some(self.lifted_layer(panel, cx))
     }
 
@@ -737,6 +840,47 @@ impl Browser {
     /// beside the view closes it.
     fn lifted_layer(&self, panel: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
+        let drawn = self.quick.drawn.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| {
+                let [panel, _] = drawn.get();
+                drawn.set([panel, Some(bounds)]);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let browser = cx.entity().downgrade();
+        let follow = self.quick.gesture.is_some().then(|| {
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let moving = browser.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            let _ = moving
+                                .update(cx, |browser, cx| browser.quick_gesture_moved(event, cx));
+                        }
+                    });
+                    let ending = browser.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && let Ok(true) = ending.update(cx, |browser, cx| {
+                                browser.quick_gesture_ended(event.position, cx)
+                            })
+                        {
+                            // A panel moved by its header is not also a
+                            // click on what is under the pointer there.
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
             .id("quick-layer")
             .absolute()
@@ -756,8 +900,183 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(|browser, _, _, cx| browser.close_quick(cx)),
             )
+            .child(measure)
             .child(panel)
+            .children(follow)
             .into_any_element()
+    }
+
+    /// The lifted panel a quick view is drawn in, in the lifted colours: at
+    /// most `largest` and centred until it is moved by its header or sized
+    /// by its edges. `over` is drawn on top of `content`.
+    fn lifted_panel(
+        &self,
+        focus: &FocusHandle,
+        largest: Size<Pixels>,
+        notes: bool,
+        content: AnyElement,
+        over: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), design::with_lifted(colors));
+        let drawn = self.quick.drawn.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| {
+                let [_, layer] = drawn.get();
+                drawn.set([Some(bounds), layer]);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let [_, layer] = self.quick.drawn.get();
+        let placed = self.quick.placed[usize::from(notes)]
+            .zip(layer)
+            .map(|(placed, layer)| (fitted(placed, inset(layer)), layer));
+        let header = px(t.size.quick_header);
+        let grips = GRIPS.map(|(name, grip, cursor)| {
+            let (edge, corner) = (px(GRIP_EDGE), px(GRIP_EDGE * 2.0));
+            let (across, along) = (grip.left || grip.right, grip.top || grip.bottom);
+            div()
+                .id(name)
+                .absolute()
+                .map(|el| match (grip.left, grip.right) {
+                    (true, _) => el.left_0(),
+                    (_, true) => el.right_0(),
+                    _ => el.left(corner).right(corner),
+                })
+                .map(|el| match (grip.top, grip.bottom) {
+                    (true, _) => el.top_0(),
+                    (_, true) => el.bottom_0(),
+                    _ => el.top(corner).bottom(corner),
+                })
+                .map(|el| match (across, along) {
+                    (true, true) => el.size(corner),
+                    (true, false) => el.w(edge),
+                    _ => el.h(edge),
+                })
+                .cursor(cursor)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |browser, event: &gpui::MouseDownEvent, _, cx| {
+                        browser.begin_quick_gesture(grip, event.position, true, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+        });
+        div()
+            .id("quick-view")
+            .track_focus(focus)
+            .relative()
+            .w_full()
+            .max_w(largest.width)
+            .h_full()
+            .max_h(largest.height)
+            .when_some(placed, |el, (placed, layer)| {
+                el.absolute()
+                    .left(placed.origin.x - layer.origin.x)
+                    .top(placed.origin.y - layer.origin.y)
+                    .w(placed.size.width)
+                    .max_w(placed.size.width)
+                    .h(placed.size.height)
+                    .max_h(placed.size.height)
+            })
+            .rounded(px(t.radius.popover))
+            .overflow_hidden()
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .bg(c.surface)
+            .shadow(vec![BoxShadow {
+                color: c.shadow.into(),
+                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
+                blur_radius: px(t.size.popover_shadow_blur),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            // A click in the view gives it the keys, unless a field in it
+            // takes them; a press in its header may move it.
+            .capture_any_mouse_down(cx.listener(
+                move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.button != MouseButton::Left {
+                        return;
+                    }
+                    if let Some(focus) = &browser.navigation {
+                        window.focus(focus, cx);
+                    }
+                    let [panel, _] = browser.quick.drawn.get();
+                    if panel.is_some_and(|panel| event.position.y < panel.origin.y + header) {
+                        browser.begin_quick_gesture(Grip::default(), event.position, false, cx);
+                    }
+                },
+            ))
+            // A press stays in the view, and never focuses the panel itself.
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(measure)
+            .child(Lifted(content))
+            .children(over.into_iter().map(Lifted))
+            .children(grips)
+    }
+
+    /// A press on the lifted panel's `grip`, at `at`; a move waits for the
+    /// pointer to travel, a size begins at once.
+    fn begin_quick_gesture(
+        &mut self,
+        grip: Grip,
+        at: Point<Pixels>,
+        sizing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let [Some(start), Some(_)] = self.quick.drawn.get() else {
+            return;
+        };
+        self.quick.gesture = Some(Gesture {
+            grip,
+            from: at,
+            start,
+            moved: sizing,
+        });
+        cx.notify();
+    }
+
+    fn quick_gesture_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button == Some(MouseButton::Left) {
+            self.quick_gesture_to(event.position, cx);
+        } else if self.quick.gesture.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The panel moved or sized as the pointer, now at `at`, says.
+    fn quick_gesture_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let ([_, Some(layer)], Some(gesture)) = (self.quick.drawn.get(), &mut self.quick.gesture)
+        else {
+            return;
+        };
+        let by = at - gesture.from;
+        if !gesture.moved {
+            if by.x.abs() < px(MOVE_AFTER) && by.y.abs() < px(MOVE_AFTER) {
+                return;
+            }
+            gesture.moved = true;
+        }
+        let notes = self.quick.open == Some(Quick::Notes);
+        self.quick.placed[usize::from(notes)] =
+            Some(reshaped(gesture.start, gesture.grip, by, inset(layer)));
+        cx.notify();
+    }
+
+    /// The press on the panel is let go at `at`; whether it moved or sized it.
+    fn quick_gesture_ended(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        self.quick_gesture_to(at, cx);
+        let moved = self
+            .quick
+            .gesture
+            .take()
+            .is_some_and(|gesture| gesture.moved);
+        cx.notify();
+        moved
     }
 
     /// As the panel's Connect a profile: Connections opens on its connect
@@ -878,45 +1197,177 @@ impl Browser {
     }
 }
 
-/// The lifted panel a quick view is drawn in, at most `width` by `height`.
-fn lifted_panel(
-    focus: &FocusHandle,
-    width: f32,
-    height: f32,
-    cx: &mut Context<Browser>,
-) -> gpui::Stateful<gpui::Div> {
-    let (t, c) = (tokens(), colors());
-    div()
-        .id("quick-view")
-        .track_focus(focus)
-        .relative()
-        .w_full()
-        .max_w(px(width))
-        .h_full()
-        .max_h(px(height))
-        .rounded(px(t.radius.popover))
-        .overflow_hidden()
-        .border(px(t.size.hairline))
-        .border_color(c.line_strong)
-        .bg(c.surface)
-        .shadow(vec![BoxShadow {
-            color: c.shadow.into(),
-            offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-            blur_radius: px(t.size.popover_shadow_blur),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
-        // A click in the view gives it the keys, unless a field in it
-        // takes them.
-        .capture_any_mouse_down(
-            cx.listener(|browser, event: &gpui::MouseDownEvent, window, cx| {
-                if event.button == MouseButton::Left
-                    && let Some(focus) = &browser.navigation
-                {
-                    window.focus(focus, cx);
-                }
-            }),
+/// `area` less the margin the lifted panel keeps from its edges.
+fn inset(area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let margin = px(PANEL_MARGIN);
+    Bounds {
+        origin: area.origin + point(margin, margin),
+        size: size(
+            (area.size.width - margin * 2.0).max(px(0.0)),
+            (area.size.height - margin * 2.0).max(px(0.0)),
+        ),
+    }
+}
+
+/// `panel` made to fit in `area`: no larger, and moved inside it.
+fn fitted(panel: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = size(
+        panel.size.width.min(area.size.width),
+        panel.size.height.min(area.size.height),
+    );
+    let origin = point(
+        panel
+            .origin
+            .x
+            .min(area.right() - size.width)
+            .max(area.origin.x),
+        panel
+            .origin
+            .y
+            .min(area.bottom() - size.height)
+            .max(area.origin.y),
+    );
+    Bounds { origin, size }
+}
+
+/// The panel `start` with `grip` pulled `by`, inside `area`: moved whole
+/// when no edge is held, else those edges moved, no smaller than the least.
+fn reshaped(
+    start: Bounds<Pixels>,
+    grip: Grip,
+    by: Point<Pixels>,
+    area: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    if grip == Grip::default() {
+        return fitted(
+            Bounds {
+                origin: start.origin + by,
+                size: start.size,
+            },
+            area,
+        );
+    }
+    let least = size(px(PANEL_MIN.0), px(PANEL_MIN.1));
+    let (mut left, mut top) = (start.origin.x, start.origin.y);
+    let (mut right, mut bottom) = (start.right(), start.bottom());
+    if grip.left {
+        left = (left + by.x).max(area.origin.x).min(right - least.width);
+    }
+    if grip.right {
+        right = (right + by.x).min(area.right()).max(left + least.width);
+    }
+    if grip.top {
+        top = (top + by.y).max(area.origin.y).min(bottom - least.height);
+    }
+    if grip.bottom {
+        bottom = (bottom + by.y).min(area.bottom()).max(top + least.height);
+    }
+    fitted(
+        Bounds {
+            origin: point(left, top),
+            size: size(right - left, bottom - top),
+        },
+        area,
+    )
+}
+
+/// What a quick view draws, in the lifted colours.
+struct Lifted(AnyElement);
+
+impl IntoElement for Lifted {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Lifted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            design::with_lifted(|| self.0.request_layout(window, cx)),
+            (),
         )
-        // A press stays in the view, and never focuses the panel itself.
-        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        design::with_lifted(|| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        design::with_lifted(|| self.0.paint(window, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
+    }
+
+    #[test]
+    fn a_panel_moved_past_an_edge_stops_at_it() {
+        let area = bounds(0.0, 0.0, 1200.0, 800.0);
+        let moved = reshaped(
+            bounds(100.0, 100.0, 600.0, 400.0),
+            Grip::default(),
+            point(px(-500.0), px(900.0)),
+            area,
+        );
+        assert_eq!(moved, bounds(0.0, 400.0, 600.0, 400.0));
+    }
+
+    #[test]
+    fn a_panel_sized_by_an_edge_keeps_the_opposite_edge_and_its_least_size() {
+        let area = bounds(0.0, 0.0, 1200.0, 800.0);
+        let start = bounds(100.0, 100.0, 600.0, 400.0);
+        let left = Grip::edges(true, false, false, false);
+        let narrowed = reshaped(start, left, point(px(500.0), px(0.0)), area);
+        assert_eq!(
+            narrowed,
+            bounds(700.0 - PANEL_MIN.0, 100.0, PANEL_MIN.0, 400.0)
+        );
+        let corner = Grip::edges(false, false, true, true);
+        let grown = reshaped(start, corner, point(px(900.0), px(900.0)), area);
+        assert_eq!(grown, bounds(100.0, 100.0, 1100.0, 700.0));
+    }
 }

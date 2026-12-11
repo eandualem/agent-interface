@@ -518,9 +518,83 @@ pub fn tokens() -> &'static Design {
     current.unwrap_or_else(|| builtin(false))
 }
 
-/// The current theme's colours.
+thread_local! {
+    /// The colours of a view being drawn lifted over the panes, if one is.
+    static LIFTED: std::cell::Cell<Option<&'static Colors>> = const { std::cell::Cell::new(None) };
+}
+
+/// The current theme's colours: the lifted ones while a lifted view draws.
 pub fn colors() -> &'static Colors {
-    &tokens().colors
+    LIFTED
+        .with(std::cell::Cell::get)
+        .unwrap_or(&tokens().colors)
+}
+
+/// Run `draw` with the current theme's colours for a view lifted over the
+/// panes, such as a quick view.
+pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
+    static LIFTED_OF: Mutex<Vec<(usize, &'static Colors)>> = Mutex::new(Vec::new());
+    let design = tokens();
+    let key = std::ptr::from_ref(design) as usize;
+    let lifted = {
+        let mut known = LIFTED_OF
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match known.iter().find(|(of, _)| *of == key) {
+            Some((_, colors)) => *colors,
+            None => {
+                let colors: &'static Colors = Box::leak(Box::new(lift(design)));
+                known.push((key, colors));
+                colors
+            }
+        }
+    };
+    let outer = LIFTED.with(|scope| scope.replace(Some(lifted)));
+    let drawn = draw();
+    LIFTED.with(|scope| scope.set(outer));
+    drawn
+}
+
+/// A dark theme's colours for a lifted view: its page a step lighter than
+/// the window, with darker wells, lighter rows and white rules laid over it.
+/// A light theme's lifted views keep its colours.
+fn lift(design: &Design) -> Colors {
+    let c = &design.colors;
+    if design.light {
+        return c.clone();
+    }
+    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
+        r: under.r + (top.r - under.r) * amount,
+        g: under.g + (top.g - under.g) * amount,
+        b: under.b + (top.b - under.b) * amount,
+        a: 1.0,
+    };
+    let (black, white) = (
+        Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        },
+        Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        },
+    );
+    let page = over(c.chrome, c.text, 0.03);
+    let well = over(page, black, 0.2);
+    Colors {
+        surface: page,
+        panel: well,
+        field: well,
+        hover: over(page, c.text, 0.045),
+        selected: over(page, c.text, 0.1),
+        line: over(page, white, 0.08),
+        line_strong: over(page, white, 0.12),
+        ..c.clone()
+    }
 }
 
 /// The current theme's terminal defaults.
@@ -629,6 +703,29 @@ pub fn to_hex(colour: Rgba) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
+        let dark = builtin(false);
+        let lifted = lift(dark);
+        // The design's #2f3035, to within a step of one channel.
+        let designed = Rgba {
+            r: 47.0 / 255.0,
+            g: 48.0 / 255.0,
+            b: 53.0 / 255.0,
+            a: 1.0,
+        };
+        let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
+        let s = lifted.surface;
+        assert!(
+            near(s.r, designed.r) && near(s.g, designed.g) && near(s.b, designed.b),
+            "{}",
+            to_hex(s)
+        );
+        // Its wells sit below its page, as fields and cards in it.
+        assert!(lifted.field.r < lifted.surface.r);
+        assert_eq!(lift(builtin(true)), builtin(true).colors);
+    }
 
     #[test]
     fn bundled_design_tokens_parse_and_validate_for_dark_and_light_themes() {

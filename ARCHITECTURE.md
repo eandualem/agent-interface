@@ -1032,6 +1032,14 @@ first (Close closes only the view, as it does Settings); a control under or
 beside it that takes the keys closes it; and what had the keys when it
 opened gets them back on close (`focus_before_overlay`, shared with
 Settings).
+The panel is drawn in the lifted colours: a `Lifted` element sets a
+thread-local palette while the view inside it lays out, prepaints and paints,
+so `design::colors()` returns it to every view and component there without
+their knowing. In a dark theme it is the window colour a step toward the text
+(the design's `#2f3035`), with darker wells and lighter rows laid over it; a
+light theme keeps its colours. A press in the panel's header moves it and its
+edges and corners size it, kept inside the space above the status row; the
+views share one place and Notes has its own, held for the session only.
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.

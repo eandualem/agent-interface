@@ -172,7 +172,8 @@ read about every half minute while the window shows. Click one to open it and ag
 beside it to close it; it opens again where you left it, except **Access**,
 which is read afresh each time. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
-one beside it.
+one beside it. Drag a quick view or the notes pad by its header to move it, or
+by an edge or corner to size it; it stays where you put it until you quit.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
 Notes are kept on this computer as you type, beside the settings, and the
