@@ -1331,10 +1331,14 @@ impl Browser {
 
     /// Send the note dropped on `agent`, through the shown workspace's
     /// profile, whose agents the list shows; the pad says what became of it.
+    /// Send the dragged note to `agent` through `through`, the connection the
+    /// agent's row was drawn with: a workspace switched mid-drag must not
+    /// carry it to a same-named agent of another profile.
     pub(super) fn send_note(
         &mut self,
         drag: &notes::NoteDrag,
         agent: &str,
+        through: Option<Connection>,
         cx: &mut Context<Self>,
     ) {
         self.quick.note_drag = None;
@@ -1345,7 +1349,7 @@ impl Browser {
             return;
         };
         let pad = pad.clone();
-        let Some(connection) = self.quick_connection() else {
+        let Some(connection) = through else {
             pad.update(cx, |pad, cx| {
                 pad.say_why(
                     "This workspace has no profile to reach its agents through.",

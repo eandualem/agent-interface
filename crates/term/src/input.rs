@@ -90,6 +90,10 @@ pub enum Input {
     Key(KeyPress),
     /// Clipboard text; the engine sanitizes control bytes and brackets it when enabled.
     Paste(String),
+    /// Text set at the prompt for the user to send, such as a dropped note:
+    /// pasted like [`Input::Paste`], but text with a line ending is refused
+    /// unless the program takes bracketed paste, so no line runs on its own.
+    Place(String),
     /// Scroll this viewer through the pane's retained history.
     Scroll(Scroll),
     /// Wheel rows: negative is up. Programs with mouse reporting receive it;
@@ -106,7 +110,7 @@ impl Input {
     pub fn size(&self) -> usize {
         match self {
             Self::Key(key) => key.key.len() + key.text.as_ref().map_or(0, String::len),
-            Self::Paste(text) => text.len(),
+            Self::Paste(text) | Self::Place(text) => text.len(),
             Self::Scroll(_) => 0,
             Self::Wheel(_, rows) => rows.unsigned_abs().saturating_mul(64),
             Self::Click(_, _) | Self::Mouse(_, _) => 64,
@@ -216,7 +220,9 @@ impl Terminal {
     /// Encode input on this terminal's owning thread. This sends nothing and
     /// never reads another pane's modes or the system clipboard.
     pub fn encode_input(&mut self, input: &Input) -> Result<Vec<u8>, Error> {
-        if matches!(input, Input::Key(_) | Input::Paste(_)) && self.scrolled_row()?.is_some() {
+        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_))
+            && self.scrolled_row()?.is_some()
+        {
             self.engine.scroll_viewport(ScrollViewport::Bottom);
             self.cached_valid = false;
         }
@@ -412,9 +418,12 @@ impl Terminal {
                 }
                 Ok(encoded)
             }
-            Input::Paste(text) => {
+            Input::Paste(text) | Input::Place(text) => {
                 let bracketed = self.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
-                if !self.bracketed_paste_known && text.contains(['\r', '\n']) {
+                let placed = matches!(input, Input::Place(_));
+                if (!self.bracketed_paste_known || placed && !bracketed)
+                    && text.contains(['\r', '\n'])
+                {
                     return Err(Error(libghostty_vt::Error::InvalidValue));
                 }
                 let mut bytes = text.as_bytes().to_vec();
@@ -790,7 +799,23 @@ mod tests {
                 .unwrap(),
             b"one\rtwo"
         );
+        // A placed note never runs a line on its own.
+        assert!(
+            terminal
+                .encode_input(&Input::Place("one\ntwo".into()))
+                .is_err()
+        );
+        assert_eq!(
+            terminal.encode_input(&Input::Place("one".into())).unwrap(),
+            b"one"
+        );
         terminal.write(b"\x1b[?2004h");
+        assert_eq!(
+            terminal
+                .encode_input(&Input::Place("one\ntwo".into()))
+                .unwrap(),
+            b"\x1b[200~one\ntwo\x1b[201~"
+        );
         assert_eq!(
             terminal
                 .encode_input(&Input::Paste("one\ntwo\x1b[201~\0".into()))

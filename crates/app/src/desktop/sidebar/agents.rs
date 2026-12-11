@@ -245,6 +245,7 @@ impl Browser {
                         let options_name = name.to_owned();
                         let click_name = name.to_owned();
                         let (note_over, note_to) = (name.to_owned(), name.to_owned());
+                        let note_through = browser.quick_connection();
                         let here = cx.entity_id();
                         // Why its deliveries are held, as the row's tooltip.
                         let held = status.as_ref().and_then(|status| status.held);
@@ -434,7 +435,7 @@ impl Browser {
                                 },
                             ))
                             .on_drop(cx.listener(move |browser, dragged: &NoteDrag, _, cx| {
-                                browser.send_note(dragged, &note_to, cx)
+                                browser.send_note(dragged, &note_to, note_through.clone(), cx)
                             }))
                             .on_click(cx.listener(
                                 move |browser, event: &gpui::ClickEvent, window, cx| {

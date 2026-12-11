@@ -394,6 +394,14 @@ impl WindowState {
                     let _ = request.reply.send(Err("Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.".into()));
                     return false;
                 }
+                // A placed note must wait for the user's Enter: without
+                // bracketed paste its first line would run on its own.
+                if matches!(&request.input, Input::Place(text) if text.contains(['\r', '\n']))
+                    && terminal.terminal.modes().is_ok_and(|modes| modes.bracketed_paste != Some(true))
+                {
+                    let _ = request.reply.send(Err("The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.".into()));
+                    return false;
+                }
                 let before = terminal.terminal.scrolled_row();
                 let result = terminal
                     .terminal

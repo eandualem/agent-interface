@@ -2673,7 +2673,8 @@ pub(super) fn fold_summary(
                     Grant::Folder { path, access, .. } => {
                         // A grant that isn't enforced says so.
                         let unenforced = match entry.status {
-                            GrantStatus::ActiveInLaunch | GrantStatus::Configured => None,
+                            GrantStatus::ActiveInLaunch => None,
+                            GrantStatus::Configured => Some("next launch"),
                             GrantStatus::RecordedOnly => Some("recorded only"),
                             GrantStatus::RevocationPending => Some("revocation pending"),
                             GrantStatus::PathMissing => Some("path missing"),

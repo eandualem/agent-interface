@@ -194,10 +194,13 @@ When the agent can't be reached, or it is unclear whether the note arrived, the
 pad says so under the list until something else happens there. To give a
 note as context instead, drag it into a terminal or a Document's conversation:
 its name and text are pasted where you let go, and nothing is sent until you
-send it yourself. When notes can't
+send it yourself. A terminal takes a note of more than one line only at a
+prompt that takes pasted text whole, such as an agent's; elsewhere its first
+line would run at once, so the pane says why it refused. When notes can't
 be saved, the pad says **Not saved** and why under the list until a save works.
 When another copy of the app has written the notes file since, that file is
-kept beside it as `notes.json.replaced-<seconds>` before this copy saves.
+kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added
+when that name is taken) before this copy saves.
 Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber

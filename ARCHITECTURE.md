@@ -1089,11 +1089,13 @@ on the background executor, and at once when the app quits, owner-only; a
 failed write is tried again at the next, and the pad says why it failed
 until one succeeds. There is no lock between two app processes: the file's
 modification time and length are remembered at each read and write, and a
-file changed since by another process is renamed
-`notes.json.replaced-<seconds>` before this one writes, so neither loses
-what it saved. A `notes.json` that can't be read is first
-renamed `notes.json.unreadable-<seconds>`, and one that can't be renamed
-either is never written over. A changed note tells every window's pad through
+file changed since by another process is hard-linked as
+`notes.json.replaced-<seconds>[-<n>]` (a new name, never over an earlier
+copy) before this one writes, so neither loses what it saved and a failed
+write leaves `notes.json` whole. Two processes saving at the same instant can
+still both pass the check; the last rename wins. A `notes.json` that can't be
+read is first moved aside as `notes.json.unreadable-<seconds>[-<n>]`, and one
+that can't be moved either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open
 note's fields, so a pad in a window not in front never types stale text back
 over a note. A note dragged from the list (a `NoteDrag`) onto an agent

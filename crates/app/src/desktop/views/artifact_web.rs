@@ -288,6 +288,9 @@ impl Surface {
             if occluded {
                 self.release_focus();
             }
+            // A hidden page is not cut: it gets the cut before it shows.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.apply_hole();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !self.parked.get()
                 && let Some(view) = &self.view
@@ -311,6 +314,11 @@ impl Surface {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn apply_hole(&mut self) {
+        // A hidden page is cut when shown again: moving a panel over hidden
+        // pages costs nothing a frame.
+        if !self.shown() {
+            return;
+        }
         let (Some(view), Some(page)) = (&self.view, self.bounds) else {
             return;
         };
