@@ -1348,6 +1348,12 @@ impl Browser {
             return;
         };
         let pad = pad.clone();
+        if notes::adding_to(note.id) {
+            pad.update(cx, |pad, cx| {
+                pad.say_why("Still adding images to this note", cx)
+            });
+            return;
+        }
         let Some(connection) = through else {
             pad.update(cx, |pad, cx| {
                 pad.say_why(

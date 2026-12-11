@@ -424,6 +424,52 @@ impl NameField {
         cx.notify();
     }
 
+    /// Put `with` in place of the first `text` in the field, the caret and
+    /// any text being composed kept where they were around it, and announce
+    /// it; whether `text` was there.
+    pub fn replace_first(&mut self, text: &str, with: &str, cx: &mut Context<Self>) -> bool {
+        let Some(start) = self.text.value.find(text).filter(|_| !text.is_empty()) else {
+            return false;
+        };
+        let end = start + text.len();
+        let at = |offset: usize| match offset {
+            offset if offset >= end => offset - text.len() + with.len(),
+            offset if offset > start => start + with.len(),
+            offset => offset,
+        };
+        self.text.value.replace_range(start..end, with);
+        self.text.anchor = at(self.text.anchor);
+        self.text.cursor = at(self.text.cursor);
+        self.text.marked = self
+            .text
+            .marked
+            .take()
+            .map(|marked| at(marked.start)..at(marked.end))
+            .filter(|marked| !marked.is_empty());
+        self.followed = None;
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
+        cx.notify();
+        true
+    }
+
+    /// The text a paste replaces: what is being composed, else the
+    /// selection.
+    pub fn selected(&self) -> &str {
+        &self.text.value[self.replaced()]
+    }
+
+    /// The character before where a paste goes.
+    pub fn before_caret(&self) -> Option<char> {
+        self.text.value[..self.replaced().start].chars().next_back()
+    }
+
+    fn replaced(&self) -> Range<usize> {
+        self.text
+            .marked
+            .clone()
+            .unwrap_or_else(|| self.text.selection())
+    }
+
     /// Whether a paste of images goes to the owner instead of the text.
     pub fn take_images(&mut self, takes: bool) {
         self.takes_images = takes;

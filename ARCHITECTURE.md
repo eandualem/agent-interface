@@ -1084,7 +1084,33 @@ window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520
 opened with or without a profile and kept open when the shown workspace's
 profile changes. Every window's pad edits one process-wide book of notes,
 kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
-note edited last first. Edits are written about 400 ms after typing pauses,
+note edited last first. A note's images are files in `notes-images/` beside
+it, named `<note>-<n>-<nanos>.<ext>`, read and converted by Doc Chat's image
+reader (`views::load_image`, the same limits and formats) on the background
+executor, at most 10 a paste or drop and one paste or drop at a time. The
+note lists them (`images`, left out of the file when empty) and its text
+holds `[Image #n]` where each stands, `n` past every image and name the note
+already has and every number still being read for it in any window (a
+process-wide list). The name goes in at the caret the moment the image is
+pasted, apart from a word before it, so typing meanwhile never moves it; one
+that can't be kept is taken out again and the pad says why, and when none of
+a paste was kept the text it replaced comes back. The result is applied to
+the book even when the pasting window has closed. While a note's images are
+being read it is not dragged anywhere (an agent drop says why), and a note
+deleted meanwhile finds them by their file names on Undo. An open note draws
+at most 24 thumbnails. A file named in `notes.json` is used only as a
+plain name in that folder. On load, an image whose name left the text is
+dropped from the list, and a name with no entry, as an older app saving the
+file leaves, is matched again to its file by the note and number in the
+file's name (the newest of that number). Then, on a thread of its own and
+only when notes were read, the app's image files that no note holds, that no
+`notes.json.*` copy kept aside names (a copy that can't be read stops the
+sweep), and that are over a day old are removed, so another copy of the app or a deleted note's Undo still finds
+recent ones. Dragged into a terminal or onto an agent, each name becomes its
+file's quoted path; into a Doc Chat that takes images and has room for all
+of them (4 a message), the text keeps the names and the files are attached
+in their order, and anywhere else the paths are pasted as for a terminal.
+Edits are written about 400 ms after typing pauses,
 on the background executor, and at once when the app quits, owner-only; a
 failed write is tried again at the next, and the pad says why it failed
 until one succeeds. There is no lock between two app processes: the file's

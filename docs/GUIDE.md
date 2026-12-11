@@ -196,8 +196,21 @@ note as context instead, drag it into a terminal or a Document's conversation:
 its name and text are pasted where you let go, and nothing is sent until you
 send it yourself. A terminal takes a note of more than one line only at a
 prompt that takes pasted text whole, such as an agent's; elsewhere its first
+send it yourself. A terminal takes a note of more than one line only at a
+prompt that takes pasted text whole, such as an agent's; elsewhere its first
 line would run at once, so the pane refuses it and says why (as it does while
-it doesn't yet know how the program takes pasted text). When notes can't
+it doesn't yet know how the program takes pasted text). To add a screenshot
+or other image to a note, paste it or
+drop its file on the note's text (up to 10 at a time; on Linux, drop files
+rather than pasting copied ones): it stands in the text as **[Image #1]**
+where the caret was at once, with a thumbnail under the text once it is
+kept beside the notes, and if it can't be kept its name goes again and the
+pad says why. Deleting that name from the text takes the image out. A note
+dragged into a terminal or onto an agent carries each image as its file's
+path, where the image stands; dragged into a Document's conversation that
+takes images, they are attached to the message in the same order when all of
+them fit (4 a message), and otherwise their paths are pasted as in a
+terminal. When notes can't
 be saved, the pad says **Not saved** and why under the list until a save works.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added

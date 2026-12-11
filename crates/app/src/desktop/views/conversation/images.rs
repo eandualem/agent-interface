@@ -22,7 +22,7 @@ use image::ImageDecoder;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The longest side of a thumbnail and of the full view, in pixels.
-pub(super) const THUMBNAIL: u32 = 256;
+pub(in crate::desktop) const THUMBNAIL: u32 = 256;
 pub(super) const FULL: u32 = 3840;
 
 /// What decoding may take: the widest image and the most memory.
@@ -34,7 +34,7 @@ const TOO_LARGE: &str = "An image can be at most 10 MB.";
 
 /// An image in the composer or in a message not yet stored.
 #[derive(Clone)]
-pub(super) struct Picked {
+pub(in crate::desktop) struct Picked {
     pub bytes: Arc<Vec<u8>>,
     pub media_type: &'static str,
     pub thumbnail: Arc<RenderImage>,
@@ -61,7 +61,7 @@ pub(super) enum Original {
 }
 
 /// Where an image comes from, or why it can't be read.
-pub(super) enum Source {
+pub(in crate::desktop) enum Source {
     Bytes(Vec<u8>),
     File(PathBuf),
     Refused(&'static str),
@@ -69,7 +69,7 @@ pub(super) enum Source {
 
 /// At most `most` images in a clipboard: image data, or the files copied.
 /// Image data is copied only when there is room and it is not too large.
-pub(super) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
+pub(in crate::desktop) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
     if let Some(paths) = item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::ExternalPaths(paths) => Some(paths),
         _ => None,
@@ -97,7 +97,7 @@ pub(super) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
 
 /// Read `source` as an image Backbone takes, or say why it can't be sent.
 /// Reads files, decodes and converts, so it runs on an I/O worker.
-pub(super) fn load(source: Source) -> Result<Picked, String> {
+pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
     let bytes = match source {
         Source::Bytes(bytes) => bytes,
         Source::File(path) => read(&path)?,
@@ -116,7 +116,7 @@ pub(super) fn load(source: Source) -> Result<Picked, String> {
 /// A regular file's bytes, refusing one larger than [`FILE_LIMIT`] however
 /// it grows while being read. It opens without waiting, so a named pipe is
 /// refused rather than read forever.
-fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub(in crate::desktop) fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into(),
@@ -261,7 +261,7 @@ fn decode(bytes: &[u8]) -> Option<(image::DynamicImage, image::metadata::Orienta
 
 /// `bytes` as one still frame no longer than `side` on either side, in the
 /// pixels GPUI draws, or `None` when they are not an image this app reads.
-pub(super) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
+pub(in crate::desktop) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
     let (decoded, orientation) = decode(bytes)?;
     let mut pixels = upright(decoded, orientation, side).into_rgba8();
     for pixel in pixels.pixels_mut() {
