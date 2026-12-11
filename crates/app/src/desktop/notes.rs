@@ -1018,6 +1018,16 @@ impl Render for NotesPad {
             .child(format!("New note named \u{201c}{name}\u{201d}"))
             .on_click(cx.listener(move |pad, _, window, cx| pad.add(&name, window, cx)))
         });
+        let none = (shown.is_empty() && self.query.trim().is_empty()).then(|| {
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .py(px(t.space.s6))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child("No notes yet")
+        });
         let searching = self.search.read(cx).focus.is_focused(window);
         let list = self.list.then(|| {
             div()
@@ -1047,7 +1057,8 @@ impl Render for NotesPad {
                         .px(px(t.space.s6))
                         .pb(px(t.space.s8))
                         .children(rows)
-                        .children(unmatched),
+                        .children(unmatched)
+                        .children(none),
                 )
         });
         let body_empty = self.body.read(cx).value().is_empty() && !self.body.read(cx).composing();

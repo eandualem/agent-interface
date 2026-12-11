@@ -342,6 +342,17 @@ impl Pane {
                     list = list.children(swarm.members.iter().map(|a| self.agent_row(a, cx)));
                 }
             }
+            first = false;
+        }
+        if first {
+            // An empty column would read as still loading.
+            list = list.child(div().px(px(t.space.s8)).py(px(t.space.s6)).child(meta(
+                if query.trim().is_empty() && self.filter == model::Filter::All {
+                    "No agents in this profile yet.".to_owned()
+                } else {
+                    "No agent matches.".to_owned()
+                },
+            )));
         }
         list
     }
@@ -424,7 +435,14 @@ impl Pane {
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) else {
-            return div().flex_1();
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!model.overview.agents.is_empty(), |el| {
+                    el.child(meta("Choose an agent to see what it may reach.".to_owned()))
+                });
         };
         let chain = model::chain(&model.overview.agents, &agent.name);
         // In a narrow pane the chain is cut at its end; the name keeps its

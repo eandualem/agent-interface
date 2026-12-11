@@ -999,7 +999,11 @@ impl SettingsWindow {
                 Self::setting(
                     "Terms",
                     Some(match Settings::current().terms {
-                        Some((version, at)) => format!("Accepted version {version} on {at}.").into(),
+                        Some((version, at)) => format!(
+                            "Accepted version {version} on {}.",
+                            super::pro::copy::day(&at)
+                        )
+                        .into(),
                         None => "Not accepted yet.".into(),
                     }),
                 )
@@ -1252,6 +1256,12 @@ impl SettingsWindow {
                     )
                     .child(entry.name.clone()),
                 )
+                // A long name is cut short under its card; the whole one
+                // shows on hover.
+                .tooltip({
+                    let name = entry.name.clone();
+                    move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into()
+                })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.theme_note = None;
                     view.change(|settings| settings.theme = theme.clone(), cx)

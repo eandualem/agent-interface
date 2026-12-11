@@ -921,14 +921,11 @@ fn list(
                 .iter()
                 .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
                 .count();
-            format!(
-                "Unread and pinned only. {read} read {} under All; nothing is ever removed.",
-                if read == 1 {
-                    "response is"
-                } else {
-                    "responses are"
-                }
-            )
+            match read {
+                0 => "Unread and pinned only; nothing is ever removed.".to_owned(),
+                1 => "Unread and pinned only. 1 read response is under All.".to_owned(),
+                read => format!("Unread and pinned only. {read} read responses are under All."),
+            }
         }
         Tab::All => "Every response that is not archived, newest first.".to_owned(),
         Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
