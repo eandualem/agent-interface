@@ -439,8 +439,8 @@ impl Render for Pro {
             .flex()
             .flex_col()
             .gap(px(t.space.s12))
-            .child(ui::group_title(
-                "Pro",
+            // Settings' header names the page.
+            .child(ui::text(div().text_color(c.muted), &t.text.status).child(
                 "Agent Backbone checks the plan; nothing about it is kept in Agent Interface.",
             ));
         let session = self.session.read(cx);

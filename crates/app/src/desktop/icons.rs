@@ -125,6 +125,7 @@ icons!(
     "image-plus",
     "archive",
     "pin-off",
+    "grip-vertical",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.

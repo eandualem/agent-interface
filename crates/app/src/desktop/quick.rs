@@ -1,5 +1,5 @@
-//! Quick views: Decisions, Responses, Access, Usage and Activity, opened from
-//! the status row and lifted over the panes, closed as easily. Each is the
+//! Quick views: Decisions, Responses, Access, Usage, Activity and Team, opened
+//! from the status row and lifted over the panes, closed as easily. Each is the
 //! view a pane shows, kept while the workspace's profile stays, so it opens
 //! again where it was left; pop out moves it into a pane.
 
@@ -38,16 +38,18 @@ pub(super) enum Quick {
     Access,
     Usage,
     Activity,
+    Team,
 }
 
 impl Quick {
-    /// In the order the status row shows them.
-    pub(super) const ALL: [Self; 5] = [
+    /// In the status row's first order.
+    pub(super) const ALL: [Self; 6] = [
         Self::Decisions,
         Self::Responses,
         Self::Access,
         Self::Usage,
         Self::Activity,
+        Self::Team,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -57,6 +59,31 @@ impl Quick {
             Self::Access => "Access",
             Self::Usage => "Usage",
             Self::Activity => "Activity",
+            Self::Team => "Team",
+        }
+    }
+
+    /// Its name in the settings file.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Decisions => "decisions",
+            Self::Responses => "responses",
+            Self::Access => "access",
+            Self::Usage => "usage",
+            Self::Activity => "activity",
+            Self::Team => "team",
+        }
+    }
+
+    /// What it shows, as Settings says.
+    pub(super) fn about(self) -> &'static str {
+        match self {
+            Self::Decisions => "What agents are waiting on you for",
+            Self::Responses => "Answers to what you asked, and follow-ups",
+            Self::Access => "What each agent and browser may reach",
+            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Activity => "When agents worked and what was delivered",
+            Self::Team => "Start and stop agents",
         }
     }
 
@@ -76,6 +103,7 @@ impl Quick {
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
             Self::Activity => ViewKind::Activity,
+            Self::Team => ViewKind::Team,
         })
     }
 }

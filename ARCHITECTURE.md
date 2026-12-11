@@ -1011,8 +1011,12 @@ one is not known. It follows the `before_id` cursor for up to four pages of
 when the pane closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
-Quick views (`quick.rs`) are Decisions, Responses, Access, Usage and Activity
-opened from the status row as one panel lifted over the panes. Each is an
+Quick views (`quick.rs`) are Decisions, Responses, Access, Usage, Activity and
+Team, opened from the status row as one panel lifted over the panes. Which of
+them the row shows, in what order, and whether it shows the presence, the
+Agents switch and Saved is `[status_row]` in `settings.toml` (`order`, then
+`off`); a view the file does not name shows after those it does, so a new
+view appears without a migration. Each is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
 which trims its header and footers; it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and

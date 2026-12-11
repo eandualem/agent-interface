@@ -248,6 +248,7 @@ group!(
         window_min_width: f32 = number, window_min_height: f32 = number,
         caret: f32 = number,
         settings_width: f32 = number, settings_height: f32 = number,
+        settings_min_height: f32 = number, setting_row: f32 = number, setting_name: f32 = number,
         quick_width: f32 = number, quick_height: f32 = number,
         quick_header: f32 = number, quick_actions: f32 = number,
         scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,

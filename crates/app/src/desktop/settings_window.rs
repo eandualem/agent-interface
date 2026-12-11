@@ -10,6 +10,8 @@ use gpui::{
 use super::{
     Browser, components as ui,
     design::{self, colors, tokens},
+    onboarding::install::home_relative,
+    quick::Quick,
     settings::{self, PaneHeaders, Settings},
     shortcuts,
     theme_editor::{EditorEvent, ThemeEditor},
@@ -48,10 +50,49 @@ const FIXED: &[(&str, &str, &str)] = &[
 enum Page {
     General,
     Appearance,
+    StatusRow,
     Shortcuts,
     Agents,
     Profiles,
     Pro,
+}
+
+impl Page {
+    /// In the order the pages are listed.
+    const ALL: [Self; 7] = [
+        Self::General,
+        Self::Appearance,
+        Self::StatusRow,
+        Self::Shortcuts,
+        Self::Agents,
+        Self::Profiles,
+        Self::Pro,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::StatusRow => "Status row",
+            Self::Shortcuts => "Shortcuts",
+            Self::Agents => "Agents",
+            Self::Profiles => "Profiles",
+            Self::Pro => "Pro",
+        }
+    }
+
+    /// Its icon, for the rail a narrow window shows.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::General => "settings",
+            Self::Appearance => "palette",
+            Self::StatusRow => "sliders-horizontal",
+            Self::Shortcuts => "keyboard",
+            Self::Agents => "bot",
+            Self::Profiles => "layers",
+            Self::Pro => "sparkles",
+        }
+    }
 }
 
 pub struct SettingsWindow {
@@ -303,13 +344,15 @@ impl Browser {
 const COMPACT: f32 = 720.0;
 /// The rail's width.
 const RAIL: f32 = 44.0;
+/// How far down the window Settings starts, as a share of its height.
+const SETTINGS_TOP: f32 = 0.14;
 
 fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().width) < COMPACT
 }
 
-/// Settings over its main window: a dimmed window, Settings in the middle.
-/// A press on the dimmed part closes it.
+/// Settings lifted over its main window, near its top and as tall as its
+/// page, with the window still in sight. A press beside it closes it.
 pub(super) fn layer(
     view: Entity<SettingsWindow>,
     window: &Window,
@@ -322,23 +365,26 @@ pub(super) fn layer(
     } else {
         t.space.s24
     };
+    // Clear of the title bar, where macOS draws the window buttons; a Linux
+    // caption sits outside the content.
+    let clear = if cfg!(target_os = "macos") {
+        t.size.titlebar
+    } else {
+        inset
+    };
+    let height = f32::from(window.viewport_size().height);
+    let top = (height * SETTINGS_TOP).max(clear);
+    let room = (height - top - inset).max(0.0);
+    let editing = view.read(cx).fills();
     div()
         .id("settings-layer")
         .absolute()
         .inset_0()
         .flex()
+        .flex_col()
         .items_center()
-        .justify_center()
-        // Clear of the title bar, where macOS draws the window buttons; a
-        // Linux caption sits outside the content.
-        .pt(px(if cfg!(target_os = "macos") {
-            t.size.titlebar
-        } else {
-            inset
-        }))
-        .pb(px(inset))
+        .pt(px(top))
         .px(px(inset))
-        .bg(c.shadow)
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
@@ -346,9 +392,13 @@ pub(super) fn layer(
         )
         .child(
             div()
-                .size_full()
+                .w_full()
                 .max_w(px(t.size.settings_width))
-                .max_h(px(t.size.settings_height))
+                .min_h(px(t.size.settings_min_height.min(room)))
+                .max_h(px(t.size.settings_height.min(room)))
+                // The theme editor scrolls itself and takes all the room.
+                .when(editing, |el| el.h(px(t.size.settings_height.min(room))))
+                .flex()
                 .rounded(px(t.radius.popover))
                 .overflow_hidden()
                 .border(px(t.size.hairline))
@@ -416,6 +466,12 @@ impl SettingsWindow {
 
     pub(super) fn focus_handle(&self) -> gpui::FocusHandle {
         self.focus.clone()
+    }
+
+    /// Whether the page shown takes all of Settings' height: the theme
+    /// editor, which scrolls itself.
+    fn fills(&self) -> bool {
+        self.page == Page::Appearance && self.editing.is_some()
     }
 
     #[cfg(test)]
@@ -733,20 +789,15 @@ impl SettingsWindow {
         .detach();
     }
 
-    fn heading(label: &'static str) -> gpui::Div {
+    /// A group of settings: its name, quiet, above them.
+    fn group(label: impl Into<SharedString>) -> gpui::Div {
         let t = tokens();
         ui::text(
-            div().pb(px(t.space.s16)).text_color(colors().text),
-            &t.text.page_title,
-        )
-        .child(label)
-    }
-
-    fn label(label: impl Into<SharedString>) -> gpui::Div {
-        let t = tokens();
-        ui::text(
-            div().pb(px(t.space.s8)).text_color(colors().muted),
-            &t.text.label,
+            div()
+                .pt(px(t.space.s20))
+                .pb(px(t.space.s4))
+                .text_color(colors().muted),
+            &t.text.status,
         )
         .child(label.into())
     }
@@ -756,24 +807,38 @@ impl SettingsWindow {
         ui::text(div().text_color(colors().muted), &t.text.status).child(text.into())
     }
 
-    /// A read-only value in a field frame.
+    /// A setting: its name and a line on what it does, then its control.
+    fn setting(name: impl Into<SharedString>, line: Option<SharedString>) -> gpui::Div {
+        let t = tokens();
+        div()
+            .min_h(px(t.size.setting_row))
+            .py(px(t.space.s4))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s24))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s2))
+                    .child(name.into())
+                    .children(line.map(Self::note)),
+            )
+    }
+
+    /// A path or a version, in the mono font and cut at its end.
     fn value(text: impl Into<SharedString>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         ui::text(
             div()
-                .flex_1()
+                .flex_shrink(1.0)
                 .min_w_0()
-                .h(px(t.size.button))
-                .px(px(t.space.s10))
-                .flex()
-                .items_center()
+                .max_w(px(t.size.settings_width * 0.42))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .rounded(px(t.radius.row))
-                .bg(c.field)
-                .border(px(t.size.hairline))
-                .border_color(c.line)
                 .font_family(t.font.mono.clone())
                 .text_color(c.text_2),
             &t.text.status,
@@ -781,112 +846,190 @@ impl SettingsWindow {
         .child(text.into())
     }
 
-    fn section(children: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
-        let t = tokens();
+    /// A smaller and a larger step around a value, each there when it may go.
+    fn stepper(
+        id: &'static str,
+        value: String,
+        less: Option<gpui::AnyElement>,
+        more: Option<gpui::AnyElement>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let blank = || {
+            div()
+                .size(px(t.size.icon_button))
+                .flex_shrink_0()
+                .into_any_element()
+        };
         div()
+            .id(id)
             .flex()
-            .flex_col()
+            .flex_shrink_0()
+            .items_center()
             .gap(px(t.space.s8))
-            .pb(px(t.space.s20))
-            .children(children)
+            .child(less.unwrap_or_else(blank))
+            .child(
+                ui::text(
+                    div()
+                        .min_w(px(t.size.button + t.space.s10))
+                        .flex()
+                        .justify_center()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.text),
+                    &t.text.status,
+                )
+                .child(value),
+            )
+            .child(more.unwrap_or_else(blank))
     }
 
-    fn general(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// One step of a [`Self::stepper`].
+    fn step(id: &'static str, icon: &'static str) -> gpui::Stateful<gpui::Div> {
         let t = tokens();
-        let library = crate::library::library_directory(None)
-            .map_or_else(|error| error.to_string(), |path| path.display().to_string());
-        let file = settings::path().map_or_else(
-            || "unavailable".to_owned(),
-            |path| path.display().to_string(),
-        );
-        let current = Settings::current().logging;
-        let mut levels = div().flex().gap(px(t.space.s8));
-        for (level, name, label) in crate::diagnostics::Level::ALL {
-            levels = levels.child(
-                ui::button(
-                    SharedString::from(format!("logging-{name}")),
+        div()
+            .id(id)
+            .size(px(t.size.icon_button))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(t.radius.icon_button))
+            .bg(ui::wash(false))
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true)))
+            .child(ui::icon(icon, t.size.icon, colors().text))
+    }
+
+    /// A choice among a few, as a segmented control.
+    fn choices<T: Copy + PartialEq + 'static>(
+        id: &'static str,
+        options: impl IntoIterator<Item = (T, &'static str)>,
+        current: T,
+        cx: &mut Context<Self>,
+        choose: impl Fn(&mut Settings, T) + Copy + 'static,
+    ) -> gpui::Div {
+        let mut frame = ui::segments();
+        for (option, label) in options {
+            frame = frame.child(
+                ui::segment(
+                    SharedString::from(format!("{id}-{label}")),
                     label,
-                    if current == level {
-                        ui::Button::Primary
-                    } else {
-                        ui::Button::Secondary
-                    },
+                    option == current,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.change(|settings| settings.logging = level, cx);
+                    view.change(|settings| choose(settings, option), cx)
                 })),
             );
         }
+        frame
+    }
+
+    fn general(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let library = crate::library::library_directory(None)
+            .map_or_else(|error| error.to_string(), |path| home_relative(&path));
+        let file =
+            settings::path().map_or_else(|| "unavailable".to_owned(), |path| home_relative(&path));
+        let current = Settings::current().logging;
         let logs = crate::diagnostics::directory()
-            .map(|path| path.display().to_string())
+            .map(|path| home_relative(&path))
             .unwrap_or_else(|| "unavailable".into());
+        let link = |id: &'static str, label: &'static str, url: &'static str| {
+            ui::text(
+                div()
+                    .id(id)
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .text_color(c.accent_text)
+                    .hover(|el| el.underline()),
+                &t.text.status,
+            )
+            .child(label)
+            .on_click(move |_, _, cx| cx.open_url(url))
+        };
         div()
             .flex()
             .flex_col()
-            .child(Self::heading("General"))
-            .child(Self::section([
-                Self::label("DEFAULT LIBRARY").into_any_element(),
-                div()
-                    .flex()
-                    .gap(px(t.space.s8))
-                    .child(Self::value(library))
-                    .child(
-                        ui::button("open-library", "Open another", ui::Button::Secondary)
-                            .child(ui::key_hint(
-                                shortcuts::Chord::parse(shortcuts::platform_key("cmd-o"))
-                                    .unwrap()
-                                    .label(),
-                            ))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(super::OpenLibrary), cx)
-                            }),
-                    )
-                    .into_any_element(),
-                Self::note(
-                    "The folder that holds layouts.db. Each window can open a different one.",
+            .child(
+                Self::setting(
+                    "Library",
+                    Some(
+                        "The folder that holds layouts.db. Each window can open a different one."
+                            .into(),
+                    ),
                 )
-                .into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("SETTINGS FILE").into_any_element(),
-                Self::value(file).into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("VERSION").into_any_element(),
-                div()
-                    .text_color(colors().text_2)
-                    .child(concat!("Agent Interface ", env!("CARGO_PKG_VERSION")))
-                    .into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("TERMS").into_any_element(),
-                div()
-                    .flex()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::button("terms-of-service", "Terms of Service", ui::Button::Secondary)
-                            .on_click(|_, _, cx| cx.open_url(super::terms::TERMS_URL)),
-                    )
-                    .child(
-                        ui::button("privacy-policy", "Privacy Policy", ui::Button::Secondary)
-                            .on_click(|_, _, cx| cx.open_url(super::terms::PRIVACY_URL)),
-                    )
-                    .into_any_element(),
-                Self::note(match Settings::current().terms {
-                    Some((version, at)) => format!("Accepted version {version} on {at}."),
-                    None => "Not accepted yet.".to_owned(),
-                })
-                .into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("DIAGNOSTIC LOGGING").into_any_element(),
-                levels.into_any_element(),
-                Self::note("Off disables diagnostic records. Warnings is the quiet default. Debug records lifecycle events; Trace adds operation timings. Changes apply now and on future launches.").into_any_element(),
-                Self::value(logs).into_any_element(),
-                Self::note("Local logs use at most 16 MiB. Detailed logs can reveal identifiers and error context; review before sharing. Nothing is uploaded. Off keeps existing files and functional app data.").into_any_element(),
-            ]))
+                .child(Self::value(library))
+                .child(
+                    ui::button("open-library", "Open another", ui::Button::Secondary)
+                        .h(px(t.size.button - t.space.s4))
+                        .px(px(t.space.s10))
+                        .child(ui::key_hint(
+                            shortcuts::Chord::parse(shortcuts::platform_key("cmd-o"))
+                                .unwrap()
+                                .label(),
+                        ))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(super::OpenLibrary), cx)
+                        }),
+                ),
+            )
+            .child(Self::setting("Settings file", None).child(Self::value(file)))
+            .child(
+                Self::setting("Version", None).child(Self::value(concat!(
+                    "Agent Interface ",
+                    env!("CARGO_PKG_VERSION")
+                ))),
+            )
+            .child(
+                Self::setting(
+                    "Terms",
+                    Some(match Settings::current().terms {
+                        Some((version, at)) => format!("Accepted version {version} on {at}.").into(),
+                        None => "Not accepted yet.".into(),
+                    }),
+                )
+                .child(link(
+                    "terms-of-service",
+                    "Terms of Service",
+                    super::terms::TERMS_URL,
+                ))
+                .child(link(
+                    "privacy-policy",
+                    "Privacy Policy",
+                    super::terms::PRIVACY_URL,
+                )),
+            )
+            .child(
+                Self::setting(
+                    "Diagnostic logging",
+                    Some(
+                        match current {
+                            crate::diagnostics::Level::Off => "Nothing is recorded; files already written stay.",
+                            crate::diagnostics::Level::Warnings => "The quiet default.",
+                            crate::diagnostics::Level::Debug => "Records lifecycle events.",
+                            crate::diagnostics::Level::Trace => "Adds operation timings; the files grow fast.",
+                        }
+                        .into(),
+                    ),
+                )
+                .child(Self::choices(
+                    "logging",
+                    crate::diagnostics::Level::ALL
+                        .into_iter()
+                        .map(|(level, _, label)| (level, label)),
+                    current,
+                    cx,
+                    |settings, level| settings.logging = level,
+                )),
+            )
+            .child(
+                Self::setting(
+                    "Log files",
+                    Some("At most 16 MiB, never uploaded. Detailed logs can show identifiers; read them before you share them.".into()),
+                )
+                .child(Self::value(logs)),
+            )
             .when_some(crate::diagnostics::problem(), |el, error| {
-                el.child(Self::note(error).text_color(colors().attention_text))
+                el.child(Self::note(error).text_color(c.attention_text))
             })
     }
 
@@ -1036,12 +1179,14 @@ impl SettingsWindow {
             .themes
             .iter()
             .any(|(entry, _)| entry.id == current.theme && entry.origin == themes::Origin::User);
+        // A card: the theme's ground with its text and accent as lines, and
+        // its name under it.
         let card = |entry: &themes::Entry, colours: &design::Colors| {
             let theme = entry.id.clone();
             let chosen = current.theme == theme;
             let bar = |fill: gpui::Rgba, width: f32| {
                 div()
-                    .h(px(t.space.s4))
+                    .h(px(t.space.s2 + 1.0))
                     .w(gpui::relative(width))
                     .rounded(px(t.space.s2))
                     .bg(fill)
@@ -1051,98 +1196,45 @@ impl SettingsWindow {
                 .w(px(t.size.theme_card))
                 .flex()
                 .flex_col()
-                .gap(px(t.space.s8))
-                .p(px(t.space.s6))
-                .rounded(px(t.radius.popover))
-                .border(px(t.size.focus_ring))
-                .border_color(if chosen { c.accent } else { c.line })
+                .gap(px(t.space.s6))
                 .cursor_pointer()
                 .child(
                     div()
-                        .h(px(t.size.empty_icon * 1.85))
+                        .h(px(t.size.theme_card * 0.6))
                         .flex()
+                        .flex_col()
+                        .gap(px(t.space.s4))
+                        .p(px(t.space.s8))
                         .rounded(px(t.radius.row))
-                        .overflow_hidden()
-                        .bg(colours.chrome)
-                        .border(px(t.size.hairline))
-                        .border_color(colours.line)
-                        .child(
-                            div()
-                                .w(px(t.size.empty_icon - t.space.s6))
-                                .flex()
-                                .flex_col()
-                                .gap(px(t.space.s4))
-                                .px(px(t.space.s4))
-                                .py(px(t.space.s8))
-                                .child(bar(colours.accent, 0.7))
-                                .child(bar(
-                                    gpui::Rgba {
-                                        a: 0.12,
-                                        ..colours.text
-                                    },
-                                    1.0,
-                                ))
-                                .child(bar(
-                                    gpui::Rgba {
-                                        a: 0.12,
-                                        ..colours.text
-                                    },
-                                    0.8,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .gap(px(t.space.s2))
-                                .p(px(t.space.s4))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .rounded(px(t.space.s2))
-                                        .bg(colours.surface)
-                                        .border(px(t.size.hairline))
-                                        .border_color(colours.focus),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(t.space.s2))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .rounded(px(t.space.s2))
-                                                .bg(colours.surface),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .rounded(px(t.space.s2))
-                                                .bg(colours.surface),
-                                        ),
-                                ),
-                        ),
+                        .bg(colours.surface)
+                        .border(px(if chosen {
+                            t.size.focus_ring
+                        } else {
+                            t.size.hairline
+                        }))
+                        .border_color(if chosen { c.accent } else { ui::rule_strong() })
+                        .child(bar(colours.text, 0.5))
+                        .child(bar(
+                            gpui::Rgba {
+                                a: 0.35,
+                                ..colours.text
+                            },
+                            0.85,
+                        ))
+                        .child(bar(colours.accent, 0.3)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(t.space.s2))
-                        .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(entry.name.clone()),
-                        )
-                        .when(chosen, |el| {
-                            el.child(ui::icon("check", t.size.icon, c.accent))
-                        }),
+                    ui::text(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(if chosen { c.text } else { c.text_2 })
+                            .when(chosen, |el| el.font_weight(t.text.row_selected.weight())),
+                        &t.text.status,
+                    )
+                    .child(entry.name.clone()),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.theme_note = None;
@@ -1150,101 +1242,50 @@ impl SettingsWindow {
                 }))
         };
         let size = current.font_size as u32;
-        let step = |id: &'static str, glyph: &'static str, next: u32, allowed: bool| {
-            div()
-                .id(id)
-                .w(px(t.size.button))
-                .h(px(t.size.button - t.space.s2))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(if allowed { c.text_2 } else { c.faint })
-                .when(allowed, |el| {
-                    el.cursor_pointer()
-                        .hover(|el| el.bg(colors().hover))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.change(|settings| settings.font_size = next as f32, cx)
-                        }))
-                })
-                .child(glyph)
-        };
         let (min, max) = (*settings::FONT_SIZES.start(), *settings::FONT_SIZES.end());
         let sizes = super::zoom::SIZES;
         let at = sizes
             .iter()
             .position(|&percent| percent == current.interface_size);
-        let resize = |id: &'static str, glyph: &'static str, next: Option<u32>| {
-            div()
-                .id(id)
-                .w(px(t.size.button))
-                .h(px(t.size.button - t.space.s2))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(if next.is_some() { c.text_2 } else { c.faint })
-                .when_some(next, |el, next| {
-                    el.cursor_pointer()
-                        .hover(|el| el.bg(colors().hover))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.change(|settings| settings.interface_size = next, cx)
-                        }))
-                })
-                .child(glyph)
+        let resize = |id: &'static str, icon: &'static str, next: Option<u32>| {
+            next.map(|next| {
+                Self::step(id, icon)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.change(|settings| settings.interface_size = next, cx)
+                    }))
+                    .into_any_element()
+            })
         };
-        let mut modes = div()
-            .flex()
-            .gap(px(t.space.s2))
-            .p(px(t.space.s2))
-            .rounded(px(t.radius.slot))
-            .bg(c.panel)
-            .border(px(t.size.hairline))
-            .border_color(c.line);
-        for (mode, _, label) in PaneHeaders::ALL {
-            let chosen = current.pane_headers == mode;
-            modes = modes.child(
-                ui::text(
-                    div()
-                        .id(SharedString::from(format!("pane-headers-{label}")))
-                        .h(px(t.size.button - t.space.s4))
-                        .px(px(t.space.s12))
-                        .flex()
-                        .items_center()
-                        .rounded(px(t.radius.icon_button))
-                        .cursor_pointer()
-                        .text_color(if chosen { c.text } else { c.muted })
-                        .when(chosen, |el| {
-                            el.bg(c.field)
-                                .border(px(t.size.hairline))
-                                .border_color(c.line_strong)
-                        }),
-                    &t.text.body,
-                )
-                .child(label)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.change(|settings| settings.pane_headers = mode, cx)
-                })),
-            );
-        }
+        let text_size = |id: &'static str, icon: &'static str, next: u32, allowed: bool| {
+            allowed.then(|| {
+                Self::step(id, icon)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.change(|settings| settings.font_size = next as f32, cx)
+                    }))
+                    .into_any_element()
+            })
+        };
         div()
             .flex()
             .flex_col()
-            .child(Self::heading("Appearance"))
-            .child(Self::section([
-                Self::label("THEME").into_any_element(),
+            .child(Self::group("Theme").pt_0())
+            .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(t.space.s12))
+                    .gap(px(t.space.s10))
+                    .pt(px(t.space.s4))
                     .children(self.themes.iter().filter_map(|(entry, colours)| {
                         Some(card(entry, colours.as_ref()?))
-                    }))
-                    .into_any_element(),
+                    })),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .pt(px(t.space.s4))
+                    .pt(px(t.space.s14))
                     .child(
                         ui::button("theme-customize", "Customize…", ui::Button::Secondary)
                             .on_click(cx.listener(|view, _, window, cx| {
@@ -1285,160 +1326,242 @@ impl SettingsWindow {
                             ui::Button::Secondary,
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.import_theme_file(cx))),
-                    )
-                    .into_any_element(),
+                    ),
+            )
+            .child(
                 Self::note(if own {
                     "Your theme is a JSON file you can edit here. Unset values come from the theme it extends."
                 } else {
                     "Customize copies this theme into a JSON file of your own to edit."
                 })
-                .into_any_element(),
-            ]))
+                .pt(px(t.space.s8)),
+            )
             .when_some(
                 self.theme_note.clone().or_else(themes::problem),
-                |el, note| {
-                    el.child(
-                        ui::text(div().pb(px(t.space.s16)).text_color(c.attention_text), &t.text.status)
-                            .child(note),
-                    )
-                },
+                |el, note| el.child(Self::note(note).pt(px(t.space.s8)).text_color(c.attention_text)),
             )
-            .child(Self::section([
-                Self::label("INTERFACE SIZE").into_any_element(),
+            .child(div().h(px(t.space.s12)))
+            .child(
+                Self::setting(
+                    "Interface size",
+                    Some("Scales the whole window, terminals included.".into()),
+                )
+                .child(Self::stepper(
+                    "interface-size",
+                    format!("{}%", current.interface_size),
+                    resize(
+                        "interface-smaller",
+                        "minus",
+                        at.and_then(|at| at.checked_sub(1)).map(|at| sizes[at]),
+                    ),
+                    resize(
+                        "interface-larger",
+                        "plus",
+                        at.and_then(|at| sizes.get(at + 1).copied()),
+                    ),
+                )),
+            )
+            .child(
+                Self::setting(
+                    "Terminal text size",
+                    Some(format!("Terminals resize their sessions to fit. {min} to {max} pt.").into()),
+                )
+                .child(Self::stepper(
+                    "terminal-size",
+                    format!("{size} pt"),
+                    text_size("smaller", "minus", size.saturating_sub(1), size > min),
+                    text_size("larger", "plus", size + 1, size < max),
+                )),
+            )
+            .child(
+                Self::setting(
+                    "Pane headers",
+                    Some(
+                        match current.pane_headers {
+                            PaneHeaders::Always => {
+                                format!("Off gives each pane its {} px back.", t.size.pane_header)
+                            }
+                            PaneHeaders::Hover => {
+                                "A header shows while the pointer is over its pane.".to_owned()
+                            }
+                            PaneHeaders::Off => {
+                                format!("Each pane has its {} px back.", t.size.pane_header)
+                            }
+                        }
+                        .into(),
+                    ),
+                )
+                .child(Self::choices(
+                    "pane-headers",
+                    PaneHeaders::ALL.into_iter().map(|(mode, _, label)| (mode, label)),
+                    current.pane_headers,
+                    cx,
+                    |settings, mode| settings.pane_headers = mode,
+                )),
+            )
+    }
+
+    /// What the status row shows: the quick views, dragged into their order
+    /// and each switched on or off, then its other items.
+    fn status_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let chosen = settings::status_row();
+        let item =
+            |id: SharedString, name: &'static str, about: &'static str, on: bool, grip: bool| {
                 div()
+                    .id(id)
+                    .h(px(t.size.button + t.space.s6))
                     .flex()
                     .items_center()
-                    .gap(px(t.space.s14))
+                    .gap(px(t.space.s8))
+                    .px(px(t.space.s2))
+                    .rounded(px(t.radius.row))
+                    .child(div().w(px(t.size.icon)).flex_shrink_0().when(grip, |el| {
+                        el.child(ui::icon("grip-vertical", t.size.icon, c.faint))
+                    }))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .rounded(px(t.radius.row))
-                            .border(px(t.size.hairline))
-                            .border_color(c.line_strong)
-                            .bg(c.field)
-                            .child(resize(
-                                "interface-smaller",
-                                "−",
-                                at.and_then(|at| at.checked_sub(1)).map(|at| sizes[at]),
-                            ))
-                            .child(
-                                div()
-                                    .w(px(t.size.button + t.space.s10))
-                                    .flex()
-                                    .justify_center()
-                                    .child(format!("{}%", current.interface_size)),
-                            )
-                            .child(resize(
-                                "interface-larger",
-                                "+",
-                                at.and_then(|at| sizes.get(at + 1).copied()),
-                            )),
+                            .w(px(t.size.setting_name))
+                            .flex_shrink_0()
+                            .text_color(if on { c.text } else { c.muted })
+                            .font_weight(t.text.row_selected.weight())
+                            .child(name),
                     )
-                    .child(Self::note(
-                        "Scales the whole window, terminals included, for screens that draw it too small or too large.",
-                    ))
-                    .into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("TERMINAL TEXT SIZE").into_any_element(),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s14))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .rounded(px(t.radius.row))
-                            .border(px(t.size.hairline))
-                            .border_color(c.line_strong)
-                            .bg(c.field)
-                            .child(step("smaller", "−", size.saturating_sub(1), size > min))
-                            .child(
-                                div()
-                                    .w(px(t.size.button + t.space.s10))
-                                    .flex()
-                                    .justify_center()
-                                    .child(size.to_string()),
-                            )
-                            .child(step("larger", "+", size + 1, size < max)),
+                        Self::note(about)
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
                     )
-                    .child(Self::note(
-                        "Terminals resize their sessions to fit. 9 to 24 pt.",
-                    ))
-                    .into_any_element(),
-            ]))
-            .child(Self::section([
-                Self::label("PANE HEADERS").into_any_element(),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s14))
-                    .child(modes)
-                    .child(Self::note(format!(
-                        "Off gives each pane its {} px back.",
-                        t.size.pane_header
-                    )))
-                    .into_any_element(),
-            ]))
+            };
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(Self::note(
+                "What sits in the row under your panes. Drag to reorder. A view you switch off still opens in a pane.",
+            ))
+            .child(Self::group("Quick views").pt(px(t.space.s14)));
+        for (kind, on) in chosen.views.iter().copied() {
+            page = page.child(
+                item(
+                    SharedString::from(format!("status-row-{}", kind.id())),
+                    kind.label(),
+                    kind.about(),
+                    on,
+                    true,
+                )
+                .cursor_grab()
+                .on_drag(StatusRowDrag(kind), |drag, _, _, cx| {
+                    cx.new(|_| drag.clone())
+                })
+                .drag_over::<StatusRowDrag>(|style, _, _, _| style.bg(colors().hover))
+                .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
+                    view.change(|settings| settings.status_row.move_view(drag.0, kind), cx)
+                }))
+                .child(
+                    ui::switch(
+                        SharedString::from(format!("status-row-{}-on", kind.id())),
+                        on,
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.change(|settings| settings.status_row.set_view(kind, !on), cx)
+                    })),
+                ),
+            );
+        }
+        page = page.child(Self::group("Also in the row"));
+        let extras: [(&str, &str, &str, bool, SetItem); 3] = [
+            (
+                "presence",
+                "Presence",
+                "Active, Reachable or Do not disturb",
+                chosen.presence,
+                |row, on| row.presence = on,
+            ),
+            (
+                "agents-switch",
+                "Agents switch",
+                "Show or hide the agents in this window",
+                chosen.agents_switch,
+                |row, on| row.agents_switch = on,
+            ),
+            (
+                "saved",
+                "Saved state",
+                "Whether the layout is saved; saving and its problems always show",
+                chosen.saved,
+                |row, on| row.saved = on,
+            ),
+        ];
+        for (id, name, about, on, set) in extras {
+            page = page.child(
+                item(
+                    SharedString::from(format!("status-row-{id}")),
+                    name,
+                    about,
+                    on,
+                    false,
+                )
+                .child(
+                    ui::switch(SharedString::from(format!("status-row-{id}-on")), on).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.change(|settings| set(&mut settings.status_row, !on), cx)
+                        }),
+                    ),
+                ),
+            );
+        }
+        page
     }
 
     fn shortcuts(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let bindings = shortcuts::current();
         let defaults = shortcuts::Bindings::default();
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .child(Self::heading("Shortcuts"))
-            .child(
-                Self::note("Click Change, then press the new shortcut. Changes save automatically; Escape cancels.")
-                    .pb(px(t.space.s12)),
-            );
-        let keycap = |label: String, recording: bool| {
+        let mut page = div().flex().flex_col().child(Self::note(
+            "Click a shortcut, then press the new keys. Changes save by themselves; Escape cancels.",
+        ));
+        let keycap = |label: String, recording: bool, fixed: bool| {
             ui::text(
                 div()
-                    .min_w(px(t.size.icon_button * 2.0 - t.space.s4))
-                    .h(px(t.size.button - t.space.s8))
+                    .flex_shrink_0()
+                    .min_w(px(t.size.icon_button))
+                    .h(px(t.size.icon_button - t.space.s4))
                     .px(px(t.space.s6))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(t.radius.key + 1.0))
-                    .border(px(t.size.hairline))
                     .font_family(t.font.mono.clone())
                     .when(recording, |el| {
-                        el.bg(c.accent)
-                            .border_color(c.accent)
-                            .text_color(c.on_accent)
+                        el.bg(c.accent_soft).text_color(c.accent_text)
                     })
-                    .when(!recording, |el| {
-                        el.bg(c.field)
-                            .border_color(c.line_strong)
-                            .text_color(c.text_2)
-                    }),
+                    .when(!recording && !fixed, |el| {
+                        el.bg(ui::wash(true)).text_color(c.text)
+                    })
+                    .when(fixed, |el| el.text_color(c.muted)),
                 &t.text.key,
             )
             .child(label)
         };
-        for (section, description) in [
-            ("Workspaces", "A workspace is a collection of tabs."),
-            ("Tabs", "A tab contains one or more panes."),
-            (
-                "Panes",
-                "A pane holds a terminal session or a native view, such as Skills. Close removes the pane; Detach keeps it and returns to the chooser.",
-            ),
-            (
-                "Navigation",
-                "Find work and move between the sidebar and content.",
-            ),
-            ("Terminal", "Standard terminal controls."),
-            ("Application", "Window and application controls."),
+        let row = || {
+            div()
+                .h(px(t.size.slot))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s10))
+        };
+        for section in [
+            "Workspaces",
+            "Tabs",
+            "Panes",
+            "Navigation",
+            "Terminal",
+            "Application",
         ] {
-            page = page
-                .child(Self::label(section.to_uppercase()).pt(px(t.space.s8)))
-                .child(Self::note(description).pb(px(t.space.s8)));
+            page = page.child(Self::group(section).pt(px(t.space.s14)));
             for (command, id, label, _, _) in shortcuts::COMMANDS
                 .iter()
                 .filter(|(_, _, _, group, _)| *group == section)
@@ -1446,14 +1569,8 @@ impl SettingsWindow {
                 let command = *command;
                 let recording = self.recording == Some(command);
                 let changed = bindings.chord(command) != defaults.chord(command);
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s10))
-                    .h(px(t.size.slot))
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(div().flex_1().text_color(c.text_2).child(*label))
+                let line = row()
+                    .child(div().flex_1().min_w_0().child(*label))
                     .when(changed && !recording, |el| {
                         el.child(
                             ui::text(
@@ -1493,14 +1610,16 @@ impl SettingsWindow {
                     .child(
                         div()
                             .id(SharedString::from(format!("shortcut-{id}")))
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
+                            .flex_shrink_0()
+                            .rounded(px(t.radius.key + 1.0))
                             .cursor_pointer()
-                            .child(
-                                ui::text(div().text_color(c.accent_text), &t.text.status)
-                                    .child(if recording { "Cancel" } else { "Change" }),
-                            )
+                            .hover(|el| el.bg(ui::wash(false)))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    ui::Tip::new(if recording { "Cancel" } else { "Change" })
+                                })
+                                .into()
+                            })
                             .child(keycap(
                                 if recording {
                                     "Press keys…".into()
@@ -1511,6 +1630,7 @@ impl SettingsWindow {
                                     )
                                 },
                                 recording,
+                                false,
                             ))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.recording =
@@ -1520,33 +1640,28 @@ impl SettingsWindow {
                                 cx.notify();
                             })),
                     );
-                page = page.child(div().child(row).when(recording, |el| {
+                page = page.child(div().child(line).when(recording, |el| {
                     el.when_some(self.refusal.clone(), |el, refusal| {
                         el.child(
                             Self::note(refusal)
                                 .text_color(c.attention_text)
-                                .py(px(t.space.s8)),
+                                .pb(px(t.space.s8)),
                         )
                     })
                 }));
             }
             for (action, key, _) in FIXED.iter().filter(|(_, _, group)| *group == section) {
                 page = page.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s10))
-                        .h(px(t.size.slot))
-                        .border_b(px(t.size.hairline))
-                        .border_color(c.line)
-                        .child(div().flex_1().text_color(c.muted).child(*action))
-                        .child(Self::note("Fixed"))
-                        .child(keycap((*key).into(), false)),
+                    row()
+                        .id(SharedString::from(format!("fixed-{action}")))
+                        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Fixed")).into())
+                        .child(div().flex_1().min_w_0().child(*action))
+                        .child(keycap((*key).into(), false, true)),
                 );
             }
         }
-        page = page.child(
-            div().pt(px(t.space.s12)).pb(px(t.space.s20)).child(
+        page.child(
+            div().pt(px(t.space.s16)).child(
                 ui::button(
                     "restore-shortcuts",
                     "Restore default shortcuts",
@@ -1561,12 +1676,11 @@ impl SettingsWindow {
                     );
                 })),
             ),
-        );
-        page
+        )
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         // The preference lives with each window's library; show the first's.
         let shown = cx
             .windows()
@@ -1581,118 +1695,122 @@ impl SettingsWindow {
                 })
             })
             .unwrap_or(true);
-        let legend = |state: ui::AgentState| {
+        let mark = |state: ui::AgentState, means: &'static str| {
             div()
+                .h(px(t.size.button))
                 .flex()
                 .items_center()
-                .gap(px(t.space.s8))
+                .gap(px(t.space.s10))
                 .child(ui::agent_symbol(state))
-                .child(state.word())
+                .child(
+                    div()
+                        .w(px(t.size.setting_name - t.space.s4))
+                        .flex_shrink_0()
+                        .font_weight(t.text.row_selected.weight())
+                        .child(state.word()),
+                )
+                .child(Self::note(means))
         };
         div()
             .flex()
             .flex_col()
-            .child(Self::heading("Agents"))
-            .child(Self::section([
-                Self::label("AGENT BACKBONE").into_any_element(),
-                Self::note("A workspace with a profile shows its agents. States change as Agent Backbone reports them.")
-                    .into_any_element(),
-            ]))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s14))
-                    .pb(px(t.space.s20))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s2))
-                            .child("Show agents in the panel")
-                            .child(Self::note("Same as the Agents switch in the status row. Saved with the library.")),
-                    )
-                    .child(
-                        div()
-                            .id("show-agents")
-                            .w(px(t.size.slot + t.space.s4))
-                            .h(px(t.space.s20))
-                            .p(px(t.space.s2))
-                            .rounded_full()
-                            .flex()
-                            .when(shown, |el| el.justify_end().bg(c.accent))
-                            .when(!shown, |el| el.bg(c.line_strong))
-                            .cursor_pointer()
-                            .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                // One requested value for every window, so
-                                // their libraries agree with the switch.
-                                // Deferred: the window Settings is over is
-                                // busy with this click until it returns.
-                                cx.defer(move |cx| {
-                                    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Browser>()) {
-                                        let _ = window.update(cx, |browser, _, cx| browser.set_show_agents(!shown, cx));
-                                    }
+                Self::setting(
+                    "Show agents in the panel",
+                    Some("The same as the Agents switch in the status row. Saved with the library.".into()),
+                )
+                .child(ui::switch("show-agents", shown).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        // One requested value for every window, so their
+                        // libraries agree with the switch. Deferred: the
+                        // window Settings is over is busy with this click
+                        // until it returns.
+                        cx.defer(move |cx| {
+                            for window in cx
+                                .windows()
+                                .into_iter()
+                                .filter_map(|w| w.downcast::<Browser>())
+                            {
+                                let _ = window.update(cx, |browser, _, cx| {
+                                    browser.set_show_agents(!shown, cx)
                                 });
-                                cx.notify();
-                            })),
-                    ),
+                            }
+                        });
+                        cx.notify();
+                    },
+                ))),
             )
-            .child(Self::section([
-                Self::label("STATES").into_any_element(),
-                div()
-                    .flex()
-                    .gap(px(t.space.s20))
-                    .child(legend(ui::AgentState::NeedsYou))
-                    .child(legend(ui::AgentState::Working))
-                    .child(legend(ui::AgentState::Idle))
-                    .child(legend(ui::AgentState::Unknown))
-                    .into_any_element(),
-            ]))
+            .child(Self::group("What the marks mean"))
+            .child(mark(ui::AgentState::NeedsYou, "It asked for a decision and is waiting."))
+            .child(mark(ui::AgentState::Working, "It is running a turn."))
+            .child(mark(ui::AgentState::Idle, "It is ready for a message."))
+            .child(mark(
+                ui::AgentState::Unknown,
+                "Agent Backbone has not seen its state lately.",
+            ))
+            .child(
+                Self::note(
+                    "A workspace with a profile shows its agents. States change as Agent Backbone reports them.",
+                )
+                .pt(px(t.space.s14)),
+            )
+    }
+}
+
+/// Switches one of the status row's items that are not views.
+type SetItem = fn(&mut settings::StatusRow, bool);
+
+/// A quick view dragged to a new place in the status row's list.
+#[derive(Clone)]
+struct StatusRowDrag(Quick);
+
+impl Render for StatusRowDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        super::sidebar::drag_preview("dragged-status-item", self.0.label().to_owned())
     }
 }
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
-        let pages = [
-            (Page::General, "General", "settings"),
-            (Page::Appearance, "Appearance", "palette"),
-            (Page::Shortcuts, "Shortcuts", "keyboard"),
-            (Page::Agents, "Agents", "bot"),
-            (Page::Profiles, "Profiles", "layers"),
-            (Page::Pro, "Pro", "sparkles"),
-        ];
         let rail = compact(window);
         let mut nav = div()
             .w(px(if rail { RAIL } else { t.size.settings_nav }))
             .flex_shrink_0()
-            .h_full()
             .flex()
             .flex_col()
-            .gap(px(t.size.hairline))
+            .gap(px(t.space.s2))
             .px(px(if rail { t.space.s4 } else { t.space.s8 }))
-            .bg(c.panel)
-            .border_r(px(t.size.hairline))
-            .border_color(c.line)
-            .child(div().h(px(t.space.s12)).flex_shrink_0());
-        for (page, name, icon) in pages {
+            .pb(px(t.space.s12))
+            .child(
+                div()
+                    .h(px(t.size.quick_header))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px(px(t.space.s10))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .when(!rail, |el| el.child("Settings")),
+            );
+        for page in Page::ALL {
             let chosen = self.page == page;
+            let name = page.name();
             nav = nav.child(
                 ui::row(SharedString::from(name), chosen)
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
-                    .when(rail, |row| row.justify_center().px_0())
-                    .child(ui::icon(
-                        icon,
-                        t.size.icon,
-                        if chosen { c.accent } else { c.muted },
-                    ))
-                    .when(!rail, |row| row.child(name))
+                    // A narrow window shows each page by its icon alone.
                     .when(rail, |row| {
-                        row.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name)).into())
+                        row.justify_center()
+                            .px_0()
+                            .child(ui::icon(
+                                page.icon(),
+                                t.size.icon,
+                                if chosen { c.accent } else { c.muted },
+                            ))
+                            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name)).into())
                     })
+                    .when(!rail, |row| row.child(name))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.select_page(page, cx);
                         view.recording = None;
@@ -1701,13 +1819,14 @@ impl Render for SettingsWindow {
                     })),
             );
         }
-        let editing = self.page == Page::Appearance && self.editing.is_some();
+        let editing = self.fills();
         let content = match self.page {
             Page::General => self.general(cx),
             Page::Appearance => match &self.editing {
                 Some(editing) => self.theme_editor(editing, cx),
                 None => self.appearance(cx),
             },
+            Page::StatusRow => self.status_row(cx),
             Page::Shortcuts => self.shortcuts(cx),
             Page::Agents => self.agents(cx),
             Page::Profiles => {
@@ -1723,19 +1842,62 @@ impl Render for SettingsWindow {
                         })
                     })
                     .clone();
-                div().flex().flex_col().pt(px(t.space.s12)).child(profiles)
+                div().flex().flex_col().child(profiles)
             }
             Page::Pro => {
                 let pro = self
                     .pro
                     .get_or_insert_with(|| cx.new(|cx| super::settings_pro::Pro::new(window, cx)))
                     .clone();
-                div().flex().flex_col().pt(px(t.space.s12)).child(pro)
+                div().flex().flex_col().child(pro)
             }
         };
+        let header = div()
+            .h(px(t.size.quick_header))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .pl(px(t.space.s20))
+            .pr(px(t.space.s8))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.page.name()),
+            )
+            .child(
+                ui::icon_button("settings-close", "x")
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+            );
+        let body = div()
+            .id("settings-page")
+            .min_h_0()
+            .pt(px(t.space.s4))
+            .pl(px(t.space.s20))
+            .pr(px(t.space.s28))
+            .pb(px(t.space.s20))
+            // The editor scrolls itself and fills the page; any other page
+            // is as tall as it needs, and scrolls past Settings' height.
+            .when(editing, |el| el.flex_1().flex().flex_col())
+            .when(!editing, |el| el.flex_initial().overflow_y_scroll())
+            .child(content)
+            .when_some(self.error.clone(), |el, error| {
+                el.child(
+                    ui::text(
+                        div().pt(px(t.space.s12)).text_color(c.attention_text),
+                        &t.text.status,
+                    )
+                    .child(error),
+                )
+            });
         ui::text(
             div()
-                .relative()
                 .size_full()
                 .flex()
                 .track_focus(&self.focus)
@@ -1757,38 +1919,13 @@ impl Render for SettingsWindow {
         .child(nav)
         .child(
             div()
-                .id("settings-page")
                 .flex_1()
                 .min_w_0()
-                .h_full()
-                .pt(px(t.space.s20))
-                .px(px(t.space.s24))
-                // The editor scrolls itself and fills the page.
-                .when(editing, |el| el.flex().flex_col())
-                .when(!editing, |el| el.overflow_y_scroll())
-                .child(content)
-                .when_some(self.error.clone(), |el, error| {
-                    el.child(
-                        ui::text(
-                            div().pb(px(t.space.s12)).text_color(c.attention_text),
-                            &t.text.status,
-                        )
-                        .child(error),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(t.space.s8))
-                .right(px(t.space.s8))
-                // Backed, so a page scrolled under it never shows through.
-                .bg(c.surface)
-                .rounded(px(t.radius.row))
-                .child(
-                    ui::icon_button("settings-close", "x")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
-                ),
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(body),
         )
     }
 }
