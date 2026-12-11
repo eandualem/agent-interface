@@ -937,12 +937,14 @@ impl Pane {
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.menu = None;
         self.adding = None;
         self.active_add_gen = 0;
         self.add_error = None;
         if self.shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
         }
+        self.fold = self.adding.map(agents::Fold::of);
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -1239,6 +1241,8 @@ impl Pane {
                 {
                     form.error = Some(refusal(failure.clone()));
                     pane.notice = None;
+                    // The refusal is shown in the form, in its row.
+                    pane.fold = Some(agents::Fold::Secrets);
                     // A failure can leave the agent read-only until read
                     // again, and only then does the form show its refusal.
                     pane.read(cx);
@@ -1324,6 +1328,7 @@ impl Pane {
                                         && current_text.trim() == sent_value
                                     {
                                         pane.add_error = Some(message.clone());
+                                        pane.fold = Some(agents::Fold::of(sent_adding));
                                         pane.add_drafts.insert(
                                             (agent, is_repo),
                                             AddDraft {
@@ -1418,8 +1423,7 @@ impl Pane {
                                 *slot = Some(message.clone());
                             }
                             let inline = pane.shown == Shown::Browsers
-                                && pane.browsing.new.is_none()
-                                && pane.browsing.chosen.as_deref() == Some(deleted_id.as_str())
+                                && pane.browsing.is_open(&deleted_id)
                                 && pane.browsing.deleting.contains_key(&deleted_id);
                             (!inline).then_some(Err(failure))
                         } else {
@@ -1709,6 +1713,10 @@ impl Pane {
         self.add_error = None;
         if shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
+            // A restored draft is drawn in its row.
+            if let Some(adding) = self.adding {
+                self.fold = Some(agents::Fold::of(adding));
+            }
         }
         self.leave_field(window, cx);
         self.read(cx);
@@ -1742,7 +1750,11 @@ impl Pane {
                 cx.notify();
                 return true;
             }
-            if self.adding.is_some() {
+            // Only a form that is drawn: one in a closed row stays kept.
+            if self
+                .adding
+                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            {
                 self.cancel_add(window, cx);
                 return true;
             }
@@ -1856,9 +1868,7 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
         Err(failure) => {
             let message = refusal(failure);
             if let Some((browser_id, agent_name)) = pending {
-                let inline = pane.shown == Shown::Browsers
-                    && pane.browsing.new.is_none()
-                    && pane.browsing.chosen.as_deref() == Some(browser_id.as_str());
+                let inline = pane.shown == Shown::Browsers && pane.browsing.is_open(&browser_id);
                 pane.browsing
                     .add_errors(list)
                     .insert(browser_id, (agent_name, message.clone()));

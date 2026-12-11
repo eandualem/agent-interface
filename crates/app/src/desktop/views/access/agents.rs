@@ -552,6 +552,9 @@ impl Pane {
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(fold.label())
+                .aria_expanded(open)
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -592,14 +595,15 @@ impl Pane {
             t.size.icon - 2.0,
             c.muted,
         ))
-        .on_click(cx.listener(move |pane, _, _, cx| {
+        .on_click(cx.listener(move |pane, _, window, cx| {
             pane.fold = if pane.fold == Some(fold) {
                 None
             } else {
                 Some(fold)
             };
             pane.menu = None;
-            cx.notify();
+            // A field in the row that closed is no longer drawn.
+            pane.leave_field(window, cx);
         }))
     }
 
@@ -2621,14 +2625,15 @@ pub(super) fn fold_summary(
         Fold::GitHub => {
             let (reach, tone) = match &access.execution_access.reach {
                 Reach::Profile { .. } => ("Every repository".to_owned(), Summary::Plain),
-                Reach::Repositories { items } => joined(
-                    items
+                // The grants its reach leaves out are counted too.
+                Reach::Repositories { .. } => joined(
+                    model::github_rows(agent)
                         .iter()
-                        .map(|item| {
+                        .map(|row| {
                             format!(
                                 "{} ({})",
-                                item.repo,
-                                repository_label(item.access).to_lowercase()
+                                row.repo,
+                                repository_label(row.access).to_lowercase()
                             )
                         })
                         .collect(),
@@ -2657,6 +2662,9 @@ pub(super) fn fold_summary(
                 .collect(),
             "Only its own folder",
         ),
+        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
+            ("Not read yet".into(), Summary::Quiet)
+        }
         Fold::Browsers => joined(
             grants
                 .iter()
@@ -2697,19 +2705,28 @@ pub(super) fn fold_summary(
                 tone,
             )
         }
-        Fold::Other => match other_access_entries(agent, model).len() {
-            0 => return None,
-            1 => ("1 grant this version can't change".into(), Summary::Quiet),
-            n => (
-                format!("{n} grants this version can't change"),
+        Fold::Other => {
+            let n = other_access_entries(agent, model).len();
+            if n == 0 {
+                return None;
+            }
+            // Until the browsers are read, an unlisted one may be there.
+            let what = if model.browsers_read {
+                "this version can't change"
+            } else {
+                "waiting for a fresh read"
+            };
+            (
+                format!("{n} grant{} {what}", if n == 1 { "" } else { "s" }),
                 Summary::Quiet,
-            ),
-        },
+            )
+        }
         Fold::Manages => {
             let on = access.capabilities.values().filter(|on| **on).count();
             let capabilities = format!("{on} capabilit{}", if on == 1 { "y" } else { "ies" });
             match access.target_scope.kind {
-                ScopeKind::None => ("No other agent".into(), Summary::Quiet),
+                ScopeKind::None if on == 0 => ("No other agent".into(), Summary::Quiet),
+                ScopeKind::None => (format!("No other agent · {capabilities}"), Summary::Plain),
                 ScopeKind::Team => (
                     format!("The agents of its team · {capabilities}"),
                     Summary::Plain,

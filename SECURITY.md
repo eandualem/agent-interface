@@ -88,8 +88,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
   grants can report `Active in launch` or `Configured (next launch)`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
-    single authoritative access record from Agent Backbone (separating
-    **PERSONAL EXECUTION ACCESS** from **MANAGEMENT SCOPE & CAPABILITIES**) and
+    single authoritative access record from Agent Backbone (separating what
+    the agent itself may reach from what it may do for others, **Manages**) and
     sends atomic per-capability and per-grant mutations rather than overwriting
     whole records (handling stale-revision refusals by showing what changed and
     refreshing without losing drafts). It fails closed across the whole access

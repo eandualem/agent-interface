@@ -184,6 +184,17 @@ impl AccessHarness {
         draw_window(&mut self.visual);
     }
 
+    /// Open the chosen agent's row `fold`, so its controls are drawn.
+    fn open_fold(&mut self, fold: agents::Fold) {
+        self.window
+            .update(&mut self.visual, |pane, _, cx| {
+                pane.fold = Some(fold);
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut self.visual);
+    }
+
     fn open_browsers_on_youtube(cx: &mut gpui::TestAppContext, label: &str) -> Self {
         let mut harness = Self::open(cx, label, BROWSERS_FIXTURE);
         let instagram =
@@ -365,6 +376,7 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
     h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
 
     let defaults = coordinator_defaults_json();
     h.backbone.route(
@@ -456,6 +468,7 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
 fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-refused", r#"{"items":[]}"#);
     h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
 
     let defaults = coordinator_defaults_json();
     h.backbone.route(
@@ -542,6 +555,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
 fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "mode-switch", r#"{"items":[]}"#);
     h.select("reviewer");
+    h.open_fold(agents::Fold::Runs);
 
     h.backbone.route(
         "GET",
@@ -655,6 +669,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
         agents["items"][1]["unsandboxed_skip_prompts"] = json!(false);
     });
     h.select("reviewer");
+    h.open_fold(agents::Fold::Runs);
     h.window
         .read_with(&h.visual, |pane, _| {
             let reviewer = pane.model.as_ref().unwrap().agent("reviewer").unwrap();
@@ -840,6 +855,30 @@ fn cancelling_add_form_with_escape_discards_saved_folder_draft(cx: &mut gpui::Te
         .read_with(&h.visual, |pane, _| {
             assert!(pane.adding.is_none());
             assert!(!pane.add_drafts.contains_key(&("worker".into(), false)));
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
+fn escape_keeps_an_add_draft_whose_row_is_closed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "grant-closed-row", r#"{"items":[]}"#);
+
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+            pane.add_field
+                .update(cx, |field, cx| field.set_value("/home/user/scratch", cx));
+        })
+        .unwrap();
+    h.open_fold(agents::Fold::Runs);
+
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(!pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+            assert!(pane.adding.is_some());
+            assert_eq!(pane.add_draft_value(cx), "/home/user/scratch");
         })
         .unwrap();
 
@@ -1399,6 +1438,7 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
     let mut h = AccessHarness::open_with(cx, "scope-remove", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
     });
+    h.open_fold(agents::Fold::Manages);
     h.window
         .read_with(&h.visual, |pane, _| {
             let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
@@ -1467,6 +1507,7 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
         agents["items"][0]["github"]["mode"] = json!("personal");
         agents["items"][0]["github"]["source"] = json!("override");
     });
+    h.open_fold(agents::Fold::GitHub);
     h.backbone.enqueue(
         "DELETE",
         "/api/agents/worker/github-identity",
@@ -1523,6 +1564,7 @@ fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpu
         agents["items"][0]["github"]["mode"] = json!("personal");
         agents["items"][0]["github"]["source"] = json!("override");
     });
+    h.open_fold(agents::Fold::GitHub);
     h.window
         .read_with(&h.visual, |pane, _| {
             let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
@@ -2177,6 +2219,54 @@ fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestApp
                     "That machine can't be reached now, so nothing was changed. Try again when it is online."
                 )
             );
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
+fn a_closed_cards_delete_refusal_is_a_notice(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-del-closed");
+
+    h.backbone.enqueue(
+        "DELETE",
+        "/api/browsers/youtube",
+        FakeReply::refused(409, "machine_unreachable", "Machine offline."),
+    );
+
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing.deleting.insert("youtube".into(), None);
+            pane.browsing.pending_browser_delete = Some("youtube".into());
+            pane.send(
+                "access-browser-delete".into(),
+                Change::Browser(BrowserChange::Delete("youtube".into())),
+                cx,
+            );
+            pane.toggle_browser("youtube", cx);
+            assert!(!pane.browsing.confirming());
+        })
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        "/api/browsers/youtube",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    draw_window(&mut h.visual);
+
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.notice.as_ref().is_some_and(|notice| notice.refused));
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+            assert!(pane.shown == Shown::Agents);
         })
         .unwrap();
 

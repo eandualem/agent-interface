@@ -123,10 +123,8 @@ impl Pane {
         model: &model::Model,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let c = colors();
-        let open = self.browsing.new.is_none()
-            && !self.browsing.closed
-            && self.browsing.chosen.as_deref() == Some(browser.id.as_str());
+        let (t, c) = (tokens(), colors());
+        let open = self.browsing.is_open(&browser.id);
         let detail = self
             .browsing
             .detail
@@ -134,16 +132,33 @@ impl Pane {
             .filter(|d| d.browser.id == browser.id);
         let mut card = card_frame(format!("access-browser-card-{}", browser.id))
             .child(self.browser_head(browser, open, detail, cx));
-        let Some(detail) = detail.filter(|_| open) else {
+        if !open {
             return card;
-        };
-        let now = chrono::Local::now().fixed_offset();
-        card = card
-            .child(self.signed_in_to(detail, &now, cx))
-            .child(self.who_may_use(detail, model, cx))
-            .child(self.who_may_give(detail, model, cx))
-            .child(self.limits(detail, cx))
-            .child(self.recent_use(detail, &now, cx));
+        }
+        match detail {
+            Some(detail) => {
+                let now = chrono::Local::now().fixed_offset();
+                card = card
+                    .child(self.signed_in_to(detail, &now, cx))
+                    .child(self.who_may_use(detail, model, cx))
+                    .child(self.who_may_give(detail, model, cx))
+                    .child(self.limits(detail, cx))
+                    .child(self.recent_use(detail, &now, cx));
+            }
+            // A browser that can't be read can still be removed.
+            None => {
+                card = card.child(
+                    ui::text(
+                        div()
+                            .px(px(t.space.s16))
+                            .py(px(t.space.s14))
+                            .text_color(c.muted),
+                        &t.text.row,
+                    )
+                    .child("This browser has not been read yet."),
+                );
+            }
+        }
         match self.confirm_delete(browser, cx) {
             Some(confirm) => card.child(confirm),
             None => {
@@ -332,18 +347,7 @@ impl Pane {
                         .when(warn, |el| el.text_color(c.attention_text))
                         .child(label),
                 );
-                // A browser left signing in is finished as a new browser,
-                // from what was read of it.
-                if browser.state == State::SigningIn && detail.is_some() {
-                    head = head.child(
-                        small(ui::button(
-                            "access-browser-resume",
-                            "Finish signing in",
-                            Button::Secondary,
-                        ))
-                        .on_click(cx.listener(|pane, _, window, cx| pane.resume_new(window, cx))),
-                    );
-                } else if browser.state != State::SigningIn {
+                if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
                             "access-browser-window",
@@ -361,6 +365,22 @@ impl Pane {
                 }
             }
         }
+        // A browser left signing in, its window open or not, is finished
+        // as a new browser.
+        if browser.state == State::SigningIn && toggles {
+            let browser = browser.clone();
+            head = head.child(
+                small(ui::button(
+                    SharedString::from(format!("access-browser-resume-{id}")),
+                    "Finish signing in",
+                    Button::Secondary,
+                ))
+                .on_click(
+                    cx.listener(move |pane, _, window, cx| pane.resume_new(&browser, window, cx)),
+                ),
+            );
+        }
+        let label = format!("{} {}", if open { "Close" } else { "Open" }, browser.name);
         head.when(toggles, |el| {
             el.child(
                 ui::icon_button(
@@ -371,6 +391,8 @@ impl Pane {
                         "chevron-right"
                     },
                 )
+                .aria_label(label)
+                .aria_expanded(open)
                 .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_browser(&id, cx))),
             )
         })
