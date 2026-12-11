@@ -819,7 +819,8 @@ impl SettingsWindow {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // A long value is cut before the name is.
+                    .min_w(px(t.size.settings_nav))
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s2))
@@ -1707,7 +1708,11 @@ impl SettingsWindow {
                         .w(px(t.size.setting_name - t.space.s4))
                         .flex_shrink_0()
                         .font_weight(t.text.row_selected.weight())
-                        .child(state.word()),
+                        .child({
+                            // Said as a name here, not in a sentence.
+                            let word = state.word();
+                            format!("{}{}", word[..1].to_uppercase(), &word[1..])
+                        }),
                 )
                 .child(Self::note(means))
         };
