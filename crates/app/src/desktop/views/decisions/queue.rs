@@ -36,8 +36,9 @@ pub(super) fn queue(
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
-        // A quick view's header already counts them, oldest first.
-        .children((!pane.quick).then(|| {
+        // A quick view's header already counts them, oldest first; with
+        // none, the empty state below says so.
+        .children((!pane.quick && !open.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -132,7 +133,14 @@ pub(super) fn queue(
                 .overflow_y_scroll()
                 .child(list),
         )
-        .child(submit_bar(pane, &open, &answers, cx))
+        // Nothing to submit: no bar, unless answers are on their way or
+        // sent before and still unconfirmed.
+        .children(
+            (!open.is_empty()
+                || pane.reports.waiting.sending
+                || pane.reports.waiting.unconfirmed.is_some())
+            .then(|| submit_bar(pane, &open, &answers, cx)),
+        )
         .into_any_element()
 }
 
@@ -750,16 +758,21 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                     }),
             )
             .into_any_element(),
-        Block::Code { text, .. } => ui::text(
-            div()
-                .p(px(t.space.s10))
-                .rounded(px(t.radius.slot))
-                .bg(c.field)
-                .font_family(t.font.mono.clone()),
-            &t.text.status,
-        )
-        .child(text.clone())
-        .into_any_element(),
+        Block::Code { text, .. } => {
+            let look = super::super::reading::look();
+            ui::text(
+                div()
+                    .p(px(t.space.s10))
+                    .rounded(px(t.radius.slot))
+                    .bg(look.block_fill)
+                    .border(px(t.size.hairline))
+                    .border_color(look.block_line)
+                    .font_family(t.font.mono.clone()),
+                &t.text.status,
+            )
+            .child(text.clone())
+            .into_any_element()
+        }
         Block::Unknown => div()
             .text_color(c.muted)
             .child("A part this version cannot show.")

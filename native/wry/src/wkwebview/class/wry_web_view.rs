@@ -29,6 +29,10 @@ pub struct WryWebViewIvars {
   pub(crate) drag_drop_handler: Box<dyn Fn(DragDropEvent) -> bool>,
   #[cfg(target_os = "macos")]
   pub(crate) accept_first_mouse: objc2::runtime::Bool,
+  /// A rectangle cut out of the view, in its own coordinates, where pointer
+  /// input goes to what is beneath.
+  #[cfg(target_os = "macos")]
+  pub(crate) hole: std::cell::Cell<Option<objc2_core_foundation::CGRect>>,
   #[cfg(target_os = "ios")]
   pub(crate) input_accessory_view_builder: Option<Box<crate::InputAccessoryViewBuilder>>,
   pub(crate) custom_protocol_task_ids: Mutex<HashMap<usize, Retained<NSUUID>>>,
@@ -59,6 +63,20 @@ define_class!(
     #[unsafe(method(acceptsFirstMouse:))]
     fn accept_first_mouse(&self, _event: &NSEvent) -> Bool {
       self.ivars().accept_first_mouse
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(hitTest:))]
+    fn hit_test(&self, point: objc2_core_foundation::CGPoint) -> *mut objc2::runtime::AnyObject {
+      if let Some(hole) = self.ivars().hole.get() {
+        let superview = unsafe { self.superview() };
+        let at = self.convertPoint_fromView(point, superview.as_deref());
+        let (x, y) = (at.x - hole.origin.x, at.y - hole.origin.y);
+        if (0. ..hole.size.width).contains(&x) && (0. ..hole.size.height).contains(&y) {
+          return std::ptr::null_mut();
+        }
+      }
+      unsafe { objc2::msg_send![super(self), hitTest: point] }
     }
 
     #[cfg(target_os = "ios")]

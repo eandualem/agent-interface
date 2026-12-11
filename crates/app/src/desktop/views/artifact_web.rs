@@ -175,6 +175,15 @@ pub(super) struct Surface {
     #[cfg(target_os = "macos")]
     clipped: Option<bool>,
     occluded: bool,
+    /// What lies over part of the page, in the window, cut out of it.
+    over: Option<Bounds<Pixels>>,
+    /// The page's size and the part of it cut out, from its top-left, as
+    /// last applied.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    hole: Option<(gpui::Size<Pixels>, Bounds<Pixels>)>,
+    /// Native coordinates per window coordinate, as last painted.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    scale: f32,
     /// The content policy its page is served with, once one is painted.
     policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
@@ -200,6 +209,11 @@ impl Surface {
         }
     }
 
+    /// Whether the page is shown: not hidden under something nor parked.
+    pub fn shown(&self) -> bool {
+        !self.occluded && !self.parked.get()
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -212,7 +226,7 @@ impl Surface {
 
     /// Give focus back to the window only if the page may hold it: a hidden
     /// page in an inactive window must not pull focus to that window.
-    fn release_focus(&self) {
+    pub fn release_focus(&self) {
         if self.focused.get() {
             self.focus_parent();
         }
@@ -238,6 +252,10 @@ impl Surface {
         self.theme = None;
         self.policy = None;
         self.parked.set(false);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.hole = None;
+        }
         #[cfg(target_os = "macos")]
         {
             self.rounded = None;
@@ -260,7 +278,11 @@ impl Surface {
         }
     }
 
-    pub fn occlude(&mut self, occluded: bool) {
+    /// Hide the page while something is over it, or show it again. Returns
+    /// whether it is shown again, so its pane draws it: a page never made
+    /// while hidden is made only by a paint.
+    pub fn occlude(&mut self, occluded: bool) -> bool {
+        let shown = self.occluded && !occluded;
         if self.occluded != occluded {
             self.occluded = occluded;
             if occluded {
@@ -274,6 +296,80 @@ impl Surface {
                 let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let _ = view.set_visible(!occluded);
             }
+        }
+        shown
+    }
+
+    /// Cut what lies `over` part of the page, in the window, out of it, so
+    /// that it shows and takes the pointer there while the rest of the page
+    /// stays; `None` gives the whole page back.
+    pub fn cut(&mut self, over: Option<Bounds<Pixels>>) {
+        self.over = over;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.apply_hole();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn apply_hole(&mut self) {
+        let (Some(view), Some(page)) = (&self.view, self.bounds) else {
+            return;
+        };
+        let scale = self.scale;
+        // Wry places the page at whole points (pixels on Linux), rounded:
+        // the hole is cut against where it stands.
+        let page = Bounds::new(
+            gpui::point(page.origin.x.round(), page.origin.y.round()),
+            gpui::size(page.size.width.round(), page.size.height.round()),
+        );
+        let hole = self.over.and_then(|over| {
+            let over = Bounds::new(
+                gpui::point(over.origin.x * scale, over.origin.y * scale),
+                gpui::size(over.size.width * scale, over.size.height * scale),
+            );
+            page.intersects(&over).then(|| {
+                let cut = page.intersect(&over);
+                Bounds::new(cut.origin - page.origin, cut.size)
+            })
+        });
+        // The cut is made against the page's size: a page sized again
+        // needs it again, even with the hole where it was.
+        let cut = hole.map(|hole| (page.size, hole));
+        if self.hole == cut {
+            return;
+        }
+        let rect = hole.map(|hole| {
+            #[cfg(target_os = "macos")]
+            let rect = wry::Rect {
+                position: wry::dpi::LogicalPosition::new(
+                    f64::from(f32::from(hole.origin.x)),
+                    f64::from(f32::from(hole.origin.y)),
+                )
+                .into(),
+                size: wry::dpi::LogicalSize::new(
+                    f64::from(f32::from(hole.size.width)),
+                    f64::from(f32::from(hole.size.height)),
+                )
+                .into(),
+            };
+            #[cfg(target_os = "linux")]
+            let rect = wry::Rect {
+                position: wry::dpi::PhysicalPosition::new(
+                    f32::from(hole.origin.x).round() as i32,
+                    f32::from(hole.origin.y).round() as i32,
+                )
+                .into(),
+                size: wry::dpi::PhysicalSize::new(
+                    f32::from(hole.size.width).round() as u32,
+                    f32::from(hole.size.height).round() as u32,
+                )
+                .into(),
+            };
+            rect
+        });
+        #[cfg(target_os = "linux")]
+        let _trap = LinuxXErrorTrap::new("document_update_x_error");
+        if view.set_hole(rect).is_ok() {
+            self.hole = cut;
         }
     }
 
@@ -545,6 +641,12 @@ impl Surface {
                         context.spawn(async move |cx| cx.refresh()).detach();
                     }
                 })?;
+                #[cfg(target_os = "macos")]
+                {
+                    use wry::WebViewExtMacOS;
+                    let webview = view.webview();
+                    gpui_macos::refuse_drops(&webview);
+                }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.
                 view.load_url("artifact://document/index.html")
@@ -588,7 +690,9 @@ impl Surface {
                 }
             }
             self.bounds = Some(bounds);
+            self.scale = coordinate_scale;
             self.theme = Some(theme.clone());
+            self.apply_hole();
             Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]

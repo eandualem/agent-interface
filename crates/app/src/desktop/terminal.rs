@@ -7,7 +7,7 @@ mod retry;
 pub(super) use retry::Observation;
 use retry::*;
 
-use super::{components as ui, design};
+use super::{components as ui, design, notes::NoteDrag};
 use crate::{
     library,
     panes::Panes,
@@ -390,6 +390,21 @@ impl gpui::EventEmitter<SignInEnded> for LiveTerminal {}
 impl gpui::EventEmitter<OpenTerminal> for LiveTerminal {}
 impl gpui::EventEmitter<Connected> for LiveTerminal {}
 impl gpui::EventEmitter<crate::view::Focus> for LiveTerminal {}
+
+impl LiveTerminal {
+    /// Whether a note let go on it is pasted: it is connected and typed
+    /// into, not a run's view nor a terminal shared to watch only.
+    fn takes_paste(&self) -> bool {
+        self.view.is_some()
+            && !self.connecting
+            && self.error.is_none()
+            && !self.target.is_run_view()
+            && !matches!(
+                self.access,
+                Some(agent_interface_roster::profiles::terminal::Access::Watch)
+            )
+    }
+}
 
 impl LiveTerminal {
     /// Follow the saved directory, so an automatic shell restart uses it.
@@ -1226,11 +1241,38 @@ impl Render for LiveTerminal {
                 ))
             })
             .child(
-                div().flex_1().min_h_0().children(
-                    (!self.connecting || self.error.is_some())
-                        .then(|| self.view.clone())
-                        .flatten(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // A note dragged from the pad is pasted into the pane it is let go on.
+                    .on_drag_move(cx.listener(
+                        |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                            let at = event.event.position;
+                            let over = terminal.takes_paste()
+                                && event.bounds.contains(&at)
+                                && terminal
+                                    .view
+                                    .as_ref()
+                                    .is_some_and(|view| view.read(cx).drop_target(at).is_some());
+                            event
+                                .drag(cx)
+                                .clone()
+                                .over_input(cx.entity_id(), over, at, cx);
+                        },
+                    ))
+                    .on_drop(cx.listener(|terminal, drag: &NoteDrag, window, cx| {
+                        if !terminal.takes_paste() {
+                            return;
+                        }
+                        if let (Some(view), Some(text)) = (terminal.view.clone(), drag.text()) {
+                            view.update(cx, |view, cx| view.paste_at_pointer(text, window, cx));
+                        }
+                    }))
+                    .children(
+                        (!self.connecting || self.error.is_some())
+                            .then(|| self.view.clone())
+                            .flatten(),
+                    ),
             )
             .when(self.connecting && self.error.is_none(), |el| {
                 el.child(line("Connecting…".into(), c.muted))

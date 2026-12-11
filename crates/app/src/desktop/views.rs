@@ -979,7 +979,9 @@ impl ViewPane {
                 .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
     }
 
-    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
+    /// Hide its page while something is over it; returns whether the page
+    /// is shown again and so must be drawn.
+    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) -> bool {
         self.web_occluded.set(occluded);
         let share_open = self
             .share
@@ -988,11 +990,38 @@ impl ViewPane {
         self.documents
             .surface
             .borrow_mut()
-            .occlude(occluded || share_open);
+            .occlude(occluded || share_open)
+    }
+
+    /// Whether a menu of its own is open: drawn over everything, it can
+    /// reach past the pane or panel it belongs to.
+    pub(super) fn menu_open(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.read(cx).menu_open())
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|interactions| interactions.read(cx).menu_open())
+    }
+
+    /// Whether its page is shown now: not hidden under something nor parked.
+    pub(super) fn page_shown(&self) -> bool {
+        self.documents.surface.borrow().shown()
+    }
+
+    /// Cut what lies `over` part of its page, in the window, out of the page.
+    pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().cut(over);
     }
 
     pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
+    }
+
+    /// Take the keyboard back from its page if the page was pressed.
+    pub(super) fn release_native(&self) {
+        self.documents.surface.borrow().release_focus();
     }
 
     /// Whether this pane is visible, shared with its conversations.

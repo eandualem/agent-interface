@@ -132,7 +132,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border), `Danger` (attention text) |
+| `button` | `Primary` (accent fill), `Secondary` (field with border), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
 | `dot` | Small filled mark: needs you on tabs and slots, the saved light |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
@@ -174,7 +174,9 @@ A pane can show a view instead of a terminal.
 An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`):
 one prompt over one list, with no modes and no buttons, on a centred card at
 most `prompt_column` wide, `finder_top` below the pane's top (room a short pane
-takes back first). The card is `field` with a hairline `line_strong` edge,
+takes back first). The card is lifted as a quick view is: in a dark theme the lifted
+`surface` with a hairline `line` edge; in a light theme `field` with a
+hairline `line_strong` edge,
 `radius.popover` and the popover shadow; its prompt row is ruled off from the
 list, and its `hint_row` ends with what Escape does. A `meta` caption under the
 card says when anything is made. A new tab or pane is a draft until something

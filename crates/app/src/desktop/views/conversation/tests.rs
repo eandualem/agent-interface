@@ -967,6 +967,37 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_note_dropped_on_the_conversation_goes_into_the_draft_at_the_caret(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-drop-note",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+        let drag = crate::desktop::notes::NoteDrag::of_new_note_for_test("Plan", "ship it");
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                c.field.update(cx, |f, cx| f.set_value("See: ", cx));
+                c.drop_note(&drag, window, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, cx| c.draft(cx).to_owned())
+                .unwrap(),
+            "See: Note: Plan\n\nship it"
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn attaching_unsupported_file_surfaces_inline_format_error(cx: &mut gpui::TestAppContext) {
         use std::io::Write;
         let path = format!("/api/conversations/document/{DOC_ID}?limit=50");

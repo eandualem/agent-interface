@@ -126,15 +126,26 @@
     [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
-  // The document's own page and text lightness, measured before mapping.
-  let page = { from: 1, span: -1 };
+  // The document's own page colour, and its page and text lightness,
+  // measured before mapping.
+  let page = { color: { r: 1, g: 1, b: 1 }, from: 1, span: -1 };
 
   // `color` in the theme. `fill` says whether it is a background (true), a
   // foreground such as text or a border (false), or unknown (null), as in a
   // custom property, where a colour close to the page is taken as a fill.
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
-    const at = Math.min(1, (l - page.from) / page.span);
+    let at = Math.min(1, (l - page.from) / page.span);
+    // A translucent neutral fill toward the text is placed by how it looks on
+    // the document's own page, and drawn solid: black at 22% on a white page
+    // is a pale grey, not the text colour laid thinly over the theme's page.
+    // One away from the text stays a translucent raised card. Only a known
+    // background: a custom property may be ink, or lie over a picture.
+    if (color.a < 1 && at > 0 && fill === true && !(c >= 0.045 && hues.length)) {
+      const seen = oklch(mix(page.color, color, color.a)).l;
+      at = Math.min(1, (seen - page.from) / page.span);
+      color = { ...color, a: 1 };
+    }
     if (c >= 0.045 && hues.length) {
       const turn = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
       const hue = hues.reduce((best, next) => (turn(next.h - h) < turn(best.h - h) ? next : best));
@@ -437,17 +448,23 @@
   const measure = () => {
     const solid = (element, property) => {
       const color = element && parse(getComputedStyle(element)[property]);
-      return color && color.a > 0.5 ? oklch(color).l : null;
+      return color && color.a > 0.5 ? color : null;
     };
-    const text = solid(document.body || document.documentElement, 'color') ?? 0;
-    const from =
+    const white = { r: 1, g: 1, b: 1 };
+    const black = { r: 0, g: 0, b: 0 };
+    const ink = solid(document.body || document.documentElement, 'color');
+    const text = ink ? oklch(ink).l : 0;
+    const fill =
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? 0 : 1);
+      (text > 0.6 ? black : white);
+    const from = oklch(fill).l;
     // Text too close to its page says nothing about which end is which.
     page = Math.abs(text - from) < 0.2
-      ? { from: text > 0.5 ? 0 : 1, span: text > 0.5 ? 1 : -1 }
-      : { from, span: text - from };
+      ? text > 0.5
+        ? { color: black, from: 0, span: 1 }
+        : { color: white, from: 1, span: -1 }
+      : { color: fill, from, span: text - from };
   };
 
   const host = () => {

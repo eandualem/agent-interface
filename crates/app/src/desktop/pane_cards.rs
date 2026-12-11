@@ -394,6 +394,17 @@ impl Browser {
                     }
                 }
             }))
+            // A note let go on an input in the pane: the pane is chosen
+            // once the input takes it.
+            .capture_any_mouse_up(cx.listener({
+                let id = id.clone();
+                let origin = cards.origin.clone();
+                move |browser, _: &gpui::MouseUpEvent, _, _| {
+                    if !draft && browser.selected_origin_is_current(origin.as_ref()) {
+                        browser.note_let_go_in(&id);
+                    }
+                }
+            }))
             .children(inline)
             .child(
                 div()

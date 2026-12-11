@@ -13,6 +13,10 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
   failures; never destroy a borrowed non-child container. Disable its frame
   synchronisation, which a compositing window manager stops answering once the
   window is a child.
+- Add `WebView::set_hole` (macOS and X11 child views): cut a rectangle out of
+  the view so a native panel drawn beneath shows and takes the pointer there.
+  macOS masks the view's layer and returns no view from `hitTest:` inside it;
+  X11 sets the container window's bounding and input shapes through XFixes.
 - Hold a weak WebView reference in its content manager's IPC handler, avoiding a
   reference cycle after a document is closed or its revision changes.
 
@@ -21,5 +25,5 @@ any web process exists. The app also verifies the setting before loading HTML.
 
 The workspace patches crates.io to this source because Wry does not expose the
 native context before constructing a view. Remove the corresponding patches when
-upstream Wry provides these sandbox, focus and teardown guarantees.
+upstream Wry provides these sandbox, focus, teardown and cut-out guarantees.
 See [WebKitGTK's sandbox setter](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebContext.set_sandbox_enabled.html).

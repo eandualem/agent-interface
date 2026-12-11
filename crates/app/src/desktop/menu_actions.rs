@@ -339,8 +339,8 @@ impl Browser {
     }
 
     pub(super) fn web_content_occluded(&self) -> bool {
+        // Settings is cut out of the pages under it rather than hiding them.
         if self.profile_picker.is_some()
-            || self.settings.is_some()
             || self.onboarding.is_some()
             || self.profile_picker_requested
             || self.profile_content_unavailable()
@@ -363,7 +363,8 @@ impl Browser {
             || self.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
             // Native web content covers every pane drawn under it.
             || self.pane_motion.is_some()
-            || self.quick.open().is_some()
+            // A quick view's moving or sizing passes over any of them.
+            || self.quick_gesture_active()
     }
 
     pub(super) fn icon_event_is_current(

@@ -380,13 +380,46 @@ fn when(edited: i64, now: i64) -> String {
     }
 }
 
-/// A note being dragged onto an agent.
+/// A note being dragged onto an agent, or into an input to paste it.
 #[derive(Clone)]
 pub(super) struct NoteDrag {
     pub browser: EntityId,
     pub note: u64,
     name: String,
     from: WeakEntity<Browser>,
+}
+
+impl NoteDrag {
+    /// What is pasted where the note is let go: the words an agent would
+    /// be sent.
+    pub(super) fn text(&self) -> Option<String> {
+        note(self.note)
+            .map(|note| note.message())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// It was pasted into the input it was let go on.
+    pub(super) fn pasted(&self, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .from
+            .update(cx, |browser, cx| browser.note_pasted(window, cx));
+    }
+
+    /// The note is `over` input `input` at `at`, or has left it, so it
+    /// says what letting go there does.
+    pub(super) fn over_input(
+        &self,
+        input: EntityId,
+        over: bool,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut App,
+    ) {
+        // An empty note has nothing to paste.
+        let over = over && self.text().is_some();
+        let _ = self.from.update(cx, |browser, cx| {
+            browser.note_over_input(input, over, at, cx)
+        });
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +431,19 @@ impl NoteDrag {
             note,
             name: String::new(),
             from: browser.downgrade(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl NoteDrag {
+    /// A new note, `title` over `body`, as a pad in no window drags it.
+    pub(super) fn of_new_note_for_test(title: &str, body: &str) -> Self {
+        Self {
+            browser: EntityId::from(0u64),
+            note: book().add(title, body, 0),
+            name: title.to_owned(),
+            from: WeakEntity::new_invalid(),
         }
     }
 }
@@ -735,9 +781,12 @@ impl NotesPad {
         }
         match unsaved() {
             Some(why) => (why.into(), Ink::Attention),
-            None if self.list => ("Drag a note onto an agent to send it".into(), Ink::Muted),
+            None if self.list => (
+                "Drag a note onto an agent to send it, or into an input to paste it".into(),
+                Ink::Muted,
+            ),
             None => (
-                "Drag its name above onto an agent to send it".into(),
+                "Drag its name above onto an agent, or into an input".into(),
                 Ink::Muted,
             ),
         }
@@ -827,7 +876,15 @@ impl Render for NotesPad {
                     .whitespace_nowrap()
                     .child(name.clone()),
             )
-            .tooltip(tip("Drag onto an agent to send it"))
+            .tooltip(tip("Drag onto an agent to send it, or into an input"))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|pad, _, _, cx| {
+                    let _ = pad
+                        .browser
+                        .update(cx, |browser, cx| browser.keep_quick_panel_still(cx));
+                }),
+            )
             .on_drag(self.drag(note.id, name), ghost(self.browser.clone()))
         });
         let header = ui::text(
@@ -991,7 +1048,7 @@ impl Render for NotesPad {
                     )
                     .child(under),
                 )
-                .tooltip(tip("Drag onto an agent to send it"))
+                .tooltip(tip("Drag onto an agent to send it, or into an input"))
                 .on_click(cx.listener(move |pad, _, window, cx| {
                     pad.select(Some(id), window, cx);
                     pad.focus_body(window, cx);
@@ -1017,6 +1074,16 @@ impl Render for NotesPad {
             )
             .child(format!("New note named \u{201c}{name}\u{201d}"))
             .on_click(cx.listener(move |pad, _, window, cx| pad.add(&name, window, cx)))
+        });
+        let none = (shown.is_empty() && self.query.trim().is_empty()).then(|| {
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .py(px(t.space.s6))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child("No notes yet")
         });
         let searching = self.search.read(cx).focus.is_focused(window);
         let list = self.list.then(|| {
@@ -1047,7 +1114,8 @@ impl Render for NotesPad {
                         .px(px(t.space.s6))
                         .pb(px(t.space.s8))
                         .children(rows)
-                        .children(unmatched),
+                        .children(unmatched)
+                        .children(none),
                 )
         });
         let body_empty = self.body.read(cx).value().is_empty() && !self.body.read(cx).composing();
@@ -1271,7 +1339,10 @@ mod tests {
         let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint());
         assert_eq!(
             (text.as_ref(), ink),
-            ("Drag a note onto an agent to send it", Ink::Muted)
+            (
+                "Drag a note onto an agent to send it, or into an input to paste it",
+                Ink::Muted
+            )
         );
         assert!(
             std::fs::read_to_string(path().unwrap())

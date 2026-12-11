@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, key_hint, keycap, selection_ring, text};
+use super::{icon, key_hint, keycap, text};
 
 // ---------------------------------------------------------------- views
 //
@@ -1058,8 +1058,7 @@ pub fn choice_peek_slot() -> Div {
     div().flex_shrink_0().w(px(tokens().size.icon_button))
 }
 
-/// The frame of a chooser row: transparent, or filled with the accent ring
-/// when selected.
+/// The frame of a chooser row: transparent, or filled when selected.
 pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
@@ -1073,9 +1072,7 @@ pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div
         .rounded(px(t.radius.row))
         .relative()
         .cursor_pointer()
-        .when(selected, |el| {
-            el.bg(c.selected).child(selection_ring(t.radius.row, 0.0))
-        })
+        .when(selected, |el| el.bg(c.selected))
         .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
 }
 

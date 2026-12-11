@@ -669,12 +669,27 @@ impl PlatformWindow for Window {
         self.0.on_request_frame(callback)
     }
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+        let mut files = 0;
         self.0.on_input(Box::new(move |input| {
             let input = shrink_input(input);
+            if let PlatformInput::FileDrop(FileDropEvent::Entered { paths, .. }) = &input {
+                files = paths.paths().len();
+            }
+            let submit = matches!(input, PlatformInput::FileDrop(FileDropEvent::Submit { .. }));
             if let Some(pointer) = drop_pointer(&input) {
                 callback(pointer);
             }
-            callback(input)
+            let result = callback(input);
+            // A drop nothing took is otherwise silent: say so, to tell it
+            // from one that never reached the window.
+            if submit && !result.default_prevented {
+                tracing::warn!(
+                    event = "file_drop_refused",
+                    files,
+                    "Nothing took the dropped files"
+                );
+            }
+            result
         }))
     }
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {

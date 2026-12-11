@@ -72,7 +72,7 @@ impl Browser {
         self.agent_menu = None;
         self.presence_menu = None;
         self.icon_picker = false;
-        self.close_quick_for_command(window, cx);
+        self.quick_keys_for_command(window, cx);
         // The finder takes the keys: a terminal still connecting must not
         // take them back when it connects.
         self.terminal_to_focus = None;

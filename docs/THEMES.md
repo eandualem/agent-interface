@@ -16,8 +16,8 @@ the editor. In the editor, **Revert** restores the editor's last saved
 text, and choosing **Back**, closing Settings or quitting with unsaved changes
 asks you to confirm with **Discard changes** (or a second close or quit);
 switching to another Settings page keeps the open editor as it is. The import
-buttons make a theme from a VS Code colour theme: **Import "…" from VS Code**
-for the theme you use there, or **Import VS Code theme file…** for any theme
+buttons make a theme from a VS Code colour theme: **Import from VS Code**
+for the theme you use there (its name is in the tooltip), or **Import VS Code theme file…** for any theme
 file. You can also write a file yourself. Settings reads the folder when you
 open it, so close and reopen Settings to see a file you added there
 yourself.
@@ -86,7 +86,7 @@ app needs and VS Code has no key for are made from those colours, and colours
 it leaves out keep Dark's or Light's. Syntax colours (`tokenColors`) have no
 place in the app. A theme file's `include`d parents are read first, and
 whether a theme is light comes from its own `type` or the nearest included
-parent's, then, for **Import "…" from VS Code**, its extension's listing, then
+parent's, then, for **Import from VS Code**, its extension's listing, then
 its editor background, and is Dark otherwise. Settings also offers the theme
 chosen in VS Code directly: it reads `workbench.colorTheme` from VS Code's
 user settings and finds that theme among the installed and built-in

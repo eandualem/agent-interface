@@ -24,7 +24,7 @@ impl Browser {
             && !self.profile_flow_here(cx)
             // A quick view open over the panes is what Copy reads; Notes,
             // no view's, leaves nothing under it to read.
-            && match self.quick.open() {
+            && match self.quick.open().filter(|_| self.quick.keyed()) {
                 Some(_) => self.quick.shown(),
                 None => self
                     .keyboard_pane()
@@ -42,11 +42,12 @@ impl Browser {
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Over the panes, Settings or a quick view is what Close closes.
+        // Over the panes, Settings or a quick view with the keys is what
+        // Close closes.
         if self.settings.is_some() {
             return self.dismiss_settings(cx);
         }
-        if self.quick.open().is_some() {
+        if self.quick.keyed() {
             return self.close_quick(cx);
         }
         // A new tab or pane waiting for a choice goes before anything saved.
@@ -166,7 +167,7 @@ impl Browser {
         if self.saving || self.save_failed || self.settings.is_some() || self.draft.is_some() {
             return;
         }
-        self.close_quick_for_command(window, cx);
+        self.quick_keys_for_command(window, cx);
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
             return;
         };
@@ -237,7 +238,7 @@ impl Browser {
         if self.settings.is_some() {
             return;
         }
-        self.close_quick_for_command(window, cx);
+        self.quick_keys_for_command(window, cx);
         if self.drop_draft(cx) {
             return;
         }

@@ -203,6 +203,11 @@ fn counterparty<'a>(item: &'a Interaction, agent: &str) -> &'a Actor {
 }
 
 impl Interactions {
+    /// Whether its menu is open, drawn.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.shown && (self.custom || self.peer_menu)
+    }
+
     pub fn new(
         source: Source,
         visible: Rc<Cell<bool>>,
@@ -323,6 +328,8 @@ impl Interactions {
         if !shown {
             // Left another way, it no longer goes back by itself.
             self.return_on_back = false;
+            self.custom = false;
+            self.peer_menu = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
         }

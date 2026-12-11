@@ -37,6 +37,20 @@ fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
     }
 }
 
+/// How far a block of code sits below the page: the step from page to
+/// window ground in the dark theme, where that ground reads as a well.
+const WELL_STEP: f32 = 0.035;
+
+/// The page moved toward the window's ground by at most [`WELL_STEP`] of
+/// lightness: a quiet well in every theme, where a light theme's grey
+/// ground would make a slab.
+fn well(page: Rgba, ground: Rgba) -> Rgba {
+    let lightness = |c: Rgba| (c.r + c.g + c.b) / 3.;
+    let step = (lightness(page) - lightness(ground)).abs();
+    // No step at all divides to infinity, which `min` keeps at the ground.
+    mix(page, ground, (WELL_STEP / step).min(1.))
+}
+
 pub(super) fn look() -> Reading {
     let c = colors();
     // The page with a little of its text colour: visible in every theme
@@ -48,7 +62,7 @@ pub(super) fn look() -> Reading {
         table_line: ui::rule(),
         code_text: c.code,
         code_fill: tint,
-        block_fill: c.ground,
+        block_fill: well(c.surface, c.ground),
         block_line: ui::rule(),
         quote_bar: ui::rule_strong(),
         quote_text: c.muted,

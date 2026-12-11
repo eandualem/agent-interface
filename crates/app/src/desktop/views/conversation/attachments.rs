@@ -9,6 +9,7 @@ use super::{Conversation, ImageSends, REQUESTED_IMAGES, SHOWN_IMAGES, images};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    notes::NoteDrag,
 };
 
 impl Conversation {
@@ -96,6 +97,22 @@ impl Conversation {
         self.attach(sources.collect(), cx);
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    /// Put a note dragged from the pad into the draft, where the caret is.
+    pub(super) fn drop_note(
+        &mut self,
+        drag: &NoteDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = drag.text().filter(|_| !self.blocked) else {
+            return;
+        };
+        self.field.update(cx, |field, cx| field.insert(&text, cx));
+        drag.pasted(window, cx);
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
     }
 
     /// Ask for image files to add to the draft.

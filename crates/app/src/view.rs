@@ -92,6 +92,11 @@ fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
 
 /// Monospaced families tried, in order, when the chosen one can't be used and
 /// the system names none that can.
+/// The space kept clear inside a terminal's left and right edges. The grid
+/// is laid out inside it, so its columns, painting and pointer all start
+/// past it and no text reaches the card's border.
+const SIDE_INSET: f32 = 6.0;
+
 const MONOSPACE_FAMILIES: [&str; 6] = [
     "Menlo",
     "DejaVu Sans Mono",
@@ -904,35 +909,54 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes().is_finished() {
-            return;
-        }
-        let input = {
-            let grid = self.grid.borrow();
-            grid.bounds.and_then(|bounds| {
-                hit_pane(
-                    &grid.layout,
-                    &grid.screens,
-                    grid.cell,
-                    bounds,
-                    window.mouse_position(),
-                )
-            })
-        };
-        let Some(input) = input else { return };
         let Some(text) = clipboard::paths(paths) else {
             return;
         };
-        self.input = Some(input);
-        window.focus(&self.focus, cx);
-        cx.emit(Focus);
-        if self.send_input(input, Input::Paste(text), cx) {
+        if self.paste_at_pointer(text, window, cx) {
             // GPUI consumes every on_drop invocation, including a rejected one.
             // Mark native acceptance only after this terminal queued the paste.
             window.prevent_default();
         }
         cx.stop_propagation();
+    }
+
+    /// The pane what is let go at `at` is pasted into: the drawn pane under
+    /// it, else, on the inset or a divider, the pane typed in, if drawn.
+    pub fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
+        if self.panes().is_finished() || self.panes().read_only() {
+            return None;
+        }
+        let grid = self.grid.borrow();
+        let pane = match grid
+            .bounds
+            .and_then(|bounds| pane_at(&grid.layout, grid.cell, bounds, at))
+        {
+            Some(pane) => pane.id,
+            None => self.input.unwrap_or(self.initial_input),
+        };
+        grid.screens.contains_key(&pane).then_some(pane)
+    }
+
+    /// Paste `text` into the pane under the pointer, as something dropped
+    /// there, and focus it. Returns whether the pane took the paste.
+    pub fn paste_at_pointer(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(input) = self.drop_target(window.mouse_position()) else {
+            return false;
+        };
+        // Only a paste taken moves the keys to the pane.
+        let pasted = self.send_input(input, Input::Paste(text), cx);
+        if pasted {
+            self.input = Some(input);
+            window.focus(&self.focus, cx);
+            cx.emit(Focus);
+        }
         cx.notify();
+        pasted
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -1261,6 +1285,8 @@ impl Render for TerminalView {
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
+            // A pane card's sides; a window of its own fits its grid exactly.
+            .when(self.embedded, |el| el.px(px(SIDE_INSET)))
             .overflow_hidden()
             .relative()
             .bg(background)
@@ -1619,22 +1645,30 @@ fn hit_pane(
     bounds: Bounds<Pixels>,
     position: gpui::Point<Pixels>,
 ) -> Option<PaneId> {
+    pane_at(layout, cell, bounds, position)
+        .map(|pane| pane.id)
+        .filter(|id| screens.contains_key(id))
+}
+
+/// The pane laid out at `position`, drawn yet or not.
+fn pane_at(
+    layout: &[PaneLayout],
+    cell: Size<Pixels>,
+    bounds: Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> Option<&PaneLayout> {
     if !bounds.contains(&position) {
         return None;
     }
     let position = position - bounds.origin;
     let col = f32::from(position.x) / f32::from(cell.width);
     let row = f32::from(position.y) / f32::from(cell.height);
-    layout
-        .iter()
-        .find(|pane| {
-            screens.contains_key(&pane.id)
-                && col >= f32::from(pane.left)
-                && col < f32::from(pane.left) + f32::from(pane.cols)
-                && row >= f32::from(pane.top)
-                && row < f32::from(pane.top) + f32::from(pane.rows)
-        })
-        .map(|pane| pane.id)
+    layout.iter().find(|pane| {
+        col >= f32::from(pane.left)
+            && col < f32::from(pane.left) + f32::from(pane.cols)
+            && row >= f32::from(pane.top)
+            && row < f32::from(pane.top) + f32::from(pane.rows)
+    })
 }
 
 fn pointer_at(
@@ -2541,7 +2575,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn drop_files_targets_hovered_pane_and_ignores_drop_outside_pane(cx: &mut TestAppContext) {
+        fn drop_files_targets_hovered_pane_else_the_pane_typed_in(cx: &mut TestAppContext) {
             crate::desktop::tests::allow_external_wakes(cx);
             let left_pane = PaneId(1);
             let right_pane = PaneId(2);
@@ -2617,21 +2651,19 @@ mod tests {
                 )
             });
 
-            // Drop outside all panes sends nothing; a following sentinel key proves
-            // only the sentinel arrived on the focused left pane.
-            let ignored_drop =
-                ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
+            // Let go beside every pane, as on the inset or a divider, it goes
+            // to the focused left pane, the one typed in.
+            let beside = ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
             vcx.simulate_mouse_move(outside, None, Modifiers::none());
             view.update_in(vcx, |term, window, cx| {
-                term.drop_files(&ignored_drop, window, cx);
+                term.drop_files(&beside, window, cx);
             });
-            vcx.simulate_keystrokes("x");
             let sent = backend.wait_sent(1);
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, left_pane);
             assert!(matches!(
                 &sent[0].1,
-                Input::Key(KeyPress { key, .. }) if key == "x"
+                Input::Paste(text) if text == "'/tmp/outside.txt'"
             ));
 
             // Dropping while hovering the unfocused right pane routes the paste to the right pane.
@@ -2655,6 +2687,16 @@ mod tests {
                 &sent[1].1,
                 Input::Paste(text) if text == "'/tmp/plain.txt' '/tmp/my file'\\''s.txt'"
             ));
+
+            // Over a pane laid out but not drawn yet, it goes to no pane.
+            view.update(vcx, |term, _| {
+                term.grid.borrow_mut().screens.remove(&right_pane);
+            });
+            let pasted = view.update_in(vcx, |term, window, cx| {
+                term.paste_at_pointer("x".into(), window, cx)
+            });
+            assert!(!pasted);
+            assert_eq!(backend.sent.lock().unwrap().len(), 2);
         }
 
         #[gpui::test]

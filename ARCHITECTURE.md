@@ -928,6 +928,12 @@ ordinary paths. Drops are bounded to 64 files and 64 MiB of encoded images; each
 decoder has dimension and allocation limits and applies EXIF orientation. Staged files are deleted on
 cancellation and retained after an accepted drop for the receiving program to
 read. This is invoked only by a user drag, with no screenshot monitoring.
+A drop no view takes is logged (`file_drop_refused`, with the file count), to
+tell it from one that never reached the window. A drop that misses every pane
+of a terminal, on its inset or a divider, goes to the pane that has the keys.
+On macOS a document's `WKWebView` is unregistered for dragged types, so drags
+over its page reach the window instead of WebKit, which would claim a drop it
+may not open.
 
 Agent views cache unchanged render trees; data, size, focus and appearance
 changes invalidate them. Visible working and starting indicators animate using GPUI; other states are
@@ -1024,19 +1030,57 @@ ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
 which trims its header and footers; it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and
 are dropped when the shown workspace's profile changes; Access is dropped
-whenever it is hidden, so its browser stream ends. Escape or a click beside
-the panel closes it, and its pop-out opens the same view in a pane. While it
-is open it has the keys: the panel tracks its own focus handle, so only a
-field in it keeps them; commands, the menu's key bindings included, close it
-first (Close closes only the view, as it does Settings); a control under or
-beside it that takes the keys closes it; and what had the keys when it
-opened gets them back on close (`focus_before_overlay`, shared with
-Settings).
+whenever it is hidden, so its browser stream ends. The panel is not modal:
+its layer takes no presses, so the panes and sidebar beside it stay usable,
+and it stays open across workspace and tab changes until its own close, its
+status-row item or Escape closes it, or the profile changes. Its pop-out
+opens the same view in a pane. It has the keys (`QuickViews::keyed`) when it
+opens or is pressed, and lets them go, staying open, to a press beside it
+(a window capture listener outside the panel's drawn bounds and the status
+row), to a control under or beside it that takes them, or to a command,
+the menu's key bindings included (Close closes only the view while it has
+the keys, as it does Settings). While it has them the panel tracks its own
+focus handle, so only a field in it keeps them, and what had the keys when
+it took them gets them back on close (`focus_before_overlay`, shared with
+Settings). A native document page under the panel, or under Settings, is
+not hidden: the panel's rectangle (both open, the one rectangle spanning
+them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
+Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
+bounding and input shape on Linux), so the rest of the page stays live and
+the panel shows and takes the pointer where it lies over the page. The
+panel's bounds are measured as it paints, so a move or a first open draws
+once more on the next frame to cut the page where the panel now is. A
+menu of the quick view (Access's role and superior choices, the filters of
+Interactions opened in Decisions) is deferred and
+can reach past the panel, so pages are hidden while one is open
+(`ViewPane::menu_open`), as for any other popover, and a press while one
+is open stays the view's. A full-window image opened in the quick view
+hides them too, as one opened in a pane does, and so does a note held in
+a drag, which is drawn over everything it passes. A
+press on a page beside Settings reaches only the page, which reports it
+(`ViewEvent::Focus`); a report is acted on only while that page is shown
+(not hidden nor parked) in a shown window. Not only in the active window:
+on X11 the pressed page takes the X focus, and GPUI then counts its window
+inactive. Kept open, Settings takes the native keyboard back only in the
+active window, so a report from a page in a window not in use never takes
+another window's keyboard. It closes Settings as a press beside it does, but
+never drops unsaved theme edits (a page's script can send the same report),
+and it takes the keys from a quick view. Settings takes the native keyboard
+back from the page as it opens (`focus_native`), and so does a press
+in the quick view after a press on a page (`release_native`).
+The panel is drawn in the lifted colours: a `Lifted` element sets a
+thread-local palette while the view inside it lays out, prepaints and paints,
+so `design::colors()` returns it to every view and component there without
+their knowing. In a dark theme it is the window colour a step toward the text
+(the design's `#2f3035`), with darker wells and lighter rows laid over it; a
+light theme keeps its colours. A press in the panel's header moves it and its
+edges and corners size it, kept inside the space above the status row; the
+views share one place and Notes has its own, held for the session only.
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
 Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
-window keeps one `NotesPad` in the same lifted panel (at most 780 by 520),
+window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520, then sized by its edges),
 opened with or without a profile and kept open when the shown workspace's
 profile changes. Every window's pad edits one process-wide book of notes,
 kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
@@ -1060,7 +1104,11 @@ Backbone contract changes. An accepted message marks the note sent to that
 agent, even when its window has closed; a refused or uncertain one is said
 under the list until the pad says something else, and the note is left as it
 was. Only the dragging window's agent rows take a note, and only where the
-Agents list shows them.
+Agents list shows them. A note let go on a terminal pane is pasted into the
+pane under it (`TerminalView::paste_at_pointer`, the path file drops take),
+and one let go on a conversation is put into its draft at the caret; neither
+sends anything. Both report the note over them to the window, so its copy says
+it will be pasted, except where the lifted panel hides them.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

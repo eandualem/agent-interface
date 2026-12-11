@@ -16,6 +16,7 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    notes::NoteDrag,
     settings,
 };
 
@@ -1025,6 +1026,17 @@ impl Conversation {
         let viewer = self.viewer(window, cx);
         ui::conversation_panel()
             .on_drop(cx.listener(Self::drop_images))
+            .on_drag_move(cx.listener(
+                |conversation, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                    let at = event.event.position;
+                    let over = !conversation.blocked && event.bounds.contains(&at);
+                    event
+                        .drag(cx)
+                        .clone()
+                        .over_input(cx.entity_id(), over, at, cx);
+                },
+            ))
+            .on_drop(cx.listener(Self::drop_note))
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.

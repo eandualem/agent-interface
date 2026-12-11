@@ -254,7 +254,7 @@ fn notice(icon: Option<(&str, Rgba)>, line: impl Into<SharedString>) -> Div {
 }
 
 fn check_again(cx: &mut Context<Pro>) -> impl IntoElement + use<> {
-    ui::button("pro-check-again", "Check again", ui::Button::Secondary)
+    ui::button("pro-check-again", "Check again", ui::Button::Quiet)
         .on_click(cx.listener(|page, _, _, cx| page.refresh(cx)))
 }
 
@@ -339,7 +339,7 @@ impl Pro {
                                 .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
                         )
                         .child(
-                            ui::button("pro-forget-keep", "Keep it", ui::Button::Secondary)
+                            ui::button("pro-forget-keep", "Keep it", ui::Button::Quiet)
                                 .on_click(cx.listener(|page, _, _, cx| page.keep(cx))),
                         ),
                 );
@@ -348,7 +348,7 @@ impl Pro {
         let renew = match phase {
             Phase::Ended => Some(ui::Button::Primary),
             Phase::Ending => Some(ui::Button::Primary),
-            _ if status.plan == Plan::ProTrial => Some(ui::Button::Secondary),
+            _ if status.plan == Plan::ProTrial => Some(ui::Button::Quiet),
             _ => None,
         };
         if let Some(kind) = renew {

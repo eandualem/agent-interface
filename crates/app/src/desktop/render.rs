@@ -422,11 +422,11 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings or a quick view it waits: closing
-                        // either focuses it.
+                        // Under Settings or a quick view with the keys it
+                        // waits: closing either focuses it.
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
-                            && browser.quick.open().is_none()
+                            && !browser.quick.keyed()
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
@@ -447,9 +447,10 @@ impl Render for Browser {
                     },
                 )
                 .detach();
-                cx.subscribe(
+                cx.subscribe_in(
                     &terminal,
-                    |browser, terminal, _: &crate::view::Focus, cx| {
+                    window,
+                    |browser, terminal, _: &crate::view::Focus, window, cx| {
                         let target = &terminal.read(cx).target;
                         let expected = target
                             .connection
@@ -479,6 +480,10 @@ impl Render for Browser {
                                 view.read(cx).focus_native();
                             }
                             cx.notify();
+                        }
+                        // It has the keys now, not a quick view open beside it.
+                        if in_tab {
+                            browser.quick_lets_go(window, cx);
                         }
                     },
                 )
@@ -737,22 +742,61 @@ impl Render for Browser {
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
-                                    // Only a pane drawn now: not one an expanded
-                                    // pane hides, nor in a hidden window.
-                                    if !browser.web_content_occluded()
+                                    // Only a page shown now: not one hidden under
+                                    // something, nor one an expanded pane hides, nor
+                                    // in a hidden window. (Not the active window
+                                    // alone: on X11 the page pressed takes the X
+                                    // focus, and GPUI takes its window for inactive.)
+                                    let drawn = sender.read(cx).page_shown()
+                                        && !browser.web_content_occluded()
                                         && !views::ImageCover::covers(
                                             window.window_handle().window_id(),
                                             cx,
                                         )
                                         && !browser.window_hidden
-                                        && let Some(layout) = &mut browser.layout
-                                        // A draft shows the panes beside it.
-                                        && (!layout.model().focus_mode()
-                                            || browser.draft.is_some()
-                                            || layout
-                                                .model()
-                                                .tab()
-                                                .is_some_and(|tab| tab.focus == leaf))
+                                        && browser.layout.as_ref().is_some_and(|layout| {
+                                            layout.model().tab().is_some_and(|tab| {
+                                                tab.tree.leaves().iter().any(|pane| pane.id == leaf)
+                                                    // A draft shows the panes beside it.
+                                                    && (!layout.model().focus_mode()
+                                                        || browser.draft.is_some()
+                                                        || tab.focus == leaf)
+                                            })
+                                        });
+                                    if !drawn {
+                                        return;
+                                    }
+                                    // A press on a page beside Settings is a
+                                    // press beside it: it closes Settings, or,
+                                    // kept open, Settings keeps the keyboard.
+                                    let had_settings = browser.settings.is_some();
+                                    browser.dismiss_settings_for_page(cx);
+                                    // Kept open, it takes the native keyboard back,
+                                    // unless the window is not in use: a report from
+                                    // a page there must not take another window's
+                                    // keyboard. (On X11 a press on the page leaves
+                                    // GPUI's window inactive: the page keeps the keys.)
+                                    if browser.settings.is_some() {
+                                        if window.is_window_active() {
+                                            for (view, _) in browser.views.values() {
+                                                view.read(cx).focus_native();
+                                            }
+                                        }
+                                        return;
+                                    }
+                                    if had_settings {
+                                        // The page pressed has the keys: what had
+                                        // them before Settings does not get them back.
+                                        browser.focus_before_overlay = None;
+                                        browser.reset_focus = false;
+                                        if let Some(focus) = &browser.navigation {
+                                            window.focus(focus, cx);
+                                        }
+                                    }
+                                    // As a press beside a quick view does, it
+                                    // takes the keys from the view.
+                                    browser.quick_lets_go(window, cx);
+                                    if let Some(layout) = &mut browser.layout
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
                                         browser.leave_draft();
@@ -831,13 +875,17 @@ impl Render for Browser {
         }
         // Only a pane drawn now can show an image over the window, judged
         // once each pane knows whether it shows in this frame.
+        // A view in the quick view covers the window as one in a pane does.
         let covered = !self.window_hidden
             && !self.profile_content_unavailable()
-            && self.views.iter().any(|(id, (view, _))| {
+            && (self.views.iter().any(|(id, (view, _))| {
                 shown_ids.contains(id.as_str())
                     && expanded.is_none_or(|focused| focused == id)
                     && view.read(cx).covers_window(cx)
-            });
+            }) || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).covers_window(cx)));
         // No conversation behind it counts as read while an image, a quick
         // view or Settings covers it; one in the quick view itself does.
         let id = window.window_handle().window_id();
@@ -847,14 +895,42 @@ impl Render for Browser {
             .is_none()
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
-        let read_covered = self.quick.open().is_some() || self.settings.is_some();
+        let read_covered = self.quick.keyed() || self.settings.is_some();
         views::ReadCover::set(id, read_covered, except, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
-        let occluded = self.web_content_occluded() || covered;
+        // A quick view's menu can reach past the panel cut out of the pages.
+        // A note held is drawn over everything it passes, as a pane moved is.
+        let occluded = self.web_content_occluded()
+            || covered
+            || self.note_dragging(cx)
+            || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).menu_open(cx));
+        // A quick view and Settings are cut out of the pages they lie over,
+        // which stay shown around them; both open, the space they span is.
+        let settings = self
+            .settings
+            .as_ref()
+            .and_then(|(settings, _)| settings.read(cx).drawn());
+        let lifted = match (self.quick_panel_bounds(), settings) {
+            (Some(quick), Some(settings)) => Some(quick.union(&settings)),
+            (quick, settings) => quick.or(settings),
+        };
+        let mut shown = Vec::new();
         for (view, _) in self.views.values() {
-            view.read(cx).occlude_web(occluded, cx);
+            let pane = view.read(cx);
+            pane.cut_web(lifted);
+            if pane.occlude_web(occluded, cx) {
+                shown.push(view.clone());
+            }
+        }
+        // A pane drawn while its page was hidden keeps that drawing until
+        // told; told now, it draws the page this frame.
+        for pane in shown {
+            pane.update(cx, |_, cx| cx.notify());
         }
         let empty: Vec<String> = drawn
             .iter()
@@ -1191,9 +1267,10 @@ impl Render for Browser {
                         cx.notify();
                         return;
                     }
-                    // A quick view has the keys before the panes under it;
-                    // Escape closes it once it has none of its own to close.
-                    if browser.quick.open().is_some() {
+                    // A quick view with the keys has them before the panes
+                    // under it; Escape closes it once it has none of its
+                    // own to close.
+                    if browser.quick.keyed() {
                         // Nothing focused, as when a field closes under
                         // the keys, counts as the view's own, as does the
                         // panel's own handle.
@@ -1205,10 +1282,8 @@ impl Render for Browser {
                         if !navigating && !browser.quick.has_keys(window, cx) {
                             // Something under or beside the view took the
                             // keys, as a terminal opened from the sidebar:
-                            // it keeps them, and the view closes.
-                            browser.close_quick(cx);
-                            browser.reset_focus = false;
-                            browser.focus_before_overlay = None;
+                            // it keeps them, and the view stays open.
+                            browser.quick_lets_go(window, cx);
                         } else {
                             if navigating
                                 && shortcuts::command_for(key).is_none()
@@ -1230,16 +1305,16 @@ impl Render for Browser {
                                 return;
                             }
                             // Close closes the view alone; another command
-                            // acts on the panes once the view closes; any
-                            // other key stays with the view, never reaching
-                            // the panes under it.
+                            // acts on the panes, the view staying open
+                            // without the keys; any other key stays with
+                            // the view, never reaching the panes under it.
                             let command = shortcuts::command_for(key);
                             if command == Some(shortcuts::Command::ClosePane) {
                                 browser.close_quick(cx);
                                 cx.stop_propagation();
                                 return;
                             } else if command.is_some() || shortcuts::numbered(key).is_some() {
-                                browser.close_quick_for_command(window, cx);
+                                browser.quick_keys_for_command(window, cx);
                             } else {
                                 return;
                             }
@@ -1630,7 +1705,7 @@ impl Browser {
     /// pane is still selected and it is still drawn; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
-        let closed = (self.settings.is_none() && self.quick.open().is_none())
+        let closed = (self.settings.is_none() && !self.quick.keyed())
             .then(|| self.focus_before_overlay.take())
             .flatten();
         let waiting = closed
