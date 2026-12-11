@@ -172,6 +172,17 @@ beside it to close it; it opens again where you left it. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
 one beside it.
 
+**Notes** opens the notes pad, in any workspace, with or without a profile.
+Notes are kept on this computer as you type, beside the settings, and the
+newest edited comes first. Search the list, start a note with **+** (or press
+Enter in the search to start one named as you typed), and delete one with the
+bin; **Undo** brings it back for a few seconds. The panel button beside
+**Notes** hides the list, leaving the open note's name as a chip to drag. To
+send a note to an agent, drag it from the list (or the chip) onto the agent in
+the Agents section: it goes through Agent Backbone as a message from the app,
+the list then says which agent it was sent to, and the note stays in the pad.
+Escape closes the pad; a search with text in it is cleared first.
+
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
 channel, or **Do not disturb** (moon) when you are unavailable. Click it to

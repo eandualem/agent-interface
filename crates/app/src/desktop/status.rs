@@ -262,7 +262,13 @@ impl Browser {
                     left = left.child(self.agents_switch(cx));
                     leading = true;
                 }
-                if self.quick_connection().is_some() && chosen.shown().next().is_some() {
+                // Notes are this computer's; the other views read the profile.
+                let connected = self.quick_connection().is_some();
+                let views: Vec<Quick> = chosen
+                    .shown()
+                    .filter(|kind| connected || *kind == Quick::Notes)
+                    .collect();
+                if !views.is_empty() {
                     left = left.when(leading, |left| {
                         left.child(
                             div()
@@ -273,7 +279,7 @@ impl Browser {
                         )
                     });
                     let open = self.quick.open();
-                    for kind in chosen.shown() {
+                    for kind in views {
                         let count = self.quick_count(kind, cx);
                         left = left.child(quick_item(kind, open == Some(kind), count, cx));
                     }

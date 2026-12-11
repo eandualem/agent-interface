@@ -1256,6 +1256,7 @@ mod tests {
             row.views,
             [
                 (Quick::Usage, true),
+                (Quick::Notes, true),
                 (Quick::Decisions, false),
                 (Quick::Responses, true),
                 (Quick::Access, true),

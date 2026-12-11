@@ -1035,6 +1035,21 @@ Settings).
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
+Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
+window keeps one `NotesPad` in the same lifted panel (at most 780 by 520),
+opened with or without a profile and kept open when the shown workspace's
+profile changes. Every window's pad edits one process-wide book of notes,
+kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
+note edited last first. Edits are written about 400 ms after typing pauses,
+on a thread of its own, and at once when the app quits; a changed note tells
+every window's pad through a GPUI global, and a pad refreshes only the fields
+not being typed in. A note dragged from the list (a `NoteDrag`) onto an agent
+row in the Agents section is sent by `roster::feedback::tell` as
+`POST /api/messages` from `agent-interface-app` to that agent of the shown
+workspace's profile, the route feedback on a record already uses, so no
+Backbone contract changes. An accepted message marks the note sent to that
+agent; a refused or uncertain one is said under the list and the note is left
+as it was.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

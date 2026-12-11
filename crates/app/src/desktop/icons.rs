@@ -124,6 +124,7 @@ icons!(
     "sheet",
     "image-plus",
     "archive",
+    "trash-2",
     "pin-off",
     "grip-vertical",
 );

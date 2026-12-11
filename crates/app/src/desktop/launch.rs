@@ -12,8 +12,8 @@ use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design,
-    earlier_folders, icons, layout_edit, onboarding, pro, profile_join, settings, settings_window,
-    shortcuts, terms, workspace_profiles, zoom,
+    earlier_folders, icons, layout_edit, notes, onboarding, pro, profile_join, settings,
+    settings_window, shortcuts, terms, workspace_profiles, zoom,
 };
 
 /// Open the native workspace window and connect its saved, existing sessions.
@@ -71,6 +71,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 // deadline. These workers finish without a foreground update.
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
+                notes::flush();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
                 drop(quit_logging.borrow_mut().take());

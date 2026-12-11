@@ -123,18 +123,25 @@ pub(in crate::desktop) fn save_beside_settings(
     };
     std::thread::spawn(move || {
         let _write = write.lock().unwrap_or_else(|poison| poison.into_inner());
-        let (Ok(json), Some(directory)) = (json(), path.parent()) else {
-            return;
-        };
-        let temporary = directory.join(format!(".{name}.{}.new", std::process::id()));
-        let written = std::fs::create_dir_all(directory)
-            .and_then(|()| std::fs::write(&temporary, json))
-            .and_then(|()| std::fs::rename(&temporary, &path));
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&temporary);
-            tracing::warn!(event = "seen_save_failed", file = name, %error, "Could not save {name}");
+        if let Ok(json) = json() {
+            write_to(&path, name, &json);
         }
     });
+}
+
+/// Write `json` to `path` atomically, here and now, saying when it could not.
+pub(in crate::desktop) fn write_to(path: &std::path::Path, name: &str, json: &[u8]) {
+    let Some(directory) = path.parent() else {
+        return;
+    };
+    let temporary = directory.join(format!(".{name}.{}.new", std::process::id()));
+    let written = std::fs::create_dir_all(directory)
+        .and_then(|()| std::fs::write(&temporary, json))
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        tracing::warn!(event = "seen_save_failed", file = name, %error, "Could not save {name}");
+    }
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Seen> {

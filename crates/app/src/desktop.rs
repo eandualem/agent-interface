@@ -17,6 +17,7 @@ mod draft;
 mod layout_edit;
 mod name;
 mod new_pane;
+mod notes;
 mod swarm_stage;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};

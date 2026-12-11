@@ -270,6 +270,8 @@ pub(super) struct NameField {
     /// The height a multiline field is drawn at instead of a composer's; its
     /// lines scroll to the caret within it.
     height: Option<f32>,
+    /// A multiline field that takes the height its parent gives it.
+    fills: bool,
     _blur: Subscription,
 }
 
@@ -304,6 +306,7 @@ impl NameField {
             bare: false,
             takes_images: false,
             height: None,
+            fills: false,
             _blur: blur,
         }
     }
@@ -376,6 +379,12 @@ impl NameField {
     /// a caller's one-line frame.
     pub fn with_height(mut self, height: f32) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// The same multiline field taking all the height its parent gives it.
+    pub fn filling(mut self) -> Self {
+        self.fills = true;
         self
     }
 
@@ -840,14 +849,17 @@ impl Render for NameField {
         div()
             .w_full()
             .min_w_0()
-            .h(px(if feedback {
-                self.height
-                    .unwrap_or(super::design::tokens().size.composer_field)
-            } else if search || self.bare {
-                super::design::tokens().size.jump_field
-            } else {
-                super::design::tokens().size.row - super::design::tokens().space.s8
-            }))
+            .when(self.fills, |field| field.flex_1().min_h_0())
+            .when(!self.fills, |field| {
+                field.h(px(if feedback {
+                    self.height
+                        .unwrap_or(super::design::tokens().size.composer_field)
+                } else if search || self.bare {
+                    super::design::tokens().size.jump_field
+                } else {
+                    super::design::tokens().size.row - super::design::tokens().space.s8
+                }))
+            })
             .text_color(super::design::colors().text)
             // A message field sits bare inside the conversation's composer frame.
             .when(!feedback && !self.bare, |field| {
