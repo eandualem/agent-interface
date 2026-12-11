@@ -30,6 +30,9 @@ const FILE: &str = "notes.json";
 
 /// The folder beside `notes.json` where the notes' images are kept.
 const IMAGES: &str = "notes-images";
+/// The file every copy of the app locks while it checks and writes the
+/// notes.
+const LOCK: &str = "notes.lock";
 
 /// How long typing goes on before what was typed is written.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
@@ -504,6 +507,15 @@ pub(super) fn flush() {
         return;
     };
     drop(book);
+    // Held by one copy of the app at a time, from the check below to the
+    // write, so two can't both pass the check and lose one's notes. Without
+    // it, as in a folder that can't be written, the check alone is left.
+    let _shared = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_file_name(LOCK))
+        .and_then(|file| file.lock().map(|()| file));
     // Another copy of the app wrote the file since: it is kept, not lost.
     let mut on_disk = lock(&ON_DISK);
     let theirs = stamp(&path);
@@ -2118,6 +2130,22 @@ mod tests {
         flush();
         assert!(std::fs::read_to_string(&path).unwrap().contains("more"));
         assert!(unsaved().is_none());
+    }
+
+    #[test]
+    fn another_copy_saving_the_notes_is_waited_for() {
+        let path = path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = std::fs::File::create(path.with_file_name(LOCK)).unwrap();
+        theirs.lock().unwrap();
+        book().add("", "mine", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        let saving = std::thread::spawn(flush);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!path.exists(), "written while another copy held the lock");
+        theirs.unlock().unwrap();
+        saving.join().unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("mine"));
     }
 
     #[gpui::test]

@@ -271,7 +271,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
     let mut waiting_for: Option<String> = None;
     loop {
         if interrupted.load(Ordering::Relaxed) && !root.join(status::STOP).exists() {
-            let _ = fs::write(root.join(status::STOP), "");
+            let _ = status::mark(&root, status::STOP);
         }
         let stop_asked = root.join(status::STOP).exists() || root.join("stop.json").exists();
         let exited = guard.try_wait().ok().flatten().map(|exit| exit.success());
@@ -629,8 +629,15 @@ pub fn gate(options: &Options) -> Result<(), String> {
 pub fn stop(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
     super::status::private_root(&root).map_err(|error| format!("{error}; nothing stopped"))?;
+    if !super::status::is_run(&root) {
+        return Err(format!(
+            "--root {} holds no stress run; nothing stopped",
+            root.display()
+        ));
+    }
     // The run, the guard and the supervisor all end on this file.
-    fs::write(root.join(super::status::STOP), "").map_err(|error| error.to_string())?;
+    super::status::mark(&root, super::status::STOP)
+        .map_err(|error| format!("{error}; nothing stopped"))?;
     let record = super::status::tear_down(&root, "stress stop");
     let outside = read_json(&root.join("app-stop.json"))
         .map(|report| report["outside_changed"].clone())
@@ -750,7 +757,7 @@ fn app_record(root: &Path) -> Result<(Value, PathBuf), String> {
     };
     let mut pid = read_pid();
     if pid.is_none() {
-        let _ = fs::write(root.join(ABANDONED), "");
+        let _ = super::status::mark(root, ABANDONED);
         let deadline = Instant::now() + LAUNCHER;
         while pid.is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -803,7 +810,17 @@ mod tests {
             assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
         }
         assert!(!root.join(super::super::status::STOP).exists());
-        // The private directory itself is stopped.
+        // A private directory without a run's records is not a fixture.
+        assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
+        fs::write(root.join(super::super::status::FILE), "{}").unwrap();
+        // A marker that links elsewhere is never written through.
+        let outside = parent.path().join("outside");
+        fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(super::super::status::STOP)).unwrap();
+        assert!(stop_in(&root).unwrap_err().contains("nothing stopped"));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        fs::remove_file(root.join(super::super::status::STOP)).unwrap();
+        // The run itself is stopped.
         stop_in(&root).unwrap();
         assert!(root.join(super::super::status::STOP).exists());
     }

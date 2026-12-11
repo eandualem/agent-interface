@@ -548,8 +548,8 @@ const TEARDOWN_LOCK: &str = "teardown.lock";
 pub fn tear_down(root: &Path, reason: &str) -> Value {
     // Published first, before any wait on tmux, so a launcher about to
     // start the app, and every load tool, stop at once.
-    let _ = fs::write(root.join(super::launch::ABANDONED), "");
-    let _ = fs::write(root.join(STOP), "");
+    let _ = mark(root, super::launch::ABANDONED);
+    let _ = mark(root, STOP);
     // One teardown at a time for a run, as the run, its launcher, the guard
     // and stress stop may all tear it down at once: a later one finds the
     // app already stopped and the first record kept, and adds only its own.
@@ -597,6 +597,27 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
         let _ = std::io::Write::write_all(&mut first, format!("{record:#}\n").as_bytes());
     }
     record
+}
+
+/// Create the empty marker `name` in `root`, never through a link there to
+/// a file elsewhere.
+pub fn mark(root: &Path, name: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join(name))
+        .map(drop)
+}
+
+/// Whether `root` holds a stress run's own records: its guard's status,
+/// the app's record or its registered servers, each itself, not a link.
+pub fn is_run(root: &Path) -> bool {
+    [FILE, "app.json", "app-pending.json", SERVERS]
+        .iter()
+        .any(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|info| !info.is_symlink()))
 }
 
 /// Refuses a `--root` that is not a directory private to this account, as

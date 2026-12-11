@@ -162,6 +162,8 @@ pub(super) struct Conversation {
     /// kept so a read marker that failed is asked again by the poll, which
     /// no longer redraws when nothing changed.
     painted: Option<u64>,
+    /// Where the open thread was last painted at its bottom, in the window.
+    thread_area: Option<gpui::Bounds<gpui::Pixels>>,
     /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
     /// that keep both unchanged does not notify the conversation panel.
     presented_draft: (bool, bool),
@@ -228,37 +230,55 @@ impl ImageCover {
 }
 
 /// The windows a quick view or Settings covers in this frame, each with the
-/// visibility of the quick view's own pane when one covers it alone. No
-/// thread behind the cover counts as read; one in that pane still does.
+/// visibility of the quick view's own pane when one covers it alone, and
+/// where it lies when only part of the window is covered. No thread behind
+/// the cover counts as read; one in that pane still does.
 #[derive(Default)]
-pub struct ReadCover(HashMap<gpui::WindowId, Option<Rc<Cell<bool>>>>);
+pub struct ReadCover(HashMap<gpui::WindowId, Cover>);
+
+/// A quick view or Settings over a window: the visibility of the quick
+/// view's own pane when it alone covers, and the part of the window it
+/// covers, none for all of it.
+type Cover = (Option<Rc<Cell<bool>>>, Option<gpui::Bounds<gpui::Pixels>>);
 
 impl gpui::Global for ReadCover {}
 
 impl ReadCover {
-    /// Note whether a quick view or Settings covers `window`, and the
-    /// visibility of the quick view's pane when it alone covers; a window
-    /// that goes passes `false`.
+    /// Note whether a quick view or Settings covers `window`, the
+    /// visibility of the quick view's pane when it alone covers, and the
+    /// part of the window it covers, none for all of it; a window that goes
+    /// passes `false`.
     pub fn set(
         window: gpui::WindowId,
         covered: bool,
         except: Option<Rc<Cell<bool>>>,
+        over: Option<gpui::Bounds<gpui::Pixels>>,
         cx: &mut App,
     ) {
         let covers = &mut cx.default_global::<Self>().0;
         if covered {
-            covers.insert(window, except);
+            covers.insert(window, (except, over));
         } else {
             covers.remove(&window);
         }
     }
 
     /// Whether a conversation in `window`, in the pane whose visibility is
-    /// `visible`, is covered.
-    pub fn covers(window: gpui::WindowId, visible: &Rc<Cell<bool>>, cx: &App) -> bool {
+    /// `visible`, whose thread was last drawn at `area`, is covered.
+    pub fn covers(
+        window: gpui::WindowId,
+        visible: &Rc<Cell<bool>>,
+        area: Option<gpui::Bounds<gpui::Pixels>>,
+        cx: &App,
+    ) -> bool {
         cx.try_global::<Self>()
             .and_then(|cover| cover.0.get(&window))
-            .is_some_and(|above| !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible)))
+            .is_some_and(|(above, over)| {
+                !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible))
+                    && over
+                        .zip(area)
+                        .is_none_or(|(over, area)| over.intersects(&area))
+            })
     }
 }
 
@@ -863,6 +883,7 @@ impl Conversation {
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
+            thread_area: None,
             presented_draft: (true, false),
             draft_images: Vec::new(),
             loading_images: 0,
@@ -1198,7 +1219,7 @@ impl Conversation {
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
         let covered = self.viewing.is_some()
             || ImageCover::covers(self.window_id, cx)
-            || ReadCover::covers(self.window_id, &self.visible, cx);
+            || ReadCover::covers(self.window_id, &self.visible, self.thread_area, cx);
         if !(self.open && self.shown()) || covered {
             return;
         }
