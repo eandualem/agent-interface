@@ -173,6 +173,9 @@ pub(super) struct Plans {
     since: u64,
     /// Counts changes of focus, so a lookup lands only where it was asked.
     moves: u64,
+    /// Held while a link's search should go on: replaced by a new search or
+    /// a change of focus, and dropped with the section, it stops the last.
+    search: Arc<()>,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -200,6 +203,8 @@ struct Frame {
     /// Finished directions of the plan in focus read with their work, as
     /// its pages hold them without: by author.
     details: Option<Arc<(String, Vec<Node>)>>,
+    /// Why a link's node looked for in the plan in focus is not shown.
+    lost: Option<Lost>,
     /// The item the keyboard is on where the plans are.
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
@@ -218,6 +223,45 @@ struct Older {
 }
 
 impl Frame {
+    /// Add a page of `author`'s older finished directions, read after
+    /// `before`, to the plan in focus: only onto the pages it was asked
+    /// after, not once another agent is in focus or the pages have moved.
+    /// Says whether it was added.
+    fn add_older(
+        &mut self,
+        author: &str,
+        before: String,
+        page: Vec<Node>,
+        next: Option<String>,
+    ) -> bool {
+        let Some(plan) = self
+            .plan
+            .as_deref()
+            .filter(|plan| plan.author_id == author && plan.closed.older.as_ref() == Some(&before))
+        else {
+            return false;
+        };
+        let (from, mut items) = match self.older.as_deref() {
+            Some(older) if older.author == author => (older.from.clone(), older.items.clone()),
+            _ => (before, Vec::new()),
+        };
+        items.extend(page.iter().cloned());
+        let mut plan = plan.clone();
+        plan.closed.items.extend(page);
+        plan.closed.older = next.clone();
+        if let Some((_, details)) = self.details.as_deref().filter(|(kept, _)| kept == author) {
+            fill(&mut plan, details);
+        }
+        self.older = Some(Arc::new(Older {
+            author: author.to_owned(),
+            from,
+            items,
+            next,
+        }));
+        self.plan = Some(Arc::new(plan));
+        true
+    }
+
     /// The plans as the section draws them.
     fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
         Tree {
@@ -419,6 +463,7 @@ impl Plans {
             reading_older: false,
             since: 0,
             moves: 0,
+            search: Arc::new(()),
             visible,
             _poll: poll,
         }
@@ -440,6 +485,8 @@ impl Plans {
             self.reveal = None;
             self.pending = None;
             self.moves += 1;
+            self.frame.lost = None;
+            self.search = Arc::new(());
         }
         if returning {
             self.refresh(cx);
@@ -516,6 +563,8 @@ impl Plans {
         let entered = focus.as_ref().and_then(|f| f.direction.as_ref())
             != self.frame.focus.as_ref().and_then(|f| f.direction.as_ref());
         self.frame.focus = focus;
+        self.frame.lost = None;
+        self.search = Arc::new(());
         self.moves += 1;
         // Copies read for directions left could be older than their pages.
         if entered {
@@ -612,93 +661,71 @@ impl Plans {
                         return;
                     }
                 };
-                let frame = &mut plans.frame;
-                // Only onto the pages it was asked after: not once another
-                // agent is in focus, or the pages have moved.
-                let Some(plan) = frame.plan.as_deref().filter(|plan| {
-                    plan.author_id == author && plan.closed.older.as_ref() == Some(&before)
-                }) else {
-                    return;
-                };
-                let (from, mut items) = match frame.older.as_deref() {
-                    Some(older) if older.author == author => {
-                        (older.from.clone(), older.items.clone())
-                    }
-                    _ => (before, Vec::new()),
-                };
-                items.extend(page.closed.items.iter().cloned());
-                let mut plan = plan.clone();
-                plan.closed.items.extend(page.closed.items);
-                plan.closed.older = page.closed.older.clone();
-                if let Some((_, details)) =
-                    frame.details.as_deref().filter(|(kept, _)| *kept == author)
+                if plans
+                    .frame
+                    .add_older(&author, before, page.closed.items, page.closed.older)
                 {
-                    fill(&mut plan, details);
+                    cx.notify();
                 }
-                frame.older = Some(Arc::new(Older {
-                    author,
-                    from,
-                    items,
-                    next: page.closed.older,
-                }));
-                frame.plan = Some(Arc::new(plan));
-                cx.notify();
             });
         })
         .detach();
     }
 
     /// Find `node` in the work of the focused plan's finished directions,
-    /// which its pages hold without, and focus it there.
-    fn find_finished(&mut self, node: String, cx: &mut Context<Self>) {
+    /// which its pages hold without, reading older pages of them as needed
+    /// and keeping those read, and focus it there; say so when it is not
+    /// found.
+    /// `again` is a search made once more, as the pages moved under the
+    /// first.
+    fn find_finished(&mut self, node: String, again: bool, cx: &mut Context<Self>) {
         let Some(plan) = self.frame.plan.clone() else {
             return;
         };
-        let directions: Vec<String> = plan
-            .closed
-            .items
-            .iter()
-            .filter(|direction| direction.work.is_none())
-            .map(|direction| direction.node_id.clone())
-            .collect();
-        if directions.is_empty() {
-            return;
-        }
+        self.search = Arc::new(());
+        let going = Arc::downgrade(&self.search);
+        let ended = going.clone();
         let (connection, author, moves) =
             (self.source.0.clone(), plan.author_id.clone(), self.moves);
+        let first = without_work(&plan.closed.items);
+        let older = plan.closed.older.clone();
         let find = cx.background_executor().spawn({
             let (author, node) = (author.clone(), node.clone());
-            async move {
-                for direction in directions {
-                    match content::plan_node(&connection, &author, &direction) {
-                        Ok(Some(detail)) if holds(&detail.node, &node) => {
-                            return Ok(Some(detail.node));
-                        }
-                        // A refused profile stops the search; another
-                        // failure only skips that direction.
-                        Err(error) if Error::refused(&error) => return Err(Error::Refused),
-                        _ => {}
-                    }
-                }
-                Ok(None)
-            }
+            async move { search(&connection, &author, &node, first, older, &going) }
         });
         cx.spawn(async move |this, cx| {
             let found = find.await;
             let _ = this.update(cx, |plans, cx| {
-                // Only where it was asked: the person has not moved since.
-                if plans.moves != moves {
+                // Only where it was asked: the person has not moved since, nor
+                // another search taken its place.
+                if plans.moves != moves || ended.strong_count() == 0 {
                     return;
                 }
-                let detail = match found {
-                    Ok(Some(detail)) => detail,
-                    Ok(None) => return,
+                let Search {
+                    node: found,
+                    pages,
+                    failed,
+                    further,
+                } = match found {
+                    Ok(search) => search,
                     Err(error) => {
-                        if plans.fail(error) {
-                            cx.notify();
-                        }
+                        plans.fail(error);
+                        plans.frame.lost = Some(Lost::Failed(error));
+                        cx.notify();
                         return;
                     }
+                };
+                for (before, items, next) in pages {
+                    plans.frame.add_older(&author, before, items, next);
+                }
+                let Some(detail) = found else {
+                    plans.frame.lost = Some(match failed {
+                        Some(error) => Lost::Failed(error),
+                        None if further => Lost::Further,
+                        None => Lost::Missing,
+                    });
+                    cx.notify();
+                    return;
                 };
                 plans.frame.keep_detail(&author, detail);
                 let Some(mut plan) = plans
@@ -715,8 +742,11 @@ impl Plans {
                 }
                 let place = place_of(&plan, &node);
                 plans.frame.plan = Some(Arc::new(plan));
-                if let Some((focus, step)) = place {
-                    plans.land(focus, step, cx);
+                match place {
+                    Some((focus, step)) => plans.land(focus, step, cx),
+                    // A refresh moved the pages the search read past: once more.
+                    None if !again => plans.find_finished(node, true, cx),
+                    None => plans.frame.lost = Some(Lost::Missing),
                 }
                 cx.notify();
             });
@@ -865,7 +895,16 @@ impl Plans {
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
-                let changed = self.frame.apply(read);
+                let before = self.frame.focus.clone();
+                let mut changed = self.frame.apply(read);
+                // A plan gone from under the focus moved it: a link's search
+                // for there ends, and what it said goes.
+                if self.frame.focus != before {
+                    changed = true;
+                    self.moves += 1;
+                    self.search = Arc::new(());
+                    self.frame.lost = None;
+                }
                 // A node asked for before this read: one that cannot be
                 // placed now is dropped, not kept for a later read to jump
                 // to. Taken first, as a reveal below may ask for another.
@@ -885,7 +924,7 @@ impl Plans {
                         Some((focus, step)) => {
                             self.land(focus, step, cx);
                         }
-                        None => self.find_finished(node, cx),
+                        None => self.find_finished(node, false, cx),
                     }
                 }
                 // A direction that finished while in focus is read with its
@@ -993,6 +1032,135 @@ fn holds(direction: &Node, node: &str) -> bool {
         || direction.below().iter().any(|work| {
             work.node_id == node || work.below().iter().any(|step| step.node_id == node)
         })
+}
+
+/// The most older pages of finished directions a link's search reads.
+const SEARCH_PAGES: usize = 20;
+
+/// What a search for a link's node in finished directions came to.
+struct Search {
+    /// The direction holding it, read with its work.
+    node: Option<Node>,
+    /// The older pages read on the way: where each starts, its directions
+    /// and where the next starts.
+    pages: Vec<(String, Vec<Node>, Option<String>)>,
+    /// Why part of the search could not be read.
+    failed: Option<Error>,
+    /// Older pages are left past the most it reads.
+    further: bool,
+}
+
+/// Why a link's node is not shown in the plan in focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// Not in any of its finished directions.
+    Missing,
+    /// Not in the newest [`SEARCH_PAGES`] older pages read for it, with
+    /// older ones left.
+    Further,
+    /// Part of the plan could not be read.
+    Failed(Error),
+}
+
+impl Lost {
+    fn message(self) -> String {
+        match self {
+            Self::Missing => "The part of this plan the link points to was not found. \
+                              It may have been removed."
+                .to_owned(),
+            Self::Further => format!(
+                "The part of this plan the link points to was not found in the \
+                 {SEARCH_PAGES} older pages of finished directions read for it. \
+                 Older finished directions remain."
+            ),
+            Self::Failed(error) => format!(
+                "The part of this plan the link points to could not be read. {}",
+                error.message()
+            ),
+        }
+    }
+}
+
+/// The IDs of `directions` whose pages hold them without their work.
+fn without_work(directions: &[Node]) -> Vec<String> {
+    directions
+        .iter()
+        .filter(|direction| direction.work.is_none())
+        .map(|direction| direction.node_id.clone())
+        .collect()
+}
+
+/// Search the finished `directions` of `author`'s plan for `node`, then the
+/// older pages from `older` on, while `going` is held. A refused profile
+/// stops it; another failure skips that direction, or ends the search at
+/// that page, and is said.
+fn search(
+    connection: &Connection,
+    author: &str,
+    node: &str,
+    mut directions: Vec<String>,
+    mut older: Option<String>,
+    going: &std::sync::Weak<()>,
+) -> Result<Search, Error> {
+    let mut searched = Search {
+        node: None,
+        pages: Vec::new(),
+        failed: None,
+        further: false,
+    };
+    let failed = |searched: &mut Search, error: content::Error| {
+        if Error::refused(&error) {
+            return Err(Error::Refused);
+        }
+        searched.failed = Some(Error::of(error));
+        Ok(())
+    };
+    loop {
+        for direction in directions {
+            if going.strong_count() == 0 {
+                return Ok(searched);
+            }
+            match content::plan_node(connection, author, &direction) {
+                Ok(Some(detail)) if holds(&detail.node, node) => {
+                    searched.node = Some(detail.node);
+                    return Ok(searched);
+                }
+                Err(error) => failed(&mut searched, error)?,
+                _ => {}
+            }
+        }
+        if searched.pages.len() == SEARCH_PAGES {
+            searched.further = older.is_some();
+            return Ok(searched);
+        }
+        let Some(before) = older.take().filter(|_| going.strong_count() > 0) else {
+            return Ok(searched);
+        };
+        match content::agent_plan(connection, author, Some(&before)) {
+            Ok(Some(page)) => {
+                // One read with its work on the page needs no other read.
+                if let Some(direction) = page.closed.items.iter().find(|d| holds(d, node)) {
+                    searched.node = Some(direction.clone());
+                }
+                directions = without_work(&page.closed.items);
+                // A page that leads back to one read ends the search.
+                older = page.closed.older.clone().filter(|next| {
+                    *next != before && searched.pages.iter().all(|(read, ..)| read != next)
+                });
+                searched
+                    .pages
+                    .push((before, page.closed.items, older.clone()));
+                if searched.node.is_some() {
+                    return Ok(searched);
+                }
+            }
+            Ok(None) => return Ok(searched),
+            Err(error) => {
+                failed(&mut searched, error)?;
+                return Ok(searched);
+            }
+        }
+    }
 }
 
 /// Give `plan`'s finished directions the work read for them.
@@ -1139,6 +1307,10 @@ pub(super) fn body(
             None,
         ))
     });
+    // A link's node that is not shown in the plan, and why.
+    let lost = frame
+        .lost
+        .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
     // A link chosen here that could not be opened.
     let link = pane
         .reports
@@ -1150,6 +1322,7 @@ pub(super) fn body(
         .flex_col()
         .size_full()
         .children(stale)
+        .children(lost)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::plain_frame(
@@ -1176,7 +1349,7 @@ mod tests {
     };
     use agent_interface_core::{View, ViewKind};
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     const AGENT_PLANS_FIXTURE: &str =
         include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
@@ -1421,6 +1594,65 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn a_link_into_an_older_page_of_finished_directions_is_found_or_said_missing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // The first page holds no finished direction; the next holds the one
+        // whose work the link names.
+        let plan: Value = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
+        let mut first = plan.clone();
+        first["closed"]["items"] = json!([]);
+        first["closed"]["older"] = json!("c1");
+        let mut h = PlansHarness::open(cx, "plans-older-link", |backbone| {
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::ok(&first),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20&before=c1"),
+                FakeReply::ok(&plan),
+            );
+        });
+        let reveal = |h: &mut PlansHarness, node: &str| {
+            let node = node.to_owned();
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.reveal(BUILDER_ID.into(), Some(node), cx)
+                    });
+                })
+                .unwrap();
+        };
+        reveal(&mut h, WORK_GUIDED_SETUP);
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans.as_ref().is_some_and(|p| {
+                p.read(cx).frame.focus.as_ref().is_some_and(|focus| {
+                    focus.direction.as_deref() == Some(DIRECTION_CLOSED_FIRST_RUN)
+                })
+            })
+        });
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().unwrap().read(cx);
+                let plan = plans.frame.plan.as_deref().unwrap();
+                assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
+                assert_eq!(plans.frame.lost, None);
+            })
+            .unwrap();
+
+        reveal(&mut h, "019b0d4e0000ffff7a108b203c40d5e6");
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans
+                .as_ref()
+                .is_some_and(|p| p.read(cx).frame.lost == Some(Lost::Missing))
+        });
         h.finish();
     }
 

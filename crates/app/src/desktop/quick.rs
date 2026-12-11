@@ -489,6 +489,14 @@ impl Browser {
         panel.filter(|_| self.quick.open.is_some())
     }
 
+    /// Where the quick view shown lies in the window as last measured, read
+    /// when asked, so a read decided after this frame sees where it is now.
+    pub(super) fn quick_panel_lies(&self) -> Option<views::Lies> {
+        self.quick.open?;
+        let drawn = self.quick.drawn.clone();
+        Some(Rc::new(move || drawn.get()[0]))
+    }
+
     /// Whether the quick view shown is being moved or sized: a press not
     /// yet moved is still a click.
     pub(super) fn quick_gesture_active(&self) -> bool {

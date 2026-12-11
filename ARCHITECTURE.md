@@ -1119,15 +1119,19 @@ in their order, and anywhere else the paths are pasted as for a terminal.
 Edits are written about 400 ms after typing pauses,
 on the background executor, and at once when the app quits, owner-only; a
 failed write is tried again at the next, and the pad says why it failed
-until one succeeds. There is no lock between two app processes: the file's
-modification time and length are remembered at each read and write, and a
+until one succeeds. Each write holds an advisory lock on `notes.lock`
+(owner-only) beside it, so two app processes check and write in turn; one
+that can't take it within 2 seconds is not written and is tried again like a
+failed write. The file's modification time, length and inode are remembered
+at each write and just before the read at launch, and a
 file changed since by another process is hard-linked (copied on a disk
 without links) as `notes.json.replaced-<seconds>[-<n>]` (a new name, never
 over an earlier copy, and once per version of that file however often the
 write is retried) before this one writes, so neither loses what it saved and
-a failed write leaves `notes.json` whole. Two processes saving at the same instant can
-still both pass the check; the last rename wins. A `notes.json` that can't be
-read is first renamed to an unused `notes.json.unreadable-<seconds>-<pid>[-<n>]`
+a failed write leaves `notes.json` whole. A `notes.json` that can't be
+read is read again holding the lock (tried once, as it is read on the UI
+thread; without it the file is left alone and never written over), then
+renamed to an unused `notes.json.unreadable-<seconds>-<pid>[-<n>]`
 (the process ID, so two copies of the app never pick one name), and one
 that can't be moved either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open
@@ -1335,7 +1339,11 @@ one at a time while its panel is shown, those the person chose first, then the
 newest. Only thumbnails are kept, of the thread's 48 newest images and up to
 8 older ones chosen; others show a button that reads them. Thumbnails leave the
 window's atlas once the thread no longer keeps them or the conversation is no
-longer shown or its panel closes; the draft keeps its own. Read marks wait while a full view covers the window.
+longer shown or its panel closes; the draft keeps its own. Read marks wait while a full view covers the window,
+and while Settings or a quick view with the keys is open. A quick view worked beside covers only
+where it lies: read marks wait while its panel, where it was last measured when the read is
+decided (none yet covers all), overlaps the thread as last painted (a conversation in
+that quick view itself is still read).
 `conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or
 WebP, converting other formats the `image` crate reads to PNG a few kilobytes at
 a time, so one too large to send stops being encoded once it is, and decodes every
@@ -2515,7 +2523,11 @@ it is read whole, since the fleet holds no steps. Plans read through the pane,
 like the record readers, so their text can be selected and copied; they have
 no conversation panel of their own. Plan frames reject another profile's
 deferred result, and a read asked for an earlier focus. A link to a node in a
-finished direction's work is found by reading those directions' work, and a
+finished direction's work is found by reading those directions' work, and
+then older pages of them (up to 20, kept as if **Older finished directions**
+had read them); a node found nowhere, past those pages, or behind a read that
+failed is said above the plan. A search stops once focus moves or another
+starts, and is made once more when a refresh moved the pages it read. A
 document or response link chosen in Plans opens only while Plans are still
 where it was chosen. A direction open from older pages stays in focus when a
 newly finished direction moves the pages, until they are read again. The item

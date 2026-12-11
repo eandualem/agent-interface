@@ -30,6 +30,9 @@ const FILE: &str = "notes.json";
 
 /// The folder beside `notes.json` where the notes' images are kept.
 const IMAGES: &str = "notes-images";
+/// The file every copy of the app locks while it checks and writes the
+/// notes.
+const LOCK: &str = "notes.lock";
 
 /// How long typing goes on before what was typed is written.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
@@ -404,6 +407,9 @@ impl Book {
 }
 
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
+    // Taken before the read: a file another copy writes between the two is
+    // then seen as changed and kept aside, never taken as the one read.
+    *lock(&ON_DISK) = path().and_then(|path| stamp(&path));
     let (mut book, writable) =
         path().map_or_else(|| (Book::default(), true), |path| load_from(&path));
     KEEP_OFF.store(!writable, Ordering::SeqCst);
@@ -412,9 +418,6 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
     // file kept aside as unreadable, or with no notes at all.
     if writable && !book.notes.is_empty() {
         sweep_images(&book);
-    }
-    if let Some(path) = path() {
-        *lock(&ON_DISK) = stamp(&path);
     }
     Mutex::new(book)
 });
@@ -450,12 +453,46 @@ fn book() -> std::sync::MutexGuard<'static, Book> {
     lock(&BOOK)
 }
 
-/// When a file was last changed and how long it is.
-type Stamp = (std::time::SystemTime, u64);
+/// When a file was last changed, how long it is and which file it is: each
+/// write replaces the file, so a new one has a new inode however coarse the
+/// disk's times.
+type Stamp = (std::time::SystemTime, u64, u64);
 
 fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some((meta.modified().ok()?, meta.len(), meta.ino()))
+}
+
+/// How long a save waits for another copy of the app to finish its own.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Lock `notes.lock` beside `path`, owner-only, waiting at most `wait` for
+/// another copy of the app to let it go.
+fn lock_notes(path: &std::path::Path, wait: Duration) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path.with_file_name(LOCK))?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::other("another copy of the app is saving"));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 /// Why the notes are not all on disk, said as the pad says it.
@@ -479,9 +516,7 @@ fn save_soon(cx: &mut App) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             SAVING.store(false, Ordering::SeqCst);
-            let before = unsaved();
-            cx.background_executor().spawn(async { flush() }).await;
-            if unsaved() != before {
+            if cx.background_executor().spawn(async { flush() }).await {
                 cx.update(|cx| cx.refresh_windows());
             }
         })
@@ -489,9 +524,19 @@ fn save_soon(cx: &mut App) {
     }
 }
 
-/// Write what changed now, as when the app quits.
-pub(super) fn flush() {
+/// Write what changed now, as when the app quits. Says whether why the
+/// notes are not saved changed, as the pads say it.
+pub(super) fn flush() -> bool {
     let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Compared while no other write runs, so one that waited here is not
+    // judged by what the write before it left.
+    let before = lock(&UNSAVED).clone();
+    write_now();
+    *lock(&UNSAVED) != before
+}
+
+/// [`flush`], holding the write.
+fn write_now() {
     // Nothing changed, as when Notes was never opened: the file is not read.
     if !DIRTY.load(Ordering::SeqCst) {
         return;
@@ -504,6 +549,17 @@ pub(super) fn flush() {
         return;
     };
     drop(book);
+    // Held by one copy of the app at a time, from the check below to the
+    // write, so two can't both pass the check and lose one's notes; not
+    // written without it.
+    let _shared = match lock_notes(&path, LOCK_WAIT) {
+        Ok(file) => file,
+        Err(error) => {
+            *lock(&UNSAVED) = Some(format!("Not saved: {error}"));
+            DIRTY.store(true, Ordering::SeqCst);
+            return;
+        }
+    };
     // Another copy of the app wrote the file since: it is kept, not lost.
     let mut on_disk = lock(&ON_DISK);
     let theirs = stamp(&path);
@@ -723,17 +779,33 @@ fn keep_image(note: u64, n: u32, source: views::ImageSource) -> Result<Kept, Str
 
 /// The notes kept at `path`, and whether it may be written. A file there
 /// that can't be read is first kept under another name, so the notes saved
-/// next lose nothing; one that can't be moved either is left alone.
+/// next lose nothing; one that can't be moved either is left alone. It is
+/// read again holding the lock before it is moved, so a copy of the app
+/// that saved meanwhile keeps what it saved.
 fn load_from(path: &std::path::Path) -> (Book, bool) {
-    let error = match std::fs::read(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (Book::default(), true);
+    let read = || match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
+        Err(error) => Err(error.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+    };
+    if let Ok(book) = read() {
+        return (book, true);
+    }
+    // Tried once: this is read on the UI thread.
+    let _shared = match lock_notes(path, Duration::ZERO) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(event = "notes_unreadable", %error, "Could not lock notes.json");
+            return (Book::default(), false);
         }
-        Err(error) => error.to_string(),
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(book) => return (book, true),
-            Err(error) => error.to_string(),
-        },
+    };
+    let error = match read() {
+        Ok(book) => {
+            // Saved meanwhile by another copy: this is the file read now.
+            *lock(&ON_DISK) = stamp(path);
+            return (book, true);
+        }
+        Err(error) => error,
     };
     let kept = keep_aside(path, "unreadable", true);
     tracing::warn!(
@@ -2070,7 +2142,9 @@ mod tests {
         );
         let kept: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|kept| kept.file_name() != Some(LOCK.as_ref()))
+            .map(|kept| std::fs::read(kept).unwrap())
             .collect();
         assert_eq!(kept, [b"{\"notes\": [ broken".to_vec()]);
     }
@@ -2118,6 +2192,34 @@ mod tests {
         flush();
         assert!(std::fs::read_to_string(&path).unwrap().contains("more"));
         assert!(unsaved().is_none());
+    }
+
+    #[test]
+    fn another_copy_saving_the_notes_is_waited_for() {
+        let path = path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = std::fs::File::create(path.with_file_name(LOCK)).unwrap();
+        theirs.lock().unwrap();
+        book().add("", "mine", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        let saving = std::thread::spawn(flush);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!path.exists(), "written while another copy held the lock");
+        // What the other copy writes before letting go is checked, and kept.
+        std::fs::write(&path, r#"{"notes": []}"#).unwrap();
+        theirs.unlock().unwrap();
+        saving.join().unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("mine"));
+        let kept = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("notes.json.replaced-")
+            });
+        assert!(kept, "the other copy's notes were not kept");
     }
 
     #[gpui::test]

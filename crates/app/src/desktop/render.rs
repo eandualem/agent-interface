@@ -52,7 +52,7 @@ impl Render for Browser {
                 cx.on_release(move |_, cx| {
                     agent_status::window_shown(id, None, cx);
                     views::ImageCover::set(id, false, cx);
-                    views::ReadCover::set(id, false, None, cx);
+                    views::ReadCover::set(id, false, None, None, cx);
                 }),
             ));
         }
@@ -888,6 +888,7 @@ impl Render for Browser {
                 .is_some_and(|quick| quick.read(cx).covers_window(cx)));
         // No conversation behind it counts as read while an image, a quick
         // view or Settings covers it; one in the quick view itself does.
+        // A quick view worked beside covers only where it lies.
         let id = window.window_handle().window_id();
         views::ImageCover::set(id, covered, cx);
         let except = self
@@ -895,8 +896,9 @@ impl Render for Browser {
             .is_none()
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
-        let read_covered = self.quick.keyed() || self.settings.is_some();
-        views::ReadCover::set(id, read_covered, except, cx);
+        let whole = self.quick.keyed() || self.settings.is_some();
+        let beside = (!whole).then(|| self.quick_panel_lies()).flatten();
+        views::ReadCover::set(id, whole || beside.is_some(), except, beside, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.

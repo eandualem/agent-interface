@@ -1764,7 +1764,7 @@ fn no_chat_under_a_quick_view_counts_as_read_but_one_in_it_does(cx: &mut TestApp
         vcx.refresh().expect("draw");
         window
             .update(vcx, |_, window, cx| {
-                ReadCover::covers(window.window_handle().window_id(), visible, cx)
+                ReadCover::covers(window.window_handle().window_id(), visible, None, cx)
             })
             .expect("read cover")
     };

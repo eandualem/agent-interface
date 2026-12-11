@@ -1446,7 +1446,10 @@ until you choose it. Choose a step to read its note and links. A direction or
 work item still in outline says so, and when its steps will be written. Choose a tag such as **Waits on** to open the other agent's
 work, or a decision to open it in Waiting on You. **Look back** shows an
 agent's finished directions, each with its work once opened, and **Older
-finished directions** reads further back. The path in the bar and **Esc** go
+finished directions** reads further back. A link to work under an older
+finished direction reads back through up to 20 more pages of finished
+directions until it finds it, and says so if it is no longer in the plan,
+was not found in those pages while older ones remain, or could not be read. The path in the bar and **Esc** go
 back out one level at a time. On the keyboard, the arrow keys move through
 what is shown (agents, directions, work items or steps) and **Enter** opens
 it.
