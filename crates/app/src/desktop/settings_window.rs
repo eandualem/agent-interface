@@ -2032,8 +2032,10 @@ mod tests {
 
         window
             .update(vcx, |browser, window, cx| {
-                browser.workspace_menu = true;
+                // Jump closes menus as it opens: open the menu after it.
                 browser.open_jump(point(px(40.0), px(40.0)), window, cx);
+                browser.workspace_menu = true;
+                assert!(browser.jump.is_some());
             })
             .unwrap();
         open(vcx);
