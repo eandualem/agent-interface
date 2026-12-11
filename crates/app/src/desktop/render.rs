@@ -771,9 +771,16 @@ impl Render for Browser {
                                     // kept open, Settings keeps the keyboard.
                                     let had_settings = browser.settings.is_some();
                                     browser.dismiss_settings_for_page(cx);
+                                    // Kept open, it takes the native keyboard back,
+                                    // unless the window is not in use: a report from
+                                    // a page there must not take another window's
+                                    // keyboard. (On X11 a press on the page leaves
+                                    // GPUI's window inactive: the page keeps the keys.)
                                     if browser.settings.is_some() {
-                                        for (view, _) in browser.views.values() {
-                                            view.read(cx).focus_native();
+                                        if window.is_window_active() {
+                                            for (view, _) in browser.views.values() {
+                                                view.read(cx).focus_native();
+                                            }
                                         }
                                         return;
                                     }
@@ -894,8 +901,10 @@ impl Render for Browser {
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
         // A quick view's menu can reach past the panel cut out of the pages.
+        // A note held is drawn over everything it passes, as a pane moved is.
         let occluded = self.web_content_occluded()
             || covered
+            || self.note_dragging(cx)
             || self
                 .quick
                 .shown()

@@ -917,10 +917,11 @@ impl Browser {
                             // its own presses; the view's keys wait for it.
                             // A press on or beside its open menu, which can
                             // reach past the panel, is the view's own.
-                            let menu = browser
-                                .quick
-                                .shown()
-                                .is_some_and(|quick| quick.read(cx).menu_open(cx));
+                            // So is one on a full-window image it shows.
+                            let menu = browser.quick.shown().is_some_and(|quick| {
+                                let quick = quick.read(cx);
+                                quick.menu_open(cx) || quick.covers_window(cx)
+                            });
                             if browser.settings.is_none()
                                 && browser.profile_picker.is_none()
                                 && !menu
@@ -951,34 +952,34 @@ impl Browser {
         .left_0()
         .size_full();
         let browser = cx.entity().downgrade();
-        let follow = self.quick.gesture.is_some().then(|| {
-            gpui::canvas(
-                |_, _, _| (),
-                move |_, (), window, _| {
-                    let moving = browser.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                        if phase == gpui::DispatchPhase::Capture {
-                            let _ = moving
-                                .update(cx, |browser, cx| browser.quick_gesture_moved(event, cx));
-                        }
-                    });
-                    let ending = browser.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if phase == gpui::DispatchPhase::Capture
-                            && let Ok(true) = ending.update(cx, |browser, cx| {
-                                browser.quick_gesture_ended(event.position, cx)
-                            })
-                        {
-                            // A panel moved by its header is not also a
-                            // click on what is under the pointer there.
-                            cx.stop_propagation();
-                        }
-                    });
-                },
-            )
-            .absolute()
-            .size_full()
-        });
+        // Always followed, so a press and release within one frame, before
+        // a gesture's frame is drawn, still ends it.
+        let follow = gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moving = browser.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ =
+                            moving.update(cx, |browser, cx| browser.quick_gesture_moved(event, cx));
+                    }
+                });
+                let ending = browser.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && let Ok(true) = ending.update(cx, |browser, cx| {
+                            browser.quick_gesture_ended(event.position, cx)
+                        })
+                    {
+                        // A panel moved by its header is not also a
+                        // click on what is under the pointer there.
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         div()
             .id("quick-layer")
             .absolute()
@@ -996,7 +997,7 @@ impl Browser {
             .child(measure)
             .child(watch)
             .child(panel)
-            .children(follow)
+            .child(follow)
             .into_any_element()
     }
 
@@ -1189,6 +1190,9 @@ impl Browser {
 
     /// The press on the panel is let go at `at`; whether it moved or sized it.
     fn quick_gesture_ended(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.quick.gesture.is_none() {
+            return false;
+        }
         self.quick_gesture_to(at, cx);
         let moved = self
             .quick
@@ -1265,10 +1269,10 @@ impl Browser {
         self.note_under(NoteUnder::Input(input), over, cx);
     }
 
-    /// A note held over an input is let go in pane `pane`: kept for the
-    /// input to say whether it took the note.
+    /// A note held is let go in pane `pane`: kept for an input there to
+    /// say whether it took the note.
     pub(super) fn note_let_go_in(&mut self, pane: &str) {
-        if matches!(self.quick.note_drag, Some(Some(NoteUnder::Input(_)))) {
+        if self.quick.note_drag.is_some() {
             self.quick.note_drop_pane = Some(pane.to_owned());
         }
     }

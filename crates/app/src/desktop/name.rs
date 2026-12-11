@@ -681,11 +681,12 @@ impl NameField {
         }
         let by = event.delta.pixel_delta(self.line_height).y;
         let scroll = (self.scroll - by).clamp(px(0.), most);
+        // At its end, the wheel goes on to what is around it.
         if scroll != self.scroll {
             self.scroll = scroll;
             cx.notify();
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
     }
 
     fn paint_feedback(

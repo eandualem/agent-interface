@@ -1055,15 +1055,18 @@ Interactions opened in Decisions) is deferred and
 can reach past the panel, so pages are hidden while one is open
 (`ViewPane::menu_open`), as for any other popover, and a press while one
 is open stays the view's. A full-window image opened in the quick view
-hides them too, as one opened in a pane does. A
+hides them too, as one opened in a pane does, and so does a note held in
+a drag, which is drawn over everything it passes. A
 press on a page beside Settings reaches only the page, which reports it
 (`ViewEvent::Focus`); a report is acted on only while that page is shown
 (not hidden nor parked) in a shown window. Not only in the active window:
 on X11 the pressed page takes the X focus, and GPUI then counts its window
-inactive. It closes Settings as a press beside it does, but
+inactive. Kept open, Settings takes the native keyboard back only in the
+active window, so a report from a page in a window not in use never takes
+another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
-and it takes the keys from a quick view. Settings, open or kept open, takes
-the native keyboard back from the page (`focus_native`), and so does a press
+and it takes the keys from a quick view. Settings takes the native keyboard
+back from the page as it opens (`focus_native`), and so does a press
 in the quick view after a press on a page (`release_native`).
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,

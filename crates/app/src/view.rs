@@ -923,7 +923,7 @@ impl TerminalView {
     /// The pane what is let go at `at` is pasted into: the drawn pane under
     /// it, else, on the inset or a divider, the pane typed in, if drawn.
     pub fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
-        if self.panes().is_finished() {
+        if self.panes().is_finished() || self.panes().read_only() {
             return None;
         }
         let grid = self.grid.borrow();
@@ -948,10 +948,13 @@ impl TerminalView {
         let Some(input) = self.drop_target(window.mouse_position()) else {
             return false;
         };
-        self.input = Some(input);
-        window.focus(&self.focus, cx);
-        cx.emit(Focus);
+        // Only a paste taken moves the keys to the pane.
         let pasted = self.send_input(input, Input::Paste(text), cx);
+        if pasted {
+            self.input = Some(input);
+            window.focus(&self.focus, cx);
+            cx.emit(Focus);
+        }
         cx.notify();
         pasted
     }
