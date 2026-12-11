@@ -366,10 +366,11 @@ impl Render for Profiles {
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
-            .child(ui::group_title(
-                "Profiles",
-                "Each one keeps its own agents, skills and policies.",
-            ))
+            // Settings' header names the page.
+            .child(
+                ui::text(div().text_color(c.muted), &t.text.status)
+                    .child("Each one keeps its own agents, skills and policies."),
+            )
             .children(renew.map(|card| div().pb(px(t.space.s8)).child(card)));
         match &self.list {
             List::Loading => page = page.child(ui::group_note("Loading profiles…")),

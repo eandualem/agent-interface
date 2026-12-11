@@ -160,7 +160,11 @@ rename or attach (those that don't fit give way, the last first), and the
 **Agents** switch, which shows or hides the agents section.
 
 In a workspace with a profile, the status row also opens quick views over the
-panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**.
+panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**, and
+**Team** once you switch it on. **Settings → Status row** chooses which views
+the row shows and in what order (drag one to move it), and whether it shows your
+presence, the **Agents** switch and **Saved**; saving and its problems always
+show. A view switched off there still opens in a pane.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and again, Escape, the down arrow in its corner or a click
@@ -185,8 +189,10 @@ Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
-Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
-and Pro pages; in a narrow window its pages are a rail of icons. It offers a theme, the interface size,
+Settings (Command-comma) opens lifted over the window, as tall as the page it
+shows, with General, Appearance, Status row, Shortcuts, Agents, Profiles and
+Pro pages; in a narrow window its pages are a rail of icons. Escape, its close
+button or a click beside it closes it. It offers a theme, the interface size,
 the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **On hover** or **Off**) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
@@ -245,8 +251,8 @@ colours remain from the previous theme, finish the current work and restart
 that program when convenient; changing the app theme does not restart running
 sessions. In **Settings → Shortcuts**, commands are grouped by Workspaces, Tabs
 and Panes, with separate Navigation, Terminal and Application groups. Click
-**Change** beside a shortcut and press the new keys. Changes apply and save
-immediately; Escape or **Cancel** stops editing. A conflict is shown beside
+a shortcut's keys and press the new ones. Changes apply and save
+immediately; Escape or a second click stops editing. A conflict is shown beside
 the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
 at the bottom resets them all. Rows marked **Fixed** cannot be changed in this editor. If a new
 Close or Detach default conflicts with a saved shortcut after an upgrade, your

@@ -1,5 +1,5 @@
-//! Quick views: Decisions, Responses, Access, Usage and Activity, opened from
-//! the status row and lifted over the panes, closed as easily. Each is the
+//! Quick views: Decisions, Responses, Access, Usage, Activity and Team, opened
+//! from the status row and lifted over the panes, closed as easily. Each is the
 //! view a pane shows, kept while the workspace's profile stays, so it opens
 //! again where it was left; pop out moves it into a pane.
 
@@ -38,16 +38,18 @@ pub(super) enum Quick {
     Access,
     Usage,
     Activity,
+    Team,
 }
 
 impl Quick {
-    /// In the order the status row shows them.
-    pub(super) const ALL: [Self; 5] = [
+    /// In the status row's first order.
+    pub(super) const ALL: [Self; 6] = [
         Self::Decisions,
         Self::Responses,
         Self::Access,
         Self::Usage,
         Self::Activity,
+        Self::Team,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -57,6 +59,31 @@ impl Quick {
             Self::Access => "Access",
             Self::Usage => "Usage",
             Self::Activity => "Activity",
+            Self::Team => "Team",
+        }
+    }
+
+    /// Its name in the settings file.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Decisions => "decisions",
+            Self::Responses => "responses",
+            Self::Access => "access",
+            Self::Usage => "usage",
+            Self::Activity => "activity",
+            Self::Team => "team",
+        }
+    }
+
+    /// What it shows, as Settings says.
+    pub(super) fn about(self) -> &'static str {
+        match self {
+            Self::Decisions => "What agents are waiting on you for",
+            Self::Responses => "Answers to what you asked, and follow-ups",
+            Self::Access => "What each agent and browser may reach",
+            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Activity => "When agents worked and what was delivered",
+            Self::Team => "Start and stop agents",
         }
     }
 
@@ -76,6 +103,7 @@ impl Quick {
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
             Self::Activity => ViewKind::Activity,
+            Self::Team => ViewKind::Team,
         })
     }
 }
@@ -160,10 +188,13 @@ impl Counts {
         })
     }
 
+    /// Read while `active`, each count only while the status row shows it.
     fn set_active(&self, active: bool) {
+        let chosen = super::settings::status_row();
+        let shows = |kind| active && chosen.shown().any(|shown| shown == kind);
         if let Some((decisions, responses)) = &self.sources {
-            decisions.set_active(active);
-            responses.set_active(active);
+            decisions.set_active(shows(Quick::Decisions));
+            responses.set_active(shows(Quick::Responses));
         }
     }
 
@@ -538,7 +569,13 @@ impl Browser {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
         let owner = connection.map(|c| c.connection_key());
-        if owner.is_none() || self.profile_content_unavailable() {
+        // A view switched off in Settings leaves the row, so it closes.
+        let switched_off = self.quick.open().is_some_and(|open| {
+            !super::settings::status_row()
+                .shown()
+                .any(|kind| kind == open)
+        });
+        if owner.is_none() || self.profile_content_unavailable() || switched_off {
             self.close_quick(cx);
         }
         self.forget_quick_views_of_other_profiles(owner, cx);

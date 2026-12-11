@@ -57,7 +57,7 @@ impl Render for WorkspaceDrag {
 
 /// What follows the pointer: see-through, so the line under it shows where
 /// the item will land.
-fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpui::Div> {
+pub(super) fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpui::Div> {
     ui::row(id, true)
         .bg(colors().panel)
         .text_color(colors().text)

@@ -1,6 +1,7 @@
-//! The status row under the panes: the profile's presence and what its
-//! agents run in the background, or the mode you are in; the keys for the
-//! current mode, the agents toggle and the saved state.
+//! The status row under the panes: the profile's presence, the agents
+//! switch and the quick views Settings chooses, and what its agents run in
+//! the background, or the mode you are in; the keys for the current mode and
+//! the saved state.
 
 use agent_interface_roster::profiles::{AddError, presence::PresenceState};
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -160,6 +161,7 @@ impl Browser {
             .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
         let mut background = None;
+        let chosen = super::settings::status_row();
         let editing = self
             .editing
             .as_ref()
@@ -208,10 +210,15 @@ impl Browser {
             ];
         } else if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
             if model.workspace().is_some() {
+                // The rule before the quick views follows what comes first.
+                let mut leading = false;
                 // Where you are shows in the panel; this row says what you
-                // can set and what runs. First the profile's presence, which
-                // only the person sets.
-                if let Some((state, workspace, connection)) = self.status_bar_presence() {
+                // can set and what runs, as Settings chooses. First the
+                // profile's presence, which only the person sets.
+                if let Some((state, workspace, connection)) =
+                    self.status_bar_presence().filter(|_| chosen.presence)
+                {
+                    leading = true;
                     left = left.child(
                         div()
                             .id("presence")
@@ -251,19 +258,22 @@ impl Browser {
                 }
                 // Whether this window shows the agents, then the quick
                 // views of the profile.
-                if self.active_agents().is_some() {
+                if chosen.agents_switch && self.active_agents().is_some() {
                     left = left.child(self.agents_switch(cx));
+                    leading = true;
                 }
-                if self.quick_connection().is_some() {
-                    left = left.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(t.size.hairline))
-                            .h(px(t.size.chip - t.space.s8))
-                            .bg(ui::rule_strong()),
-                    );
+                if self.quick_connection().is_some() && chosen.shown().next().is_some() {
+                    left = left.when(leading, |left| {
+                        left.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(t.size.hairline))
+                                .h(px(t.size.chip - t.space.s8))
+                                .bg(ui::rule_strong()),
+                        )
+                    });
                     let open = self.quick.open();
-                    for kind in Quick::ALL {
+                    for kind in chosen.shown() {
                         let count = self.quick_count(kind, cx);
                         left = left.child(quick_item(kind, open == Some(kind), count, cx));
                     }
@@ -363,6 +373,8 @@ impl Browser {
         } else if self.loading {
             // Opening is routine, not a problem: say it quietly.
             right.child(div().text_color(c.muted).child("Opening library…"))
+        } else if !chosen.saved {
+            right
         } else {
             right.child(
                 div()

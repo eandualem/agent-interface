@@ -8,6 +8,8 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use super::quick::Quick;
+
 /// Terminal text sizes the settings accept, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=24;
 static FONT_SIZE: AtomicU32 = AtomicU32::new(0);
@@ -47,6 +49,141 @@ impl PaneHeaders {
     }
 }
 
+/// What the status row shows besides the mode you are in: the quick views,
+/// in their order and each on or off, and the row's other items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusRow {
+    /// Every quick view once, in the row's order, with whether it is shown.
+    pub views: Vec<(Quick, bool)>,
+    /// The profile's presence.
+    pub presence: bool,
+    /// The switch that shows or hides the agents.
+    pub agents_switch: bool,
+    /// Saved, when the layout is; saving and its failures always show.
+    pub saved: bool,
+}
+
+impl Default for StatusRow {
+    fn default() -> Self {
+        Self {
+            views: Quick::ALL
+                .iter()
+                .map(|&kind| (kind, kind != Quick::Team))
+                .collect(),
+            presence: true,
+            agents_switch: true,
+            saved: true,
+        }
+    }
+}
+
+impl StatusRow {
+    /// The names the settings file uses for the items that are not views.
+    const PRESENCE: &str = "presence";
+    const AGENTS_SWITCH: &str = "agents_switch";
+    const SAVED: &str = "saved";
+
+    /// The quick views shown, in order.
+    pub fn shown(&self) -> impl Iterator<Item = Quick> + '_ {
+        self.views
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(kind, _)| *kind)
+    }
+
+    /// Put `kind` where `to` is now, moving those between along.
+    pub fn move_view(&mut self, kind: Quick, to: Quick) {
+        let (Some(from), Some(at)) = (
+            self.views.iter().position(|(view, _)| *view == kind),
+            self.views.iter().position(|(view, _)| *view == to),
+        ) else {
+            return;
+        };
+        let item = self.views.remove(from);
+        self.views.insert(at, item);
+    }
+
+    /// Switch `kind` on or off.
+    pub fn set_view(&mut self, kind: Quick, on: bool) {
+        if let Some((_, shown)) = self.views.iter_mut().find(|(view, _)| *view == kind) {
+            *shown = on;
+        }
+    }
+
+    /// `order` lists the views by name, `off` what is switched off. A view
+    /// the file does not name keeps its place after those it does, and shows.
+    fn parse(table: &toml::Table) -> Self {
+        let names = |key| -> Vec<&str> {
+            table
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .map(|list| list.iter().filter_map(toml::Value::as_str).collect())
+                .unwrap_or_default()
+        };
+        let (order, off) = (names("order"), names("off"));
+        let mut views: Vec<Quick> = Vec::new();
+        for name in order {
+            if let Some(kind) = Quick::ALL.into_iter().find(|kind| kind.id() == name)
+                && !views.contains(&kind)
+            {
+                views.push(kind);
+            }
+        }
+        for kind in Quick::ALL {
+            if !views.contains(&kind) {
+                views.push(kind);
+            }
+        }
+        let on = |name: &str| !off.contains(&name);
+        Self {
+            views: views
+                .into_iter()
+                .map(|kind| (kind, on(kind.id())))
+                .collect(),
+            presence: on(Self::PRESENCE),
+            agents_switch: on(Self::AGENTS_SWITCH),
+            saved: on(Self::SAVED),
+        }
+    }
+
+    fn to_toml(&self) -> String {
+        let list = |names: Vec<&str>| {
+            toml::Value::Array(
+                names
+                    .into_iter()
+                    .map(|name| toml::Value::String(name.to_owned()))
+                    .collect(),
+            )
+        };
+        let order = self.views.iter().map(|(kind, _)| kind.id()).collect();
+        let off = self
+            .views
+            .iter()
+            .filter(|(_, on)| !on)
+            .map(|(kind, _)| kind.id())
+            .chain((!self.presence).then_some(Self::PRESENCE))
+            .chain((!self.agents_switch).then_some(Self::AGENTS_SWITCH))
+            .chain((!self.saved).then_some(Self::SAVED))
+            .collect();
+        format!(
+            "\n[status_row]\norder = {}\noff = {}\n",
+            list(order),
+            list(off)
+        )
+    }
+}
+
+static STATUS_ROW: std::sync::Mutex<Option<StatusRow>> = std::sync::Mutex::new(None);
+
+/// What the status row shows now.
+pub fn status_row() -> StatusRow {
+    STATUS_ROW
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
 static PANE_HEADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static INTRO_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -81,6 +218,7 @@ pub struct Settings {
     /// The conversation panel's width in pixels, when it was dragged.
     pub conversation_width: Option<u32>,
     pub pane_headers: PaneHeaders,
+    pub status_row: StatusRow,
     /// The first-run introduction has played.
     pub intro_seen: bool,
     /// First-run setup was finished.
@@ -106,6 +244,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             conversation_width: None,
             pane_headers: PaneHeaders::Always,
+            status_row: StatusRow::default(),
             intro_seen: false,
             setup_done: false,
             setup_profile: None,
@@ -193,6 +332,9 @@ impl Settings {
         {
             settings.pane_headers = *mode;
         }
+        if let Some(row) = table.get("status_row").and_then(toml::Value::as_table) {
+            settings.status_row = StatusRow::parse(row);
+        }
         if let Some(setup) = table.get("setup").and_then(toml::Value::as_table) {
             let flag = |key| setup.get(key).and_then(toml::Value::as_bool) == Some(true);
             settings.intro_seen = flag("intro_seen");
@@ -267,6 +409,9 @@ impl Settings {
         if let Some(width) = self.conversation_width {
             text.push_str(&format!("conversation_width = {width}\n"));
         }
+        if self.status_row != StatusRow::default() {
+            text.push_str(&self.status_row.to_toml());
+        }
         if self.intro_seen
             || self.setup_done
             || self.setup_profile.is_some()
@@ -312,6 +457,9 @@ impl Settings {
         crate::diagnostics::set_level(self.logging);
         super::themes::apply(&self.theme);
         PANE_HEADERS.store(self.pane_headers as u8, Ordering::Relaxed);
+        *STATUS_ROW
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.status_row.clone());
         FONT_SIZE.store(self.font_size.to_bits(), Ordering::Relaxed);
         super::zoom::set(self.interface_size);
         super::shortcuts::set(self.shortcuts.clone());
@@ -343,6 +491,7 @@ impl Settings {
             sidebar_collapsed: sidebar_collapsed(),
             conversation_width: conversation_width(),
             pane_headers: pane_headers(),
+            status_row: status_row(),
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
             setup_done: SETUP_DONE.load(Ordering::Relaxed),
             setup_profile: SETUP_PROFILE
@@ -1077,6 +1226,14 @@ mod tests {
             sidebar_collapsed: true,
             conversation_width: Some(conversation),
             pane_headers: PaneHeaders::Hover,
+            status_row: {
+                let mut row = StatusRow::default();
+                row.move_view(Quick::Team, Quick::Decisions);
+                row.set_view(Quick::Team, true);
+                row.set_view(Quick::Usage, false);
+                row.saved = false;
+                row
+            },
             intro_seen: true,
             setup_done: true,
             setup_profile: Some("prof_1-a".into()),
@@ -1088,6 +1245,25 @@ mod tests {
 
         // Malformed TOML falls back entirely to defaults.
         assert_eq!(Settings::parse("theme = ["), Settings::default());
+
+        // The status row keeps the views it names in their order, once,
+        // and shows the views it does not name after them.
+        let row = Settings::parse(
+            "[status_row]\norder = ['usage', 'notes', 'usage', 'decisions']\noff = ['decisions', 'presence']\n",
+        )
+        .status_row;
+        assert_eq!(
+            row.views,
+            [
+                (Quick::Usage, true),
+                (Quick::Decisions, false),
+                (Quick::Responses, true),
+                (Quick::Access, true),
+                (Quick::Activity, true),
+                (Quick::Team, true),
+            ]
+        );
+        assert!(!row.presence && row.agents_switch && row.saved);
 
         // Parsing without saved widths avoids resolving theme sizes on startup.
         let mut resolved = false;
