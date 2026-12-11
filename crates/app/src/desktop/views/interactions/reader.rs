@@ -410,8 +410,8 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Discuss this message")
                     .aria_expanded(false)
-                    .focusable()
-                    .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
+                    // As Chat itself: a click leaves the keys with the reader,
+                    // since this button is gone once the discussion opens.
                     .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
                 false,
                 0,

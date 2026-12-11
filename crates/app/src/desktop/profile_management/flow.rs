@@ -1178,10 +1178,10 @@ impl Flow {
                         ),
                 )
             })
-            // First run whose setup failed or is still going: the terminals
-            // work without it, and setup goes on in Agent Backbone.
+            // First run whose setup failed, stalled or is still going: the
+            // terminals work without it, and setup goes on in Agent Backbone.
             .when(
-                self.first && (self.busy || matches!(self.stalled, Some(Stalled::Failed))),
+                offers_terminals(self.first, self.busy, self.stalled.as_ref()),
                 |el| {
                     el.child(
                         div().pt(px(t.space.s12)).flex().justify_center().child(
@@ -1677,9 +1677,42 @@ fn wait_for_first(ready: &Ready, client: &Client, id: &str) -> Result<(), (Strin
     })
 }
 
+/// On first run Cancel and Escape are gone, so every stalled or busy state
+/// keeps a way out: a lookup or connect that keeps failing must not trap a
+/// new user, as the saved request replays on the next launch.
+fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool {
+    first && (busy || stalled.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_run_offers_terminals_from_every_stalled_state() {
+        for (index, stalled) in [
+            Stalled::Unconfirmed("request-a".into()),
+            Stalled::NotStarted,
+            Stalled::Failed,
+            Stalled::NeedsPro,
+            Stalled::Lookup("0a1b2c3d4e5f".into()),
+            Stalled::Unreadable("request-a".into()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                offers_terminals(true, false, Some(stalled)),
+                "state {index}"
+            );
+            assert!(
+                !offers_terminals(false, false, Some(stalled)),
+                "state {index}"
+            );
+        }
+        assert!(offers_terminals(true, true, None));
+        assert!(!offers_terminals(true, false, None));
+    }
 
     /// A stand-in for the service's `profiles create` in `root`: it counts
     /// each call and prints `reply`, and its outcome is unknown until there is

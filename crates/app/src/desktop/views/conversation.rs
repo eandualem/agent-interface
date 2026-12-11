@@ -222,6 +222,41 @@ impl ImageCover {
     }
 }
 
+/// The windows a quick view or Settings covers in this frame, each with the
+/// visibility of the quick view's own pane when one covers it alone. No
+/// thread behind the cover counts as read; one in that pane still does.
+#[derive(Default)]
+pub struct ReadCover(HashMap<gpui::WindowId, Option<Rc<Cell<bool>>>>);
+
+impl gpui::Global for ReadCover {}
+
+impl ReadCover {
+    /// Note whether a quick view or Settings covers `window`, and the
+    /// visibility of the quick view's pane when it alone covers; a window
+    /// that goes passes `false`.
+    pub fn set(
+        window: gpui::WindowId,
+        covered: bool,
+        except: Option<Rc<Cell<bool>>>,
+        cx: &mut App,
+    ) {
+        let covers = &mut cx.default_global::<Self>().0;
+        if covered {
+            covers.insert(window, except);
+        } else {
+            covers.remove(&window);
+        }
+    }
+
+    /// Whether a conversation in `window`, in the pane whose visibility is
+    /// `visible`, is covered.
+    pub fn covers(window: gpui::WindowId, visible: &Rc<Cell<bool>>, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|cover| cover.0.get(&window))
+            .is_some_and(|above| !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible)))
+    }
+}
+
 /// Messages with images going up, by the conversation they post to. Every
 /// view of that conversation waits for them, so no later message overtakes.
 #[derive(Default)]
@@ -1156,7 +1191,9 @@ impl Conversation {
 
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
-        let covered = self.viewing.is_some() || ImageCover::covers(self.window_id, cx);
+        let covered = self.viewing.is_some()
+            || ImageCover::covers(self.window_id, cx)
+            || ReadCover::covers(self.window_id, &self.visible, cx);
         if !(self.open && self.shown()) || covered {
             return;
         }
@@ -1494,7 +1531,8 @@ impl Conversation {
         let inside = self.has_focus(window, cx) || self.viewer_focus.is_focused(window);
         match self.return_focus.take() {
             Some(focus) if inside => window.focus(&focus, cx),
-            None if inside => window.blur(cx),
+            // Blurred, the window would take no shortcut until a click.
+            None if inside => window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx),
             _ => {}
         }
         if inside && let Some(surface) = &self.surface {

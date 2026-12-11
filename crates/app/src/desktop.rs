@@ -109,7 +109,9 @@ actions!(
         /// Open the Terms of Service on the website.
         TermsOfService,
         /// Open the Privacy Policy on the website.
-        PrivacyPolicy
+        PrivacyPolicy,
+        /// A view let go of the keys: the window's panel takes them back.
+        GiveKeysBack
     ]
 );
 

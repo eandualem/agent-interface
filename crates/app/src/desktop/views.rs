@@ -54,7 +54,7 @@ pub(super) mod peer_rows {
     };
 }
 mod conversation;
-pub(super) use conversation::ImageCover;
+pub(super) use conversation::{ImageCover, ReadCover};
 mod document_list;
 mod documents;
 mod inbox;
@@ -993,6 +993,11 @@ impl ViewPane {
 
     pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
+    }
+
+    /// Whether this pane is visible, shared with its conversations.
+    pub(super) fn visibility(&self) -> Rc<Cell<bool>> {
+        self.visible.clone()
     }
 
     /// Show this view as a quick view over the panes rather than in a pane.

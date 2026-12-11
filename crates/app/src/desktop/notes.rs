@@ -192,18 +192,46 @@ impl Book {
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
     let (book, writable) = path().map_or_else(|| (Book::default(), true), |path| load_from(&path));
     KEEP_OFF.store(!writable, Ordering::SeqCst);
+    if let Some(path) = path() {
+        *lock(&ON_DISK) = stamp(&path);
+    }
     Mutex::new(book)
 });
 /// `notes.json` could not be read nor kept aside: it is never written over.
 static KEEP_OFF: AtomicBool = AtomicBool::new(false);
+/// `notes.json` as this app last read or wrote it, so a file written since
+/// by another copy of the app is kept aside rather than written over.
+static ON_DISK: Mutex<Option<Stamp>> = Mutex::new(None);
+/// Why the last write failed, until one succeeds.
+static UNSAVED: Mutex<Option<String>> = Mutex::new(None);
 /// Changed since it was last written.
 static DIRTY: AtomicBool = AtomicBool::new(false);
 /// A write is waiting for typing to pause.
 static SAVING: AtomicBool = AtomicBool::new(false);
 static WRITE: Mutex<()> = Mutex::new(());
 
+fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 fn book() -> std::sync::MutexGuard<'static, Book> {
-    BOOK.lock().unwrap_or_else(|poison| poison.into_inner())
+    lock(&BOOK)
+}
+
+/// When a file was last changed and how long it is.
+type Stamp = (std::time::SystemTime, u64);
+
+fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Why the notes are not all on disk, said as the pad says it.
+pub(super) fn unsaved() -> Option<String> {
+    if KEEP_OFF.load(Ordering::SeqCst) {
+        return Some("Not saved: notes.json can't be read, so it is left as it is".into());
+    }
+    lock(&UNSAVED).clone()
 }
 
 /// Note `id` as it is now.
@@ -211,15 +239,21 @@ pub(super) fn note(id: u64) -> Option<Note> {
     book().get(id).cloned()
 }
 
-/// Write the notes once typing pauses, on a thread of its own.
-fn save_soon() {
+/// Write the notes once typing pauses, off the UI thread; the pads are
+/// drawn again when whether that failed changes.
+fn save_soon(cx: &mut App) {
     DIRTY.store(true, Ordering::SeqCst);
     if !SAVING.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            std::thread::sleep(SAVE_AFTER);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
             SAVING.store(false, Ordering::SeqCst);
-            flush();
-        });
+            let before = unsaved();
+            cx.background_executor().spawn(async { flush() }).await;
+            if unsaved() != before {
+                cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
     }
 }
 
@@ -238,9 +272,33 @@ pub(super) fn flush() {
         return;
     };
     drop(book);
-    if views::seen::write_to(&path, FILE, &json).is_err() {
-        // Tried again at the next pause or on quit.
-        DIRTY.store(true, Ordering::SeqCst);
+    // Another copy of the app wrote the file since: it is kept, not lost.
+    let mut on_disk = lock(&ON_DISK);
+    if stamp(&path).is_some_and(|theirs| Some(theirs) != *on_disk) {
+        let kept = path.with_file_name(format!("{FILE}.replaced-{}", now()));
+        let moved = std::fs::rename(&path, &kept);
+        tracing::warn!(
+            event = "notes_changed_elsewhere",
+            kept = %kept.display(),
+            moved = moved.is_ok(),
+            "notes.json was written by another copy of the app"
+        );
+        if let Err(error) = moved {
+            *lock(&UNSAVED) = Some(format!("Not saved: notes.json changed elsewhere ({error})"));
+            DIRTY.store(true, Ordering::SeqCst);
+            return;
+        }
+    }
+    match views::seen::write_to(&path, FILE, &json) {
+        Ok(()) => {
+            *on_disk = stamp(&path);
+            *lock(&UNSAVED) = None;
+        }
+        Err(error) => {
+            // Tried again at the next pause or on quit.
+            *lock(&UNSAVED) = Some(format!("Not saved: {error}"));
+            DIRTY.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -284,7 +342,7 @@ impl gpui::Global for Changed {}
 
 fn changed(by: Option<EntityId>, cx: &mut App) {
     cx.set_global(Changed { by });
-    save_soon();
+    save_soon(cx);
 }
 
 /// Note `id` went to `agent`, whether or not its pad is still there.
@@ -400,6 +458,14 @@ struct Flash {
     attention: bool,
     /// A deleted note, until the word goes.
     undo: Option<(usize, Note)>,
+}
+
+/// How the word under the list is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    Muted,
+    Accent,
+    Attention,
 }
 
 /// The pad of one window: the list, the open note and its fields.
@@ -554,6 +620,15 @@ impl NotesPad {
             }
         }
         drop(book);
+        // An edit moves past a word left standing, so a save that fails
+        // now is said; an Undo keeps its few seconds.
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|flash| flash.undo.is_none())
+        {
+            self.flash = None;
+        }
         changed(Some(cx.entity_id()), cx);
         cx.notify();
     }
@@ -645,6 +720,27 @@ impl NotesPad {
             })
         };
         cx.notify();
+    }
+
+    /// What just happened, else why the notes aren't saved, else how a
+    /// note is sent.
+    fn hint(&self) -> (SharedString, Ink) {
+        if let Some(flash) = &self.flash {
+            let ink = if flash.attention {
+                Ink::Attention
+            } else {
+                Ink::Accent
+            };
+            return (flash.text.clone(), ink);
+        }
+        match unsaved() {
+            Some(why) => (why.into(), Ink::Attention),
+            None if self.list => ("Drag a note onto an agent to send it".into(), Ink::Muted),
+            None => (
+                "Drag its name above onto an agent to send it".into(),
+                Ink::Muted,
+            ),
+        }
     }
 
     /// Say what became of the note sent to `agent`.
@@ -796,22 +892,12 @@ impl Render for NotesPad {
                 .tooltip(tip("Close"))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PadEvent::Close))),
         );
-        // What just happened, else how a note is sent.
         let hint = {
-            let (text, ink) = match &self.flash {
-                Some(flash) => (
-                    flash.text.clone(),
-                    if flash.attention {
-                        c.attention_text
-                    } else {
-                        c.accent_text
-                    },
-                ),
-                None if self.list => ("Drag a note onto an agent to send it".into(), c.muted),
-                None => (
-                    "Drag its name above onto an agent to send it".into(),
-                    c.muted,
-                ),
+            let (text, ink) = self.hint();
+            let ink = match ink {
+                Ink::Muted => c.muted,
+                Ink::Accent => c.accent_text,
+                Ink::Attention => c.attention_text,
             };
             let undo = self
                 .flash
@@ -1137,6 +1223,61 @@ mod tests {
         std::fs::write(&path, b"half written").unwrap();
         flush();
         assert_eq!(std::fs::read(&path).unwrap(), b"half written");
+    }
+
+    #[test]
+    fn notes_written_by_another_copy_of_the_app_are_kept_aside_not_lost() {
+        let path = path().unwrap();
+        book().add("", "mine", now());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"theirs").unwrap();
+        DIRTY.store(true, Ordering::SeqCst);
+        flush();
+        let mut kept: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|kept| kept.to_string_lossy().contains("notes.json.replaced-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(kept.pop().unwrap()).unwrap(), b"theirs");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("mine"));
+        // What this copy wrote itself is written over as before.
+        book().add("", "more", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        flush();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("more"));
+        assert!(unsaved().is_none());
+    }
+
+    #[gpui::test]
+    fn a_failed_save_is_said_in_the_pad_until_one_succeeds(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let (pad, vcx) =
+            cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
+        pad.update_in(vcx, |pad, _, cx| {
+            pad.say_why("The agent could not be reached", cx);
+            pad.write(None, Some("Ship release"), cx);
+        });
+        let folder = path().unwrap().parent().unwrap().to_owned();
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        mode(0o500).unwrap();
+        flush();
+        mode(0o700).unwrap();
+        let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint());
+        assert!(text.starts_with("Not saved: "), "{text}");
+        assert_eq!(ink, Ink::Attention);
+        flush();
+        let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint());
+        assert_eq!(
+            (text.as_ref(), ink),
+            ("Drag a note onto an agent to send it", Ink::Muted)
+        );
+        assert!(
+            std::fs::read_to_string(path().unwrap())
+                .unwrap()
+                .contains("Ship release")
+        );
     }
 
     fn pad(window: &mut Window, cx: &mut App) -> Entity<NotesPad> {

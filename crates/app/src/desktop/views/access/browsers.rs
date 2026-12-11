@@ -434,6 +434,25 @@ impl Pane {
         );
     }
 
+    /// Change browser `id`'s limits to `policies`. They are sent whole, so
+    /// none is sent from a detail that is not freshly read: it would undo
+    /// a change made elsewhere since.
+    pub(super) fn set_policies(
+        &mut self,
+        key: &str,
+        id: String,
+        policies: Policies,
+        cx: &mut Context<Self>,
+    ) {
+        if self.browsing.detail_fresh {
+            self.send(
+                key.into(),
+                Change::Browser(BrowserChange::Policies(id, policies)),
+                cx,
+            );
+        }
+    }
+
     /// Keep the new browser with its name, address, agents and policy.
     pub(super) fn save_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending.is_some() {

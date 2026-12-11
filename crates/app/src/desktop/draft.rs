@@ -66,8 +66,16 @@ impl Browser {
         });
         self.editing = None;
         self.chooser = None;
+        // Nothing stays over the finder to keep its keys from it.
         self.tab_menu = None;
         self.workspace_menu = false;
+        self.agent_menu = None;
+        self.presence_menu = None;
+        self.icon_picker = false;
+        self.close_quick_for_command(window, cx);
+        // The finder takes the keys: a terminal still connecting must not
+        // take them back when it connects.
+        self.terminal_to_focus = None;
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
@@ -375,6 +383,22 @@ mod tests {
             .map(|leaf| leaf.id.clone())
             .collect();
         assert_eq!(leaves, vec![beside, pane]);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn a_terminal_that_takes_the_keys_leaves_the_split_draft_beside_it(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, Snapshot::default(), cx);
+        let beside = harness.reload_model().pane().unwrap().id.clone();
+        harness.wait_until(&mut vcx, |browser| browser.terminals.contains_key(&beside));
+        begin(&harness, &mut vcx, Some(Direction::Right));
+        // As a right click or a file dropped on it gives it the keys.
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&beside].clone())
+            .unwrap();
+        vcx.update(|_, cx| terminal.update(cx, |_, cx| cx.emit(crate::view::Focus)));
+        harness.wait_until(&mut vcx, |browser| browser.draft.is_none());
         harness.close(&mut vcx);
     }
 

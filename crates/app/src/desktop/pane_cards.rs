@@ -387,6 +387,7 @@ impl Browser {
                                 .get(&leaf)
                                 .is_some_and(|terminal| terminal.read(cx).has_focus(window, cx))
                             {
+                                browser.leave_draft();
                                 select(browser, cx);
                             }
                         });

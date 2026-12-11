@@ -2327,3 +2327,59 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
 
     h.finish();
 }
+
+#[gpui::test]
+fn a_browsers_limits_are_not_sent_from_a_stale_read(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-limits-stale");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let mut policies = pane.browsing.detail.as_ref().unwrap().policies.clone();
+            policies.keep_on_sites = !policies.keep_on_sites;
+            pane.browsing.detail_fresh = false;
+            pane.set_policies(
+                "access-browser-keep",
+                "youtube".into(),
+                policies.clone(),
+                cx,
+            );
+            assert!(pane.sending.is_none(), "a stale read sent its limits");
+            pane.browsing.detail_fresh = true;
+            pane.set_policies("access-browser-keep", "youtube".into(), policies, cx);
+            assert_eq!(pane.sending.as_deref(), Some("access-browser-keep"));
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
+fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "grant-unknown", r#"{"items":[]}"#);
+    h.backbone.enqueue(
+        "POST",
+        "/api/agents/worker/grant",
+        FakeReply::refused(503, "outcome_unknown", "Lost track of it"),
+    );
+    // The read after it fails too, so worker stays read-only and its form
+    // is not drawn.
+    h.backbone
+        .route("GET", "/api/agents", FakeReply::raw(500, ""));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Repository(RepositoryAccess::Write), window, cx);
+            pane.add_field
+                .update(cx, |field, cx| field.set_value("example/repo", cx));
+            assert!(pane.submit_add(cx));
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.add_pending.is_none()
+    });
+    draw_window(&mut h.visual);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let notice = pane.notice.as_ref().expect("the outcome is said somewhere");
+            assert!(notice.text.contains("Lost track of it"), "{}", notice.text);
+        })
+        .unwrap();
+    h.finish();
+}
