@@ -175,6 +175,14 @@ pub(super) struct Surface {
     #[cfg(target_os = "macos")]
     clipped: Option<bool>,
     occluded: bool,
+    /// What lies over part of the page, in the window, cut out of it.
+    over: Option<Bounds<Pixels>>,
+    /// The part of the page cut out, from its top-left, as last applied.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    hole: Option<Bounds<Pixels>>,
+    /// Native coordinates per window coordinate, as last painted.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    scale: f32,
     /// The content policy its page is served with, once one is painted.
     policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
@@ -198,11 +206,6 @@ impl Surface {
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
         }
-    }
-
-    /// Where the page was last painted, in the window.
-    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
-        self.bounds
     }
 
     pub fn focus_parent(&self) {
@@ -243,6 +246,10 @@ impl Surface {
         self.theme = None;
         self.policy = None;
         self.parked.set(false);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.hole = None;
+        }
         #[cfg(target_os = "macos")]
         {
             self.rounded = None;
@@ -285,6 +292,70 @@ impl Surface {
             }
         }
         shown
+    }
+
+    /// Cut what lies `over` part of the page, in the window, out of it, so
+    /// that it shows and takes the pointer there while the rest of the page
+    /// stays; `None` gives the whole page back.
+    pub fn cut(&mut self, over: Option<Bounds<Pixels>>) {
+        self.over = over;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.apply_hole();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn apply_hole(&mut self) {
+        let (Some(view), Some(page)) = (&self.view, self.bounds) else {
+            return;
+        };
+        let scale = self.scale;
+        let hole = self.over.and_then(|over| {
+            let over = Bounds::new(
+                gpui::point(over.origin.x * scale, over.origin.y * scale),
+                gpui::size(over.size.width * scale, over.size.height * scale),
+            );
+            page.intersects(&over).then(|| {
+                let cut = page.intersect(&over);
+                Bounds::new(cut.origin - page.origin, cut.size)
+            })
+        });
+        if self.hole == hole {
+            return;
+        }
+        let rect = hole.map(|hole| {
+            #[cfg(target_os = "macos")]
+            let rect = wry::Rect {
+                position: wry::dpi::LogicalPosition::new(
+                    f64::from(f32::from(hole.origin.x)),
+                    f64::from(f32::from(hole.origin.y)),
+                )
+                .into(),
+                size: wry::dpi::LogicalSize::new(
+                    f64::from(f32::from(hole.size.width)),
+                    f64::from(f32::from(hole.size.height)),
+                )
+                .into(),
+            };
+            #[cfg(target_os = "linux")]
+            let rect = wry::Rect {
+                position: wry::dpi::PhysicalPosition::new(
+                    f32::from(hole.origin.x).round() as i32,
+                    f32::from(hole.origin.y).round() as i32,
+                )
+                .into(),
+                size: wry::dpi::PhysicalSize::new(
+                    f32::from(hole.size.width).round() as u32,
+                    f32::from(hole.size.height).round() as u32,
+                )
+                .into(),
+            };
+            rect
+        });
+        #[cfg(target_os = "linux")]
+        let _trap = LinuxXErrorTrap::new("document_update_x_error");
+        if view.set_hole(rect).is_ok() {
+            self.hole = hole;
+        }
     }
 
     /// Whether the page is scrolled from its top, sent when the page
@@ -598,7 +669,9 @@ impl Surface {
                 }
             }
             self.bounds = Some(bounds);
+            self.scale = coordinate_scale;
             self.theme = Some(theme.clone());
+            self.apply_hole();
             Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]

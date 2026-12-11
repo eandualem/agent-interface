@@ -1092,6 +1092,67 @@ impl InnerWebView {
     Ok(())
   }
 
+  /// Cut `hole` out of a child view: shaping its X11 container clips the
+  /// page and its pointer input there.
+  pub fn set_hole(&self, hole: Option<Rect>) -> Result<()> {
+    #[cfg(feature = "x11")]
+    if let Some(x11) = self.x11.as_ref().filter(|x11| x11.is_child) {
+      // x11-dl names libXfixes' function table `Xlib`.
+      use x11_dl::xfixes::{Xlib as XFixes, XserverRegion};
+      // From the X Shape extension: the drawn shape and the input shape.
+      const SHAPE_BOUNDING: i32 = 0;
+      const SHAPE_INPUT: i32 = 2;
+      let xfixes = XFixes::open()?;
+      let display = x11.x11_display as *mut Display;
+      let region: XserverRegion = match hole {
+        None => 0,
+        Some(hole) => {
+          let scale = self.webview.scale_factor() as f64;
+          let (x, y): (f64, f64) = hole.position.to_physical::<f64>(scale).into();
+          let (width, height): (f64, f64) = hole.size.to_physical::<f64>(scale).into();
+          let (mut root, mut at_x, mut at_y) = (0, 0, 0);
+          let (mut wide, mut high, mut border, mut depth) = (0, 0, 0, 0);
+          unsafe {
+            (x11.xlib.XGetGeometry)(
+              display,
+              x11.x11_window,
+              &mut root,
+              &mut at_x,
+              &mut at_y,
+              &mut wide,
+              &mut high,
+              &mut border,
+              &mut depth,
+            )
+          };
+          let mut kept: Vec<XRectangle> =
+            crate::around((wide as f64, high as f64), (x, y, width, height))
+              .into_iter()
+              .map(|(x, y, width, height)| XRectangle {
+                x: x.round() as i16,
+                y: y.round() as i16,
+                width: width.round() as u16,
+                height: height.round() as u16,
+              })
+              .collect();
+          unsafe { (xfixes.XFixesCreateRegion)(display, kept.as_mut_ptr(), kept.len() as i32) }
+        }
+      };
+      unsafe {
+        for kind in [SHAPE_BOUNDING, SHAPE_INPUT] {
+          (xfixes.XFixesSetWindowShapeRegion)(display, x11.x11_window, kind, 0, 0, region);
+        }
+        if region != 0 {
+          (xfixes.XFixesDestroyRegion)(display, region);
+        }
+        (x11.xlib.XFlush)(display);
+      }
+    }
+    #[cfg(not(feature = "x11"))]
+    let _ = hole;
+    Ok(())
+  }
+
   pub fn focus(&self) -> Result<()> {
     self.webview.grab_focus();
     Ok(())

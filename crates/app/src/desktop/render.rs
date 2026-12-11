@@ -853,16 +853,14 @@ impl Render for Browser {
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
         let occluded = self.web_content_occluded() || covered;
+        // A quick view is cut out of the pages it lies over, which stay
+        // shown around it.
         let lifted = self.quick_panel_bounds();
         let mut shown = Vec::new();
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
-            // A quick view hides only the pages it is over.
-            let under = lifted.is_some_and(|panel| {
-                pane.web_bounds()
-                    .is_some_and(|page| page.intersects(&panel))
-            });
-            if pane.occlude_web(occluded || under, cx) {
+            pane.cut_web(lifted);
+            if pane.occlude_web(occluded, cx) {
                 shown.push(view.clone());
             }
         }

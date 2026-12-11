@@ -990,10 +990,11 @@ impl Browser {
             move |bounds, window, _| {
                 let [panel, layer] = drawn.get();
                 drawn.set([Some(bounds), layer]);
-                // The pages it is over were chosen from where it was: draw
-                // again, so a page now under it hides rather than cover it.
+                // The pages it is over were cut where it was: draw again,
+                // after this frame (a refresh while drawing is dropped), so a
+                // page under it now leaves room for it rather than cover it.
                 if panel != Some(bounds) {
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
             |_, (), _, _| {},

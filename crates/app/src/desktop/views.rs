@@ -993,9 +993,9 @@ impl ViewPane {
             .occlude(occluded || share_open)
     }
 
-    /// Where its page is drawn in the window, once painted.
-    pub(super) fn web_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
-        self.documents.surface.borrow().bounds()
+    /// Cut what lies `over` part of its page, in the window, out of the page.
+    pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().cut(over);
     }
 
     pub fn focus_native(&self) {

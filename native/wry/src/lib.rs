@@ -2270,6 +2270,14 @@ impl WebView {
     self.webview.set_visible(visible)
   }
 
+  /// Cut a rectangle out of a child webview, in its own coordinates from its
+  /// top-left corner: nothing of the page is drawn there and pointer input
+  /// there goes to what is beneath. `None` gives the whole view back.
+  #[cfg(any(target_os = "macos", gtk))]
+  pub fn set_hole(&self, hole: Option<Rect>) -> Result<()> {
+    self.webview.set_hole(hole)
+  }
+
   /// Try moving focus to the webview.
   pub fn focus(&self) -> Result<()> {
     self.webview.focus()
@@ -2408,6 +2416,28 @@ impl WebViewExtWindows for WebView {
 }
 
 /// Additional methods on `WebView` that are specific to Linux.
+/// The parts of a `width` by `height` area left around `hole`, as
+/// `(x, y, width, height)` from its top-left corner: above, below, left and
+/// right of it, without empty ones.
+#[cfg(any(target_os = "macos", gtk))]
+#[allow(dead_code)]
+pub(crate) fn around(
+  (width, height): (f64, f64),
+  (x, y, w, h): (f64, f64, f64, f64),
+) -> Vec<(f64, f64, f64, f64)> {
+  let (left, top) = (x.clamp(0., width), y.clamp(0., height));
+  let (right, bottom) = ((x + w).clamp(left, width), (y + h).clamp(top, height));
+  [
+    (0., 0., width, top),
+    (0., bottom, width, height - bottom),
+    (0., top, left, bottom - top),
+    (right, top, width - right, bottom - top),
+  ]
+  .into_iter()
+  .filter(|&(_, _, w, h)| w > 0. && h > 0.)
+  .collect()
+}
+
 #[cfg(gtk)]
 pub trait WebViewExtUnix: Sized {
   /// Create the webview inside a GTK container widget, such as GTK window.

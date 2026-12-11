@@ -1036,8 +1036,13 @@ the menu's key bindings included (Close closes only the view while it has
 the keys, as it does Settings). While it has them the panel tracks its own
 focus handle, so only a field in it keeps them, and what had the keys when
 it took them gets them back on close (`focus_before_overlay`, shared with
-Settings). Native document pages are hidden only where the panel is over
-them.
+Settings). A native document page under the panel is not hidden: the
+panel's rectangle is cut out of it (`Surface::cut`, through the patched
+Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
+bounding and input shape on Linux), so the rest of the page stays live and
+the panel shows and takes the pointer where it lies over the page. The
+panel's bounds are measured as it paints, so a move or a first open draws
+once more on the next frame to cut the page where the panel now is.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
