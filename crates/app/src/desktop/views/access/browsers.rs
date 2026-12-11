@@ -170,13 +170,26 @@ impl Browsing {
         }
     }
 
-    /// Show browser `id`'s policies as Backbone holds them `now`, if it is
-    /// the one shown.
-    pub fn policies_now(&mut self, id: &str, now: &CurrentPolicies) {
-        if let Some(detail) = self.detail.as_mut().filter(|d| d.browser.id == id) {
+    /// After a change to browser `id`'s policies was refused as stale, show
+    /// them as Backbone holds them `now`, unless a newer read is shown
+    /// already; without them, its limits wait for a fresh read. Says
+    /// whether its card shows its policies as they are now.
+    pub fn policies_now(&mut self, id: &str, now: Option<&CurrentPolicies>) -> bool {
+        let Some(detail) = self.detail.as_mut().filter(|d| d.browser.id == id) else {
+            return false;
+        };
+        let Some(now) = now else {
+            self.detail_fresh = false;
+            return false;
+        };
+        if detail
+            .policies_revision
+            .is_none_or(|shown| shown <= now.revision)
+        {
             detail.policies = now.policies.clone();
             detail.policies_revision = Some(now.revision);
         }
+        true
     }
 
     /// Keep a detail that was read, unless another browser is shown by now.

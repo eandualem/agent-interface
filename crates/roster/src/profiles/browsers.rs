@@ -444,7 +444,13 @@ impl Connection {
             policies,
             expected_revision: revision,
         };
+        // A stale refusal here is always of the policies, even one that
+        // carries no current policies.
         self.browser_change("PUT", path, Some(json(&body)?))
+            .map_err(|failure| match failure {
+                Failure::Stale(_) => Failure::StalePolicies(None),
+                other => other,
+            })
     }
 
     /// Take the browser `id` back from whoever holds it, closing their tabs.

@@ -713,7 +713,9 @@ top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Backbone refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
-which the card shows with a notice that the switch was not made. The pane applies each reply as Backbone returns
+which the card shows (unless a newer read is already shown) with a notice,
+naming the browser, that the switch was not made. A stale refusal it can't read
+leaves those limits waiting for a fresh read. The pane applies each reply as Backbone returns
 it and reads again; it never changes anything ahead of Backbone's answer, leaves
 authority checks to Backbone rather than client-side role filters, renders
 Backbone-reported machine names or IDs instead of synthetic local host labels,

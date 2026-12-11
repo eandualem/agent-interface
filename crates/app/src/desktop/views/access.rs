@@ -1465,6 +1465,7 @@ impl Pane {
                     }
                     return;
                 }
+                let mut stale_policies = None;
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
@@ -1481,10 +1482,22 @@ impl Pane {
                     // Changed elsewhere since: shown as they are now, and
                     // the person decides again.
                     Err(Failure::StalePolicies(current)) => {
-                        if let (Some(id), Some(now)) = (&policies_for, &current) {
-                            pane.browsing.policies_now(id, now);
-                        }
-                        Some(Err(Failure::StalePolicies(current)))
+                        let id = policies_for.clone().unwrap_or_default();
+                        let shown = pane.browsing.policies_now(&id, current.as_deref());
+                        let name = pane
+                            .model
+                            .as_ref()
+                            .and_then(|model| model.browsers.items.iter().find(|b| b.id == id))
+                            .map_or(id, |browser| browser.name.clone());
+                        stale_policies = Some(format!(
+                            "The limits of {name} changed elsewhere, so the switch was not made.{}",
+                            if shown {
+                                " They are shown as they are now."
+                            } else {
+                                ""
+                            }
+                        ));
+                        None
                     }
                     Err(failure) if key == "access-browser-delete" => {
                         let message = refusal(failure.clone());
@@ -1520,7 +1533,11 @@ impl Pane {
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     (Some(result), Some(model)) => settle(model, result),
                     _ => None,
-                };
+                }
+                .or(stale_policies.map(|text| Notice {
+                    text,
+                    refused: true,
+                }));
                 pane.read(cx);
                 if pane.visible.get() {
                     cx.notify();
@@ -2031,11 +2048,6 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
     })
 }
 
-/// What the pane says when a browser's limits changed before a switch of
-/// them was made.
-const STALE_POLICIES: &str = "This browser's limits changed elsewhere, so the switch was not \
-                              changed. They are shown as they are now.";
-
 /// What the pane says when a read fails, over the records still drawn.
 fn failure(error: Error) -> String {
     match error {
@@ -2053,7 +2065,9 @@ pub(super) fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused_words(refused),
         Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
-        Failure::StalePolicies(_) => STALE_POLICIES.into(),
+        Failure::StalePolicies(_) => {
+            "A browser's limits changed elsewhere, so the switch was not made.".into()
+        }
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Backbone did not make the change (HTTP {status}).")
         }

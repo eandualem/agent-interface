@@ -117,6 +117,10 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         ),
         (500, json!({})),
         (409, fixture("error-browser-policies-stale")),
+        (
+            409,
+            json!({"detail": {"code": "stale_revision", "message": "Reload them."}}),
+        ),
     ]);
 
     // Empty browser ID is rejected client-side before sending a request.
@@ -181,6 +185,11 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         }
         other => panic!("expected stale policies, got {other:?}"),
     }
+    // Never read as an agent's record, even without the policies now.
+    assert_eq!(
+        c.set_browser_policies("youtube", &policies, Some(3)),
+        Err(Failure::StalePolicies(None))
+    );
 
     let requests = server.join().unwrap();
     let expected = [
@@ -193,6 +202,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         "DELETE /api/browsers/youtube HTTP/1.1\r\n",
         "DELETE /api/browsers/youtube HTTP/1.1\r\n",
         "POST /api/browsers/youtube/check HTTP/1.1\r\n",
+        "PUT /api/browsers/youtube/policies HTTP/1.1\r\n",
         "PUT /api/browsers/youtube/policies HTTP/1.1\r\n",
     ];
     assert_eq!(requests.len(), 1 + expected.len());

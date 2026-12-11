@@ -2401,6 +2401,45 @@ fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
     h.finish();
 }
 
+#[test]
+fn stale_limits_show_what_backbone_holds_unless_a_newer_read_is_shown() {
+    use agent_interface_roster::profiles::browsers::CurrentPolicies;
+    let detail: Detail = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    let mut browsing = browsers::Browsing {
+        detail: Some(detail),
+        detail_fresh: true,
+        ..Default::default()
+    };
+    let now = |revision, stop| CurrentPolicies {
+        revision,
+        policies: Policies {
+            stop_before_last_button: stop,
+            ..browsing_policies()
+        },
+    };
+    let shown = |b: &browsers::Browsing| {
+        let d = b.detail.as_ref().unwrap();
+        (d.policies.stop_before_last_button, d.policies_revision)
+    };
+    // Another browser's refusal changes nothing here.
+    assert!(!browsing.policies_now("instagram", Some(&now(4, false))));
+    assert_eq!(shown(&browsing), (true, Some(3)));
+    assert!(browsing.policies_now("youtube", Some(&now(4, false))));
+    assert_eq!(shown(&browsing), (false, Some(4)));
+    // An older refusal settling after a newer read keeps the newer one.
+    browsing.detail.as_mut().unwrap().policies_revision = Some(5);
+    assert!(browsing.policies_now("youtube", Some(&now(4, true))));
+    assert_eq!(shown(&browsing), (false, Some(5)));
+    // Without them, its limits wait for a fresh read.
+    assert!(!browsing.policies_now("youtube", None));
+    assert!(!browsing.detail_fresh);
+}
+
+fn browsing_policies() -> Policies {
+    let detail: Detail = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    detail.policies
+}
+
 #[gpui::test]
 fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "grant-unknown", r#"{"items":[]}"#);
