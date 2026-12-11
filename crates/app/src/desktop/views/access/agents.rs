@@ -94,7 +94,12 @@ impl Pane {
             ui::icon_button("access-leave", "layout-grid")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(super::super::Leave)))
         });
-        ui::view_header_led(leave, icon, title)
+        let header = if self.quick {
+            ui::quick_header(title)
+        } else {
+            ui::view_header_led(leave, icon, title)
+        };
+        header
             .child(
                 div()
                     .flex_1()
@@ -1956,6 +1961,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The value field takes the keys as it is made: what had them
+        // before gets them back when the form closes.
+        if !self.in_field(window, cx) {
+            self.return_focus = window.focused(cx);
+        }
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let value = cx.new(|cx| Masked::new(window, cx));
         let named =
@@ -2057,8 +2067,8 @@ impl Pane {
     }
 
     fn close_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.secret = None;
         self.leave_field(window, cx);
+        self.secret = None;
     }
 
     /// The add-secret form: its name, its value, the machine it is stored

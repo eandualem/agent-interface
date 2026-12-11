@@ -1129,3 +1129,337 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     drop(tmux_dir);
     drop(dir);
 }
+
+/// A quick view over an empty pane keeps the keys it does not use: typing
+/// never reaches the pane's chooser under it, and Escape closes the view.
+#[gpui::test]
+fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
+    let backbone = FakeBackbone::start("quick-keys");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .expect("empty pane id");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.new_panes.contains_key(&pane) && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx)
+        })
+        .expect("open quick Usage");
+    vcx.run_until_parked();
+
+    vcx.simulate_keystrokes("x");
+    vcx.run_until_parked();
+    let (query, open) = window
+        .read_with(&vcx, |browser, cx| {
+            (
+                browser.new_panes[&pane]
+                    .0
+                    .read(cx)
+                    .query_for_test()
+                    .to_owned(),
+                browser.quick.open(),
+            )
+        })
+        .expect("read browser");
+    assert_eq!(query, "", "the chooser under the quick view took the key");
+    assert!(open.is_some(), "the quick view closed on an ordinary key");
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Escape left the quick view open");
+    close_browser(window, &mut vcx);
+}
+
+/// Moving from Access to another quick view lets Access go, as closing it
+/// does; a command from a quick view closes it and keeps the focus the
+/// command places, as Jump's field.
+#[gpui::test]
+fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-command");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Access, window, cx);
+            browser.open_quick(Quick::Usage, window, cx);
+            assert!(
+                !browser.quick.keeps(Quick::Access),
+                "Access was kept hidden"
+            );
+        })
+        .expect("switch quick views");
+    vcx.run_until_parked();
+
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    vcx.run_until_parked();
+    let (open, jump_focused) = window
+        .update(&mut vcx, |browser, window, cx| {
+            let focused = browser
+                .jump
+                .as_ref()
+                .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window));
+            (browser.quick.open(), focused)
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "the command left the quick view open");
+    assert!(jump_focused, "Jump's field lost the keys");
+    close_browser(window, &mut vcx);
+}
+
+/// Settings opened over a quick view leaves what had the keys before the
+/// quick view saved: closing both gives the keys back to it.
+#[gpui::test]
+fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestAppContext) {
+    use crate::desktop::{quick::Quick, settings_profiles::Origin};
+    let backbone = FakeBackbone::start("quick-settings-focus");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    let before = window
+        .update(&mut vcx, |browser, window, cx| {
+            let (chooser, _) = browser.new_panes.values().next().expect("an empty pane");
+            let chooser = chooser.clone();
+            chooser.update(cx, |chooser, cx| chooser.focus_search_for_test(window, cx));
+            window.focused(cx).expect("the search has the keys")
+        })
+        .expect("focus the search");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.open_settings(Origin::capture(cx), None, window, cx);
+        })
+        .expect("open a quick view, then Settings");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let open = window
+        .read_with(&vcx, |browser, _| {
+            (browser.settings.is_some(), browser.quick.open())
+        })
+        .expect("read browser");
+    assert_eq!(
+        open,
+        (false, Some(Quick::Usage)),
+        "Escape closes Settings first"
+    );
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let (open, restored) = window
+        .update(&mut vcx, |browser, window, _| {
+            (browser.quick.open(), before.is_focused(window))
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "Escape closes the quick view");
+    assert!(restored, "the keys did not go back to the search");
+    close_browser(window, &mut vcx);
+}
+
+/// Close over a quick view closes the view, never the pane under it.
+#[gpui::test]
+fn close_over_a_quick_view_closes_the_view_not_the_pane(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-close-pane");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.selected_pane_id()
+        })
+        .expect("open a quick view");
+    assert!(pane.is_some(), "a pane is selected");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+
+    // As the menu's Close Pane, which never reaches the window's keys.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.close_pane(window, cx)
+        })
+        .expect("close");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let (open, selected) = window
+        .read_with(&vcx, |browser, _| {
+            (browser.quick.open(), browser.selected_pane_id())
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "Close left the quick view open");
+    assert_eq!(selected, pane, "Close closed the pane under the quick view");
+    close_browser(window, &mut vcx);
+}
+
+/// A field under a quick view never keeps the keys while it is open: they
+/// go back to the view, and if something under it takes them anyway, as a
+/// terminal opened from the sidebar, the view closes on its first key.
+#[gpui::test]
+fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-keys-under");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let focus_search = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                let (chooser, _) = browser.new_panes.values().next().expect("an empty pane");
+                let chooser = chooser.clone();
+                chooser.update(cx, |chooser, cx| chooser.focus_search_for_test(window, cx));
+                window.focused(cx).expect("the search has the keys")
+            })
+            .expect("focus the search under the quick view")
+    };
+
+    focus_search(&mut vcx);
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.reset_focus = true;
+            cx.notify();
+        })
+        .expect("ask for the keys to go back");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let to_view = window
+        .update(&mut vcx, |browser, window, _| {
+            browser
+                .navigation
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+        })
+        .expect("read focus");
+    assert!(to_view, "the search under the quick view kept the keys");
+
+    let search = focus_search(&mut vcx);
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("a");
+    vcx.run_until_parked();
+    let (open, kept) = window
+        .update(&mut vcx, |browser, window, _| {
+            (browser.quick.open(), search.is_focused(window))
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "the quick view stayed open over the keys");
+    assert!(kept, "the search lost the keys it took");
+    close_browser(window, &mut vcx);
+}
+
+/// Close typed over a quick view, when no menu binding takes it first,
+/// closes the view alone.
+#[gpui::test]
+fn close_typed_over_a_quick_view_closes_the_view_alone(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-close-typed");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    // A chord the menu binding misses reaches the window's keys.
+    vcx.update(|_, cx| cx.clear_key_bindings());
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.selected_pane_id()
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-shift-w"
+    });
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let (open, selected) = window
+        .read_with(&vcx, |browser, _| {
+            (browser.quick.open(), browser.selected_pane_id())
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "Close left the quick view open");
+    assert_eq!(selected, pane, "Close closed the pane under the quick view");
+    close_browser(window, &mut vcx);
+}
+
+/// The panel's own handle, given the keys when a focused field in the view
+/// goes away, still leaves them with the view: Escape closes it.
+#[gpui::test]
+fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-panel-keys");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let panel = browser.quick.panel_for_test().expect("the panel is drawn");
+            window.focus(&panel, cx);
+        })
+        .expect("focus the panel");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Escape left the quick view open");
+    close_browser(window, &mut vcx);
+}

@@ -164,8 +164,23 @@ fn named(key: &str) -> bool {
     key.contains('@')
 }
 
-/// Each response once, at its newest answer, as the page has it.
-fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
+/// How many responses on `page` are unread and not archived, under the
+/// marks kept for the profile `origin` keys.
+pub(super) fn unread(origin: String, page: &ReportPage) -> usize {
+    unread_of(&entries(Some(origin), page))
+}
+
+/// How many of `entries` are unread and not archived.
+fn unread_of(entries: &[Entry<'_>]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry.unread && !entry.archived)
+        .count()
+}
+
+/// Each response once, at its newest answer, as the page has it, with the
+/// marks kept for the profile `origin` keys.
+fn entries(origin: Option<String>, page: &ReportPage) -> Vec<Entry<'_>> {
     let mut keys = HashSet::new();
     let newest: Vec<(&ReportItem, String, &str)> = page
         .items
@@ -180,7 +195,7 @@ fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
         })
         .filter(|(_, key, _)| keys.insert(key.clone()))
         .collect();
-    let Some(origin) = origin(pane) else {
+    let Some(origin) = origin else {
         return newest
             .into_iter()
             .map(|(item, key, question)| Entry {
@@ -364,7 +379,7 @@ fn place(pane: &ViewPane) -> Option<Place> {
     let Some(super::Data::Reports(page)) = &pane.data else {
         return None;
     };
-    let entries = entries(pane, page);
+    let entries = entries(origin(pane), page);
     let state = &pane.reports.inbox;
     let query = &pane.reports.list.query;
     let order = order(state, &entries, query);
@@ -719,7 +734,8 @@ pub(super) fn body(
 ) -> AnyElement {
     let t = tokens();
     let state = &pane.reports.inbox;
-    let entries = entries(pane, page);
+    let entries = entries(origin(pane), page);
+    let unread = unread_of(&entries);
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
     let order = keys(&groups);
@@ -752,9 +768,16 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &page.agents, false, cx))
+        .child(super::reports::controls_saying(
+            pane,
+            &page.agents,
+            false,
+            (unread > 0).then(|| format!("{unread} unread")),
+            cx,
+        ))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
-        .child(
+        // A quick view stays light: its keys work without the key row.
+        .children((!pane.quick).then(|| {
             ui::column_footer(
                 &[
                     ("↑↓", "move"),
@@ -779,8 +802,8 @@ pub(super) fn body(
                 ],
                 "The list and the open response scroll separately",
             )
-            .min_h(px(t.size.chip)),
-        )
+            .min_h(px(t.size.chip))
+        }))
         .into_any_element()
 }
 
@@ -812,10 +835,7 @@ fn list(
 ) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
-    let unread = entries
-        .iter()
-        .filter(|entry| entry.unread && !entry.archived)
-        .count();
+    let unread = unread_of(entries);
     let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
         ui::choice_pill(id, label, state.tab == which)
             .gap(px(t.space.s6))
@@ -1496,6 +1516,54 @@ mod tests {
         let reused = answer("2026-12-09T10:00:00Z", "New question");
         assert!(found(&state, &reused, "new"));
         assert!(!found(&state, &reused, "old"));
+    }
+
+    #[gpui::test]
+    fn unread_counts_each_response_once_and_not_opened_or_archived(cx: &mut gpui::TestAppContext) {
+        let answer = |id: u64, first: u64, began: &str, superseded_by: Option<u64>| ReportItem {
+            id,
+            author: "worker".into(),
+            author_id: None,
+            registered: true,
+            created_at: format!("2026-12-05T1{id}:00:00Z"),
+            conversation_id: Some(first.to_string()),
+            content: ReportContent::Response {
+                question: "Question".into(),
+                answer: "Done.".into(),
+                action: String::new(),
+                superseded_by,
+                blocks: Vec::new(),
+                part_of: None,
+                began: Some(began.into()),
+            },
+        };
+        // Newest first: one chain of three answers, the oldest corrected,
+        // and two chains of one answer each.
+        let page = ReportPage {
+            items: vec![
+                answer(14, 14, "2026-12-05T14:00:00Z", None),
+                answer(13, 13, "2026-12-05T13:00:00Z", None),
+                answer(12, 10, CHAIN_BEGAN, None),
+                answer(11, 10, CHAIN_BEGAN, None),
+                answer(10, 10, CHAIN_BEGAN, Some(11)),
+            ],
+            next: None,
+            agents: Vec::new(),
+            runtimes: Default::default(),
+        };
+        let origin = agent_interface_roster::profiles::Identity {
+            profile_id: "unread-count".into(),
+            installation_id: "install".into(),
+            lifecycle_id: "life".into(),
+        };
+        let key = seen::origin_key(&origin);
+        assert_eq!(unread(key.clone(), &page), 3);
+
+        cx.update(|cx| {
+            seen::mark(&page.items[0], &origin, cx);
+            archive::set(&origin, Kind::Response, "13@2026-12-05T13:00:00Z", true, cx);
+        });
+        assert_eq!(unread(key, &page), 1);
     }
 
     fn initial_responses_page() -> Value {

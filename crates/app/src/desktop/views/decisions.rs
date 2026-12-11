@@ -504,7 +504,11 @@ fn note_field(
         if let NameEvent::Save = event {
             submit(pane, cx);
         } else if let NameEvent::Cancel = event {
-            pane.reports.waiting.escape();
+            // Escape closes what is open over the note, then gives the keys
+            // back to the queue.
+            if !pane.reports.waiting.escape() {
+                cx.emit(super::ViewEvent::Focus);
+            }
             cx.notify();
         } else if let NameEvent::Changed(value) = event {
             pane.reports
@@ -530,16 +534,24 @@ pub(super) fn body(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let content = if pane.reports.waiting.history {
+    let history_shown = pane.reports.waiting.history;
+    let content = if history_shown {
         history(pane, page, window, cx)
     } else {
         queue(pane, page, window, cx)
     };
+    let open = page
+        .items
+        .iter()
+        .filter(|d| d.state == DecisionState::Open)
+        .count();
+    let about =
+        (!history_shown && open > 0).then(|| format!("{open} waiting on you, oldest first"));
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &[], false, cx))
+        .child(super::reports::controls_saying(pane, &[], false, about, cx))
         .child(content)
         .into_any_element()
 }
@@ -621,6 +633,11 @@ pub(super) fn open_link(
     let chosen = waiting.links;
     if let Some(url) = web_target(&link.target) {
         cx.open_url(&url);
+        return;
+    }
+    // A quick view stays on what it shows: the link opens in a pane.
+    if pane.quick {
+        cx.emit(super::ViewEvent::OpenLinkBeside(link.clone()));
         return;
     }
     match link.target.clone() {

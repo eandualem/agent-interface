@@ -605,12 +605,15 @@ impl LiveTerminal {
         }
     }
 
-    pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give the terminal the keys; false while it is still connecting.
+    pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.connecting
             && let Some(view) = &self.view
         {
             view.update(cx, |view, cx| view.focus_terminal(window, cx));
+            return true;
         }
+        false
     }
 
     pub fn open_shell(

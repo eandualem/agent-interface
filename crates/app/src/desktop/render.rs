@@ -100,55 +100,11 @@ impl Render for Browser {
             self.chooser = None;
             self.reset_focus = true;
         }
+        // Before anything drawn below asks whether a quick view is open or
+        // what the status row counts.
+        self.sync_quick(cx);
         if std::mem::take(&mut self.reset_focus) {
-            // Settings closed: what had the keyboard before gets it back,
-            // unless the selection changed or a terminal that connected under
-            // Settings waits for it.
-            let selected = self.selected_pane_id();
-            let closed = self
-                .settings
-                .is_none()
-                .then(|| self.focus_before_settings.take())
-                .flatten();
-            let waiting = closed
-                .as_ref()
-                .and(self.terminal_to_focus.as_ref())
-                .filter(|id| selected.as_ref() == Some(*id))
-                .and_then(|id| self.terminals.get(id))
-                .cloned();
-            let previous = closed
-                .filter(|(_, pane)| waiting.is_none() && *pane == selected)
-                .map(|(focus, _)| focus);
-            if let Some((settings, _)) = &self.settings {
-                let focus = settings.read(cx).focus_handle();
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-            } else if let Some((picker, _)) = &self.profile_picker {
-                let focus = picker.read(cx).focus_handle(cx);
-                // Preserve a focused input inside the active overlay while
-                // restoring only a missing/outside focus after layout updates.
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-            } else if self
-                .onboarding
-                .as_ref()
-                .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
-            {
-                // First run covers the window and keeps the focus it placed,
-                // until it starts to fade.
-            } else if let Some(terminal) = waiting {
-                // The panel holds the keyboard until the terminal can.
-                if let Some(focus) = &self.navigation {
-                    window.focus(focus, cx);
-                }
-                terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-            } else if let Some(focus) = previous {
-                window.focus(&focus, cx);
-            } else if let Some(focus) = &self.navigation {
-                window.focus(focus, cx);
-            }
+            self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
@@ -462,9 +418,11 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings it waits: closing Settings focuses it.
+                        // Under Settings or a quick view it waits: closing
+                        // either focuses it.
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
+                            && browser.quick.open().is_none()
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser
@@ -768,31 +726,7 @@ impl Render for Browser {
                                     browser.unsaved_feeds.insert(leaf.clone());
                                     browser.save_feeds(cx);
                                 }
-                                views::ViewEvent::Connect => {
-                                    // As the panel's Connect a profile: Connections
-                                    // opens on its connect popover.
-                                    let connect =
-                                        browser.connections_workspace().and_then(|space| {
-                                            let (key, _, _) =
-                                                browser.peer_inboxes.get(&space.id)?;
-                                            Some((
-                                                space.id.clone(),
-                                                key.clone(),
-                                                peer_inbox::Opening::Connect,
-                                            ))
-                                        });
-                                    let target = browser.creation_target();
-                                    if browser.open_connections(
-                                        target.as_ref(),
-                                        None,
-                                        false,
-                                        window,
-                                        cx,
-                                    ) && connect.is_some()
-                                    {
-                                        browser.peer_to_open = connect;
-                                    }
-                                }
+                                views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -1161,6 +1095,7 @@ impl Render for Browser {
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(cx);
+        let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1312,6 +1247,58 @@ impl Render for Browser {
                         cx.stop_propagation();
                         cx.notify();
                         return;
+                    }
+                    // A quick view has the keys before the panes under it;
+                    // Escape closes it once it has none of its own to close.
+                    if let Some(quick) = browser.quick.shown() {
+                        // Nothing focused, as when a field closes under
+                        // the keys, counts as the view's own, as does the
+                        // panel's own handle.
+                        let navigating = window.focused(cx).is_none_or(|focused| {
+                            browser.quick.is_panel(&focused)
+                                || browser.navigation.as_ref() == Some(&focused)
+                        });
+                        let escape = key.key == "escape" && !key.modifiers.modified();
+                        if !navigating && !browser.quick.has_keys(window, cx) {
+                            // Something under or beside the view took the
+                            // keys, as a terminal opened from the sidebar:
+                            // it keeps them, and the view closes.
+                            browser.close_quick(cx);
+                            browser.reset_focus = false;
+                            browser.focus_before_overlay = None;
+                        } else {
+                            if navigating
+                                && shortcuts::command_for(key).is_none()
+                                && !(event.is_held && escape)
+                                && quick.update(cx, |view, cx| view.key(key, window, cx))
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // A field in the view takes its own Escape; a
+                            // held Escape's repeats never close the view.
+                            if escape && navigating {
+                                if !event.is_held {
+                                    browser.close_quick(cx);
+                                }
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // Close closes the view alone; another command
+                            // acts on the panes once the view closes; any
+                            // other key stays with the view, never reaching
+                            // the panes under it.
+                            let command = shortcuts::command_for(key);
+                            if command == Some(shortcuts::Command::ClosePane) {
+                                browser.close_quick(cx);
+                                cx.stop_propagation();
+                                return;
+                            } else if command.is_some() || shortcuts::numbered(key).is_some() {
+                                browser.close_quick_for_command(window, cx);
+                            } else {
+                                return;
+                            }
+                        }
                     }
                     // Escape restores the pane layout before the reader or terminal
                     // handles it. Open dialogs and menus retain their own Escape above.
@@ -1496,12 +1483,14 @@ impl Render for Browser {
                     // The status row sits under the panes, beside the panel.
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
                             .child(content)
-                            .child(status),
+                            .child(status)
+                            .children(quick),
                     ),
             )
             .children(overlay)
@@ -1581,4 +1570,67 @@ pub(super) fn navigate_key(
         _ => return false,
     }
     true
+}
+
+impl Browser {
+    /// Put the keyboard where it belongs once something moved it: in an
+    /// open overlay; after Settings or a quick view closed, back with what
+    /// had it before (or a terminal that connected under it) while that
+    /// pane is still selected and it is still drawn; else the panel.
+    pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_pane_id();
+        let closed = (self.settings.is_none() && self.quick.open().is_none())
+            .then(|| self.focus_before_overlay.take())
+            .flatten();
+        let waiting = closed
+            .as_ref()
+            .and(self.terminal_to_focus.as_ref())
+            .filter(|id| selected.as_ref() == Some(*id))
+            .and_then(|id| self.terminals.get(id))
+            .cloned();
+        let previous = closed
+            .filter(|(_, pane)| waiting.is_none() && *pane == selected)
+            .and_then(|(focus, _)| focus.upgrade());
+        if let Some((settings, _)) = &self.settings {
+            let focus = settings.read(cx).focus_handle();
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if let Some((picker, _)) = &self.profile_picker {
+            let focus = picker.read(cx).focus_handle(cx);
+            // Preserve a focused input inside the active overlay while
+            // restoring only a missing/outside focus after layout updates.
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if self
+            .onboarding
+            .as_ref()
+            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+        {
+            // First run covers the window and keeps the focus it placed,
+            // until it starts to fade.
+        } else if let Some(terminal) = waiting {
+            // The panel holds the keyboard until the terminal can.
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            if terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx)) {
+                self.terminal_to_focus = None;
+            }
+        } else if self.quick.has_keys(window, cx) {
+            // A field typed into in a quick view keeps the keys.
+        } else {
+            // What had the keys may have gone since it was saved.
+            let restored = previous.is_some_and(|focus| {
+                window.focus(&focus, cx);
+                self.navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.contains_focused(window, cx))
+            });
+            if !restored && let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+        }
+    }
 }

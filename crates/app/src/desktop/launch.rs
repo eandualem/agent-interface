@@ -461,6 +461,7 @@ pub(super) fn open_browser_with_status(
             cx.on_focus_lost(window, |browser, window, cx| {
                 if let Some(focus) = window
                     .focus_lost_restore_target(cx)
+                    .filter(|focus| !browser.quick.is_panel(focus))
                     .or_else(|| browser.navigation.clone())
                 {
                     window.focus(&focus, cx);

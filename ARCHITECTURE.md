@@ -1011,6 +1011,23 @@ one is not known. It follows the `before_id` cursor for up to four pages of
 when the pane closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
+Quick views (`quick.rs`) are Decisions, Responses, Access, Usage and Activity
+opened from the status row as one panel lifted over the panes. Each is an
+ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
+which trims its header and footers; it is never saved in the layout. Opened
+views are kept per profile connection, so reopening one keeps its place, and
+are dropped when the shown workspace's profile changes; Access is dropped
+whenever it is hidden, so its browser stream ends. Escape or a click beside
+the panel closes it, and its pop-out opens the same view in a pane. While it
+is open it has the keys: the panel tracks its own focus handle, so only a
+field in it keeps them; commands, the menu's key bindings included, close it
+first (Close closes only the view, as it does Settings); a control under or
+beside it that takes the keys closes it; and what had the keys when it
+opened gets them back on close (`focus_before_overlay`, shared with
+Settings).
+The status row's counts (open decisions and join requests waiting, unread
+responses) come from two view reads every 30 seconds, made only while the
+window is visible and read again at once when a quick view closes.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

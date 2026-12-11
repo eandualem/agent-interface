@@ -36,7 +36,8 @@ pub(super) fn queue(
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
-        .child(
+        // A quick view's header already counts them, oldest first.
+        .children((!pane.quick).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -55,8 +56,8 @@ pub(super) fn queue(
                 .child(
                     ui::text(div().flex_1().text_color(c.muted), &t.text.row)
                         .child("Oldest first. Answer any, in any order, then submit once."),
-                ),
-        );
+                )
+        }));
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -621,11 +622,11 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .text_color(tone)
                 .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
-                .when_some(plan, |el, plan| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
-                        }))
+                .when(plan.is_some(), |el| {
+                    let link = link.clone();
+                    el.cursor_pointer().on_click(
+                        cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)),
+                    )
                 }),
         );
     }

@@ -391,6 +391,17 @@ fn held(entry: &Entry) -> bool {
     )
 }
 
+/// Show the records `choice` keeps.
+fn choose(
+    choice: Records,
+    cx: &mut Context<ViewPane>,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    cx.listener(move |pane, _, _, cx| {
+        pane.records = choice;
+        cx.notify();
+    })
+}
+
 /// `width` is the window's, in pixels: no lane is wider.
 pub(super) fn body(
     pane: &ViewPane,
@@ -399,47 +410,80 @@ pub(super) fn body(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::header("activity", "Activity", cx)
-        .child("states and deliveries, all agents")
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s6))
-                .child(ui::dot(if pane.error.is_none() { c.ok } else { c.muted }))
-                .child(if pane.error.is_none() {
-                    "live"
-                } else {
-                    "stale"
-                }),
-        );
-    let mut filters = ui::view_toolbar().gap(px(t.space.s6));
-    for (choice, label) in [
+    let choices = [
         (Records::All, "All"),
         (Records::Deliveries, "Deliveries"),
         (Records::GitHub, "GitHub"),
-        (Records::Held, "Held or expired"),
-    ] {
-        filters = filters.child(
-            ui::chip(
-                SharedString::from(format!("activity-{label}")),
-                label,
-                choice == pane.records,
+        (
+            Records::Held,
+            if pane.quick {
+                "Held"
+            } else {
+                "Held or expired"
+            },
+        ),
+    ];
+    let live = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s6))
+        .child(ui::dot(if pane.error.is_none() { c.ok } else { c.muted }))
+        .child(if pane.error.is_none() {
+            "live"
+        } else {
+            "stale"
+        });
+    // A quick view has the filters in its header, and says only when what
+    // it shows is stale.
+    let (header, filters) = if pane.quick {
+        let mut segments = ui::segments();
+        for (choice, label) in choices {
+            segments = segments.child(
+                ui::segment(
+                    SharedString::from(format!("activity-{label}")),
+                    label,
+                    choice == pane.records,
+                )
+                .on_click(choose(choice, cx)),
+            );
+        }
+        let header = ui::quick_header("Activity")
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child("states and deliveries, as Agent Backbone saw them"),
             )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.records = choice;
-                cx.notify();
-            })),
-        );
-    }
+            .when(pane.error.is_some(), |el| el.child(live))
+            .child(segments);
+        (header, None)
+    } else {
+        let header = super::view_header(pane, "activity", "Activity", cx)
+            .child("states and deliveries, all agents")
+            .child(div().flex_1())
+            .child(live);
+        let mut filters = ui::view_toolbar().gap(px(t.space.s6));
+        for (choice, label) in choices {
+            filters = filters.child(
+                ui::chip(
+                    SharedString::from(format!("activity-{label}")),
+                    label,
+                    choice == pane.records,
+                )
+                .on_click(choose(choice, cx)),
+            );
+        }
+        (header, Some(filters))
+    };
     // The timeline and filters scroll with the feed, so a short pane keeps
     // room for the records.
     let mut rows = list("activity-rows")
         .px(px(0.0))
         .py(px(0.0))
         .child(timeline(pane, activity, width, cx))
-        .child(filters);
+        .children(filters);
     for entry in activity.entries.iter().filter(|entry| match pane.records {
         Records::All => true,
         Records::Deliveries => !entry.inbound,
@@ -527,6 +571,6 @@ pub(super) fn body(
         .flex_col()
         .child(header)
         .child(rows)
-        .child(ui::view_footer(&[], "recent records, newest first"))
+        .children((!pane.quick).then(|| ui::view_footer(&[], "recent records, newest first")))
         .into_any_element()
 }

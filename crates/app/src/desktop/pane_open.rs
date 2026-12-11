@@ -427,7 +427,7 @@ impl Browser {
                     model.choose_pane(&pane);
                     match self.terminals.get(&pane) {
                         Some(terminal) => {
-                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
                         }
                         None => self.terminal_to_focus = Some(pane),
                     }

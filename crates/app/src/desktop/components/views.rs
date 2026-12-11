@@ -18,6 +18,30 @@ pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
     view_header_led(None::<Div>, name, title)
 }
 
+/// A quick view's header: its title alone, then the subtitle and controls
+/// callers add, leaving room at the end for the buttons the quick view lays
+/// over it.
+pub fn quick_header(title: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.quick_header))
+            .pl(px(t.space.s16))
+            .pr(px(t.size.quick_actions))
+            .border_b(px(t.size.hairline))
+            .border_color(rule())
+            .text_color(c.muted)
+            .overflow_hidden()
+            .whitespace_nowrap(),
+        &t.text.status,
+    )
+    .child(text(div().text_color(c.text), &t.text.row_selected).child(title.into()))
+}
+
 /// [`view_header`] with `lead`, such as the button that leaves the view,
 /// before the icon.
 pub fn view_header_led(

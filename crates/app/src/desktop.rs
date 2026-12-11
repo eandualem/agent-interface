@@ -40,6 +40,7 @@ mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
+mod quick;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
@@ -502,9 +503,10 @@ struct Browser {
         gpui::Entity<settings_window::SettingsWindow>,
         gpui::Subscription,
     )>,
-    /// What had the keyboard when Settings opened, and the pane then
-    /// selected: given back on close while that pane is still selected.
-    focus_before_settings: Option<(gpui::FocusHandle, Option<String>)>,
+    /// What had the keyboard when Settings or a quick view opened, and the
+    /// pane then selected: given back on close while that pane is still
+    /// selected.
+    focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
     /// First run asked to open its guide's pane and waits to hear how it went.
@@ -669,4 +671,6 @@ struct Browser {
     reconcile: ReconcileCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
+    /// The quick views the status row opens over the panes.
+    quick: quick::QuickViews,
 }

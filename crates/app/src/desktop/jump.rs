@@ -17,7 +17,7 @@ use ui::AgentState;
 
 /// The open jump popover.
 pub(super) struct Jump {
-    field: Entity<NameField>,
+    pub(super) field: Entity<NameField>,
     query: String,
     index: usize,
     displayed: Vec<Hit>,

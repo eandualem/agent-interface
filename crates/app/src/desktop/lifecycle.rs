@@ -22,10 +22,16 @@ impl Browser {
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window))
             && !self.profile_flow_here(cx)
+            // A quick view open over the panes is what Copy reads.
             && self
-                .keyboard_pane()
-                .and_then(|pane| self.views.get(&pane.id))
-                .is_some_and(|(view, _)| {
+                .quick
+                .shown()
+                .or_else(|| {
+                    self.keyboard_pane()
+                        .and_then(|pane| self.views.get(&pane.id))
+                        .map(|(view, _)| view.clone())
+                })
+                .is_some_and(|view| {
                     view.update(cx, |view, cx| {
                         view.key(&edit_key(key).keystroke, window, cx)
                     })
@@ -36,9 +42,12 @@ impl Browser {
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Over the panes, Settings is what Close closes.
+        // Over the panes, Settings or a quick view is what Close closes.
         if self.settings.is_some() {
             return self.dismiss_settings(cx);
+        }
+        if self.quick.open().is_some() {
+            return self.close_quick(cx);
         }
         if self.saving || self.save_failed || self.close_pending {
             return;
@@ -152,6 +161,7 @@ impl Browser {
         if self.saving || self.save_failed || self.settings.is_some() {
             return;
         }
+        self.close_quick_for_command(window, cx);
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
             return;
         };
@@ -222,6 +232,7 @@ impl Browser {
         if self.settings.is_some() {
             return;
         }
+        self.close_quick_for_command(window, cx);
         self.close_tab_id(None, window, cx);
     }
 
@@ -1073,6 +1084,7 @@ impl Browser {
             for (chooser, _) in self.new_panes.values() {
                 chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
             }
+            self.pause_quick(cx);
         } else {
             cx.notify();
         }

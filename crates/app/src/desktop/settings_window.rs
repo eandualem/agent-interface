@@ -227,7 +227,7 @@ pub fn show(cx: &mut App) {
 }
 
 impl Browser {
-    fn open_settings(
+    pub(super) fn open_settings(
         &mut self,
         origin: super::settings_profiles::Origin,
         vscode: Option<themes::vscode::Chosen>,
@@ -238,9 +238,12 @@ impl Browser {
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
-        self.focus_before_settings = window
-            .focused(cx)
-            .map(|focus| (focus, self.selected_pane_id()));
+        // Over a quick view, what had the keys before it stays saved.
+        if self.quick.open().is_none() {
+            self.focus_before_overlay = window
+                .focused(cx)
+                .map(|focus| (focus.downgrade(), self.selected_pane_id()));
+        }
         let focus = view.read(cx).focus_handle();
         window.focus(&focus, cx);
         if let Some(host) = window.window_handle().downcast::<Browser>() {
@@ -1608,7 +1611,7 @@ impl SettingsWindow {
                             .flex_col()
                             .gap(px(t.space.s2))
                             .child("Show agents in the panel")
-                            .child(Self::note("Same as \"agents shown\" in the status row. Saved with the library.")),
+                            .child(Self::note("Same as the Agents switch in the status row. Saved with the library.")),
                     )
                     .child(
                         div()
@@ -1801,19 +1804,25 @@ mod tests {
     fn settings_over_its_window_closes_on_esc_a_press_outside_or_close_and_gives_focus_back(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (window, mut vcx) = crate::desktop::scenarios::open_browser(
-            None,
-            Err("no external source".into()),
-            None,
-            cx,
-        );
+        let backbone = crate::desktop::tests::FakeBackbone::start("settings-focus");
+        crate::desktop::scenarios::route_default_backbone(&backbone);
+        let (_dir, window, mut vcx) =
+            crate::desktop::scenarios::open_bound_browser(&backbone, true, cx);
         let vcx = &mut vcx;
-        crate::desktop::scenarios::wait_for_browser_loaded(window, vcx);
-        let before = vcx.update(|window, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            focus
+        // A field drawn in the window: the empty pane's search.
+        crate::desktop::scenarios::wait_until(vcx, window, |browser, _| {
+            !browser.new_panes.is_empty()
         });
+        let before = window
+            .update(vcx, |browser, window, cx| {
+                let (chooser, _) = browser.new_panes.values().next().expect("an empty pane");
+                let chooser = chooser.clone();
+                chooser.update(cx, |chooser, cx| chooser.focus_search_for_test(window, cx));
+                window.focused(cx).expect("the search has the keys")
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
         let open = |vcx: &mut gpui::VisualTestContext| {
             window
                 .update(vcx, |browser, window, cx| {

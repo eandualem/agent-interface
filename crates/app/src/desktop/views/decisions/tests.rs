@@ -712,6 +712,39 @@ mod view_tests {
         h.finish();
     }
 
+    /// Escape in a note with nothing open over it gives the keys back, so a
+    /// quick view's own Escape can close it next.
+    #[gpui::test]
+    fn escape_in_a_note_gives_the_keys_back(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-note-escape");
+        let focused = Rc::new(RefCell::new(0usize));
+        let count = focused.clone();
+        let pane_entity = h.window.root(&mut h.visual).unwrap();
+        let _sub = h.visual.update(|_, cx| {
+            cx.subscribe(&pane_entity, move |_, event: &ViewEvent, _| {
+                if matches!(event, ViewEvent::Focus) {
+                    *count.borrow_mut() += 1;
+                }
+            })
+        });
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                let focus = pane.reports.waiting.notes[DECISION_BUILDS]
+                    .read(cx)
+                    .focus
+                    .clone();
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.visual.simulate_keystrokes("escape");
+        h.visual.run_until_parked();
+        assert_eq!(*focused.borrow(), 1);
+
+        h.finish();
+    }
+
     #[gpui::test]
     fn opening_document_link_from_waiting_does_not_read_documents_list(
         cx: &mut gpui::TestAppContext,
