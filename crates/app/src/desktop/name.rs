@@ -260,6 +260,9 @@ pub(super) struct NameField {
     line_height: Pixels,
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
+    /// The caret and length a multiline field's lines last scrolled to: the
+    /// wheel scrolls them freely until either changes.
+    followed: Option<(usize, usize)>,
     dragging: bool,
     cancel_on_blur: bool,
     read_only: bool,
@@ -300,6 +303,7 @@ impl NameField {
             line_height: px(20.),
             bounds: None,
             scroll: px(0.),
+            followed: None,
             dragging: false,
             cancel_on_blur: true,
             read_only: false,
@@ -643,6 +647,33 @@ impl NameField {
         wrapped_position(&self.feedback_lines, self.line_height, index)
     }
 
+    /// How tall a multiline field's lines are, as last laid out.
+    fn feedback_height(&self) -> Pixels {
+        self.feedback_lines
+            .iter()
+            .map(|line| line.size(self.line_height).height)
+            .fold(px(0.), |sum, height| sum + height)
+    }
+
+    /// The wheel scrolls a multiline field's lines that do not fit, with no
+    /// bar; one whose lines fit leaves it to what is around it.
+    fn scroll_wheel(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let most = self.feedback_height() - bounds.size.height;
+        if most <= px(0.) {
+            return;
+        }
+        let by = event.delta.pixel_delta(self.line_height).y;
+        let scroll = (self.scroll - by).clamp(px(0.), most);
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
     fn paint_feedback(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -693,10 +724,17 @@ impl NameField {
         self.feedback_lines = lines.into_vec();
         self.feedback_text.clone_from(&self.text.value);
         let caret = self.feedback_position(self.text.cursor).unwrap_or_default();
+        let shown = (self.text.cursor, self.text.value.len());
+        if self.followed != Some(shown) {
+            self.followed = Some(shown);
+            self.scroll = self
+                .scroll
+                .min(caret.y)
+                .max(caret.y + self.line_height - bounds.size.height);
+        }
         self.scroll = self
             .scroll
-            .min(caret.y)
-            .max(caret.y + self.line_height - bounds.size.height)
+            .min(self.feedback_height() - bounds.size.height)
             .max(px(0.));
         let mut origin = bounds.origin - point(px(0.), self.scroll);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
@@ -908,6 +946,11 @@ impl Render for NameField {
                 }
             })
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .when(feedback, |field| {
+                field.on_scroll_wheel(
+                    cx.listener(|field, event, _, cx| field.scroll_wheel(event, cx)),
+                )
+            })
             .track_focus(&self.focus)
             .cursor_text()
             .on_key_down(cx.listener(Self::key))
@@ -970,6 +1013,32 @@ impl Render for NameField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_wheel_scrolls_a_long_note_and_it_stays_scrolled(cx: &mut gpui::TestAppContext) {
+        let (field, vcx) =
+            cx.add_window_view(|window, cx| NameField::feedback(window, cx).with_height(100.));
+        field.update(vcx, |field, cx| field.set_value(&"line\n".repeat(40), cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let (end, bounds) = field.read_with(vcx, |field, _| (field.scroll, field.bounds.unwrap()));
+        assert!(end > px(0.), "the caret at the end is scrolled to");
+
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(60.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let (scroll, cursor) = field.read_with(vcx, |field, _| (field.scroll, field.text.cursor));
+        assert_eq!(
+            scroll,
+            end - px(60.),
+            "the wheel did not scroll, or drawing undid it"
+        );
+        assert_eq!(cursor, "line\n".len() * 40, "the wheel moved the caret");
+    }
 
     #[test]
     fn editing_preserves_unicode_boundaries_and_limits_replacements() {
