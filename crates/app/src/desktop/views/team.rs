@@ -380,15 +380,17 @@ fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
             .iter()
             .filter(|member| swarm_members.contains(member.name.as_str()))
             .collect();
-        let issue = swarm
-            .issue
-            .map(|n| format!(" · issue #{n}"))
-            .unwrap_or_default();
+        let note = [
+            (!swarm.repo.is_empty()).then(|| swarm.repo.clone()),
+            swarm.issue.map(|n| format!("issue #{n}")),
+            Some(plural(members.len())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         column = column
-            .child(ui::group_title(
-                swarm.name.clone(),
-                format!("{}{issue} · {}", swarm.repo, plural(members.len())),
-            ))
+            .child(ui::group_title(swarm.name.clone(), note))
             .child(card(pane, &members, &swarm.name, None, cx));
     }
     let outside: Vec<&Member> = team
