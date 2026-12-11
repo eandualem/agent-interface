@@ -92,6 +92,11 @@ fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
 
 /// Monospaced families tried, in order, when the chosen one can't be used and
 /// the system names none that can.
+/// The space kept clear inside a terminal's left and right edges. The grid
+/// is laid out inside it, so its columns, painting and pointer all start
+/// past it and no text reaches the card's border.
+const SIDE_INSET: f32 = 6.0;
+
 const MONOSPACE_FAMILIES: [&str; 6] = [
     "Menlo",
     "DejaVu Sans Mono",
@@ -1261,6 +1266,7 @@ impl Render for TerminalView {
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
+            .px(px(SIDE_INSET))
             .overflow_hidden()
             .relative()
             .bg(background)

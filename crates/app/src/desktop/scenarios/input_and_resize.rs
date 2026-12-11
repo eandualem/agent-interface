@@ -336,7 +336,8 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
     assert!(after_drag_right.0 < initial_right.0);
 
     // Resize the window smaller and verify BOTH left and right panes shrink in tmux.
-    vcx.simulate_resize(size(px(860.0), px(480.0)));
+    // Still wide enough that the right pane's marker below fits on one row.
+    vcx.simulate_resize(size(px(900.0), px(480.0)));
     vcx.refresh().expect("refresh after window resize");
     let deadline = Instant::now() + SCENARIO_TIMEOUT;
     loop {
