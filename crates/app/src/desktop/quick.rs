@@ -487,9 +487,10 @@ impl Browser {
         panel.filter(|_| self.quick.open.is_some())
     }
 
-    /// Whether the quick view is being moved or sized.
+    /// Whether the quick view shown is being moved or sized: a press not
+    /// yet moved is still a click.
     pub(super) fn quick_gesture_active(&self) -> bool {
-        self.quick.gesture.is_some()
+        self.quick.open.is_some() && self.quick.gesture.as_ref().is_some_and(|g| g.moved)
     }
 
     /// Keep what has the keys, for the quick view to give them back to,
@@ -510,6 +511,9 @@ impl Browser {
             shown.read(cx).set_visible(false, true, cx);
         }
         let hidden = self.quick.open.take();
+        // A press on its header, as on its close, ends with it: no release
+        // reaches a view no longer drawn.
+        self.quick.gesture = None;
         if hidden == Some(Quick::Access) {
             self.quick.kept.remove(&Quick::Access);
         }
@@ -983,9 +987,14 @@ impl Browser {
         let (t, c) = (tokens(), design::with_lifted(colors));
         let drawn = self.quick.drawn.clone();
         let measure = gpui::canvas(
-            move |bounds, _, _| {
-                let [_, layer] = drawn.get();
+            move |bounds, window, _| {
+                let [panel, layer] = drawn.get();
                 drawn.set([Some(bounds), layer]);
+                // The pages it is over were chosen from where it was: draw
+                // again, so a page now under it hides rather than cover it.
+                if panel != Some(bounds) {
+                    window.refresh();
+                }
             },
             |_, (), _, _| {},
         )

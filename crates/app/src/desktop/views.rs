@@ -979,7 +979,9 @@ impl ViewPane {
                 .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
     }
 
-    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
+    /// Hide its page while something is over it; returns whether the page
+    /// is shown again and so must be drawn.
+    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) -> bool {
         self.web_occluded.set(occluded);
         let share_open = self
             .share
@@ -988,7 +990,7 @@ impl ViewPane {
         self.documents
             .surface
             .borrow_mut()
-            .occlude(occluded || share_open);
+            .occlude(occluded || share_open)
     }
 
     /// Where its page is drawn in the window, once painted.

@@ -854,14 +854,22 @@ impl Render for Browser {
         // needs that space or its pointer input.
         let occluded = self.web_content_occluded() || covered;
         let lifted = self.quick_panel_bounds();
+        let mut shown = Vec::new();
         for (view, _) in self.views.values() {
-            let view = view.read(cx);
+            let pane = view.read(cx);
             // A quick view hides only the pages it is over.
             let under = lifted.is_some_and(|panel| {
-                view.web_bounds()
+                pane.web_bounds()
                     .is_some_and(|page| page.intersects(&panel))
             });
-            view.occlude_web(occluded || under, cx);
+            if pane.occlude_web(occluded || under, cx) {
+                shown.push(view.clone());
+            }
+        }
+        // A pane drawn while its page was hidden keeps that drawing until
+        // told; told now, it draws the page this frame.
+        for pane in shown {
+            pane.update(cx, |_, cx| cx.notify());
         }
         let empty: Vec<String> = drawn
             .iter()

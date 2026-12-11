@@ -265,7 +265,11 @@ impl Surface {
         }
     }
 
-    pub fn occlude(&mut self, occluded: bool) {
+    /// Hide the page while something is over it, or show it again. Returns
+    /// whether it is shown again, so its pane draws it: a page never made
+    /// while hidden is made only by a paint.
+    pub fn occlude(&mut self, occluded: bool) -> bool {
+        let shown = self.occluded && !occluded;
         if self.occluded != occluded {
             self.occluded = occluded;
             if occluded {
@@ -280,6 +284,7 @@ impl Surface {
                 let _ = view.set_visible(!occluded);
             }
         }
+        shown
     }
 
     /// Whether the page is scrolled from its top, sent when the page
