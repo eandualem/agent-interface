@@ -6,6 +6,8 @@ use std::{collections::HashMap, sync::Mutex};
 
 #[cfg(target_os = "macos")]
 use objc2::runtime::ProtocolObject;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSSet, NSString, ns_string};
 use objc2::{DeclaredClass, define_class, rc::Retained, runtime::Bool};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSDraggingDestination, NSEvent};
@@ -29,6 +31,8 @@ pub struct WryWebViewIvars {
   pub(crate) drag_drop_handler: Box<dyn Fn(DragDropEvent) -> bool>,
   #[cfg(target_os = "macos")]
   pub(crate) accept_first_mouse: objc2::runtime::Bool,
+  #[cfg(target_os = "macos")]
+  pub(crate) host_handles_drops: std::cell::Cell<bool>,
   /// A rectangle cut out of the view, in its own coordinates, where pointer
   /// input goes to what is beneath.
   #[cfg(target_os = "macos")]
@@ -77,6 +81,31 @@ define_class!(
         }
       }
       unsafe { objc2::msg_send![super(self), hitTest: point] }
+    }
+
+    // WebKit also performs a separate drag hit test, even for a view
+    // with no registered types. Its point is a pointer, unlike hitTest:.
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(_hitTest:dragTypes:))]
+    fn drag_hit_test(
+      &self,
+      point: *mut objc2_core_foundation::CGPoint,
+      types: Option<&NSSet<NSString>>,
+    ) -> *mut objc2::runtime::AnyObject {
+      // Only intercept types the host window handles. In-page HTML
+      // drags (e.g. reordering a list) still need WebKit as a target.
+      if self.ivars().host_handles_drops.get() && types.is_some_and(|types| {
+        [
+          ns_string!("NSFilenamesPboardType"),
+          ns_string!("public.file-url"),
+          ns_string!("public.png"),
+          ns_string!("public.tiff"),
+          ns_string!("public.jpeg"),
+        ].iter().any(|kind| types.containsObject(kind))
+      }) {
+        return std::ptr::null_mut();
+      }
+      unsafe { objc2::msg_send![super(self), _hitTest: point, dragTypes: types] }
     }
 
     #[cfg(target_os = "ios")]
@@ -167,5 +196,15 @@ impl WryWebView {
       .unwrap()
       .get(&task_id)
       .cloned()
+  }
+}
+
+#[cfg(target_os = "macos")]
+impl WryWebView {
+  /// Leave file and image drops anywhere over this document, including panel cutouts,
+  /// to the host window for the lifetime of the view.
+  pub fn refuse_drops(&self) {
+    self.ivars().host_handles_drops.set(true);
+    self.unregisterDraggedTypes();
   }
 }

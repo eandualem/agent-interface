@@ -28,25 +28,6 @@ pub fn artifact_configuration()
     }
 }
 
-/// Stop a document's web view from taking dragged files and images, so a
-/// drag over its page reaches the window under it. WebKit would otherwise
-/// claim the drop and open nothing, since its pages may not navigate away.
-/// `view` is the web view's `NSView`.
-pub fn refuse_drops(view: &objc2::runtime::AnyObject) {
-    use objc2::{MainThreadMarker, msg_send, sel};
-    if MainThreadMarker::new().is_none() {
-        return;
-    }
-    // SAFETY: on the main thread that owns the view; `unregisterDraggedTypes`
-    // is an NSView method, checked before the call.
-    unsafe {
-        let responds: bool = msg_send![view, respondsToSelector: sel!(unregisterDraggedTypes)];
-        if responds {
-            let _: () = msg_send![view, unregisterDraggedTypes];
-        }
-    }
-}
-
 /// Round the bottom corners `(left, right)` of a document's web view by
 /// `radius` points, clipping its page to them, so the view stays inside the
 /// rounded pane it is laid over. `view` is the web view's `NSView`. With

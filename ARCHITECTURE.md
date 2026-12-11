@@ -937,9 +937,11 @@ read. This is invoked only by a user drag, with no screenshot monitoring.
 A drop no view takes is logged (`file_drop_refused`, with the file count), to
 tell it from one that never reached the window. A drop that misses every pane
 of a terminal, on its inset or a divider, goes to the pane that has the keys.
-On macOS a document's `WKWebView` is unregistered for dragged types, so drags
-over its page reach the window instead of WebKit, which would claim a drop it
-may not open.
+On macOS the patched Wry view unregisters a document’s dragged types and
+declines file and image types in WebKit’s separate `_hitTest:dragTypes:` hook.
+Other drags, including in-page text drags, still reach WebKit. This
+per-view setting survives page reloads and reattachment. The window routes
+drops over the entire page, including floating inputs above it.
 
 Agent views cache unchanged render trees; data, size, focus and appearance
 changes invalidate them. Visible working and starting indicators animate using GPUI; other states are
@@ -1663,7 +1665,8 @@ Stored HTML is not rewritten; the script changes the page in memory:
   placed as far from the page as the authored colour was: a pale tint stays a
   tint, a deep badge under light text stays deep. Text, borders and other
   foregrounds reach the full theme colour by halfway to the text colour, where
-  most text colours sit. Cards, status colours and chips keep their meaning,
+  most text colours sit. The mapper keeps authored alpha so the browser
+  composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
   `oklch()`, `lab()` and `color()`, converted through a one-pixel canvas.
