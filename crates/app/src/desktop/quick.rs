@@ -966,7 +966,9 @@ impl Browser {
                 });
                 let ending = browser.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    // Only the button that began it ends it.
                     if phase == gpui::DispatchPhase::Capture
+                        && event.button == MouseButton::Left
                         && let Ok(true) = ending.update(cx, |browser, cx| {
                             browser.quick_gesture_ended(event.position, cx)
                         })

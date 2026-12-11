@@ -414,6 +414,8 @@ impl NoteDrag {
         at: gpui::Point<gpui::Pixels>,
         cx: &mut App,
     ) {
+        // An empty note has nothing to paste.
+        let over = over && self.text().is_some();
         let _ = self.from.update(cx, |browser, cx| {
             browser.note_over_input(input, over, at, cx)
         });

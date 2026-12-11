@@ -832,6 +832,8 @@ impl EntityInputHandler for NameField {
             return;
         }
         self.text.replace(range, text, false);
+        // What is typed is shown, even at the same caret and length.
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }
@@ -847,6 +849,7 @@ impl EntityInputHandler for NameField {
             return;
         }
         self.text.compose(range, text, selection);
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }

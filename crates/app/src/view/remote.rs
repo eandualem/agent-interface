@@ -52,6 +52,8 @@ pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
 
 pub(crate) struct Remote {
+    /// What the grant lets this terminal do: one to watch takes no input.
+    access: Access,
     state: Arc<Mutex<State>>,
     work: SyncSender<Work>,
     close: Arc<Close>,
@@ -99,7 +101,12 @@ impl Remote {
                     }
                 }
             })?;
-        Ok(Self { state, work, close })
+        Ok(Self {
+            access,
+            state,
+            work,
+            close,
+        })
     }
 
     fn viewport(&self, paused: Option<bool>, size: Option<(u16, u16)>) -> io::Result<()> {
@@ -338,6 +345,9 @@ fn run(
 }
 
 impl Backend for Remote {
+    fn read_only(&self) -> bool {
+        self.access == Access::Watch
+    }
     fn set_visible(&self, visible: bool) {
         let _ = self.viewport(Some(!visible), None);
     }
