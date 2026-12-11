@@ -1252,12 +1252,12 @@ impl Render for Browser {
                     // Escape closes it once it has none of its own to close.
                     if let Some(quick) = browser.quick.shown() {
                         // Nothing focused, as when a field closes under
-                        // the keys, counts as the view's own.
-                        let navigating = window.focused(cx).is_none()
-                            || browser
-                                .navigation
-                                .as_ref()
-                                .is_some_and(|focus| focus.is_focused(window));
+                        // the keys, counts as the view's own, as does the
+                        // panel's own handle.
+                        let navigating = window.focused(cx).is_none_or(|focused| {
+                            browser.quick.is_panel(&focused)
+                                || browser.navigation.as_ref() == Some(&focused)
+                        });
                         let escape = key.key == "escape" && !key.modifiers.modified();
                         if !navigating && !browser.quick.has_keys(window, cx) {
                             // Something under or beside the view took the
@@ -1284,12 +1284,16 @@ impl Render for Browser {
                                 cx.stop_propagation();
                                 return;
                             }
-                            // A command acts on the panes once the view
-                            // closes; any other key stays with the view,
-                            // never reaching the panes under it.
-                            if shortcuts::command_for(key).is_some()
-                                || shortcuts::numbered(key).is_some()
-                            {
+                            // Close closes the view alone; another command
+                            // acts on the panes once the view closes; any
+                            // other key stays with the view, never reaching
+                            // the panes under it.
+                            let command = shortcuts::command_for(key);
+                            if command == Some(shortcuts::Command::ClosePane) {
+                                browser.close_quick(cx);
+                                cx.stop_propagation();
+                                return;
+                            } else if command.is_some() || shortcuts::numbered(key).is_some() {
                                 browser.close_quick_for_command(window, cx);
                             } else {
                                 return;

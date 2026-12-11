@@ -187,10 +187,20 @@ impl QuickViews {
     /// Whether a field in the view shown has the keys.
     pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.open.is_some()
-            && self
-                .focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
+            && self.focus.as_ref().is_some_and(|focus| {
+                focus.contains_focused(window, cx) && !focus.is_focused(window)
+            })
+    }
+
+    /// Whether `focus` is the panel's own handle, which only marks what is
+    /// in the view and never takes the keys itself.
+    pub(super) fn is_panel(&self, focus: &FocusHandle) -> bool {
+        self.focus.as_ref() == Some(focus)
+    }
+
+    #[cfg(test)]
+    pub(super) fn panel_for_test(&self) -> Option<FocusHandle> {
+        self.focus.clone()
     }
 
     #[cfg(test)]

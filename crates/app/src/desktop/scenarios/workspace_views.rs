@@ -1390,3 +1390,76 @@ fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
     assert!(kept, "the search lost the keys it took");
     close_browser(window, &mut vcx);
 }
+
+/// Close typed over a quick view, when no menu binding takes it first,
+/// closes the view alone.
+#[gpui::test]
+fn close_typed_over_a_quick_view_closes_the_view_alone(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-close-typed");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    // A chord the menu binding misses reaches the window's keys.
+    vcx.update(|_, cx| cx.clear_key_bindings());
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.selected_pane_id()
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-shift-w"
+    });
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let (open, selected) = window
+        .read_with(&vcx, |browser, _| {
+            (browser.quick.open(), browser.selected_pane_id())
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "Close left the quick view open");
+    assert_eq!(selected, pane, "Close closed the pane under the quick view");
+    close_browser(window, &mut vcx);
+}
+
+/// The panel's own handle, given the keys when a focused field in the view
+/// goes away, still leaves them with the view: Escape closes it.
+#[gpui::test]
+fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-panel-keys");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let panel = browser.quick.panel_for_test().expect("the panel is drawn");
+            window.focus(&panel, cx);
+        })
+        .expect("focus the panel");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Escape left the quick view open");
+    close_browser(window, &mut vcx);
+}
