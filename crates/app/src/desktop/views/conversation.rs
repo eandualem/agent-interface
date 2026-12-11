@@ -162,8 +162,6 @@ pub(super) struct Conversation {
     /// kept so a read marker that failed is asked again by the poll, which
     /// no longer redraws when nothing changed.
     painted: Option<u64>,
-    /// Where the open thread was last painted at its bottom, in the window.
-    thread_area: Option<gpui::Bounds<gpui::Pixels>>,
     /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
     /// that keep both unchanged does not notify the conversation panel.
     presented_draft: (bool, bool),
@@ -236,10 +234,14 @@ impl ImageCover {
 #[derive(Default)]
 pub struct ReadCover(HashMap<gpui::WindowId, Cover>);
 
+/// Where a panel over part of a window lies as last measured, none until it
+/// is: asked when a read is decided, after the frame that measured it.
+pub type Lies = Rc<dyn Fn() -> Option<gpui::Bounds<gpui::Pixels>>>;
+
 /// A quick view or Settings over a window: the visibility of the quick
-/// view's own pane when it alone covers, and the part of the window it
-/// covers, none for all of it.
-type Cover = (Option<Rc<Cell<bool>>>, Option<gpui::Bounds<gpui::Pixels>>);
+/// view's own pane when it alone covers, and where it lies when it covers
+/// only part of the window.
+type Cover = (Option<Rc<Cell<bool>>>, Option<Lies>);
 
 impl gpui::Global for ReadCover {}
 
@@ -252,7 +254,7 @@ impl ReadCover {
         window: gpui::WindowId,
         covered: bool,
         except: Option<Rc<Cell<bool>>>,
-        over: Option<gpui::Bounds<gpui::Pixels>>,
+        over: Option<Lies>,
         cx: &mut App,
     ) {
         let covers = &mut cx.default_global::<Self>().0;
@@ -276,7 +278,8 @@ impl ReadCover {
             .is_some_and(|(above, over)| {
                 !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible))
                     && over
-                        .zip(area)
+                        .as_ref()
+                        .and_then(|over| over().zip(area))
                         .is_none_or(|(over, area)| over.intersects(&area))
             })
     }
@@ -883,7 +886,6 @@ impl Conversation {
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
-            thread_area: None,
             presented_draft: (true, false),
             draft_images: Vec::new(),
             loading_images: 0,
@@ -1217,9 +1219,11 @@ impl Conversation {
 
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
+        // Where the thread was last painted, none before it is.
+        let area = Some(self.scroll.bounds()).filter(|area| area.size.height > px(0.));
         let covered = self.viewing.is_some()
             || ImageCover::covers(self.window_id, cx)
-            || ReadCover::covers(self.window_id, &self.visible, self.thread_area, cx);
+            || ReadCover::covers(self.window_id, &self.visible, area, cx);
         if !(self.open && self.shown()) || covered {
             return;
         }

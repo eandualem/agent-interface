@@ -407,6 +407,9 @@ impl Book {
 }
 
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
+    // Taken before the read: a file another copy writes between the two is
+    // then seen as changed and kept aside, never taken as the one read.
+    *lock(&ON_DISK) = path().and_then(|path| stamp(&path));
     let (mut book, writable) =
         path().map_or_else(|| (Book::default(), true), |path| load_from(&path));
     KEEP_OFF.store(!writable, Ordering::SeqCst);
@@ -415,9 +418,6 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
     // file kept aside as unreadable, or with no notes at all.
     if writable && !book.notes.is_empty() {
         sweep_images(&book);
-    }
-    if let Some(path) = path() {
-        *lock(&ON_DISK) = stamp(&path);
     }
     Mutex::new(book)
 });
@@ -453,12 +453,46 @@ fn book() -> std::sync::MutexGuard<'static, Book> {
     lock(&BOOK)
 }
 
-/// When a file was last changed and how long it is.
-type Stamp = (std::time::SystemTime, u64);
+/// When a file was last changed, how long it is and which file it is: each
+/// write replaces the file, so a new one has a new inode however coarse the
+/// disk's times.
+type Stamp = (std::time::SystemTime, u64, u64);
 
 fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some((meta.modified().ok()?, meta.len(), meta.ino()))
+}
+
+/// How long a save waits for another copy of the app to finish its own.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Lock `notes.lock` beside `path`, owner-only, waiting at most
+/// [`LOCK_WAIT`] for another copy of the app to let it go.
+fn lock_notes(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path.with_file_name(LOCK))?;
+    let until = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::other("another copy of the app is saving"));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 /// Why the notes are not all on disk, said as the pad says it.
@@ -508,14 +542,16 @@ pub(super) fn flush() {
     };
     drop(book);
     // Held by one copy of the app at a time, from the check below to the
-    // write, so two can't both pass the check and lose one's notes. Without
-    // it, as in a folder that can't be written, the check alone is left.
-    let _shared = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_file_name(LOCK))
-        .and_then(|file| file.lock().map(|()| file));
+    // write, so two can't both pass the check and lose one's notes; not
+    // written without it.
+    let _shared = match lock_notes(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            *lock(&UNSAVED) = Some(format!("Not saved: {error}"));
+            DIRTY.store(true, Ordering::SeqCst);
+            return;
+        }
+    };
     // Another copy of the app wrote the file since: it is kept, not lost.
     let mut on_disk = lock(&ON_DISK);
     let theirs = stamp(&path);
@@ -2143,9 +2179,21 @@ mod tests {
         let saving = std::thread::spawn(flush);
         std::thread::sleep(Duration::from_millis(200));
         assert!(!path.exists(), "written while another copy held the lock");
+        // What the other copy writes before letting go is checked, and kept.
+        std::fs::write(&path, r#"{"notes": []}"#).unwrap();
         theirs.unlock().unwrap();
         saving.join().unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("mine"));
+        let kept = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("notes.json.replaced-")
+            });
+        assert!(kept, "the other copy's notes were not kept");
     }
 
     #[gpui::test]

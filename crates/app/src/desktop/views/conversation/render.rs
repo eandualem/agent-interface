@@ -847,10 +847,8 @@ impl Conversation {
                             )
                         {
                             let entity = entity.clone();
-                            let area = scroll.bounds();
                             cx.defer(move |cx| {
                                 let _ = entity.update(cx, |conversation, cx| {
-                                    conversation.thread_area = Some(area);
                                     conversation.mark_read(last, cx);
                                 });
                             });

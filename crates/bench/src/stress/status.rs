@@ -553,10 +553,7 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     // One teardown at a time for a run, as the run, its launcher, the guard
     // and stress stop may all tear it down at once: a later one finds the
     // app already stopped and the first record kept, and adds only its own.
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join(TEARDOWN_LOCK));
+    let lock = open_here(root, TEARDOWN_LOCK, fs::OpenOptions::new().append(true));
     let _held = lock.as_ref().ok().filter(|file| file.lock().is_ok());
     let mut servers: Vec<Value> = registrations(root)
         .iter()
@@ -580,11 +577,7 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
         "servers": servers,
         "app": app,
     });
-    if let Ok(mut log) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("teardowns.jsonl"))
-    {
+    if let Ok(mut log) = open_here(root, "teardowns.jsonl", fs::OpenOptions::new().append(true)) {
         let _ = std::io::Write::write_all(&mut log, format!("{record}\n").as_bytes());
     }
     // Created only if absent, in one step, so the first teardown's record
@@ -599,25 +592,58 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     record
 }
 
-/// Create the empty marker `name` in `root`, never through a link there to
-/// a file elsewhere.
+/// Create the empty marker `name` in `root`, or find it there already as a
+/// file: never opened through a link, nor a pipe that would wait.
 pub fn mark(root: &Path, name: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
+    let path = root.join(name);
+    match fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join(name))
-        .map(drop)
+        .create_new(true)
+        .open(&path)
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            match fs::symlink_metadata(&path)?.is_file() {
+                true => Ok(()),
+                false => Err(std::io::Error::other(format!(
+                    "{} is not a plain file",
+                    path.display()
+                ))),
+            }
+        }
+        made => made.map(drop),
+    }
 }
 
-/// Whether `root` holds a stress run's own records: its guard's status,
-/// the app's record or its registered servers, each itself, not a link.
+/// Open `name` in `root` as `options` say, creating it, never through a
+/// link there to a file elsewhere.
+pub fn open_here(
+    root: &Path,
+    name: &str,
+    options: &mut fs::OpenOptions,
+) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    options
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join(name))
+}
+
+/// Whether `root` holds a stress run's own records, each a file or folder
+/// itself, not a link: its guard's status, its registered servers, or the
+/// app's record as `stress launch` writes it.
 pub fn is_run(root: &Path) -> bool {
-    [FILE, "app.json", "app-pending.json", SERVERS]
-        .iter()
-        .any(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|info| !info.is_symlink()))
+    let is = |name: &str| fs::symlink_metadata(root.join(name)).ok();
+    let app = |name: &str| {
+        is(name).is_some_and(|info| info.is_file())
+            && fs::read_to_string(root.join(name))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some_and(|record| record["run"].is_string() && record["sha256"].is_string())
+    };
+    is(FILE).is_some_and(|info| info.is_file())
+        || is(SERVERS).is_some_and(|info| info.is_dir())
+        || app("app.json")
+        || app("app-pending.json")
 }
 
 /// Refuses a `--root` that is not a directory private to this account, as

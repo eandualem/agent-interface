@@ -1209,9 +1209,14 @@ fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui:
     let window = gpui::WindowId::from(1u64);
     let visible = Rc::new(Cell::new(true));
     let rect = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(300.), px(200.)));
-    let panel = rect(400., 400.);
+    // Where the pad lies as last measured, moved after the cover was set.
+    let panel = Rc::new(Cell::new(None));
+    let lies = panel.clone();
     cx.update(|cx| {
-        ReadCover::set(window, true, None, Some(panel), cx);
+        ReadCover::set(window, true, None, Some(Rc::new(move || lies.get())), cx);
+        // Not measured yet: covered.
+        assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        panel.set(Some(rect(400., 400.)));
         // The pad over the bottom of the thread hides its latest message.
         assert!(ReadCover::covers(
             window,
@@ -1221,6 +1226,9 @@ fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui:
         ));
         // Beside it, the thread is in plain sight.
         assert!(!ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        // Moved over it since, as in a resize: where it lies now counts.
+        panel.set(Some(rect(0., 0.)));
+        assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
         // Where the thread lies is not known yet: covered.
         assert!(ReadCover::covers(window, &visible, None, cx));
         // Settings, or a quick view with the keys, covers the whole window.

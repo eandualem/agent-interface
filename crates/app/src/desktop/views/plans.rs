@@ -173,6 +173,9 @@ pub(super) struct Plans {
     since: u64,
     /// Counts changes of focus, so a lookup lands only where it was asked.
     moves: u64,
+    /// Held while a link's search should go on: replaced by a new search or
+    /// a change of focus, and dropped with the section, it stops the last.
+    search: Arc<()>,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -200,8 +203,8 @@ struct Frame {
     /// Finished directions of the plan in focus read with their work, as
     /// its pages hold them without: by author.
     details: Option<Arc<(String, Vec<Node>)>>,
-    /// A link's node was looked for in the plan in focus and is not there.
-    lost: bool,
+    /// Why a link's node looked for in the plan in focus is not shown.
+    lost: Option<Lost>,
     /// The item the keyboard is on where the plans are.
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
@@ -460,6 +463,7 @@ impl Plans {
             reading_older: false,
             since: 0,
             moves: 0,
+            search: Arc::new(()),
             visible,
             _poll: poll,
         }
@@ -481,6 +485,8 @@ impl Plans {
             self.reveal = None;
             self.pending = None;
             self.moves += 1;
+            self.frame.lost = None;
+            self.search = Arc::new(());
         }
         if returning {
             self.refresh(cx);
@@ -557,7 +563,8 @@ impl Plans {
         let entered = focus.as_ref().and_then(|f| f.direction.as_ref())
             != self.frame.focus.as_ref().and_then(|f| f.direction.as_ref());
         self.frame.focus = focus;
-        self.frame.lost = false;
+        self.frame.lost = None;
+        self.search = Arc::new(());
         self.moves += 1;
         // Copies read for directions left could be older than their pages.
         if entered {
@@ -669,29 +676,36 @@ impl Plans {
     /// which its pages hold without, reading older pages of them as needed
     /// and keeping those read, and focus it there; say so when it is not
     /// found.
-    fn find_finished(&mut self, node: String, cx: &mut Context<Self>) {
+    /// `again` is a search made once more, as the pages moved under the
+    /// first.
+    fn find_finished(&mut self, node: String, again: bool, cx: &mut Context<Self>) {
         let Some(plan) = self.frame.plan.clone() else {
             return;
         };
+        self.search = Arc::new(());
+        let going = Arc::downgrade(&self.search);
+        let ended = going.clone();
         let (connection, author, moves) =
             (self.source.0.clone(), plan.author_id.clone(), self.moves);
         let first = without_work(&plan.closed.items);
         let older = plan.closed.older.clone();
         let find = cx.background_executor().spawn({
             let (author, node) = (author.clone(), node.clone());
-            async move { search(&connection, &author, &node, first, older) }
+            async move { search(&connection, &author, &node, first, older, &going) }
         });
         cx.spawn(async move |this, cx| {
             let found = find.await;
             let _ = this.update(cx, |plans, cx| {
-                // Only where it was asked: the person has not moved since.
-                if plans.moves != moves {
+                // Only where it was asked: the person has not moved since, nor
+                // another search taken its place.
+                if plans.moves != moves || ended.strong_count() == 0 {
                     return;
                 }
                 let Search {
                     node: found,
                     pages,
                     failed,
+                    further,
                 } = match found {
                     Ok(search) => search,
                     Err(error) => {
@@ -705,12 +719,11 @@ impl Plans {
                     plans.frame.add_older(&author, before, items, next);
                 }
                 let Some(detail) = found else {
-                    match failed {
-                        Some(error) => {
-                            plans.fail(error);
-                        }
-                        None => plans.frame.lost = true,
-                    }
+                    plans.frame.lost = Some(match failed {
+                        Some(error) => Lost::Failed(error),
+                        None if further => Lost::Further,
+                        None => Lost::Missing,
+                    });
                     cx.notify();
                     return;
                 };
@@ -729,8 +742,11 @@ impl Plans {
                 }
                 let place = place_of(&plan, &node);
                 plans.frame.plan = Some(Arc::new(plan));
-                if let Some((focus, step)) = place {
-                    plans.land(focus, step, cx);
+                match place {
+                    Some((focus, step)) => plans.land(focus, step, cx),
+                    // A refresh moved the pages the search read past: once more.
+                    None if !again => plans.find_finished(node, true, cx),
+                    None => plans.frame.lost = Some(Lost::Missing),
                 }
                 cx.notify();
             });
@@ -899,7 +915,7 @@ impl Plans {
                         Some((focus, step)) => {
                             self.land(focus, step, cx);
                         }
-                        None => self.find_finished(node, cx),
+                        None => self.find_finished(node, false, cx),
                     }
                 }
                 // A direction that finished while in focus is read with its
@@ -1009,7 +1025,6 @@ fn holds(direction: &Node, node: &str) -> bool {
         })
 }
 
-/// Give `plan`'s finished directions the work read for them.
 /// The most older pages of finished directions a link's search reads.
 const SEARCH_PAGES: usize = 20;
 
@@ -1022,6 +1037,37 @@ struct Search {
     pages: Vec<(String, Vec<Node>, Option<String>)>,
     /// Why part of the search could not be read.
     failed: Option<Error>,
+    /// Older pages are left past the most it reads.
+    further: bool,
+}
+
+/// Why a link's node is not shown in the plan in focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// Not in any of its finished directions.
+    Missing,
+    /// Not in the newest [`SEARCH_PAGES`] older pages read for it.
+    Further,
+    /// Part of the plan could not be read.
+    Failed(Error),
+}
+
+impl Lost {
+    fn message(self) -> String {
+        match self {
+            Self::Missing => "The part of this plan the link points to was not found. \
+                              It may have been removed."
+                .to_owned(),
+            Self::Further => format!(
+                "The part of this plan the link points to is further back than the \
+                 {SEARCH_PAGES} pages of finished directions read for it."
+            ),
+            Self::Failed(error) => format!(
+                "The part of this plan the link points to could not be read. {}",
+                error.message()
+            ),
+        }
+    }
 }
 
 /// The IDs of `directions` whose pages hold them without their work.
@@ -1034,19 +1080,22 @@ fn without_work(directions: &[Node]) -> Vec<String> {
 }
 
 /// Search the finished `directions` of `author`'s plan for `node`, then the
-/// older pages from `older` on. A refused profile stops it; another failure
-/// skips that direction, or ends the search at that page, and is said.
+/// older pages from `older` on, while `going` is held. A refused profile
+/// stops it; another failure skips that direction, or ends the search at
+/// that page, and is said.
 fn search(
     connection: &Connection,
     author: &str,
     node: &str,
     mut directions: Vec<String>,
     mut older: Option<String>,
+    going: &std::sync::Weak<()>,
 ) -> Result<Search, Error> {
     let mut searched = Search {
         node: None,
         pages: Vec::new(),
         failed: None,
+        further: false,
     };
     let failed = |searched: &mut Search, error: content::Error| {
         if Error::refused(&error) {
@@ -1057,6 +1106,9 @@ fn search(
     };
     loop {
         for direction in directions {
+            if going.strong_count() == 0 {
+                return Ok(searched);
+            }
             match content::plan_node(connection, author, &direction) {
                 Ok(Some(detail)) if holds(&detail.node, node) => {
                     searched.node = Some(detail.node);
@@ -1066,16 +1118,30 @@ fn search(
                 _ => {}
             }
         }
-        let Some(before) = older.take().filter(|_| searched.pages.len() < SEARCH_PAGES) else {
+        if searched.pages.len() == SEARCH_PAGES {
+            searched.further = older.is_some();
+            return Ok(searched);
+        }
+        let Some(before) = older.take().filter(|_| going.strong_count() > 0) else {
             return Ok(searched);
         };
         match content::agent_plan(connection, author, Some(&before)) {
             Ok(Some(page)) => {
+                // One read with its work on the page needs no other read.
+                if let Some(direction) = page.closed.items.iter().find(|d| holds(d, node)) {
+                    searched.node = Some(direction.clone());
+                }
                 directions = without_work(&page.closed.items);
-                older = page.closed.older.clone();
+                // A page that leads back to one read ends the search.
+                older = page.closed.older.clone().filter(|next| {
+                    *next != before && searched.pages.iter().all(|(read, ..)| read != next)
+                });
                 searched
                     .pages
-                    .push((before, page.closed.items, page.closed.older));
+                    .push((before, page.closed.items, older.clone()));
+                if searched.node.is_some() {
+                    return Ok(searched);
+                }
             }
             Ok(None) => return Ok(searched),
             Err(error) => {
@@ -1086,6 +1152,7 @@ fn search(
     }
 }
 
+/// Give `plan`'s finished directions the work read for them.
 fn fill(plan: &mut Plan, details: &[Node]) {
     // A direction read on its own is the fresher copy: its work, links and
     // words replace what the pages hold.
@@ -1229,15 +1296,10 @@ pub(super) fn body(
             None,
         ))
     });
-    // A link's node that is not in the plan.
-    let lost = frame.lost.then(|| {
-        above(ui::notice(
-            "triangle-alert",
-            "The part of this plan the link points to was not found. It may have been removed."
-                .to_owned(),
-            None,
-        ))
-    });
+    // A link's node that is not shown in the plan, and why.
+    let lost = frame
+        .lost
+        .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
     // A link chosen here that could not be opened.
     let link = pane
         .reports
@@ -1570,13 +1632,15 @@ mod tests {
                 let plans = pane.plans.as_ref().unwrap().read(cx);
                 let plan = plans.frame.plan.as_deref().unwrap();
                 assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
-                assert!(!plans.frame.lost);
+                assert_eq!(plans.frame.lost, None);
             })
             .unwrap();
 
         reveal(&mut h, "019b0d4e0000ffff7a108b203c40d5e6");
         wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
-            pane.plans.as_ref().is_some_and(|p| p.read(cx).frame.lost)
+            pane.plans
+                .as_ref()
+                .is_some_and(|p| p.read(cx).frame.lost == Some(Lost::Missing))
         });
         h.finish();
     }

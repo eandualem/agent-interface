@@ -897,7 +897,7 @@ impl Render for Browser {
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
         let whole = self.quick.keyed() || self.settings.is_some();
-        let beside = (!whole).then(|| self.quick_panel_bounds()).flatten();
+        let beside = (!whole).then(|| self.quick_panel_lies()).flatten();
         views::ReadCover::set(id, whole || beside.is_some(), except, beside, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture

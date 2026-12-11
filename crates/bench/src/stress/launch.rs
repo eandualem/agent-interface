@@ -717,8 +717,13 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
         "outside_changed": changes,
         "outside_after": after,
     });
-    fs::write(root.join("app-stop.json"), format!("{report:#}\n"))
-        .map_err(|error| error.to_string())?;
+    super::status::open_here(
+        root,
+        "app-stop.json",
+        fs::OpenOptions::new().write(true).truncate(true),
+    )
+    .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{report:#}\n").as_bytes()))
+    .map_err(|error| error.to_string())?;
     fs::rename(&file, root.join("app-stopped.json")).map_err(|error| error.to_string())?;
     let _ = fs::remove_file(root.join("app-pending.json"));
     Ok(report)
@@ -810,9 +815,21 @@ mod tests {
             assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
         }
         assert!(!root.join(super::super::status::STOP).exists());
-        // A private directory without a run's records is not a fixture.
+        // A private directory without a run's records is not a fixture, nor
+        // one with another program's app.json.
         assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
+        fs::write(root.join("app.json"), r#"{"pid": 1}"#).unwrap();
+        assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
+        fs::remove_file(root.join("app.json")).unwrap();
         fs::write(root.join(super::super::status::FILE), "{}").unwrap();
+        // A marker that is a pipe is not opened, so the stop never waits on it.
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(super::super::status::STOP))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(stop_in(&root).unwrap_err().contains("not a plain file"));
+        fs::remove_file(root.join(super::super::status::STOP)).unwrap();
         // A marker that links elsewhere is never written through.
         let outside = parent.path().join("outside");
         fs::write(&outside, "keep").unwrap();
