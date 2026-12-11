@@ -275,6 +275,13 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Settings lifts over the window: a menu left open under it stays
+        // drawn and answers presses meant for Settings.
+        self.tab_menu = None;
+        self.agent_menu = None;
+        self.presence_menu = None;
+        self.workspace_menu = false;
+        self.icon_picker = false;
         let view = cx.new(|cx| SettingsWindow::build(origin, vscode, window, cx));
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
@@ -1967,8 +1974,8 @@ impl Render for SettingsWindow {
 mod tests {
     use super::*;
 
-    /// Settings as a layer over its main window: Esc, a press outside it and
-    /// Close close it and give the keyboard back to what had it; Close while
+    /// Settings as a layer over its main window closes a menu left open under
+    /// it; Esc, a press outside it and Close close it and give the keyboard back to what had it; Close while
     /// a shortcut is recorded is recorded instead.
     #[gpui::test]
     fn settings_over_its_window_closes_on_esc_a_press_outside_or_close_and_gives_focus_back(
@@ -2017,7 +2024,16 @@ mod tests {
                 .unwrap()
         };
 
+        window
+            .update(vcx, |browser, _, _| browser.workspace_menu = true)
+            .unwrap();
         open(vcx);
+        assert!(
+            window
+                .read_with(vcx, |browser, _| !browser.workspace_menu)
+                .unwrap(),
+            "opening Settings closes a menu left open under it"
+        );
         vcx.simulate_keystrokes("escape");
         assert!(closed(vcx), "Esc closes Settings");
         assert!(

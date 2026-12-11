@@ -1,7 +1,7 @@
 //! The navigation panel: workspace block, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*, px};
 
@@ -647,8 +647,15 @@ impl Browser {
         });
         let editing = self.editing.as_ref().is_some_and(|edit| !edit.tab);
         let tile = self.workspace_tile();
+        let bounds = Rc::clone(&self.workspace_block_bounds);
         div()
             .id("workspace-block")
+            .relative()
+            .child(
+                gpui::canvas(|_, _, _| (), move |drawn, (), _, _| bounds.set(Some(drawn)))
+                    .absolute()
+                    .size_full(),
+            )
             .mx(px(t.space.s8))
             .p(px(t.size.workspace_block_padding))
             .flex()
@@ -727,7 +734,15 @@ impl Browser {
                     } else if browser.workspace_menu {
                         browser.close_menus();
                     } else {
-                        browser.open_workspace_menu(event.position(), window, cx);
+                        // Below the block, aligned with it, so the name stays
+                        // in sight; a press at the keyboard has no position.
+                        let at = browser
+                            .workspace_block_bounds
+                            .get()
+                            .map_or(event.position(), |drawn| {
+                                gpui::point(drawn.left(), drawn.bottom() + px(t.space.s4))
+                            });
+                        browser.open_workspace_menu(at, window, cx);
                     }
                     cx.notify();
                 }),
