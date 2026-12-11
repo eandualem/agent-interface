@@ -152,11 +152,8 @@ impl Conversation {
             .role(gpui::accesskit::Role::Button)
             .aria_label(label)
             .aria_expanded(self.open)
-            .focusable()
-            .focus_visible(|el| {
-                el.border(px(tokens().size.focus_ring))
-                    .border_color(colors().focus)
-            })
+            // Not focusable: a press would take the reader's keys, and C
+            // opens and closes it from the keyboard.
             .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
         ui::conversation_toggle(button, self.open, unread, state).into_any_element()
     }

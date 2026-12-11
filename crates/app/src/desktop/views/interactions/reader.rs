@@ -409,6 +409,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
                     .id("interaction-discussion-open")
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Discuss this message")
+                    .aria_expanded(false)
                     .focusable()
                     .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
                     .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
