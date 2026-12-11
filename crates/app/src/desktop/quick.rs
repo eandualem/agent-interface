@@ -128,6 +128,9 @@ pub(super) struct QuickViews {
     kept: HashMap<Quick, (Entity<views::ViewPane>, Subscription)>,
     /// The one shown now.
     open: Option<Quick>,
+    /// Whether the shown one has the keys: it takes them when it opens or
+    /// is pressed, and lets them go to a press beside it, staying open.
+    keyed: bool,
     /// What the status row counts, for the shown workspace's profile.
     counts: Option<Counts>,
     /// The lifted panel's, so a field typed into in it is told apart from
@@ -315,6 +318,12 @@ impl QuickViews {
         self.open
     }
 
+    /// Whether a view is open and has the keys, so it stands before the
+    /// panes for them; one worked beside leaves the panes theirs.
+    pub(super) fn keyed(&self) -> bool {
+        self.open.is_some() && self.keyed
+    }
+
     /// The view shown now.
     pub(super) fn shown(&self) -> Option<Entity<views::ViewPane>> {
         self.kept.get(&self.open?).map(|(pane, _)| pane.clone())
@@ -322,7 +331,7 @@ impl QuickViews {
 
     /// Whether a field in the view shown has the keys.
     pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        self.open.is_some()
+        self.keyed()
             && (self.focus.as_ref().is_some_and(|focus| {
                 focus.contains_focused(window, cx) && !focus.is_focused(window)
             }) || self.open == Some(Quick::Notes)
@@ -337,7 +346,7 @@ impl QuickViews {
         let (pad, _) = self
             .notes
             .as_ref()
-            .filter(|_| self.open == Some(Quick::Notes))?;
+            .filter(|_| self.keyed && self.open == Some(Quick::Notes))?;
         Some(pad.read(cx).body_focus(cx))
     }
 
@@ -389,12 +398,7 @@ impl Browser {
         if view.is_some() && connection.is_none() {
             return;
         }
-        if self.quick.open.is_none() && self.settings.is_none() {
-            self.focus_before_overlay = window
-                .focused(cx)
-                .or_else(|| self.navigation.clone())
-                .map(|focus| (focus.downgrade(), self.selected_pane_id()));
-        }
+        self.save_keys_for_quick(window, cx);
         self.close_menus();
         let (Some(view), Some(connection)) = (view, connection) else {
             return self.open_notes(window, cx);
@@ -414,6 +418,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(kind);
+        self.quick.keyed = true;
         let (appeared, _) = pane.read(cx).set_visible(!self.window_hidden, false, cx);
         if appeared {
             let pane = pane.downgrade();
@@ -444,6 +449,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(Quick::Notes);
+        self.quick.keyed = true;
         let focus = pad.read(cx).body_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -476,6 +482,28 @@ impl Browser {
         })
     }
 
+    /// Where the quick view shown is drawn in the window, as last drawn.
+    pub(super) fn quick_panel_bounds(&self) -> Option<Bounds<Pixels>> {
+        let [panel, _] = self.quick.drawn.get();
+        panel.filter(|_| self.quick.open.is_some())
+    }
+
+    /// Whether the quick view is being moved or sized.
+    pub(super) fn quick_gesture_active(&self) -> bool {
+        self.quick.gesture.is_some()
+    }
+
+    /// Keep what has the keys, for the quick view to give them back to,
+    /// unless the view or Settings already holds them.
+    fn save_keys_for_quick(&mut self, window: &Window, cx: &App) {
+        if !self.quick.keyed() && self.settings.is_none() {
+            self.focus_before_overlay = window
+                .focused(cx)
+                .or_else(|| self.navigation.clone())
+                .map(|focus| (focus.downgrade(), self.selected_pane_id()));
+        }
+    }
+
     /// Hide the quick view shown, keeping it for next time; Access is read
     /// afresh, as a hidden one would keep its browser stream open.
     fn hide_quick(&mut self, cx: &mut Context<Self>) -> Option<Quick> {
@@ -491,25 +519,38 @@ impl Browser {
 
     /// Close the quick view shown.
     pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
+        let keyed = self.quick.keyed();
         if self.hide_quick(cx).is_some() {
             // What was answered or read there shows in the counts at once.
             if let Some(counts) = &self.quick.counts {
                 counts.set_active(false);
                 counts.set_active(!self.window_hidden);
             }
-            // The keyboard goes back to what had it before.
-            self.reset_focus = true;
+            // The keyboard goes back to what had it before, unless it is
+            // already with what the view was worked beside.
+            self.reset_focus = keyed;
             cx.notify();
         }
     }
 
-    /// Close the quick view before a command acts on the panes under it,
-    /// giving the keys back at once so what the command focuses keeps them.
-    pub(super) fn close_quick_for_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick.open.is_some() {
-            self.close_quick(cx);
-            self.reset_focus = false;
+    /// The quick view lets go of the keys and stays open, as when a press
+    /// lands beside it: what had them keeps them.
+    pub(super) fn quick_lets_go(&mut self, cx: &mut Context<Self>) {
+        if self.quick.keyed() {
+            self.quick.keyed = false;
+            self.focus_before_overlay = None;
+            cx.notify();
+        }
+    }
+
+    /// Before a command acts on the panes under the quick view, it gives the
+    /// keys back at once, staying open, so what the command focuses keeps
+    /// them.
+    pub(super) fn quick_keys_for_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick.keyed() {
+            self.quick.keyed = false;
             self.give_keys_back(window, cx);
+            cx.notify();
         }
     }
 
@@ -755,8 +796,8 @@ impl Browser {
         self.forget_quick_views_of_other_profiles(owner, cx);
     }
 
-    /// The quick view shown, lifted over the panes above the status row; a
-    /// press beside it closes it.
+    /// The quick view shown, lifted over the panes above the status row; it
+    /// stays open while the panes beside it are worked in.
     pub(super) fn quick_layer(
         &mut self,
         window: &mut Window,
@@ -836,11 +877,37 @@ impl Browser {
         Some(self.lifted_layer(panel, cx))
     }
 
-    /// The layer a quick view is lifted in, above the status row; a press
-    /// beside the view closes it.
+    /// The layer a quick view is lifted in, above the status row. It takes
+    /// no presses itself: those beside the view reach the panes and the
+    /// sidebar, and the view lets go of the keys to them.
     fn lifted_layer(&self, panel: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
         let drawn = self.quick.drawn.clone();
+        let pressed = self.quick.drawn.clone();
+        let beside = cx.entity().downgrade();
+        let watch = gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let (pressed, beside) = (pressed.clone(), beside.clone());
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let [Some(panel), Some(layer)] = pressed.get() else {
+                        return;
+                    };
+                    let at = event.position;
+                    // The status row under the layer opens and closes views.
+                    let status_row =
+                        at.y >= layer.bottom() && at.x >= layer.left() && at.x < layer.right();
+                    if !panel.contains(&at) && !status_row {
+                        let _ = beside.update(cx, |browser, cx| browser.quick_lets_go(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let measure = gpui::canvas(
             move |bounds, _, _| {
                 let [panel, _] = drawn.get();
@@ -895,12 +962,8 @@ impl Browser {
             .pt(px(t.space.s24))
             .px(px(t.space.s24))
             .pb(px(t.space.s16))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|browser, _, _, cx| browser.close_quick(cx)),
-            )
             .child(measure)
+            .child(watch)
             .child(panel)
             .children(follow)
             .into_any_element()
@@ -995,6 +1058,8 @@ impl Browser {
                 spread_radius: px(0.0),
                 inset: false,
             }])
+            // Presses and the wheel over it are its own, never the panes'.
+            .occlude()
             // A click in the view gives it the keys, unless a field in it
             // takes them; a press in its header may move it.
             .capture_any_mouse_down(cx.listener(
@@ -1002,6 +1067,8 @@ impl Browser {
                     if event.button != MouseButton::Left {
                         return;
                     }
+                    browser.save_keys_for_quick(window, cx);
+                    browser.quick.keyed = true;
                     if let Some(focus) = &browser.navigation {
                         window.focus(focus, cx);
                     }

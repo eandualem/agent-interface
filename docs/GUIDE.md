@@ -168,9 +168,13 @@ show. A view switched off there still opens in a pane, except **Notes**, which
 opens only from the row.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
-read about every half minute while the window shows. Click one to open it and again, Escape, the down arrow in its corner or a click
-beside it to close it; it opens again where you left it, except **Access**,
-which is read afresh each time. The arrow beside the
+read about every half minute while the window shows. Click one to open it and
+again, the down arrow in its corner or Escape to close it. It stays open while
+you work beside it: click a pane, the sidebar or a note and that takes your
+typing, with the view still on top, across workspaces and tabs, until you close
+it or the workspace's profile changes; click in the view to type there again.
+It opens again where you left it, except **Access**, which is read afresh each
+time. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
 one beside it. Drag a quick view or the notes pad by its header to move it, or
 by an edge or corner to size it; it stays where you put it until you quit.

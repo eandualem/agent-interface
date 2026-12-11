@@ -285,7 +285,7 @@ impl Browser {
             browser.leave_settings(cx);
         });
         // Over a quick view, what had the keys before it stays saved.
-        if self.quick.open().is_none() {
+        if !self.quick.keyed() {
             self.focus_before_overlay = window
                 .focused(cx)
                 .map(|focus| (focus.downgrade(), self.selected_pane_id()));

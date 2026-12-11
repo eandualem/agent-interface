@@ -1187,8 +1187,8 @@ fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
 }
 
 /// Moving from Access to another quick view lets Access go, as closing it
-/// does; a command from a quick view closes it and keeps the focus the
-/// command places, as Jump's field.
+/// does; a command from a quick view leaves it open without the keys and
+/// keeps the focus the command places, as Jump's field.
 #[gpui::test]
 fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
@@ -1216,16 +1216,21 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
         "ctrl-shift-k"
     });
     vcx.run_until_parked();
-    let (open, jump_focused) = window
+    let (open, keyed, jump_focused) = window
         .update(&mut vcx, |browser, window, cx| {
             let focused = browser
                 .jump
                 .as_ref()
                 .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window));
-            (browser.quick.open(), focused)
+            (browser.quick.open(), browser.quick.keyed(), focused)
         })
         .expect("read browser");
-    assert!(open.is_none(), "the command left the quick view open");
+    assert_eq!(
+        open,
+        Some(Quick::Usage),
+        "the command closed the quick view"
+    );
+    assert!(!keyed, "the quick view kept the keys from the command");
     assert!(jump_focused, "Jump's field lost the keys");
     close_browser(window, &mut vcx);
 }
@@ -1325,9 +1330,10 @@ fn close_over_a_quick_view_closes_the_view_not_the_pane(cx: &mut TestAppContext)
     close_browser(window, &mut vcx);
 }
 
-/// A field under a quick view never keeps the keys while it is open: they
-/// go back to the view, and if something under it takes them anyway, as a
-/// terminal opened from the sidebar, the view closes on its first key.
+/// A field under a quick view with the keys never keeps them hidden there:
+/// they go back to the view, and if something under it takes them anyway,
+/// as a terminal opened from the sidebar, it keeps them and the view stays
+/// open without them.
 #[gpui::test]
 fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
@@ -1381,13 +1387,70 @@ fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
     vcx.refresh().expect("draw");
     vcx.simulate_keystrokes("a");
     vcx.run_until_parked();
-    let (open, kept) = window
+    let (open, keyed, kept) = window
         .update(&mut vcx, |browser, window, _| {
-            (browser.quick.open(), search.is_focused(window))
+            (
+                browser.quick.open(),
+                browser.quick.keyed(),
+                search.is_focused(window),
+            )
         })
         .expect("read browser");
-    assert!(open.is_none(), "the quick view stayed open over the keys");
+    assert_eq!(open, Some(Quick::Usage), "the quick view closed");
+    assert!(!keyed, "the quick view kept the keys");
     assert!(kept, "the search lost the keys it took");
+    close_browser(window, &mut vcx);
+}
+
+/// A press beside a quick view leaves it open, its keys going to what is
+/// beside: Escape there is no longer the view's.
+#[gpui::test]
+fn a_press_beside_a_quick_view_keeps_it_open(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-press-beside");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open a quick view");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let panel = window
+        .read_with(&vcx, |browser, _| browser.quick_panel_bounds())
+        .expect("read browser")
+        .expect("the panel is drawn");
+
+    vcx.simulate_click(
+        gpui::point(panel.left() - gpui::px(4.0), panel.center().y),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let (open, keyed) = window
+        .read_with(&vcx, |browser, _| {
+            (browser.quick.open(), browser.quick.keyed())
+        })
+        .expect("read browser");
+    assert_eq!(open, Some(Quick::Usage), "a press beside closed the view");
+    assert!(!keyed, "the view kept the keys after a press beside it");
+
+    vcx.simulate_click(panel.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(
+        open.is_none(),
+        "Escape after a press in the view left it open"
+    );
     close_browser(window, &mut vcx);
 }
 
@@ -1554,8 +1617,10 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     close_browser(window, &mut vcx);
 }
 
+/// A new tab's finder takes the keys: menus over it close, and a quick
+/// view stays open without them.
 #[gpui::test]
-fn a_new_tab_closes_what_is_open_over_its_finder(cx: &mut TestAppContext) {
+fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
     let backbone = FakeBackbone::start("draft-over-notes");
     route_default_backbone(&backbone);
@@ -1567,9 +1632,10 @@ fn a_new_tab_closes_what_is_open_over_its_finder(cx: &mut TestAppContext) {
             let target = browser.creation_target();
             browser.begin_draft(None, target.as_ref(), window, cx);
             assert!(browser.draft.is_some(), "no finder opened");
+            assert_eq!(browser.quick.open(), Some(Quick::Notes), "Notes closed");
             assert!(
-                browser.quick.open().is_none(),
-                "Notes stayed over the finder"
+                !browser.quick.keyed(),
+                "Notes kept the keys from the finder"
             );
             assert!(
                 !browser.icon_picker,

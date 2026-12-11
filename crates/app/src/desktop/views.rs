@@ -991,6 +991,11 @@ impl ViewPane {
             .occlude(occluded || share_open);
     }
 
+    /// Where its page is drawn in the window, once painted.
+    pub(super) fn web_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.documents.surface.borrow().bounds()
+    }
+
     pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
     }

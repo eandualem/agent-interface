@@ -1024,14 +1024,20 @@ ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
 which trims its header and footers; it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and
 are dropped when the shown workspace's profile changes; Access is dropped
-whenever it is hidden, so its browser stream ends. Escape or a click beside
-the panel closes it, and its pop-out opens the same view in a pane. While it
-is open it has the keys: the panel tracks its own focus handle, so only a
-field in it keeps them; commands, the menu's key bindings included, close it
-first (Close closes only the view, as it does Settings); a control under or
-beside it that takes the keys closes it; and what had the keys when it
-opened gets them back on close (`focus_before_overlay`, shared with
-Settings).
+whenever it is hidden, so its browser stream ends. The panel is not modal:
+its layer takes no presses, so the panes and sidebar beside it stay usable,
+and it stays open across workspace and tab changes until its own close, its
+status-row item or Escape closes it, or the profile changes. Its pop-out
+opens the same view in a pane. It has the keys (`QuickViews::keyed`) when it
+opens or is pressed, and lets them go, staying open, to a press beside it
+(a window capture listener outside the panel's drawn bounds and the status
+row), to a control under or beside it that takes them, or to a command,
+the menu's key bindings included (Close closes only the view while it has
+the keys, as it does Settings). While it has them the panel tracks its own
+focus handle, so only a field in it keeps them, and what had the keys when
+it took them gets them back on close (`focus_before_overlay`, shared with
+Settings). Native document pages are hidden only where the panel is over
+them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without

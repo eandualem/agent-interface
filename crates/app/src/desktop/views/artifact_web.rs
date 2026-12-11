@@ -200,6 +200,11 @@ impl Surface {
         }
     }
 
+    /// Where the page was last painted, in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]

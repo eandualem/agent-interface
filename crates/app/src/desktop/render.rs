@@ -422,11 +422,11 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings or a quick view it waits: closing
-                        // either focuses it.
+                        // Under Settings or a quick view with the keys it
+                        // waits: closing either focuses it.
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
-                            && browser.quick.open().is_none()
+                            && !browser.quick.keyed()
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
@@ -847,14 +847,21 @@ impl Render for Browser {
             .is_none()
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
-        let read_covered = self.quick.open().is_some() || self.settings.is_some();
+        let read_covered = self.quick.keyed() || self.settings.is_some();
         views::ReadCover::set(id, read_covered, except, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
         let occluded = self.web_content_occluded() || covered;
+        let lifted = self.quick_panel_bounds();
         for (view, _) in self.views.values() {
-            view.read(cx).occlude_web(occluded, cx);
+            let view = view.read(cx);
+            // A quick view hides only the pages it is over.
+            let under = lifted.is_some_and(|panel| {
+                view.web_bounds()
+                    .is_some_and(|page| page.intersects(&panel))
+            });
+            view.occlude_web(occluded || under, cx);
         }
         let empty: Vec<String> = drawn
             .iter()
@@ -1191,9 +1198,10 @@ impl Render for Browser {
                         cx.notify();
                         return;
                     }
-                    // A quick view has the keys before the panes under it;
-                    // Escape closes it once it has none of its own to close.
-                    if browser.quick.open().is_some() {
+                    // A quick view with the keys has them before the panes
+                    // under it; Escape closes it once it has none of its
+                    // own to close.
+                    if browser.quick.keyed() {
                         // Nothing focused, as when a field closes under
                         // the keys, counts as the view's own, as does the
                         // panel's own handle.
@@ -1205,10 +1213,8 @@ impl Render for Browser {
                         if !navigating && !browser.quick.has_keys(window, cx) {
                             // Something under or beside the view took the
                             // keys, as a terminal opened from the sidebar:
-                            // it keeps them, and the view closes.
-                            browser.close_quick(cx);
-                            browser.reset_focus = false;
-                            browser.focus_before_overlay = None;
+                            // it keeps them, and the view stays open.
+                            browser.quick_lets_go(cx);
                         } else {
                             if navigating
                                 && shortcuts::command_for(key).is_none()
@@ -1230,16 +1236,16 @@ impl Render for Browser {
                                 return;
                             }
                             // Close closes the view alone; another command
-                            // acts on the panes once the view closes; any
-                            // other key stays with the view, never reaching
-                            // the panes under it.
+                            // acts on the panes, the view staying open
+                            // without the keys; any other key stays with
+                            // the view, never reaching the panes under it.
                             let command = shortcuts::command_for(key);
                             if command == Some(shortcuts::Command::ClosePane) {
                                 browser.close_quick(cx);
                                 cx.stop_propagation();
                                 return;
                             } else if command.is_some() || shortcuts::numbered(key).is_some() {
-                                browser.close_quick_for_command(window, cx);
+                                browser.quick_keys_for_command(window, cx);
                             } else {
                                 return;
                             }
@@ -1630,7 +1636,7 @@ impl Browser {
     /// pane is still selected and it is still drawn; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
-        let closed = (self.settings.is_none() && self.quick.open().is_none())
+        let closed = (self.settings.is_none() && !self.quick.keyed())
             .then(|| self.focus_before_overlay.take())
             .flatten();
         let waiting = closed
