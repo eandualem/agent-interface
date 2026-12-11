@@ -430,7 +430,7 @@ impl Browser {
                                     let over = event.drag(cx).browser == cx.entity_id()
                                         && event.bounds.contains(&at)
                                         && browser.agents_scroll.bounds().contains(&at);
-                                    browser.note_over(&note_over, over, cx);
+                                    browser.note_over(&note_over, over, at, cx);
                                 },
                             ))
                             .on_drop(cx.listener(move |browser, dragged: &NoteDrag, _, cx| {

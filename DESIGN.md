@@ -174,7 +174,9 @@ A pane can show a view instead of a terminal.
 An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`):
 one prompt over one list, with no modes and no buttons, on a centred card at
 most `prompt_column` wide, `finder_top` below the pane's top (room a short pane
-takes back first). The card is `field` with a hairline `line_strong` edge,
+takes back first). The card is lifted as a quick view is: in a dark theme the lifted
+`surface` with a hairline `line` edge; in a light theme `field` with a
+hairline `line_strong` edge,
 `radius.popover` and the popover shadow; its prompt row is ruled off from the
 list, and its `hint_row` ends with what Escape does. A `meta` caption under the
 card says when anything is made. A new tab or pane is a draft until something

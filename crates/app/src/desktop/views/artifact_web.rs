@@ -177,9 +177,10 @@ pub(super) struct Surface {
     occluded: bool,
     /// What lies over part of the page, in the window, cut out of it.
     over: Option<Bounds<Pixels>>,
-    /// The part of the page cut out, from its top-left, as last applied.
+    /// The page's size and the part of it cut out, from its top-left, as
+    /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    hole: Option<Bounds<Pixels>>,
+    hole: Option<(gpui::Size<Pixels>, Bounds<Pixels>)>,
     /// Native coordinates per window coordinate, as last painted.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     scale: f32,
@@ -319,7 +320,10 @@ impl Surface {
                 Bounds::new(cut.origin - page.origin, cut.size)
             })
         });
-        if self.hole == hole {
+        // The cut is made against the page's size: a page sized again
+        // needs it again, even with the hole where it was.
+        let cut = hole.map(|hole| (page.size, hole));
+        if self.hole == cut {
             return;
         }
         let rect = hole.map(|hole| {
@@ -354,7 +358,7 @@ impl Surface {
         #[cfg(target_os = "linux")]
         let _trap = LinuxXErrorTrap::new("document_update_x_error");
         if view.set_hole(rect).is_ok() {
-            self.hole = hole;
+            self.hole = cut;
         }
     }
 

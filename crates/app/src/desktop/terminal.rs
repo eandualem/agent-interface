@@ -1233,7 +1233,13 @@ impl Render for LiveTerminal {
                     .on_drag_move(cx.listener(
                         |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
                             let at = event.event.position;
-                            let over = terminal.view.is_some() && event.bounds.contains(&at);
+                            // A terminal shared to watch only takes no paste.
+                            let watch = matches!(
+                                terminal.access,
+                                Some(agent_interface_roster::profiles::terminal::Access::Watch)
+                            );
+                            let over =
+                                terminal.view.is_some() && !watch && event.bounds.contains(&at);
                             event
                                 .drag(cx)
                                 .clone()

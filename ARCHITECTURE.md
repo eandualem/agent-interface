@@ -1043,15 +1043,18 @@ the keys, as it does Settings). While it has them the panel tracks its own
 focus handle, so only a field in it keeps them, and what had the keys when
 it took them gets them back on close (`focus_before_overlay`, shared with
 Settings). A native document page under the panel, or under Settings, is
-not hidden: the panel's rectangle (both open, the rectangle spanning them)
-is cut out of it (`Surface::cut`, through the patched
+not hidden: the panel's rectangle (both open, the one rectangle spanning
+them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
 Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
 bounding and input shape on Linux), so the rest of the page stays live and
 the panel shows and takes the pointer where it lies over the page. The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 press on a page beside Settings reaches only the page, which reports it
-(`ViewEvent::Focus`); it closes Settings as a press beside it does.
+(`ViewEvent::Focus`); it closes Settings as a press beside it does, but
+never drops unsaved theme edits (a page's script can send the same report),
+and it takes the keys from a quick view. Settings, open or kept open, takes
+the native keyboard back from the page (`focus_native`).
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -1064,7 +1067,7 @@ The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
 Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
-window keeps one `NotesPad` in the same lifted panel (at most 780 by 520),
+window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520, then sized by its edges),
 opened with or without a profile and kept open when the shown workspace's
 profile changes. Every window's pad edits one process-wide book of notes,
 kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the

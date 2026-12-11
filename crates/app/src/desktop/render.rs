@@ -736,8 +736,18 @@ impl Render for Browser {
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
                                     // A press on a page beside Settings is a
-                                    // press beside it: it closes Settings.
-                                    browser.dismiss_settings(cx);
+                                    // press beside it: it closes Settings, or,
+                                    // kept open, Settings keeps the keyboard.
+                                    browser.dismiss_settings_for_page(cx);
+                                    if browser.settings.is_some() {
+                                        for (view, _) in browser.views.values() {
+                                            view.read(cx).focus_native();
+                                        }
+                                        return;
+                                    }
+                                    // As a press beside a quick view does, it
+                                    // takes the keys from the view.
+                                    browser.quick_lets_go(cx);
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
                                     // Only a pane drawn now: not one an expanded

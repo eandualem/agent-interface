@@ -1283,7 +1283,8 @@ impl Render for TerminalView {
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
-            .px(px(SIDE_INSET))
+            // A pane card's sides; a window of its own fits its grid exactly.
+            .when(self.embedded, |el| el.px(px(SIDE_INSET)))
             .overflow_hidden()
             .relative()
             .bg(background)

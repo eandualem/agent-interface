@@ -294,6 +294,11 @@ impl Browser {
         }
         let focus = view.read(cx).focus_handle();
         window.focus(&focus, cx);
+        // Settings lies over pages that stay shown: one may hold the
+        // native keyboard, which a GPUI focus alone does not take back.
+        for (view, _) in self.views.values() {
+            view.read(cx).focus_native();
+        }
         if let Some(host) = window.window_handle().downcast::<Browser>() {
             cx.set_global(Open {
                 host,
@@ -313,6 +318,16 @@ impl Browser {
 
     /// Close Settings as a press outside it or Close asks: not while
     /// something is under way in it, and as `leave_settings` otherwise.
+    /// Close Settings for a press on a document page beside it, unless it
+    /// holds unsaved theme edits or something under way.
+    pub(super) fn dismiss_settings_for_page(&mut self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.settings
+            && view.update(cx, |view, cx| view.may_dismiss_kept(cx))
+        {
+            self.close_settings(cx);
+        }
+    }
+
     pub(super) fn dismiss_settings(&mut self, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.settings
             && view.update(cx, |view, cx| view.may_dismiss(cx))
@@ -675,6 +690,17 @@ impl SettingsWindow {
     /// close it: never while something is under way, else as `may_close`.
     fn may_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         !self.keeps_open(cx) && self.may_close(cx)
+    }
+
+    /// As `may_dismiss`, but unsaved theme edits keep it open without
+    /// asking: a page's own script can report presses, so one never drops
+    /// them.
+    fn may_dismiss_kept(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved = self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.editor.read(cx).value() != editing.saved);
+        !unsaved && self.may_dismiss(cx)
     }
 
     /// Whether the window may close now. Unsaved theme edits are only

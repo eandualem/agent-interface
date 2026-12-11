@@ -552,10 +552,15 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
             }
         }
     };
-    let outer = LIFTED.with(|scope| scope.replace(Some(lifted)));
-    let drawn = draw();
-    LIFTED.with(|scope| scope.set(outer));
-    drawn
+    // Put back on the way out, also if `draw` unwinds.
+    struct Restore(Option<&'static Colors>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIFTED.with(|scope| scope.set(self.0));
+        }
+    }
+    let _restore = Restore(LIFTED.with(|scope| scope.replace(Some(lifted))));
+    draw()
 }
 
 /// An element drawn in the lifted colours, as a quick view or the new-pane

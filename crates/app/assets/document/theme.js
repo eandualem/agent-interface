@@ -139,8 +139,9 @@
     // A translucent neutral fill toward the text is placed by how it looks on
     // the document's own page, and drawn solid: black at 22% on a white page
     // is a pale grey, not the text colour laid thinly over the theme's page.
-    // One away from the text stays a translucent raised card.
-    if (color.a < 1 && at > 0 && fill !== false && !(c >= 0.045 && hues.length)) {
+    // One away from the text stays a translucent raised card. Only a known
+    // background: a custom property may be ink, or lie over a picture.
+    if (color.a < 1 && at > 0 && fill === true && !(c >= 0.045 && hues.length)) {
       const seen = oklch(mix(page.color, color, color.a)).l;
       at = Math.min(1, (seen - page.from) / page.span);
       color = { ...color, a: 1 };

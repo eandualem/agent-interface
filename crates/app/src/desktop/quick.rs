@@ -904,7 +904,13 @@ impl Browser {
                     let status_row =
                         at.y >= layer.bottom() && at.x >= layer.left() && at.x < layer.right();
                     if !panel.contains(&at) && !status_row {
-                        let _ = beside.update(cx, |browser, cx| browser.quick_lets_go(cx));
+                        let _ = beside.update(cx, |browser, cx| {
+                            // Settings or the profile picker over it takes
+                            // its own presses; the view's keys wait for it.
+                            if browser.settings.is_none() && browser.profile_picker.is_none() {
+                                browser.quick_lets_go(cx);
+                            }
+                        });
                     }
                 });
             },
@@ -912,9 +918,14 @@ impl Browser {
         .absolute()
         .size_full();
         let measure = gpui::canvas(
-            move |bounds, _, _| {
-                let [panel, _] = drawn.get();
+            move |bounds, window, _| {
+                let [panel, layer] = drawn.get();
                 drawn.set([panel, Some(bounds)]);
+                // The panel was placed in the layer as it was: draw again,
+                // after this frame, so a smaller window fits it again.
+                if layer.is_some_and(|layer| layer != bounds) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
             },
             |_, (), _, _| {},
         )
@@ -1095,6 +1106,14 @@ impl Browser {
             .children(grips)
     }
 
+    /// A press in the panel's header that drags something of its own, as
+    /// the open note's name does, does not also move the panel.
+    pub(super) fn keep_quick_panel_still(&mut self, cx: &mut Context<Self>) {
+        if self.quick.gesture.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// A press on the lifted panel's `grip`, at `at`; a move waits for the
     /// pointer to travel, a size begins at once.
     fn begin_quick_gesture(
@@ -1189,9 +1208,22 @@ impl Browser {
         }
     }
 
-    /// The held note is `over` agent `name`'s row, or has left it.
-    pub(super) fn note_over(&mut self, name: &str, over: bool, cx: &mut Context<Self>) {
+    /// The held note is `over` agent `name`'s row at `at`, or has left it.
+    /// The lifted panel hides what lies under it.
+    pub(super) fn note_over(
+        &mut self,
+        name: &str,
+        over: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = over && !self.hidden_by_panel(at);
         self.note_under(NoteUnder::Agent(name.to_owned()), over, cx);
+    }
+
+    fn hidden_by_panel(&self, at: Point<Pixels>) -> bool {
+        self.quick_panel_bounds()
+            .is_some_and(|panel| panel.contains(&at))
     }
 
     /// The held note is `over` input `input` at `at`, or has left it. The
@@ -1203,10 +1235,8 @@ impl Browser {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let hidden = self
-            .quick_panel_bounds()
-            .is_some_and(|panel| panel.contains(&at));
-        self.note_under(NoteUnder::Input(input), over && !hidden, cx);
+        let over = over && !self.hidden_by_panel(at);
+        self.note_under(NoteUnder::Input(input), over, cx);
     }
 
     fn note_under(&mut self, target: NoteUnder, over: bool, cx: &mut Context<Self>) {

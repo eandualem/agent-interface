@@ -868,6 +868,14 @@ impl Render for NotesPad {
                     .child(name.clone()),
             )
             .tooltip(tip("Drag onto an agent to send it, or into an input"))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|pad, _, _, cx| {
+                    let _ = pad
+                        .browser
+                        .update(cx, |browser, cx| browser.keep_quick_panel_still(cx));
+                }),
+            )
             .on_drag(self.drag(note.id, name), ghost(self.browser.clone()))
         });
         let header = ui::text(

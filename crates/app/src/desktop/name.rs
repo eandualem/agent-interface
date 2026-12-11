@@ -260,9 +260,9 @@ pub(super) struct NameField {
     line_height: Pixels,
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
-    /// The caret and length a multiline field's lines last scrolled to: the
-    /// wheel scrolls them freely until either changes.
-    followed: Option<(usize, usize)>,
+    /// The caret, length and size a multiline field's lines last scrolled
+    /// to: the wheel scrolls them freely until one changes.
+    followed: Option<(usize, usize, gpui::Size<Pixels>)>,
     dragging: bool,
     cancel_on_blur: bool,
     read_only: bool,
@@ -406,6 +406,8 @@ impl NameField {
         self.text.anchor = text.len();
         self.text.cursor = text.len();
         self.text.marked = None;
+        // Another text: its caret is followed even at the same length.
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }
@@ -734,7 +736,7 @@ impl NameField {
         self.feedback_lines = lines.into_vec();
         self.feedback_text.clone_from(&self.text.value);
         let caret = self.feedback_position(self.text.cursor).unwrap_or_default();
-        let shown = (self.text.cursor, self.text.value.len());
+        let shown = (self.text.cursor, self.text.value.len(), bounds.size);
         if self.followed != Some(shown) {
             self.followed = Some(shown);
             self.scroll = self

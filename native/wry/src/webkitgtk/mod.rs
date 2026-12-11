@@ -1110,23 +1110,10 @@ impl InnerWebView {
           let scale = self.webview.scale_factor() as f64;
           let (x, y): (f64, f64) = hole.position.to_physical::<f64>(scale).into();
           let (width, height): (f64, f64) = hole.size.to_physical::<f64>(scale).into();
-          let (mut root, mut at_x, mut at_y) = (0, 0, 0);
-          let (mut wide, mut high, mut border, mut depth) = (0, 0, 0, 0);
-          unsafe {
-            (x11.xlib.XGetGeometry)(
-              display,
-              x11.x11_window,
-              &mut root,
-              &mut at_x,
-              &mut at_y,
-              &mut wide,
-              &mut high,
-              &mut border,
-              &mut depth,
-            )
-          };
-          let mut kept: Vec<XRectangle> =
-            crate::around((wide as f64, high as f64), (x, y, width, height))
+          // The kept parts reach past any window size, so they need no
+          // new cut when the window is sized again; X clips them to it.
+          let most = f64::from(i16::MAX);
+          let mut kept: Vec<XRectangle> = crate::around((most, most), (x, y, width, height))
               .into_iter()
               .map(|(x, y, width, height)| XRectangle {
                 x: x.round() as i16,
