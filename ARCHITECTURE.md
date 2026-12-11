@@ -1019,8 +1019,11 @@ views are kept per profile connection, so reopening one keeps its place, and
 are dropped when the shown workspace's profile changes; Access is dropped
 whenever it is hidden, so its browser stream ends. Escape or a click beside
 the panel closes it, and its pop-out opens the same view in a pane. While it
-is open it has the keys: commands close it first, and what had the keys
-when it opened gets them back on close (`focus_before_overlay`, shared with
+is open it has the keys: the panel tracks its own focus handle, so only a
+field in it keeps them; commands, the menu's key bindings included, close it
+first (Close closes only the view, as it does Settings); a control under or
+beside it that takes the keys closes it; and what had the keys when it
+opened gets them back on close (`focus_before_overlay`, shared with
 Settings).
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
