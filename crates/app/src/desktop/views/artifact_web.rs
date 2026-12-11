@@ -581,10 +581,16 @@ impl Surface {
                     view.evaluate_script(theme)
                         .map_err(|error| error.to_string())?;
                 }
-                // In place again: show a parked page.
+                // In place again: show a parked page, cut where it now
+                // stands before it is mapped.
                 if self.parked.get() && !self.occluded {
-                    view.set_visible(true).map_err(|error| error.to_string())?;
                     view.park(false);
+                    self.bounds = Some(bounds);
+                    self.scale = coordinate_scale;
+                    self.apply_hole();
+                    if let Some(view) = &self.view {
+                        view.set_visible(true).map_err(|error| error.to_string())?;
+                    }
                 }
             } else if !self.occluded
                 && bounds.size.width > gpui::px(0.)

@@ -61,6 +61,18 @@ const INPUT_CHUNK: usize = 1024;
 /// Maximum bytes in one keyboard or clipboard operation.
 pub(crate) const INPUT_LIMIT: usize = QUEUE_LIMIT;
 
+/// Why a note set at a prompt is refused where its first line would run.
+pub(crate) const PLACE_REFUSED: &str = "The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.";
+
+/// Whether `input` is a note with a line ending, set at a prompt whose
+/// program does not take bracketed paste, so a line would run on its own.
+pub(crate) fn runs_a_line(input: &Input, terminal: &Terminal) -> bool {
+    matches!(input, Input::Place(text) if text.contains(['\r', '\n']))
+        && terminal
+            .modes()
+            .is_ok_and(|modes| modes.bracketed_paste != Some(true))
+}
+
 /// A pane's place in its tmux window, in terminal cells.
 pub use agent_interface_tmux::layout::Pane as PaneLayout;
 
@@ -394,12 +406,8 @@ impl WindowState {
                     let _ = request.reply.send(Err("Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.".into()));
                     return false;
                 }
-                // A placed note must wait for the user's Enter: without
-                // bracketed paste its first line would run on its own.
-                if matches!(&request.input, Input::Place(text) if text.contains(['\r', '\n']))
-                    && terminal.terminal.modes().is_ok_and(|modes| modes.bracketed_paste != Some(true))
-                {
-                    let _ = request.reply.send(Err("The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.".into()));
+                if runs_a_line(&request.input, &terminal.terminal) {
+                    let _ = request.reply.send(Err(PLACE_REFUSED.into()));
                     return false;
                 }
                 let before = terminal.terminal.scrolled_row();

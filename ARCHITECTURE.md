@@ -1089,12 +1089,13 @@ on the background executor, and at once when the app quits, owner-only; a
 failed write is tried again at the next, and the pad says why it failed
 until one succeeds. There is no lock between two app processes: the file's
 modification time and length are remembered at each read and write, and a
-file changed since by another process is hard-linked as
-`notes.json.replaced-<seconds>[-<n>]` (a new name, never over an earlier
-copy) before this one writes, so neither loses what it saved and a failed
-write leaves `notes.json` whole. Two processes saving at the same instant can
+file changed since by another process is hard-linked (copied on a disk
+without links) as `notes.json.replaced-<seconds>[-<n>]` (a new name, never
+over an earlier copy, and once per version of that file however often the
+write is retried) before this one writes, so neither loses what it saved and
+a failed write leaves `notes.json` whole. Two processes saving at the same instant can
 still both pass the check; the last rename wins. A `notes.json` that can't be
-read is first moved aside as `notes.json.unreadable-<seconds>[-<n>]`, and one
+read is first renamed to an unused `notes.json.unreadable-<seconds>[-<n>]`, and one
 that can't be moved either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open
 note's fields, so a pad in a window not in front never types stale text back
@@ -1106,9 +1107,13 @@ Backbone contract changes. An accepted message marks the note sent to that
 agent, even when its window has closed; a refused or uncertain one is said
 under the list until the pad says something else, and the note is left as it
 was. Only the dragging window's agent rows take a note, and only where the
-Agents list shows them. A note let go on a terminal pane is pasted into the
-pane under it (`TerminalView::paste_at_pointer`, the path file drops take),
-and one let go on a conversation is put into its draft at the caret; neither
+Agents list shows them, sent through the connection the row was drawn with,
+so a workspace switched during the drag can't carry it to another profile's
+agent. A note let go on a terminal pane is put at the prompt of the pane
+under it (`TerminalView::place_at_pointer`, as `Input::Place`: like a paste,
+but text with a line ending is refused unless the program has bracketed
+paste on, so no line runs before the user sends it; file drops take
+`paste_at_pointer`), and one let go on a conversation is put into its draft at the caret; neither
 sends anything. Both report the note over them to the window, so its copy says
 it will be pasted, except where the lifted panel hides them.
 A saved view records the agent section it opens on (`view_section`); a pane

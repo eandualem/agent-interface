@@ -1329,11 +1329,10 @@ impl Browser {
         (hint.into(), false)
     }
 
-    /// Send the note dropped on `agent`, through the shown workspace's
-    /// profile, whose agents the list shows; the pad says what became of it.
-    /// Send the dragged note to `agent` through `through`, the connection the
-    /// agent's row was drawn with: a workspace switched mid-drag must not
-    /// carry it to a same-named agent of another profile.
+    /// Send the note dropped on `agent` through `through`, the connection
+    /// its row was drawn with, so a workspace switched mid-drag can't carry
+    /// it to a same-named agent of another profile; the pad says what
+    /// became of it.
     pub(super) fn send_note(
         &mut self,
         drag: &notes::NoteDrag,
