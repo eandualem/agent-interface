@@ -169,21 +169,25 @@ opens only from the row.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and again, Escape, the down arrow in its corner or a click
-beside it to close it; it opens again where you left it. The arrow beside the
+beside it to close it; it opens again where you left it, except **Access**,
+which is read afresh each time. The arrow beside the
 down arrow moves it into a pane: the selected pane when it is empty, or a new
 one beside it.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
 Notes are kept on this computer as you type, beside the settings, and the
-newest edited comes first. Search the list, start a note with **+** (or press
-Enter in the search to start one named as you typed), and delete one with the
-bin; **Undo** brings it back for a few seconds. The panel button beside
+newest edited comes first. Search the list, start a note with **+** (or, when
+no note matches, press Enter in the search to start one named as you typed),
+and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
 **Notes** hides the list, leaving the open note's name as a chip to drag. To
 send a note to an agent, drag it from the list (or the chip) onto the agent in
 the Agents section: it goes through Agent Backbone as a message from the app,
 the list then says which agent it was sent to, and the note stays in the pad.
 When the agent can't be reached, or it is unclear whether the note arrived, the
-pad says so under the list until something else happens there.
+pad says so under the list until something else happens there. When notes can't
+be saved, the pad says **Not saved** and why under the list until a save works.
+When another copy of the app has written the notes file since, that file is
+kept beside it as `notes.json.replaced-<seconds>` before this copy saves.
 Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
@@ -268,7 +272,7 @@ and Panes, with separate Navigation, Terminal and Application groups. Click
 a shortcut's keys and press the new ones. Changes apply and save
 immediately; Escape or a second click stops editing. A conflict is shown beside
 the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
-at the bottom resets them all. Rows marked **Fixed** cannot be changed in this editor. If a new
+at the bottom resets them all. Dimmed rows (**Fixed** on hover) cannot be changed in this editor. If a new
 Close or Detach default conflicts with a saved shortcut after an upgrade, your
 saved shortcut wins; the new command shows **Not assigned** until you choose
 keys for it. **Settings → Agents** holds the **Show agents in the panel**

@@ -490,6 +490,42 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn closing_from_inside_with_nowhere_to_return_gives_the_keys_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let mut harness = ConvHarness::open(
+            "conv-close-give-back",
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    &path,
+                    FakeReply::ok(conversation_page(vec![], None, None)),
+                );
+            },
+            cx,
+        );
+        let given = Rc::new(Cell::new(false));
+        let seen = given.clone();
+        harness.visual.update(|_, cx| {
+            cx.on_action(move |_: &crate::desktop::GiveKeysBack, _| seen.set(true));
+        });
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                // Opened without a toggle, then typed into.
+                assert!(c.open && c.return_focus.is_none());
+                let field = c.field.read(cx).focus.clone();
+                window.focus(&field, cx);
+                c.toggle(window, cx);
+            })
+            .unwrap();
+        harness.visual.run_until_parked();
+        assert!(given.get(), "the window was left with no keys");
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn closing_from_the_readers_toolbar_leaves_the_keys_where_they_are(
         cx: &mut gpui::TestAppContext,
     ) {

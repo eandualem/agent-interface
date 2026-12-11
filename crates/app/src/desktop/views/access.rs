@@ -1266,9 +1266,15 @@ impl Pane {
                 {
                     let message = refusal(failure.clone());
                     form.error = Some(message.clone());
+                    // An agent left read-only by the failure draws no form.
                     let drawn = pane.shown == Shown::Agents
                         && pane.bulk.is_none()
-                        && pane.selected.as_deref() == Some(form.agent.as_str());
+                        && pane.selected.as_deref() == Some(form.agent.as_str())
+                        && pane
+                            .model
+                            .as_ref()
+                            .and_then(|model| model.agent(&form.agent))
+                            .is_some_and(|agent| agent.access.writable());
                     pane.refused_in(agents::Fold::Secrets, drawn, message);
                     // A failure can leave the agent read-only until read
                     // again, and only then does the form show its refusal.
@@ -1338,7 +1344,22 @@ impl Pane {
                                     .add_cancelled_gen
                                     .get(&(agent.clone(), is_repo))
                                     .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                // Its form is drawn only for an agent still
+                                // written, which the failure may have changed.
+                                let offered = pane
+                                    .model
+                                    .as_ref()
+                                    .and_then(|model| model.agent(&agent))
+                                    .is_some_and(|agent| {
+                                        if is_repo {
+                                            agents::offers_add_repo(agent)
+                                        } else {
+                                            agent.access.writable()
+                                        }
+                                    });
                                 let active_same_slot = pane.shown == Shown::Agents
+                                    && pane.bulk.is_none()
+                                    && offered
                                     && pane.selected.as_deref() == Some(agent.as_str())
                                     && pane.adding.is_some_and(|a| {
                                         matches!(a, Adding::Repository(_)) == is_repo

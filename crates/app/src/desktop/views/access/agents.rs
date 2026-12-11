@@ -2652,15 +2652,36 @@ pub(super) fn fold_summary(
             grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
-                    Grant::Folder { path, access, .. } => Some(match access {
-                        Access::Read => format!("{path} (read)"),
-                        Access::Write => format!("{path} (write)"),
-                        Access::Unknown => path.clone(),
-                    }),
+                    Grant::Folder { path, access, .. } => {
+                        // A grant that isn't enforced says so.
+                        let unenforced = match entry.status {
+                            GrantStatus::ActiveInLaunch | GrantStatus::Configured => None,
+                            GrantStatus::RecordedOnly => Some("recorded only"),
+                            GrantStatus::RevocationPending => Some("revocation pending"),
+                            GrantStatus::PathMissing => Some("path missing"),
+                            GrantStatus::Unknown => Some("status unknown"),
+                        };
+                        let access = match access {
+                            Access::Read => Some("read"),
+                            Access::Write => Some("write"),
+                            Access::Unknown => None,
+                        };
+                        let notes: Vec<&str> = access.into_iter().chain(unenforced).collect();
+                        Some(if notes.is_empty() {
+                            path.clone()
+                        } else {
+                            format!("{path} ({})", notes.join(" · "))
+                        })
+                    }
                     _ => None,
                 })
                 .collect(),
-            "Only its own folder",
+            // Only a sandbox keeps an agent to its own folder.
+            if access.mode == Mode::Sandboxed {
+                "Only its own folder"
+            } else {
+                "No folder grants"
+            },
         ),
         Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
             ("Not read yet".into(), Summary::Quiet)

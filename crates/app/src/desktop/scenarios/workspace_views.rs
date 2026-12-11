@@ -1553,3 +1553,155 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     });
     close_browser(window, &mut vcx);
 }
+
+#[gpui::test]
+fn a_new_tab_closes_what_is_open_over_its_finder(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("draft-over-notes");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Notes, window, cx);
+            browser.icon_picker = true;
+            let target = browser.creation_target();
+            browser.begin_draft(None, target.as_ref(), window, cx);
+            assert!(browser.draft.is_some(), "no finder opened");
+            assert!(
+                browser.quick.open().is_none(),
+                "Notes stayed over the finder"
+            );
+            assert!(
+                !browser.icon_picker,
+                "the icon picker stayed over the finder"
+            );
+        })
+        .expect("begin a new tab");
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn closing_settings_over_notes_gives_the_note_back_the_keys(cx: &mut TestAppContext) {
+    use crate::desktop::{notes, quick::Quick, settings_profiles::Origin};
+    let backbone = FakeBackbone::start("settings-over-notes");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Notes, window, cx);
+            browser.open_settings(Origin::capture(cx), None, window, cx);
+        })
+        .expect("open Notes, then Settings");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("o k");
+    vcx.run_until_parked();
+    assert_eq!(
+        window
+            .read_with(&vcx, |browser, _| (
+                browser.settings.is_some(),
+                browser.quick.open()
+            ))
+            .expect("read browser"),
+        (false, Some(Quick::Notes))
+    );
+    assert_eq!(notes::all_for_test()[0].body, "ok", "typing went nowhere");
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn a_link_from_a_quick_view_opens_as_the_first_tab_of_a_workspace_without_tabs(
+    cx: &mut TestAppContext,
+) {
+    use crate::desktop::{quick::Quick, views::ViewEvent};
+    let backbone = FakeBackbone::start("quick-link-first-tab");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.close_tab(window, cx)
+        })
+        .expect("close the only tab");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving && browser.first_tab()
+    });
+    let link: agent_interface_roster::views::decisions::Link = serde_json::from_value(json!({
+        "kind": "document",
+        "document_id": "doc-1",
+        "title": "Release notes"
+    }))
+    .expect("a link");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+            let view = browser.quick.shown().expect("Decisions shown");
+            view.update(cx, |_, cx| cx.emit(ViewEvent::OpenLinkBeside(link)));
+        })
+        .expect("follow a link in Decisions");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving
+            && browser
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().pane())
+                .is_some_and(|pane| pane.view.is_some())
+    });
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert!(open.is_none(), "Decisions stayed open");
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn no_chat_under_a_quick_view_counts_as_read_but_one_in_it_does(cx: &mut TestAppContext) {
+    use crate::desktop::{quick::Quick, views::ReadCover};
+    let backbone = FakeBackbone::start("quick-covers-chat");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let behind = std::rc::Rc::new(std::cell::Cell::new(true));
+    let covered = |visible: &std::rc::Rc<std::cell::Cell<bool>>,
+                   vcx: &mut gpui::VisualTestContext| {
+        vcx.refresh().expect("draw");
+        window
+            .update(vcx, |_, window, cx| {
+                ReadCover::covers(window.window_handle().window_id(), visible, cx)
+            })
+            .expect("read cover")
+    };
+    assert!(!covered(&behind, &mut vcx));
+    for quick in [Quick::Notes, Quick::Responses] {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_quick(quick, window, cx)
+            })
+            .expect("open the quick view");
+        assert!(
+            covered(&behind, &mut vcx),
+            "a chat under {quick:?} could be marked read"
+        );
+        let lifted = window
+            .read_with(&vcx, |browser, cx| {
+                browser.quick.shown().map(|pane| pane.read(cx).visibility())
+            })
+            .expect("read the quick view");
+        assert_eq!(lifted.is_some(), quick == Quick::Responses);
+        if let Some(lifted) = lifted {
+            assert!(
+                !covered(&lifted, &mut vcx),
+                "a chat in {quick:?} itself is never marked read"
+            );
+        }
+        window
+            .update(&mut vcx, |browser, _, cx| browser.close_quick(cx))
+            .expect("close the quick view");
+        assert!(!covered(&behind, &mut vcx));
+    }
+    close_browser(window, &mut vcx);
+}

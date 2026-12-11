@@ -24,6 +24,7 @@ use gpui::{
 use super::{
     Beside, Browser, components as ui,
     design::{colors, tokens},
+    new_pane::NewPaneEvent,
     notes, peer_inbox,
     views::{self, source::Source},
     workspace_profiles::Route,
@@ -237,6 +238,15 @@ impl QuickViews {
                     .notes
                     .as_ref()
                     .is_some_and(|(pad, _)| pad.read(cx).has_keys(window, cx)))
+    }
+
+    /// The open notes pad's text, when Notes is the open view.
+    pub(super) fn notes_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let (pad, _) = self
+            .notes
+            .as_ref()
+            .filter(|_| self.open == Some(Quick::Notes))?;
+        Some(pad.read(cx).body_focus(cx))
     }
 
     /// Whether `focus` is the panel's own handle, which only marks what is
@@ -578,6 +588,7 @@ impl Browser {
             .and_then(|layout| layout.model().pane())
             .cloned()
         else {
+            self.open_in_first_tab(content, window, cx);
             return;
         };
         let empty = leaf.empty
@@ -593,6 +604,29 @@ impl Browser {
             }
             (content, _) => self.open_beside(&leaf.id, content, window, cx),
         }
+    }
+
+    /// In a workspace awaiting its first tab, open what a quick view asked
+    /// for as that tab, as if chosen in its finder.
+    fn open_in_first_tab(&mut self, content: Beside, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self
+            .draft
+            .as_ref()
+            .filter(|_| self.first_tab())
+            .map(|draft| draft.leaf.id.clone())
+        else {
+            return;
+        };
+        let Some(owner) = self.pane_owner(&pane) else {
+            return;
+        };
+        let event = match content {
+            Beside::View(view) => NewPaneEvent::OpenView(view),
+            Beside::Session(attachment) => NewPaneEvent::Attach(attachment.session),
+            Beside::Opening(views::Opening::Section(section)) => NewPaneEvent::OpenSection(section),
+            Beside::Opening(views::Opening::Link(link)) => NewPaneEvent::OpenLink(link),
+        };
+        self.choose_in_draft(&event, None, owner, window, cx);
     }
 
     /// Move the quick view shown into a pane: the selected one when it is

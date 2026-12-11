@@ -1041,8 +1041,13 @@ opened with or without a profile and kept open when the shown workspace's
 profile changes. Every window's pad edits one process-wide book of notes,
 kept in `notes.json` beside `settings.toml` (no `layouts.db` change), the
 note edited last first. Edits are written about 400 ms after typing pauses,
-on a thread of its own, and at once when the app quits, owner-only; a failed
-write is tried again at the next. A `notes.json` that can't be read is first
+on the background executor, and at once when the app quits, owner-only; a
+failed write is tried again at the next, and the pad says why it failed
+until one succeeds. There is no lock between two app processes: the file's
+modification time and length are remembered at each read and write, and a
+file changed since by another process is renamed
+`notes.json.replaced-<seconds>` before this one writes, so neither loses
+what it saved. A `notes.json` that can't be read is first
 renamed `notes.json.unreadable-<seconds>`, and one that can't be renamed
 either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open

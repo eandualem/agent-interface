@@ -399,8 +399,13 @@ type MergeError = (Vec<String>, String);
 /// Tokens since removed, as group and name. A theme written for an earlier
 /// version may still set them (a customized 0.4.2 theme always carries
 /// `color.edge`, the pane outline); they change nothing.
-const RETIRED: [(&str, &str); 24] = [
+const RETIRED: [(&str, &str); 29] = [
     ("color", "edge"),
+    ("size", "browser_header"),
+    ("size", "browser_heading"),
+    ("size", "browser_list"),
+    ("size", "browser_row"),
+    ("size", "browser_sheet"),
     ("size", "choice_button"),
     ("size", "connections_split"),
     ("size", "minimap_height"),
@@ -597,7 +602,7 @@ mod tests {
     #[test]
     fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
         let theme = r##"{ "color": { "edge": "#232529", "accent": "#112233" },
-            "size": { "plan_column": 20, "peer_strip": 30 },
+            "size": { "plan_column": 20, "peer_strip": 30, "browser_sheet": 500 },
             "text": { "step_key": { "size": 11, "weight": 600 } } }"##;
         let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
         let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();

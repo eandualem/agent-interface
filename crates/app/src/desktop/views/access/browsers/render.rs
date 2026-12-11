@@ -45,10 +45,12 @@ impl Pane {
                             .text_color(colors().muted),
                         &t.text.row,
                     )
-                    .child(
+                    .child(if model.browsers_read {
                         "No browsers yet. Make one, sign in to a site once, and choose which \
-                         agents may use it.",
-                    ),
+                         agents may use it."
+                    } else {
+                        "The browsers have not been read yet."
+                    }),
                 ),
             );
         }
@@ -843,7 +845,9 @@ impl Pane {
                 item()
                     .child(ui::icon("x", t.size.icon, c.attention_text))
                     .child(div().flex_1().child("Not signed in to any site"))
-                    .child(check(checked)),
+                    .when(browser.state != State::SigningIn, |el| {
+                        el.child(check(checked))
+                    }),
             );
         }
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
@@ -885,22 +889,28 @@ impl Pane {
             )
         };
         let id = &detail.browser.id;
+        let fresh = self.browsing.detail_fresh;
         let switch = |key: &'static str, on: bool, changed: Policies| {
+            if !fresh {
+                return ui::switch(key, on)
+                    .cursor_default()
+                    .opacity(colors().pane_dim);
+            }
             let id = id.clone();
             self.busy(
                 key,
                 ui::switch(key, on).on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.send(
-                        key.into(),
-                        Change::Browser(BrowserChange::Policies(id.clone(), changed.clone())),
-                        cx,
-                    );
+                    pane.set_policies(key, id.clone(), changed.clone(), cx);
                 })),
             )
         };
         part(
             "LIMITS",
-            Some("what its holder may do"),
+            Some(if fresh {
+                "what its holder may do"
+            } else {
+                "waiting for a fresh read"
+            }),
             div()
                 .flex()
                 .flex_col()

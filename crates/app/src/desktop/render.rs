@@ -6,10 +6,10 @@ use agent_interface_core::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
-    Beside, Browser, Copy, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache, SelectAll,
-    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
-    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
-    terminal, views, window_controls, workspace_profiles,
+    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
+    SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
+    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
+    settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
 };
 
 impl Render for Browser {
@@ -52,6 +52,7 @@ impl Render for Browser {
                 cx.on_release(move |_, cx| {
                     agent_status::window_shown(id, None, cx);
                     views::ImageCover::set(id, false, cx);
+                    views::ReadCover::set(id, false, None, cx);
                 }),
             ));
         }
@@ -428,11 +429,7 @@ impl Render for Browser {
                             && browser.quick.open().is_none()
                         {
                             browser.terminal_to_focus = None;
-                            let shown = browser
-                                .layout
-                                .as_ref()
-                                .and_then(|layout| layout.model().pane())
-                                .is_some_and(|leaf| leaf.id == id);
+                            let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             if shown && browser.profile_picker.is_none() {
                                 terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
@@ -462,14 +459,21 @@ impl Render for Browser {
                         if browser.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
                             return;
                         }
-                        if let Some(layout) = &mut browser.layout
-                            && layout.model().tab().is_some_and(|tab| {
+                        let in_tab = browser.layout.as_ref().is_some_and(|layout| {
+                            layout.model().tab().is_some_and(|tab| {
                                 tab.tree
                                     .leaves()
                                     .iter()
                                     .any(|leaf| target.matches_leaf(leaf))
                             })
-                        {
+                        });
+                        if in_tab {
+                            // A terminal that took the keys, as by a right
+                            // click or a file dropped on it, is chosen over
+                            // a draft beside it.
+                            browser.leave_draft();
+                        }
+                        if in_tab && let Some(layout) = &mut browser.layout {
                             layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
                             for (view, _) in browser.views.values() {
                                 view.read(cx).focus_native();
@@ -834,8 +838,17 @@ impl Render for Browser {
                     && expanded.is_none_or(|focused| focused == id)
                     && view.read(cx).covers_window(cx)
             });
-        // No conversation behind it counts as read while an image covers it.
-        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
+        // No conversation behind it counts as read while an image, a quick
+        // view or Settings covers it; one in the quick view itself does.
+        let id = window.window_handle().window_id();
+        views::ImageCover::set(id, covered, cx);
+        let except = self
+            .settings
+            .is_none()
+            .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
+            .flatten();
+        let read_covered = self.quick.open().is_some() || self.settings.is_some();
+        views::ReadCover::set(id, read_covered, except, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
@@ -1060,6 +1073,11 @@ impl Render for Browser {
             )
             .on_action(cx.listener(|browser, _: &SelectAll, window, cx| {
                 browser.reader_edit("a", window, cx)
+            }))
+            .on_action(cx.listener(|browser, _: &GiveKeysBack, window, cx| {
+                if let Some(focus) = &browser.navigation {
+                    window.focus(focus, cx);
+                }
             }))
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
@@ -1445,9 +1463,12 @@ impl Render for Browser {
                     .map(|(onboarding, _)| onboarding.clone()),
             )
             .children(
-                self.settings
-                    .as_ref()
-                    .map(|(view, _)| settings_window::layer(view.clone(), window, cx)),
+                // Deferred above the panes' own popovers and the image
+                // viewer, which a shortcut opening Settings leaves open.
+                self.settings.as_ref().map(|(view, _)| {
+                    gpui::deferred(settings_window::layer(view.clone(), window, cx))
+                        .with_priority(3)
+                }),
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.
@@ -1650,6 +1671,10 @@ impl Browser {
             }
         } else if self.quick.has_keys(window, cx) {
             // A field typed into in a quick view keeps the keys.
+        } else if let Some(focus) = self.quick.notes_focus(cx) {
+            // The notes pad takes no keys through the panel: its text does,
+            // as when Settings over it closes.
+            window.focus(&focus, cx);
         } else {
             // What had the keys may have gone since it was saved.
             let restored = previous.is_some_and(|focus| {

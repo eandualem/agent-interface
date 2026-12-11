@@ -1344,4 +1344,46 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
+        use super::super::agents::{Fold, fold_summary};
+        let folder = |path: &str, access| Grant::Folder {
+            machine: None,
+            machine_name: None,
+            path: path.into(),
+            access,
+            external_read_only: false,
+        };
+        let summary = |agent: &Agent| {
+            fold_summary(Fold::Folders, agent, &Model::default())
+                .unwrap()
+                .0
+        };
+        let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        assert_eq!(summary(&sandboxed), "Only its own folder");
+        let mut loose = agent("loose", None, None, Mode::Unsandboxed);
+        assert_eq!(summary(&loose), "No folder grants");
+        loose.access.execution_access.grants = vec![
+            grant_entry(
+                "g1",
+                folder("/srv/a", Access::Read),
+                GrantStatus::RecordedOnly,
+            ),
+            grant_entry(
+                "g2",
+                folder("/srv/b", Access::Write),
+                GrantStatus::ActiveInLaunch,
+            ),
+            grant_entry(
+                "g3",
+                folder("/srv/c", Access::Unknown),
+                GrantStatus::RevocationPending,
+            ),
+        ];
+        assert_eq!(
+            summary(&loose),
+            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending)"
+        );
+    }
 }
