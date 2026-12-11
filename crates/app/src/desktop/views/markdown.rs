@@ -712,26 +712,26 @@ fn column<V: Selectable>(
                         Some(first) => SharedString::from(format!("{}.", first + index as u64)),
                         None => SharedString::new_static("•"),
                     };
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap(px(t.space.s8))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .min_w(px(t.space.s14))
-                                    .text_color(c.muted)
-                                    .child(marker),
-                            )
-                            .child(div().flex_1().min_w_0().child(column(
-                                item,
-                                t.space.s6,
-                                (compact, quiet_head),
-                                pane,
-                                cx,
-                            ))),
-                    );
+                    list =
+                        list.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(t.space.s8))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .min_w(px(t.space.s14))
+                                        .text_color(c.muted)
+                                        .child(marker),
+                                )
+                                // Sized from its text, not from nothing as
+                                // flex_1 is: in a bubble as wide as its content,
+                                // a zero start wrapped each word onto a line.
+                                .child(div().flex_grow(1.).flex_shrink(1.).min_w_0().child(
+                                    column(item, t.space.s6, (compact, quiet_head), pane, cx),
+                                )),
+                        );
                 }
                 list.into_any_element()
             }
