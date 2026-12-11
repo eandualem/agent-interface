@@ -626,6 +626,12 @@ impl Surface {
                         context.spawn(async move |cx| cx.refresh()).detach();
                     }
                 })?;
+                #[cfg(target_os = "macos")]
+                {
+                    use wry::WebViewExtMacOS;
+                    let webview = view.webview();
+                    gpui_macos::refuse_drops(&webview);
+                }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.
                 view.load_url("artifact://document/index.html")

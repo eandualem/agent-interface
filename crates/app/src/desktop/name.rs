@@ -410,6 +410,16 @@ impl NameField {
         cx.notify();
     }
 
+    /// Put `text` where the caret is, over what is selected, as a paste does.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.text.replace(None, text, false);
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
+        cx.notify();
+    }
+
     /// Whether a paste of images goes to the owner instead of the text.
     pub fn take_images(&mut self, takes: bool) {
         self.takes_images = takes;

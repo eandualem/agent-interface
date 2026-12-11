@@ -17,9 +17,9 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Entity, FocusHandle, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point,
-    prelude::*, px, size,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Entity, EntityId, FocusHandle,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window,
+    div, point, prelude::*, px, size,
 };
 
 use super::{
@@ -137,8 +137,8 @@ pub(super) struct QuickViews {
     focus: Option<FocusHandle>,
     /// The notes pad, once opened, with its events.
     notes: Option<(Entity<notes::NotesPad>, Subscription)>,
-    /// A note is being dragged, and the agent it is over.
-    note_drag: Option<Option<String>>,
+    /// A note is being dragged, and what it is over.
+    note_drag: Option<Option<NoteUnder>>,
     /// Where the lifted panel was moved or sized to, in the window: the
     /// views share one place and Notes has its own. None keeps it centred.
     placed: [Option<Bounds<Pixels>>; 2],
@@ -1191,12 +1191,31 @@ impl Browser {
 
     /// The held note is `over` agent `name`'s row, or has left it.
     pub(super) fn note_over(&mut self, name: &str, over: bool, cx: &mut Context<Self>) {
+        self.note_under(NoteUnder::Agent(name.to_owned()), over, cx);
+    }
+
+    /// The held note is `over` input `input` at `at`, or has left it. The
+    /// lifted panel hides what lies under it.
+    pub(super) fn note_over_input(
+        &mut self,
+        input: EntityId,
+        over: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let hidden = self
+            .quick_panel_bounds()
+            .is_some_and(|panel| panel.contains(&at));
+        self.note_under(NoteUnder::Input(input), over && !hidden, cx);
+    }
+
+    fn note_under(&mut self, target: NoteUnder, over: bool, cx: &mut Context<Self>) {
         let Some(under) = &mut self.quick.note_drag else {
             return;
         };
-        let here = under.as_deref() == Some(name);
+        let here = under.as_ref() == Some(&target);
         if over && !here {
-            *under = Some(name.to_owned());
+            *under = Some(target);
             cx.notify();
         } else if !over && here {
             *under = None;
@@ -1204,22 +1223,24 @@ impl Browser {
         }
     }
 
-    /// What the held note says under its name, and whether it is over an
-    /// agent.
+    /// What the held note says under its name, and whether it is over
+    /// somewhere it can be let go.
     pub(super) fn note_drop_hint(&self) -> (String, bool) {
-        if let Some(Some(agent)) = &self.quick.note_drag {
-            return (format!("Release to send to {agent}"), true);
+        match &self.quick.note_drag {
+            Some(Some(NoteUnder::Agent(agent))) => {
+                return (format!("Release to send to {agent}"), true);
+            }
+            Some(Some(NoteUnder::Input(_))) => return ("Release to paste it here".into(), true),
+            _ => {}
         }
         let shown = self
             .layout
             .as_ref()
             .is_some_and(|layout| layout.model().show_agents);
-        let hint = if !shown || self.active_agents().is_none() {
-            "Turn Agents on to drop it on one"
-        } else if self.agents_collapsed {
-            "Open the Agents list to drop it on one"
+        let hint = if !shown || self.active_agents().is_none() || self.agents_collapsed {
+            "Drop it in a terminal or chat"
         } else {
-            "Drop it on an agent"
+            "Drop it on an agent or an input"
         };
         (hint.into(), false)
     }
@@ -1271,6 +1292,14 @@ impl Browser {
         })
         .detach();
     }
+}
+
+/// What a held note is over: an agent's row, which it is sent to, or an
+/// input, which it is pasted into.
+#[derive(Clone, PartialEq)]
+enum NoteUnder {
+    Agent(String),
+    Input(EntityId),
 }
 
 /// `area` less the margin the lifted panel keeps from its edges.

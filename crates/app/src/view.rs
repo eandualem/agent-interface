@@ -909,35 +909,52 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes().is_finished() {
-            return;
-        }
-        let input = {
-            let grid = self.grid.borrow();
-            grid.bounds.and_then(|bounds| {
-                hit_pane(
-                    &grid.layout,
-                    &grid.screens,
-                    grid.cell,
-                    bounds,
-                    window.mouse_position(),
-                )
-            })
-        };
-        let Some(input) = input else { return };
         let Some(text) = clipboard::paths(paths) else {
             return;
         };
-        self.input = Some(input);
-        window.focus(&self.focus, cx);
-        cx.emit(Focus);
-        if self.send_input(input, Input::Paste(text), cx) {
+        if self.paste_at_pointer(text, window, cx) {
             // GPUI consumes every on_drop invocation, including a rejected one.
             // Mark native acceptance only after this terminal queued the paste.
             window.prevent_default();
         }
         cx.stop_propagation();
+    }
+
+    /// Paste `text` into the pane under the pointer, as something dropped
+    /// there, and focus it. Returns whether the pane took the paste.
+    pub fn paste_at_pointer(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panes().is_finished() {
+            return false;
+        }
+        let input = {
+            let grid = self.grid.borrow();
+            // Let go on the inset or a divider, it goes to the pane typed in.
+            let typed = Some(self.input.unwrap_or(self.initial_input))
+                .filter(|id| grid.layout.iter().any(|pane| pane.id == *id));
+            grid.bounds
+                .and_then(|bounds| {
+                    hit_pane(
+                        &grid.layout,
+                        &grid.screens,
+                        grid.cell,
+                        bounds,
+                        window.mouse_position(),
+                    )
+                })
+                .or(typed)
+        };
+        let Some(input) = input else { return false };
+        self.input = Some(input);
+        window.focus(&self.focus, cx);
+        cx.emit(Focus);
+        let pasted = self.send_input(input, Input::Paste(text), cx);
         cx.notify();
+        pasted
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -2547,7 +2564,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn drop_files_targets_hovered_pane_and_ignores_drop_outside_pane(cx: &mut TestAppContext) {
+        fn drop_files_targets_hovered_pane_else_the_pane_typed_in(cx: &mut TestAppContext) {
             crate::desktop::tests::allow_external_wakes(cx);
             let left_pane = PaneId(1);
             let right_pane = PaneId(2);
@@ -2623,21 +2640,19 @@ mod tests {
                 )
             });
 
-            // Drop outside all panes sends nothing; a following sentinel key proves
-            // only the sentinel arrived on the focused left pane.
-            let ignored_drop =
-                ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
+            // Let go beside every pane, as on the inset or a divider, it goes
+            // to the focused left pane, the one typed in.
+            let beside = ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
             vcx.simulate_mouse_move(outside, None, Modifiers::none());
             view.update_in(vcx, |term, window, cx| {
-                term.drop_files(&ignored_drop, window, cx);
+                term.drop_files(&beside, window, cx);
             });
-            vcx.simulate_keystrokes("x");
             let sent = backend.wait_sent(1);
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, left_pane);
             assert!(matches!(
                 &sent[0].1,
-                Input::Key(KeyPress { key, .. }) if key == "x"
+                Input::Paste(text) if text == "'/tmp/outside.txt'"
             ));
 
             // Dropping while hovering the unfocused right pane routes the paste to the right pane.

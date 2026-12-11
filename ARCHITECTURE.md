@@ -928,6 +928,12 @@ ordinary paths. Drops are bounded to 64 files and 64 MiB of encoded images; each
 decoder has dimension and allocation limits and applies EXIF orientation. Staged files are deleted on
 cancellation and retained after an accepted drop for the receiving program to
 read. This is invoked only by a user drag, with no screenshot monitoring.
+A drop no view takes is logged (`file_drop_refused`, with the file count), to
+tell it from one that never reached the window. A drop that misses every pane
+of a terminal, on its inset or a divider, goes to the pane that has the keys.
+On macOS a document's `WKWebView` is unregistered for dragged types, so drags
+over its page reach the window instead of WebKit, which would claim a drop it
+may not open.
 
 Agent views cache unchanged render trees; data, size, focus and appearance
 changes invalidate them. Visible working and starting indicators animate using GPUI; other states are
@@ -1082,7 +1088,11 @@ Backbone contract changes. An accepted message marks the note sent to that
 agent, even when its window has closed; a refused or uncertain one is said
 under the list until the pad says something else, and the note is left as it
 was. Only the dragging window's agent rows take a note, and only where the
-Agents list shows them.
+Agents list shows them. A note let go on a terminal pane is pasted into the
+pane under it (`TerminalView::paste_at_pointer`, the path file drops take),
+and one let go on a conversation is put into its draft at the caret; neither
+sends anything. Both report the note over them to the window, so its copy says
+it will be pasted, except where the lifted panel hides them.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

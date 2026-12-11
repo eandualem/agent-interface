@@ -1593,6 +1593,32 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     assert_eq!(kept.len(), 1, "typing in the empty pad starts one note");
     assert_eq!(kept[0].body, "ask leo");
 
+    // Held over an input, the note says it is pasted there; over the pad
+    // that hides the input, it does not.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let panel = browser.quick_panel_bounds().expect("Notes drawn");
+            let beside = panel.origin - gpui::point(gpui::px(4.0), gpui::px(4.0));
+            let input = cx.entity_id();
+            browser.note_drag_began(cx);
+            browser.note_over_input(input, true, panel.center(), cx);
+            assert!(
+                !browser.note_drop_hint().1,
+                "a note over the pad took the input under it"
+            );
+            browser.note_over_input(input, true, beside, cx);
+            assert_eq!(
+                browser.note_drop_hint(),
+                ("Release to paste it here".into(), true)
+            );
+            browser.note_over_input(input, false, beside, cx);
+            assert!(
+                !browser.note_drop_hint().1,
+                "the note stayed over an input it left"
+            );
+        })
+        .expect("hold the note over an input");
+
     vcx.simulate_keystrokes("escape");
     vcx.run_until_parked();
     let open = window

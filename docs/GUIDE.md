@@ -61,7 +61,9 @@ restores the selected pane, and Command-B focuses the sidebar. Navigation focuse
 an already connected destination; if it is still connecting, click it when ready.
 Command-V pastes clipboard text or copied file paths (Control-Shift-V on Linux),
 using bracketed paste when the pane requests it. Drag files onto a terminal to
-insert their full paths; spaces and quotes in names are preserved. On macOS,
+insert their full paths; spaces and quotes in names are preserved. A drop on a
+terminal's edge or on the line between its panes goes to the pane you were
+typing in. On macOS,
 you can also drag the floating screenshot thumbnail into a terminal. Temporary
 screenshots and image-only drops are received as private temporary PNG files,
 so the program in that terminal can read them. Keys follow the destination pane's
@@ -189,7 +191,10 @@ send a note to an agent, drag it from the list (or the chip) onto the agent in
 the Agents section: it goes through Agent Backbone as a message from the app,
 the list then says which agent it was sent to, and the note stays in the pad.
 When the agent can't be reached, or it is unclear whether the note arrived, the
-pad says so under the list until something else happens there. When notes can't
+pad says so under the list until something else happens there. To give a
+note as context instead, drag it into a terminal or a Document's conversation:
+its name and text are pasted where you let go, and nothing is sent until you
+send it yourself. When notes can't
 be saved, the pad says **Not saved** and why under the list until a save works.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` before this copy saves.
@@ -1222,7 +1227,8 @@ which delivers it again without adding it twice.
 In a Document's conversation you can add up to four images to a message, such
 as screenshots: paste them with **⌘V**, either copied image data or copied
 image files, drop image files on the conversation, or choose them with the
-image button beside **Send**. On Linux, Ctrl-V pastes copied image data; drop
+image button beside **Send**. Drop on the conversation itself: on macOS, a file
+let go over the document's page is refused and goes back. On Linux, Ctrl-V pastes copied image data; drop
 image files or choose them with the button. When
 what you copied holds text as well as a picture, ⌘V pastes the text; save the
 picture and choose it with the button instead. Each shows as a thumbnail in the message box until you send it, with

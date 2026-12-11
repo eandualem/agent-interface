@@ -7,7 +7,7 @@ mod retry;
 pub(super) use retry::Observation;
 use retry::*;
 
-use super::{components as ui, design};
+use super::{components as ui, design, notes::NoteDrag};
 use crate::{
     library,
     panes::Panes,
@@ -1226,11 +1226,30 @@ impl Render for LiveTerminal {
                 ))
             })
             .child(
-                div().flex_1().min_h_0().children(
-                    (!self.connecting || self.error.is_some())
-                        .then(|| self.view.clone())
-                        .flatten(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // A note dragged from the pad is pasted into the pane it is let go on.
+                    .on_drag_move(cx.listener(
+                        |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                            let at = event.event.position;
+                            let over = terminal.view.is_some() && event.bounds.contains(&at);
+                            event
+                                .drag(cx)
+                                .clone()
+                                .over_input(cx.entity_id(), over, at, cx);
+                        },
+                    ))
+                    .on_drop(cx.listener(|terminal, drag: &NoteDrag, window, cx| {
+                        if let (Some(view), Some(text)) = (terminal.view.clone(), drag.text()) {
+                            view.update(cx, |view, cx| view.paste_at_pointer(text, window, cx));
+                        }
+                    }))
+                    .children(
+                        (!self.connecting || self.error.is_some())
+                            .then(|| self.view.clone())
+                            .flatten(),
+                    ),
             )
             .when(self.connecting && self.error.is_none(), |el| {
                 el.child(line("Connecting…".into(), c.muted))
