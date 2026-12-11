@@ -467,9 +467,9 @@ fn stamp(path: &std::path::Path) -> Option<Stamp> {
 /// How long a save waits for another copy of the app to finish its own.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// Lock `notes.lock` beside `path`, owner-only, waiting at most
-/// [`LOCK_WAIT`] for another copy of the app to let it go.
-fn lock_notes(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+/// Lock `notes.lock` beside `path`, owner-only, waiting at most `wait` for
+/// another copy of the app to let it go.
+fn lock_notes(path: &std::path::Path, wait: Duration) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
@@ -480,7 +480,7 @@ fn lock_notes(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .mode(0o600)
         .open(path.with_file_name(LOCK))?;
-    let until = std::time::Instant::now() + LOCK_WAIT;
+    let until = std::time::Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -552,7 +552,7 @@ fn write_now() {
     // Held by one copy of the app at a time, from the check below to the
     // write, so two can't both pass the check and lose one's notes; not
     // written without it.
-    let _shared = match lock_notes(&path) {
+    let _shared = match lock_notes(&path, LOCK_WAIT) {
         Ok(file) => file,
         Err(error) => {
             *lock(&UNSAVED) = Some(format!("Not saved: {error}"));
@@ -791,7 +791,8 @@ fn load_from(path: &std::path::Path) -> (Book, bool) {
     if let Ok(book) = read() {
         return (book, true);
     }
-    let _shared = match lock_notes(path) {
+    // Tried once: this is read on the UI thread.
+    let _shared = match lock_notes(path, Duration::ZERO) {
         Ok(file) => file,
         Err(error) => {
             tracing::warn!(event = "notes_unreadable", %error, "Could not lock notes.json");
@@ -799,7 +800,11 @@ fn load_from(path: &std::path::Path) -> (Book, bool) {
         }
     };
     let error = match read() {
-        Ok(book) => return (book, true),
+        Ok(book) => {
+            // Saved meanwhile by another copy: this is the file read now.
+            *lock(&ON_DISK) = stamp(path);
+            return (book, true);
+        }
         Err(error) => error,
     };
     let kept = keep_aside(path, "unreadable", true);

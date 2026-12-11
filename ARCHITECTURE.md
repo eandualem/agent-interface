@@ -1129,7 +1129,9 @@ without links) as `notes.json.replaced-<seconds>[-<n>]` (a new name, never
 over an earlier copy, and once per version of that file however often the
 write is retried) before this one writes, so neither loses what it saved and
 a failed write leaves `notes.json` whole. A `notes.json` that can't be
-read is first renamed to an unused `notes.json.unreadable-<seconds>-<pid>[-<n>]`
+read is read again holding the lock (tried once, as it is read on the UI
+thread; without it the file is left alone and never written over), then
+renamed to an unused `notes.json.unreadable-<seconds>-<pid>[-<n>]`
 (the process ID, so two copies of the app never pick one name), and one
 that can't be moved either is never written over. A changed note tells every window's pad through
 a GPUI global naming the pad that changed it; every other pad reloads the open

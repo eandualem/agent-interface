@@ -631,16 +631,12 @@ pub fn open_here(
 /// Whether `root` holds a stress run's own records, each a file itself, not
 /// a link: its guard's status or the app's record, as the run writes them.
 pub fn is_run(root: &Path) -> bool {
-    [
-        (FILE, "monotonic_ns"),
-        ("app.json", "sha256"),
-        ("app-pending.json", "sha256"),
-    ]
-    .iter()
-    .any(|(name, field)| {
-        read_record(root, name)
-            .is_some_and(|record| record["run"].is_string() && !record[field].is_null())
-    })
+    let made_by_run = |name: &str, field: fn(&Value) -> bool| {
+        read_record(root, name).is_some_and(|record| record["run"].is_string() && field(&record))
+    };
+    made_by_run(FILE, |record| record["monotonic_ns"].is_u64())
+        || made_by_run("app.json", |record| record["sha256"].is_string())
+        || made_by_run("app-pending.json", |record| record["sha256"].is_string())
 }
 
 /// The JSON record `name` in `root`, read only when it is a file itself.

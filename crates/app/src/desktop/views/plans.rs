@@ -896,10 +896,11 @@ impl Plans {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
-                let changed = self.frame.apply(read);
+                let mut changed = self.frame.apply(read);
                 // A plan gone from under the focus moved it: a link's search
                 // for there ends, and what it said goes.
                 if self.frame.focus != before {
+                    changed = true;
                     self.moves += 1;
                     self.search = Arc::new(());
                     self.frame.lost = None;
