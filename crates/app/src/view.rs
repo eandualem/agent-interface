@@ -920,6 +920,23 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    /// The pane what is let go at `at` is pasted into: the drawn pane under
+    /// it, else, on the inset or a divider, the pane typed in, if drawn.
+    pub fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
+        if self.panes().is_finished() {
+            return None;
+        }
+        let grid = self.grid.borrow();
+        let pane = match grid
+            .bounds
+            .and_then(|bounds| pane_at(&grid.layout, grid.cell, bounds, at))
+        {
+            Some(pane) => pane.id,
+            None => self.input.unwrap_or(self.initial_input),
+        };
+        grid.screens.contains_key(&pane).then_some(pane)
+    }
+
     /// Paste `text` into the pane under the pointer, as something dropped
     /// there, and focus it. Returns whether the pane took the paste.
     pub fn paste_at_pointer(
@@ -928,25 +945,9 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.panes().is_finished() {
+        let Some(input) = self.drop_target(window.mouse_position()) else {
             return false;
-        }
-        let input = {
-            let grid = self.grid.borrow();
-            // Let go on the inset or a divider, it goes to the pane typed in.
-            let typed = Some(self.input.unwrap_or(self.initial_input))
-                .filter(|id| grid.layout.iter().any(|pane| pane.id == *id));
-            let at = window.mouse_position();
-            match grid
-                .bounds
-                .and_then(|bounds| pane_at(&grid.layout, grid.cell, bounds, at))
-            {
-                // Over a pane not drawn yet, it goes nowhere.
-                Some(pane) => grid.screens.contains_key(&pane.id).then_some(pane.id),
-                None => typed,
-            }
         };
-        let Some(input) = input else { return false };
         self.input = Some(input);
         window.focus(&self.focus, cx);
         cx.emit(Focus);

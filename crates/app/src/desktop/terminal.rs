@@ -1248,7 +1248,12 @@ impl Render for LiveTerminal {
                     .on_drag_move(cx.listener(
                         |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
                             let at = event.event.position;
-                            let over = terminal.takes_paste() && event.bounds.contains(&at);
+                            let over = terminal.takes_paste()
+                                && event.bounds.contains(&at)
+                                && terminal
+                                    .view
+                                    .as_ref()
+                                    .is_some_and(|view| view.read(cx).drop_target(at).is_some());
                             event
                                 .drag(cx)
                                 .clone()

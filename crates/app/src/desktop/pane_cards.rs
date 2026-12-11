@@ -394,24 +394,15 @@ impl Browser {
                     }
                 }
             }))
-            // A note let go on an input in the pane is pasted there: the pane
-            // is chosen, and a quick view lets go of the keys to it.
+            // A note let go on an input in the pane: the pane is chosen
+            // once the input takes it.
             .capture_any_mouse_up(cx.listener({
                 let id = id.clone();
                 let origin = cards.origin.clone();
-                move |browser, _: &gpui::MouseUpEvent, window, cx| {
-                    if draft
-                        || !browser.note_pasting()
-                        || !browser.selected_origin_is_current(origin.as_ref())
-                    {
-                        return;
+                move |browser, _: &gpui::MouseUpEvent, _, _| {
+                    if !draft && browser.selected_origin_is_current(origin.as_ref()) {
+                        browser.note_let_go_in(&id);
                     }
-                    browser.leave_draft();
-                    if let Some(layout) = &mut browser.layout {
-                        layout.navigate_mut(|m| m.choose_pane(&id));
-                    }
-                    browser.quick_lets_go(window, cx);
-                    cx.notify();
                 }
             }))
             .children(inline)

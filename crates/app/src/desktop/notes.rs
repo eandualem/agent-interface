@@ -398,6 +398,13 @@ impl NoteDrag {
             .filter(|text| !text.is_empty())
     }
 
+    /// It was pasted into the input it was let go on.
+    pub(super) fn pasted(&self, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .from
+            .update(cx, |browser, cx| browser.note_pasted(window, cx));
+    }
+
     /// The note is `over` input `input` at `at`, or has left it, so it
     /// says what letting go there does.
     pub(super) fn over_input(

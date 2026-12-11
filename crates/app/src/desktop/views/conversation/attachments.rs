@@ -109,10 +109,10 @@ impl Conversation {
         let Some(text) = drag.text().filter(|_| !self.blocked) else {
             return;
         };
-        self.field.update(cx, |field, cx| {
-            field.insert(&text, cx);
-            window.focus(&field.focus, cx);
-        });
+        self.field.update(cx, |field, cx| field.insert(&text, cx));
+        drag.pasted(window, cx);
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
     }
 
     /// Ask for image files to add to the draft.

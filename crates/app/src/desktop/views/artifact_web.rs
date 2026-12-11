@@ -209,6 +209,11 @@ impl Surface {
         }
     }
 
+    /// Whether the page is shown: not hidden under something nor parked.
+    pub fn shown(&self) -> bool {
+        !self.occluded && !self.parked.get()
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -314,7 +319,7 @@ impl Surface {
         // the hole is cut against where it stands.
         let page = Bounds::new(
             gpui::point(page.origin.x.round(), page.origin.y.round()),
-            page.size,
+            gpui::size(page.size.width.round(), page.size.height.round()),
         );
         let hole = self.over.and_then(|over| {
             let over = Bounds::new(

@@ -447,9 +447,10 @@ impl Render for Browser {
                     },
                 )
                 .detach();
-                cx.subscribe(
+                cx.subscribe_in(
                     &terminal,
-                    |browser, terminal, _: &crate::view::Focus, cx| {
+                    window,
+                    |browser, terminal, _: &crate::view::Focus, window, cx| {
                         let target = &terminal.read(cx).target;
                         let expected = target
                             .connection
@@ -479,6 +480,10 @@ impl Render for Browser {
                                 view.read(cx).focus_native();
                             }
                             cx.notify();
+                        }
+                        // It has the keys now, not a quick view open beside it.
+                        if in_tab {
+                            browser.quick_lets_go(window, cx);
                         }
                     },
                 )
@@ -737,10 +742,12 @@ impl Render for Browser {
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
-                                    // Only a pane drawn now, in the window in use: not
-                                    // one an expanded pane hides, nor in a hidden or
-                                    // inactive window.
-                                    let drawn = window.is_window_active()
+                                    // Only a page shown now: not one hidden under
+                                    // something, nor one an expanded pane hides, nor
+                                    // in a hidden window. (Not the active window
+                                    // alone: on X11 the page pressed takes the X
+                                    // focus, and GPUI takes its window for inactive.)
+                                    let drawn = sender.read(cx).page_shown()
                                         && !browser.web_content_occluded()
                                         && !views::ImageCover::covers(
                                             window.window_handle().window_id(),
@@ -748,13 +755,13 @@ impl Render for Browser {
                                         )
                                         && !browser.window_hidden
                                         && browser.layout.as_ref().is_some_and(|layout| {
-                                            // A draft shows the panes beside it.
-                                            !layout.model().focus_mode()
-                                                || browser.draft.is_some()
-                                                || layout
-                                                    .model()
-                                                    .tab()
-                                                    .is_some_and(|tab| tab.focus == leaf)
+                                            layout.model().tab().is_some_and(|tab| {
+                                                tab.tree.leaves().iter().any(|pane| pane.id == leaf)
+                                                    // A draft shows the panes beside it.
+                                                    && (!layout.model().focus_mode()
+                                                        || browser.draft.is_some()
+                                                        || tab.focus == leaf)
+                                            })
                                         });
                                     if !drawn {
                                         return;
@@ -762,12 +769,22 @@ impl Render for Browser {
                                     // A press on a page beside Settings is a
                                     // press beside it: it closes Settings, or,
                                     // kept open, Settings keeps the keyboard.
+                                    let had_settings = browser.settings.is_some();
                                     browser.dismiss_settings_for_page(cx);
                                     if browser.settings.is_some() {
                                         for (view, _) in browser.views.values() {
                                             view.read(cx).focus_native();
                                         }
                                         return;
+                                    }
+                                    if had_settings {
+                                        // The page pressed has the keys: what had
+                                        // them before Settings does not get them back.
+                                        browser.focus_before_overlay = None;
+                                        browser.reset_focus = false;
+                                        if let Some(focus) = &browser.navigation {
+                                            window.focus(focus, cx);
+                                        }
                                     }
                                     // As a press beside a quick view does, it
                                     // takes the keys from the view.
@@ -851,13 +868,17 @@ impl Render for Browser {
         }
         // Only a pane drawn now can show an image over the window, judged
         // once each pane knows whether it shows in this frame.
+        // A view in the quick view covers the window as one in a pane does.
         let covered = !self.window_hidden
             && !self.profile_content_unavailable()
-            && self.views.iter().any(|(id, (view, _))| {
+            && (self.views.iter().any(|(id, (view, _))| {
                 shown_ids.contains(id.as_str())
                     && expanded.is_none_or(|focused| focused == id)
                     && view.read(cx).covers_window(cx)
-            });
+            }) || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).covers_window(cx)));
         // No conversation behind it counts as read while an image, a quick
         // view or Settings covers it; one in the quick view itself does.
         let id = window.window_handle().window_id();

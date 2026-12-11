@@ -139,6 +139,8 @@ pub(super) struct QuickViews {
     notes: Option<(Entity<notes::NotesPad>, Subscription)>,
     /// A note is being dragged, and what it is over.
     note_drag: Option<Option<NoteUnder>>,
+    /// The pane a note is being let go on, over an input in it.
+    note_drop_pane: Option<String>,
     /// Where the lifted panel was moved or sized to, in the window: the
     /// views share one place and Notes has its own. None keeps it centred.
     placed: [Option<Bounds<Pixels>>; 2],
@@ -913,7 +915,16 @@ impl Browser {
                         let _ = beside.update(cx, |browser, cx| {
                             // Settings or the profile picker over it takes
                             // its own presses; the view's keys wait for it.
-                            if browser.settings.is_none() && browser.profile_picker.is_none() {
+                            // A press on or beside its open menu, which can
+                            // reach past the panel, is the view's own.
+                            let menu = browser
+                                .quick
+                                .shown()
+                                .is_some_and(|quick| quick.read(cx).menu_open(cx));
+                            if browser.settings.is_none()
+                                && browser.profile_picker.is_none()
+                                && !menu
+                            {
                                 browser.quick_lets_go(window, cx);
                             }
                         });
@@ -1206,6 +1217,7 @@ impl Browser {
     /// A note is on its way to an agent: none is under it yet.
     pub(super) fn note_drag_began(&mut self, cx: &mut Context<Self>) {
         self.quick.note_drag = Some(None);
+        self.quick.note_drop_pane = None;
         cx.notify();
     }
 
@@ -1253,9 +1265,26 @@ impl Browser {
         self.note_under(NoteUnder::Input(input), over, cx);
     }
 
-    /// Whether a note held is over an input, to be pasted there.
-    pub(super) fn note_pasting(&self) -> bool {
-        matches!(self.quick.note_drag, Some(Some(NoteUnder::Input(_))))
+    /// A note held over an input is let go in pane `pane`: kept for the
+    /// input to say whether it took the note.
+    pub(super) fn note_let_go_in(&mut self, pane: &str) {
+        if matches!(self.quick.note_drag, Some(Some(NoteUnder::Input(_)))) {
+            self.quick.note_drop_pane = Some(pane.to_owned());
+        }
+    }
+
+    /// A note was pasted into an input in the pane it was let go in: that
+    /// pane is chosen, and the quick view lets go of the keys to it.
+    pub(super) fn note_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.quick.note_drop_pane.take() else {
+            return;
+        };
+        self.leave_draft();
+        if let Some(layout) = &mut self.layout {
+            layout.navigate_mut(|m| m.choose_pane(&pane));
+        }
+        self.quick_lets_go(window, cx);
+        cx.notify();
     }
 
     fn note_under(&mut self, target: NoteUnder, over: bool, cx: &mut Context<Self>) {

@@ -1005,6 +1005,11 @@ impl ViewPane {
                 .is_some_and(|interactions| interactions.read(cx).menu_open())
     }
 
+    /// Whether its page is shown now: not hidden under something nor parked.
+    pub(super) fn page_shown(&self) -> bool {
+        self.documents.surface.borrow().shown()
+    }
+
     /// Cut what lies `over` part of its page, in the window, out of the page.
     pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
         self.documents.surface.borrow_mut().cut(over);

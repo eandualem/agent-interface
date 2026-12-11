@@ -1050,12 +1050,17 @@ bounding and input shape on Linux), so the rest of the page stays live and
 the panel shows and takes the pointer where it lies over the page. The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
-menu of the quick view (Access's choices, Decisions' and Responses' filters) is deferred and
+menu of the quick view (Access's role and superior choices, the filters of
+Interactions opened in Decisions) is deferred and
 can reach past the panel, so pages are hidden while one is open
-(`ViewPane::menu_open`), as for any other popover. A
+(`ViewPane::menu_open`), as for any other popover, and a press while one
+is open stays the view's. A full-window image opened in the quick view
+hides them too, as one opened in a pane does. A
 press on a page beside Settings reaches only the page, which reports it
-(`ViewEvent::Focus`); a report is acted on only for a page drawn in the
-active window. It closes Settings as a press beside it does, but
+(`ViewEvent::Focus`); a report is acted on only while that page is shown
+(not hidden nor parked) in a shown window. Not only in the active window:
+on X11 the pressed page takes the X focus, and GPUI then counts its window
+inactive. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings, open or kept open, takes
 the native keyboard back from the page (`focus_native`), and so does a press
