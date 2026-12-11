@@ -1104,8 +1104,8 @@ dropped from the list, and a name with no entry, as an older app saving the
 file leaves, is matched again to its file by the note and number in the
 file's name (the newest of that number). Then, on a thread of its own and
 only when notes were read, the app's image files that no note holds, that no
-`notes.json.*` copy kept aside names, and that are over a day old are
-removed, so another copy of the app or a deleted note's Undo still finds
+`notes.json.*` copy kept aside names (a copy that can't be read stops the
+sweep), and that are over a day old are removed, so another copy of the app or a deleted note's Undo still finds
 recent ones. Dragged into a terminal or onto an agent, each name becomes its
 file's quoted path; into a Doc Chat that takes images and has room for all
 of them (4 a message), the text keeps the names and the files are attached

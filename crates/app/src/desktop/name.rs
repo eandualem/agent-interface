@@ -452,16 +452,22 @@ impl NameField {
         true
     }
 
-    /// The selected text, which a paste replaces.
+    /// The text a paste replaces: what is being composed, else the
+    /// selection.
     pub fn selected(&self) -> &str {
-        &self.text.value[self.text.selection()]
+        &self.text.value[self.replaced()]
     }
 
-    /// The character before the selection, where a paste goes.
+    /// The character before where a paste goes.
     pub fn before_caret(&self) -> Option<char> {
-        self.text.value[..self.text.selection().start]
-            .chars()
-            .next_back()
+        self.text.value[..self.replaced().start].chars().next_back()
+    }
+
+    fn replaced(&self) -> Range<usize> {
+        self.text
+            .marked
+            .clone()
+            .unwrap_or_else(|| self.text.selection())
     }
 
     /// Whether a paste of images goes to the owner instead of the text.

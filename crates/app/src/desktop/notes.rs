@@ -359,7 +359,8 @@ impl Book {
     /// Settle each note's images as loaded: one no longer named in its text
     /// is dropped, and one named but left out of the list, as an older app
     /// saving the file does, is found again among `files` by its name.
-    /// `only` settles that note alone, as one brought back by Undo.
+    /// `only` settles that note alone, as one brought back by Undo, whose
+    /// images not named now stay, as in an open note.
     fn settle_images(&mut self, only: Option<u64>, files: impl FnOnce() -> Vec<String>) {
         let mut files = Some(files);
         let mut found: Vec<String> = Vec::new();
@@ -368,7 +369,9 @@ impl Book {
                 continue;
             }
             let Note { body, images, .. } = note;
-            images.retain(|image| named_images(body).any(|(_, n)| n == image.id));
+            if only.is_none() {
+                images.retain(|image| named_images(body).any(|(_, n)| n == image.id));
+            }
             for (_, n) in named_images(body) {
                 if images.iter().any(|image| image.id == n) {
                     continue;
@@ -575,21 +578,26 @@ fn sweep_images(book: &Book) {
     std::thread::spawn(move || {
         // Notes kept aside, as replaced or unreadable, hold their images too:
         // any name written in one counts, read or not.
-        let kept: Vec<String> = folder
-            .parent()
-            .and_then(|parent| std::fs::read_dir(parent).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| {
-                entry
+        // One that can't be read stops the sweep: nothing goes unseen.
+        let kept = || -> std::io::Result<Vec<String>> {
+            let parent = folder.parent().ok_or(std::io::ErrorKind::NotFound)?;
+            let mut kept = Vec::new();
+            for entry in std::fs::read_dir(parent)? {
+                let entry = entry?;
+                if entry
                     .file_name()
                     .to_str()
                     .is_some_and(|name| name.starts_with(&format!("{FILE}.")))
-            })
-            .filter_map(|entry| std::fs::read(entry.path()).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .collect();
+                {
+                    let bytes = std::fs::read(entry.path())?;
+                    kept.push(String::from_utf8_lossy(&bytes).into_owned());
+                }
+            }
+            Ok(kept)
+        };
+        let Ok(kept) = kept() else {
+            return;
+        };
         let Ok(entries) = std::fs::read_dir(&folder) else {
             return;
         };
@@ -626,6 +634,8 @@ struct Added {
     id: u64,
     kept: Vec<(u32, Result<Kept, String>)>,
     replaced: String,
+    /// A space was put before the names, to stand apart from a word.
+    apart: bool,
 }
 
 /// Hold `added`'s kept images in its note, and take out the names of those
@@ -637,7 +647,12 @@ fn place(
     open: Option<&Entity<NameField>>,
     cx: &mut App,
 ) -> (Option<String>, Vec<Kept>) {
-    let Added { id, kept, replaced } = added;
+    let Added {
+        id,
+        kept,
+        replaced,
+        apart,
+    } = added;
     lock(&ADDING).retain(|(note, n)| *note != id || !kept.iter().any(|(at, _)| at == n));
     let mut back = kept
         .iter()
@@ -654,30 +669,31 @@ fn place(
             }
             Err(why) => {
                 refused = refused.or(Some(why));
-                let with = back.take().unwrap_or_default();
-                let (name, spaced) = (token(n), format!("{} ", token(n)));
-                match open {
+                // Taking the whole paste back, the space put before it goes too.
+                let name = token(n);
+                let forms = [
+                    (back.is_some() && apart).then(|| format!(" {name} ")),
+                    Some(format!("{name} ")),
+                    Some(name),
+                ];
+                let with = back.clone().unwrap_or_default();
+                let replaced = forms.into_iter().flatten().any(|form| match open {
                     Some(field) => {
-                        field.update(cx, |field, cx| {
-                            field.replace_first(&spaced, &with, cx)
-                                || field.replace_first(&name, &with, cx)
-                        });
+                        field.update(cx, |field, cx| field.replace_first(&form, &with, cx))
                     }
-                    None => {
-                        if let Some(note) = note(id) {
-                            let name = if note.body.contains(&spaced) {
-                                spaced
-                            } else {
-                                name
-                            };
-                            book().edit(
+                    None => note(id).is_some_and(|note| {
+                        note.body.contains(&form)
+                            && book().edit(
                                 id,
                                 None,
-                                Some(&note.body.replacen(&name, &with, 1)),
+                                Some(&note.body.replacen(&form, &with, 1)),
                                 now(),
-                            );
-                        }
-                    }
+                            )
+                    }),
+                });
+                // What it replaced comes back once, where a name still was.
+                if replaced {
+                    back = None;
                 }
             }
         }
@@ -1182,7 +1198,12 @@ impl NotesPad {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let added = Added { id, kept, replaced };
+            let added = Added {
+                id,
+                kept,
+                replaced,
+                apart,
+            };
             // Kept in the note even when the window it came from has closed.
             cx.update(|cx| match pad.upgrade() {
                 Some(pad) => pad.update(cx, |pad, cx| pad.place_images(added, cx)),
@@ -2194,9 +2215,16 @@ mod tests {
             assert_eq!(text(&pad.body, cx), "[Image #2] ");
         });
         vcx.run_until_parked();
-        pad.read_with(vcx, |pad, cx| {
+        pad.update(vcx, |pad, cx| {
             assert_eq!(text(&pad.body, cx), "word [Image #1] ");
             assert_eq!(pad.hint().0, "Not an image");
+            // After a word, the space put before the name goes with it.
+            pad.body.update(cx, |field, cx| field.insert("x", cx));
+            pad.add_images(vec![views::ImageSource::Refused("Not an image")], cx);
+        });
+        vcx.run_until_parked();
+        pad.read_with(vcx, |pad, cx| {
+            assert_eq!(text(&pad.body, cx), "word [Image #1] x");
         });
     }
 
