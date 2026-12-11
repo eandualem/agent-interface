@@ -1478,19 +1478,11 @@ impl SettingsWindow {
                         SharedString::from(format!("status-row-{}-on", kind.id())),
                         on,
                     )
-                    .on_click(cx.listener(
-                        move |view, event: &gpui::ClickEvent, _, cx| {
-                            // The row owns the drag, so GPUI still clicks the
-                            // switch a drag began and ended on.
-                            if let gpui::ClickEvent::Mouse(press) = event
-                                && (press.up.position - press.down.position).magnitude()
-                                    > DRAG_THRESHOLD
-                            {
-                                return;
-                            }
-                            view.change(|settings| settings.status_row.set_view(kind, !on), cx)
-                        },
-                    )),
+                    // A press on the switch flips it and never drags the row.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.change(|settings| settings.status_row.set_view(kind, !on), cx)
+                    })),
                 ),
             );
         }
@@ -1791,9 +1783,6 @@ type SetItem = fn(&mut settings::StatusRow, bool);
 #[derive(Clone)]
 struct StatusRowDrag(Quick);
 
-/// How far a press moves before GPUI takes it as a drag.
-const DRAG_THRESHOLD: f64 = 2.0;
-
 impl Render for StatusRowDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         super::sidebar::drag_preview("dragged-status-item", self.0.label().to_owned())
@@ -1804,31 +1793,21 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let rail = compact(window);
-        // A short window scrolls the pages rather than hide the last.
-        let mut nav = div()
-            .id("settings-nav")
+        // A short window scrolls the pages under the title rather than
+        // hide the last.
+        let mut pages = div()
+            .id("settings-pages")
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
-            .w(px(if rail { RAIL } else { t.size.settings_nav }))
-            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
-            .px(px(if rail { t.space.s4 } else { t.space.s8 }))
-            .pb(px(t.space.s12))
-            .child(
-                div()
-                    .h(px(t.size.quick_header))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px(px(t.space.s10))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .when(!rail, |el| el.child("Settings")),
-            );
+            .pb(px(t.space.s12));
         for page in Page::ALL {
             let chosen = self.page == page;
             let name = page.name();
-            nav = nav.child(
+            pages = pages.child(
                 ui::row(SharedString::from(name), chosen)
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
@@ -1952,7 +1931,25 @@ impl Render for SettingsWindow {
                 .font_family(t.font.ui.clone()),
             &t.text.row,
         )
-        .child(nav)
+        .child(
+            div()
+                .w(px(if rail { RAIL } else { t.size.settings_nav }))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .px(px(if rail { t.space.s4 } else { t.space.s8 }))
+                .child(
+                    div()
+                        .h(px(t.size.quick_header))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .px(px(t.space.s10))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(!rail, |el| el.child("Settings")),
+                )
+                .child(pages),
+        )
         .child(
             div()
                 .flex_1()
