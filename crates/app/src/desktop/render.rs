@@ -104,52 +104,7 @@ impl Render for Browser {
         // what the status row counts.
         self.sync_quick(cx);
         if std::mem::take(&mut self.reset_focus) {
-            // Settings or a quick view closed: what had the keyboard before
-            // gets it back, unless the selection changed or a terminal that
-            // connected under it waits for it.
-            let selected = self.selected_pane_id();
-            let closed = (self.settings.is_none() && self.quick.open().is_none())
-                .then(|| self.focus_before_overlay.take())
-                .flatten();
-            let waiting = closed
-                .as_ref()
-                .and(self.terminal_to_focus.as_ref())
-                .filter(|id| selected.as_ref() == Some(*id))
-                .and_then(|id| self.terminals.get(id))
-                .cloned();
-            let previous = closed
-                .filter(|(_, pane)| waiting.is_none() && *pane == selected)
-                .map(|(focus, _)| focus);
-            if let Some((settings, _)) = &self.settings {
-                let focus = settings.read(cx).focus_handle();
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-            } else if let Some((picker, _)) = &self.profile_picker {
-                let focus = picker.read(cx).focus_handle(cx);
-                // Preserve a focused input inside the active overlay while
-                // restoring only a missing/outside focus after layout updates.
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-            } else if self
-                .onboarding
-                .as_ref()
-                .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
-            {
-                // First run covers the window and keeps the focus it placed,
-                // until it starts to fade.
-            } else if let Some(terminal) = waiting {
-                // The panel holds the keyboard until the terminal can.
-                if let Some(focus) = &self.navigation {
-                    window.focus(focus, cx);
-                }
-                terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-            } else if let Some(focus) = previous {
-                window.focus(&focus, cx);
-            } else if let Some(focus) = &self.navigation {
-                window.focus(focus, cx);
-            }
+            self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
@@ -1331,15 +1286,7 @@ impl Render for Browser {
                             // focuses keeps them.
                             browser.close_quick(cx);
                             browser.reset_focus = false;
-                            let selected = browser.selected_pane_id();
-                            match browser.focus_before_overlay.take() {
-                                Some((focus, pane)) if pane == selected => window.focus(&focus, cx),
-                                _ => {
-                                    if let Some(focus) = &browser.navigation {
-                                        window.focus(focus, cx);
-                                    }
-                                }
-                            }
+                            browser.give_keys_back(window, cx);
                         } else {
                             return;
                         }
@@ -1614,4 +1561,72 @@ pub(super) fn navigate_key(
         _ => return false,
     }
     true
+}
+
+impl Browser {
+    /// Put the keyboard where it belongs once something moved it: in an
+    /// open overlay; after Settings or a quick view closed, back with what
+    /// had it before (or a terminal that connected under it) while that
+    /// pane is still selected and it is still drawn; else the panel.
+    pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_pane_id();
+        let settings_closed = std::mem::take(&mut self.settings_closed);
+        let closed = (self.settings.is_none() && self.quick.open().is_none())
+            .then(|| self.focus_before_overlay.take())
+            .flatten();
+        let waiting = closed
+            .as_ref()
+            .and(self.terminal_to_focus.as_ref())
+            .filter(|id| selected.as_ref() == Some(*id))
+            .and_then(|id| self.terminals.get(id))
+            .cloned();
+        let previous = closed
+            .filter(|(_, pane)| waiting.is_none() && *pane == selected)
+            .and_then(|(focus, _)| focus.upgrade());
+        if let Some((settings, _)) = &self.settings {
+            let focus = settings.read(cx).focus_handle();
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if let Some((picker, _)) = &self.profile_picker {
+            let focus = picker.read(cx).focus_handle(cx);
+            // Preserve a focused input inside the active overlay while
+            // restoring only a missing/outside focus after layout updates.
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if self
+            .onboarding
+            .as_ref()
+            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+        {
+            // First run covers the window and keeps the focus it placed,
+            // until it starts to fade.
+        } else if let Some(terminal) = waiting {
+            // The panel holds the keyboard until the terminal can.
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+        } else if self.quick.open().is_some()
+            && !settings_closed
+            && self.navigation.as_ref().is_some_and(|navigation| {
+                navigation.contains_focused(window, cx) && !navigation.is_focused(window)
+            })
+        {
+            // A field typed into keeps the keys under a quick view: the
+            // panes under it never take them.
+        } else {
+            // What had the keys may have gone since it was saved.
+            let restored = previous.is_some_and(|focus| {
+                window.focus(&focus, cx);
+                self.navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.contains_focused(window, cx))
+            });
+            if !restored && let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+        }
+    }
 }

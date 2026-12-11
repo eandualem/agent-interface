@@ -216,14 +216,14 @@ impl Browser {
         let Some(connection) = self.quick_connection() else {
             return;
         };
-        self.close_menus();
-        self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
-        if self.quick.open.is_none() {
+        if self.quick.open.is_none() && self.settings.is_none() {
             self.focus_before_overlay = window
                 .focused(cx)
                 .or_else(|| self.navigation.clone())
-                .map(|focus| (focus, self.selected_pane_id()));
+                .map(|focus| (focus.downgrade(), self.selected_pane_id()));
         }
+        self.close_menus();
+        self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
         self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
             Some((pane, _)) => pane.clone(),

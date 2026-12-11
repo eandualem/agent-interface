@@ -1229,3 +1229,60 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
     assert!(jump_focused, "Jump's field lost the keys");
     close_browser(window, &mut vcx);
 }
+
+/// Settings opened over a quick view leaves what had the keys before the
+/// quick view saved: closing both gives the keys back to it.
+#[gpui::test]
+fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestAppContext) {
+    use crate::desktop::{quick::Quick, settings_profiles::Origin};
+    let backbone = FakeBackbone::start("quick-settings-focus");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    let before = window
+        .update(&mut vcx, |browser, window, cx| {
+            let (chooser, _) = browser.new_panes.values().next().expect("an empty pane");
+            let chooser = chooser.clone();
+            chooser.update(cx, |chooser, cx| chooser.focus_search_for_test(window, cx));
+            window.focused(cx).expect("the search has the keys")
+        })
+        .expect("focus the search");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.open_settings(Origin::capture(cx), None, window, cx);
+        })
+        .expect("open a quick view, then Settings");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let open = window
+        .read_with(&vcx, |browser, _| {
+            (browser.settings.is_some(), browser.quick.open())
+        })
+        .expect("read browser");
+    assert_eq!(
+        open,
+        (false, Some(Quick::Usage)),
+        "Escape closes Settings first"
+    );
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw");
+    let (open, restored) = window
+        .update(&mut vcx, |browser, window, _| {
+            (browser.quick.open(), before.is_focused(window))
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "Escape closes the quick view");
+    assert!(restored, "the keys did not go back to the search");
+    close_browser(window, &mut vcx);
+}
