@@ -384,7 +384,7 @@ polled observations, so changes appear after the next successful response.
 
 Open the workspace menu by clicking the workspace block, which drops it below
 the block, or by right-clicking it, which opens it where you clicked. Opening
-Settings closes any menu that is open.
+Settings closes any menu, Jump or New workspace popover that is open.
 Choose **New workspace**, or press Command-Shift-N, and enter a name. Enter
 saves it; Escape cancels. New workspaces have no tabs or shells.
 Choose **Delete** to remove an empty workspace; the last workspace and

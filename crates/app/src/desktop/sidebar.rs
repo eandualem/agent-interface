@@ -654,7 +654,7 @@ impl Browser {
             .child(
                 gpui::canvas(|_, _, _| (), move |drawn, (), _, _| bounds.set(Some(drawn)))
                     .absolute()
-                    .size_full(),
+                    .inset_0(),
             )
             .mx(px(t.space.s8))
             .p(px(t.size.workspace_block_padding))
