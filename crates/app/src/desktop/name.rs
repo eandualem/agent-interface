@@ -424,6 +424,28 @@ impl NameField {
         cx.notify();
     }
 
+    /// Take the first `text` out of the field, the caret kept where it was
+    /// around it, and announce it; whether it was there.
+    pub fn take_out(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(start) = self.text.value.find(text).filter(|_| !text.is_empty()) else {
+            return false;
+        };
+        let end = start + text.len();
+        let at = |offset: usize| match offset {
+            offset if offset >= end => offset - text.len(),
+            offset if offset > start => start,
+            offset => offset,
+        };
+        self.text.value.replace_range(start..end, "");
+        self.text.anchor = at(self.text.anchor);
+        self.text.cursor = at(self.text.cursor);
+        self.text.marked = None;
+        self.followed = None;
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
+        cx.notify();
+        true
+    }
+
     /// Whether a paste of images goes to the owner instead of the text.
     pub fn take_images(&mut self, takes: bool) {
         self.takes_images = takes;

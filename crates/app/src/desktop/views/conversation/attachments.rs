@@ -106,11 +106,23 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((text, files)) = drag.chat().filter(|_| !self.blocked) else {
+        if self.blocked {
+            return;
+        }
+        // Its images go along as attachments when all of them fit; else
+        // each stands in the text as its file's path, as in a terminal.
+        let fits = |files: &Vec<_>| {
+            files.is_empty() || self.attachable() && files.len() <= self.image_room()
+        };
+        let Some((text, files)) = drag
+            .chat()
+            .filter(|(_, files)| fits(files))
+            .or_else(|| Some((drag.text()?, Vec::new())))
+        else {
             return;
         };
         self.field.update(cx, |field, cx| field.insert(&text, cx));
-        // Its images go along, in the order they stand in it.
+        // In the order they stand in it.
         self.attach(files.into_iter().map(images::Source::File).collect(), cx);
         drag.pasted(window, cx);
         let focus = self.field.read(cx).focus.clone();

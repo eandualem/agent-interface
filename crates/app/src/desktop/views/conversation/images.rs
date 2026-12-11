@@ -116,7 +116,7 @@ pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
 /// A regular file's bytes, refusing one larger than [`FILE_LIMIT`] however
 /// it grows while being read. It opens without waiting, so a named pipe is
 /// refused rather than read forever.
-fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub(in crate::desktop) fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into(),
