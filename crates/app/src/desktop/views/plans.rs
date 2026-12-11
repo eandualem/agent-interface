@@ -709,9 +709,9 @@ impl Plans {
                 } = match found {
                     Ok(search) => search,
                     Err(error) => {
-                        if plans.fail(error) {
-                            cx.notify();
-                        }
+                        plans.fail(error);
+                        plans.frame.lost = Some(Lost::Failed(error));
+                        cx.notify();
                         return;
                     }
                 };
@@ -895,7 +895,15 @@ impl Plans {
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
+                let before = self.frame.focus.clone();
                 let changed = self.frame.apply(read);
+                // A plan gone from under the focus moved it: a link's search
+                // for there ends, and what it said goes.
+                if self.frame.focus != before {
+                    self.moves += 1;
+                    self.search = Arc::new(());
+                    self.frame.lost = None;
+                }
                 // A node asked for before this read: one that cannot be
                 // placed now is dropped, not kept for a later read to jump
                 // to. Taken first, as a reveal below may ask for another.
@@ -1046,7 +1054,8 @@ struct Search {
 enum Lost {
     /// Not in any of its finished directions.
     Missing,
-    /// Not in the newest [`SEARCH_PAGES`] older pages read for it.
+    /// Not in the newest [`SEARCH_PAGES`] older pages read for it, with
+    /// older ones left.
     Further,
     /// Part of the plan could not be read.
     Failed(Error),
@@ -1059,8 +1068,9 @@ impl Lost {
                               It may have been removed."
                 .to_owned(),
             Self::Further => format!(
-                "The part of this plan the link points to is further back than the \
-                 {SEARCH_PAGES} pages of finished directions read for it."
+                "The part of this plan the link points to was not found in the \
+                 {SEARCH_PAGES} older pages of finished directions read for it. \
+                 Older finished directions remain."
             ),
             Self::Failed(error) => format!(
                 "The part of this plan the link points to could not be read. {}",

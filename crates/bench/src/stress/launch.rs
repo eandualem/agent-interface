@@ -639,7 +639,7 @@ pub fn stop(options: &Options) -> Result<(), String> {
     super::status::mark(&root, super::status::STOP)
         .map_err(|error| format!("{error}; nothing stopped"))?;
     let record = super::status::tear_down(&root, "stress stop");
-    let outside = read_json(&root.join("app-stop.json"))
+    let outside = super::status::read_record(&root, "app-stop.json")
         .map(|report| report["outside_changed"].clone())
         .unwrap_or(Value::Null);
     println!(
@@ -821,7 +821,11 @@ mod tests {
         fs::write(root.join("app.json"), r#"{"pid": 1}"#).unwrap();
         assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
         fs::remove_file(root.join("app.json")).unwrap();
-        fs::write(root.join(super::super::status::FILE), "{}").unwrap();
+        fs::write(
+            root.join(super::super::status::FILE),
+            r#"{"run": "stress", "monotonic_ns": 1}"#,
+        )
+        .unwrap();
         // A marker that is a pipe is not opened, so the stop never waits on it.
         let made = std::process::Command::new("mkfifo")
             .arg(root.join(super::super::status::STOP))

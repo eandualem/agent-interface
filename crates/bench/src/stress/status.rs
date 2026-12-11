@@ -628,22 +628,28 @@ pub fn open_here(
         .open(root.join(name))
 }
 
-/// Whether `root` holds a stress run's own records, each a file or folder
-/// itself, not a link: its guard's status, its registered servers, or the
-/// app's record as `stress launch` writes it.
+/// Whether `root` holds a stress run's own records, each a file itself, not
+/// a link: its guard's status or the app's record, as the run writes them.
 pub fn is_run(root: &Path) -> bool {
-    let is = |name: &str| fs::symlink_metadata(root.join(name)).ok();
-    let app = |name: &str| {
-        is(name).is_some_and(|info| info.is_file())
-            && fs::read_to_string(root.join(name))
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .is_some_and(|record| record["run"].is_string() && record["sha256"].is_string())
-    };
-    is(FILE).is_some_and(|info| info.is_file())
-        || is(SERVERS).is_some_and(|info| info.is_dir())
-        || app("app.json")
-        || app("app-pending.json")
+    [
+        (FILE, "monotonic_ns"),
+        ("app.json", "sha256"),
+        ("app-pending.json", "sha256"),
+    ]
+    .iter()
+    .any(|(name, field)| {
+        read_record(root, name)
+            .is_some_and(|record| record["run"].is_string() && !record[field].is_null())
+    })
+}
+
+/// The JSON record `name` in `root`, read only when it is a file itself.
+pub fn read_record(root: &Path, name: &str) -> Option<Value> {
+    let path = root.join(name);
+    fs::symlink_metadata(&path)
+        .ok()
+        .filter(|info| info.is_file())?;
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
 /// Refuses a `--root` that is not a directory private to this account, as

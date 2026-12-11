@@ -516,9 +516,7 @@ fn save_soon(cx: &mut App) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             SAVING.store(false, Ordering::SeqCst);
-            let before = unsaved();
-            cx.background_executor().spawn(async { flush() }).await;
-            if unsaved() != before {
+            if cx.background_executor().spawn(async { flush() }).await {
                 cx.update(|cx| cx.refresh_windows());
             }
         })
@@ -526,9 +524,19 @@ fn save_soon(cx: &mut App) {
     }
 }
 
-/// Write what changed now, as when the app quits.
-pub(super) fn flush() {
+/// Write what changed now, as when the app quits. Says whether why the
+/// notes are not saved changed, as the pads say it.
+pub(super) fn flush() -> bool {
     let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Compared while no other write runs, so one that waited here is not
+    // judged by what the write before it left.
+    let before = lock(&UNSAVED).clone();
+    write_now();
+    *lock(&UNSAVED) != before
+}
+
+/// [`flush`], holding the write.
+fn write_now() {
     // Nothing changed, as when Notes was never opened: the file is not read.
     if !DIRTY.load(Ordering::SeqCst) {
         return;
@@ -771,17 +779,28 @@ fn keep_image(note: u64, n: u32, source: views::ImageSource) -> Result<Kept, Str
 
 /// The notes kept at `path`, and whether it may be written. A file there
 /// that can't be read is first kept under another name, so the notes saved
-/// next lose nothing; one that can't be moved either is left alone.
+/// next lose nothing; one that can't be moved either is left alone. It is
+/// read again holding the lock before it is moved, so a copy of the app
+/// that saved meanwhile keeps what it saved.
 fn load_from(path: &std::path::Path) -> (Book, bool) {
-    let error = match std::fs::read(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (Book::default(), true);
+    let read = || match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
+        Err(error) => Err(error.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+    };
+    if let Ok(book) = read() {
+        return (book, true);
+    }
+    let _shared = match lock_notes(path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(event = "notes_unreadable", %error, "Could not lock notes.json");
+            return (Book::default(), false);
         }
-        Err(error) => error.to_string(),
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(book) => return (book, true),
-            Err(error) => error.to_string(),
-        },
+    };
+    let error = match read() {
+        Ok(book) => return (book, true),
+        Err(error) => error,
     };
     let kept = keep_aside(path, "unreadable", true);
     tracing::warn!(
@@ -2118,7 +2137,9 @@ mod tests {
         );
         let kept: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|kept| kept.file_name() != Some(LOCK.as_ref()))
+            .map(|kept| std::fs::read(kept).unwrap())
             .collect();
         assert_eq!(kept, [b"{\"notes\": [ broken".to_vec()]);
     }
