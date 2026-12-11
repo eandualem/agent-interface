@@ -61,6 +61,24 @@ const INPUT_CHUNK: usize = 1024;
 /// Maximum bytes in one keyboard or clipboard operation.
 pub(crate) const INPUT_LIMIT: usize = QUEUE_LIMIT;
 
+const PASTE_MODE_UNKNOWN: &str = "Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.";
+
+/// Why `input`, a note with a line ending set at a prompt, is refused: its
+/// program does not take bracketed paste, so a line would run on its own,
+/// or the pane doesn't know yet whether it does.
+pub(crate) fn place_refused(input: &Input, terminal: &Terminal) -> Option<&'static str> {
+    if !matches!(input, Input::Place(text) if text.contains(['\r', '\n'])) {
+        return None;
+    }
+    match terminal.modes().ok()?.bracketed_paste {
+        Some(true) => None,
+        Some(false) => Some(
+            "The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.",
+        ),
+        None => Some(PASTE_MODE_UNKNOWN),
+    }
+}
+
 /// A pane's place in its tmux window, in terminal cells.
 pub use agent_interface_tmux::layout::Pane as PaneLayout;
 
@@ -389,9 +407,16 @@ impl WindowState {
                     return true;
                 }
                 if matches!(&request.input, Input::Paste(text) if text.contains(['\r', '\n']))
-                    && terminal.terminal.modes().is_ok_and(|modes| modes.bracketed_paste.is_none())
+                    && terminal
+                        .terminal
+                        .modes()
+                        .is_ok_and(|modes| modes.bracketed_paste.is_none())
                 {
-                    let _ = request.reply.send(Err("Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.".into()));
+                    let _ = request.reply.send(Err(PASTE_MODE_UNKNOWN.into()));
+                    return false;
+                }
+                if let Some(why) = place_refused(&request.input, &terminal.terminal) {
+                    let _ = request.reply.send(Err(why.into()));
                     return false;
                 }
                 let before = terminal.terminal.scrolled_row();

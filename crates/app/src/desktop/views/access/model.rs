@@ -1380,10 +1380,16 @@ mod tests {
                 folder("/srv/c", Access::Unknown),
                 GrantStatus::RevocationPending,
             ),
+            grant_entry(
+                "g4",
+                folder("/srv/d", Access::Write),
+                GrantStatus::Configured,
+            ),
         ];
         assert_eq!(
             summary(&loose),
-            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending)"
+            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
+             /srv/d (write · next launch)"
         );
     }
 }

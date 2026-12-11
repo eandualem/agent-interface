@@ -418,6 +418,8 @@ impl NameField {
             return;
         }
         self.text.replace(None, text, false);
+        // Shown at the caret even when the length came out the same.
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }

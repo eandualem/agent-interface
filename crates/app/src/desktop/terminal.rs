@@ -1265,7 +1265,7 @@ impl Render for LiveTerminal {
                             return;
                         }
                         if let (Some(view), Some(text)) = (terminal.view.clone(), drag.text()) {
-                            view.update(cx, |view, cx| view.paste_at_pointer(text, window, cx));
+                            view.update(cx, |view, cx| view.place_at_pointer(text, window, cx));
                         }
                     }))
                     .children(

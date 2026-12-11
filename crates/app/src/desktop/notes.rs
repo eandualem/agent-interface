@@ -202,6 +202,8 @@ static KEEP_OFF: AtomicBool = AtomicBool::new(false);
 /// `notes.json` as this app last read or wrote it, so a file written since
 /// by another copy of the app is kept aside rather than written over.
 static ON_DISK: Mutex<Option<Stamp>> = Mutex::new(None);
+/// The other copy's `notes.json` last kept aside, so it is kept only once.
+static KEPT: Mutex<Option<Stamp>> = Mutex::new(None);
 /// Why the last write failed, until one succeeds.
 static UNSAVED: Mutex<Option<String>> = Mutex::new(None);
 /// Changed since it was last written.
@@ -274,16 +276,20 @@ pub(super) fn flush() {
     drop(book);
     // Another copy of the app wrote the file since: it is kept, not lost.
     let mut on_disk = lock(&ON_DISK);
-    if stamp(&path).is_some_and(|theirs| Some(theirs) != *on_disk) {
-        let kept = path.with_file_name(format!("{FILE}.replaced-{}", now()));
-        let moved = std::fs::rename(&path, &kept);
+    let theirs = stamp(&path);
+    // A file kept already, as before a write that failed, is kept once.
+    if theirs.is_some_and(|theirs| Some(theirs) != *on_disk) && *lock(&KEPT) != theirs {
+        // Copied, not moved: notes.json stays whole if the write below fails.
+        let kept = keep_aside(&path, "replaced", false);
         tracing::warn!(
             event = "notes_changed_elsewhere",
-            kept = %kept.display(),
-            moved = moved.is_ok(),
+            kept = ?kept,
             "notes.json was written by another copy of the app"
         );
-        if let Err(error) = moved {
+        if kept.is_ok() {
+            *lock(&KEPT) = theirs;
+        }
+        if let Err(error) = kept {
             *lock(&UNSAVED) = Some(format!("Not saved: notes.json changed elsewhere ({error})"));
             DIRTY.store(true, Ordering::SeqCst);
             return;
@@ -292,6 +298,8 @@ pub(super) fn flush() {
     match views::seen::write_to(&path, FILE, &json) {
         Ok(()) => {
             *on_disk = stamp(&path);
+            // Replaced now: a file with that stamp seen again is new to keep.
+            *lock(&KEPT) = None;
             *lock(&UNSAVED) = None;
         }
         Err(error) => {
@@ -320,16 +328,72 @@ fn load_from(path: &std::path::Path) -> (Book, bool) {
             Err(error) => error.to_string(),
         },
     };
-    let kept = path.with_file_name(format!("{FILE}.unreadable-{}", now()));
-    let moved = std::fs::rename(path, &kept).is_ok();
+    let kept = keep_aside(path, "unreadable", true);
     tracing::warn!(
         event = "notes_unreadable",
         %error,
-        kept = %kept.display(),
-        moved,
+        kept = ?kept,
         "Could not read notes.json"
     );
-    (Book::default(), moved)
+    (Book::default(), kept.is_ok())
+}
+
+/// Keep the notes file at `path` under a new name beside it,
+/// `notes.json.<why>-<seconds>[-<n>]`, never over one kept before. `moved`
+/// takes the file itself away, named `<why>-<seconds>-<process>[-<n>]`;
+/// otherwise a copy is kept and it stays, linked where the disk allows it.
+fn keep_aside(
+    path: &std::path::Path,
+    why: &str,
+    moved: bool,
+) -> std::io::Result<std::path::PathBuf> {
+    let at = match moved {
+        true => format!("{}-{}", now(), std::process::id()),
+        false => now().to_string(),
+    };
+    for n in 0..100 {
+        let kept = path.with_file_name(match n {
+            0 => format!("{FILE}.{why}-{at}"),
+            n => format!("{FILE}.{why}-{at}-{n}"),
+        });
+        let done = if moved {
+            // A rename replaces what it lands on, so the name is checked
+            // first, and holds this process's ID: two copies of the app
+            // moving files aside at once never land on one name.
+            if kept.symlink_metadata().is_ok() {
+                continue;
+            }
+            std::fs::rename(path, &kept)
+        } else {
+            match std::fs::hard_link(path, &kept) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => copy_new(path, &kept),
+                linked => linked,
+            }
+        };
+        match done {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            done => return done.map(|()| kept),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Copy `from` to a new, owner-only file `to`, on a disk without hard links;
+/// nothing is left at `to` when the copy fails.
+fn copy_new(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut source = std::fs::File::open(from)?;
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// Told when a note changes, so every window's pad shows it; `by` is the
@@ -1309,6 +1373,18 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(std::fs::read(kept.pop().unwrap()).unwrap(), b"theirs");
         assert!(std::fs::read_to_string(&path).unwrap().contains("mine"));
+        // A second conflict within the same second keeps the first copy too.
+        std::fs::write(&path, b"theirs again").unwrap();
+        book().add("", "mine again", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        flush();
+        let mut kept: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .filter(|kept| kept.starts_with(b"theirs"))
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [b"theirs".to_vec(), b"theirs again".to_vec()]);
         // What this copy wrote itself is written over as before.
         book().add("", "more", now());
         DIRTY.store(true, Ordering::SeqCst);

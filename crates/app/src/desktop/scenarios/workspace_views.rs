@@ -1630,7 +1630,8 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
             let drag = notes::NoteDrag::for_test(&cx.entity(), kept[0].id);
-            browser.send_note(&drag, "worker", cx);
+            let through = browser.quick_connection();
+            browser.send_note(&drag, "worker", through, cx);
         })
         .expect("drop the note on worker");
     let since = 0;

@@ -1102,7 +1102,12 @@ impl InnerWebView {
       // From the X Shape extension: the drawn shape and the input shape.
       const SHAPE_BOUNDING: i32 = 0;
       const SHAPE_INPUT: i32 = 2;
-      let xfixes = XFixes::open()?;
+      thread_local! {
+        // Loaded once: a panel moved over a page cuts it every frame.
+        static XFIXES: std::result::Result<&'static XFixes, x11_dl::error::OpenError> =
+          XFixes::open().map(|xfixes| &*Box::leak(Box::new(xfixes)));
+      }
+      let xfixes = XFIXES.with(Clone::clone)?;
       let display = x11.x11_display as *mut Display;
       let region: XserverRegion = match hole {
         None => 0,

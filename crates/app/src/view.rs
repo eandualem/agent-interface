@@ -945,11 +945,32 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.drop_at_pointer(Input::Paste(text), window, cx)
+    }
+
+    /// Set a note's `text` at the prompt of the pane under the pointer, for
+    /// the user to send: text with a line ending goes only to a program that
+    /// takes bracketed paste. Returns whether the pane took it.
+    pub fn place_at_pointer(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.drop_at_pointer(Input::Place(text), window, cx)
+    }
+
+    fn drop_at_pointer(
+        &mut self,
+        text: Input,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(input) = self.drop_target(window.mouse_position()) else {
             return false;
         };
         // Only a paste taken moves the keys to the pane.
-        let pasted = self.send_input(input, Input::Paste(text), cx);
+        let pasted = self.send_input(input, text, cx);
         if pasted {
             self.input = Some(input);
             window.focus(&self.focus, cx);

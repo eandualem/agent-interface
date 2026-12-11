@@ -121,7 +121,9 @@ impl Backend for ReadOnly {
             Input::Scroll(scroll) => scroll,
             Input::Wheel(_, rows) => Scroll::Lines(rows),
             Input::Mouse(..) | Input::Click(..) => return Ok(()),
-            Input::Key(_) | Input::Paste(_) => return Err(io::Error::other(READ_ONLY)),
+            Input::Key(_) | Input::Paste(_) | Input::Place(_) => {
+                return Err(io::Error::other(READ_ONLY));
+            }
         };
         self.0
             .send_reserved_input(pane, Input::Scroll(scroll), reservation)

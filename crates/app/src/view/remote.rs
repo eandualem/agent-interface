@@ -314,6 +314,8 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if let Some(why) = crate::panes::place_refused(&input, &terminal) {
+                    Err(io::Error::other(why))
                 } else {
                     // Key and paste inputs scroll the viewport back to the bottom before
                     // encoding; mark dirty on entry so even an encoder error cannot strand
