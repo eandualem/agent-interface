@@ -42,9 +42,12 @@ impl Browser {
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Over the panes, Settings is what Close closes.
+        // Over the panes, Settings or a quick view is what Close closes.
         if self.settings.is_some() {
             return self.dismiss_settings(cx);
+        }
+        if self.quick.open().is_some() {
+            return self.close_quick(cx);
         }
         if self.saving || self.save_failed || self.close_pending {
             return;
@@ -158,6 +161,7 @@ impl Browser {
         if self.saving || self.save_failed || self.settings.is_some() {
             return;
         }
+        self.close_quick_for_command(window, cx);
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
             return;
         };
@@ -228,6 +232,7 @@ impl Browser {
         if self.settings.is_some() {
             return;
         }
+        self.close_quick_for_command(window, cx);
         self.close_tab_id(None, window, cx);
     }
 

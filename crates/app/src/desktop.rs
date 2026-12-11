@@ -507,8 +507,6 @@ struct Browser {
     /// pane then selected: given back on close while that pane is still
     /// selected.
     focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
-    /// Settings closed since the last frame: what it focused is gone.
-    settings_closed: bool,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
     /// First run asked to open its guide's pane and waits to hear how it went.

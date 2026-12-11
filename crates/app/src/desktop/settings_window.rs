@@ -293,7 +293,6 @@ impl Browser {
                 cx.remove_global::<Open>();
             }
             self.reset_focus = true;
-            self.settings_closed = true;
             cx.notify();
         }
     }

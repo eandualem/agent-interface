@@ -15,8 +15,8 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, BoxShadow, Context, Entity, MouseButton, Subscription, Task, Window, div, point,
-    prelude::*, px,
+    AnyElement, App, BoxShadow, Context, Entity, FocusHandle, MouseButton, Subscription, Task,
+    Window, div, point, prelude::*, px,
 };
 
 use super::{
@@ -91,6 +91,9 @@ pub(super) struct QuickViews {
     open: Option<Quick>,
     /// What the status row counts, for the shown workspace's profile.
     counts: Option<Counts>,
+    /// The lifted panel's, so a field typed into in it is told apart from
+    /// one under or beside it.
+    focus: Option<FocusHandle>,
 }
 
 /// What the status row counts beside Decisions and Responses for one
@@ -179,6 +182,15 @@ impl QuickViews {
     /// The view shown now.
     pub(super) fn shown(&self) -> Option<Entity<views::ViewPane>> {
         self.kept.get(&self.open?).map(|(pane, _)| pane.clone())
+    }
+
+    /// Whether a field in the view shown has the keys.
+    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.open.is_some()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
     }
 
     #[cfg(test)]
@@ -302,6 +314,16 @@ impl Browser {
             // The keyboard goes back to what had it before.
             self.reset_focus = true;
             cx.notify();
+        }
+    }
+
+    /// Close the quick view before a command acts on the panes under it,
+    /// giving the keys back at once so what the command focuses keeps them.
+    pub(super) fn close_quick_for_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick.open.is_some() {
+            self.close_quick(cx);
+            self.reset_focus = false;
+            self.give_keys_back(window, cx);
         }
     }
 
@@ -538,6 +560,11 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
+        let focus = self
+            .quick
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let (t, c) = (tokens(), colors());
         let can_pop_out = self
             .layout
@@ -567,6 +594,7 @@ impl Browser {
             );
         let panel = div()
             .id("quick-view")
+            .track_focus(&focus)
             .relative()
             .w_full()
             .max_w(px(t.size.quick_width))
@@ -595,7 +623,8 @@ impl Browser {
                     }
                 },
             ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // A press stays in the view, and never focuses the panel itself.
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(pane)
             .child(actions);
         Some(

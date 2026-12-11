@@ -1259,36 +1259,41 @@ impl Render for Browser {
                                 .as_ref()
                                 .is_some_and(|focus| focus.is_focused(window));
                         let escape = key.key == "escape" && !key.modifiers.modified();
-                        if navigating
-                            && shortcuts::command_for(key).is_none()
-                            && !(event.is_held && escape)
-                            && quick.update(cx, |view, cx| view.key(key, window, cx))
-                        {
-                            cx.stop_propagation();
-                            return;
-                        }
-                        // A field in the view takes its own Escape; a held
-                        // Escape's repeats never close the view.
-                        if escape && navigating {
-                            if !event.is_held {
-                                browser.close_quick(cx);
-                            }
-                            cx.stop_propagation();
-                            return;
-                        }
-                        // A command acts on the panes once the view closes;
-                        // any other key stays with the view, never reaching
-                        // the panes under it.
-                        if shortcuts::command_for(key).is_some()
-                            || shortcuts::numbered(key).is_some()
-                        {
-                            // The keys go back at once, so what the command
-                            // focuses keeps them.
+                        if !navigating && !browser.quick.has_keys(window, cx) {
+                            // Something under or beside the view took the
+                            // keys, as a terminal opened from the sidebar:
+                            // it keeps them, and the view closes.
                             browser.close_quick(cx);
                             browser.reset_focus = false;
-                            browser.give_keys_back(window, cx);
+                            browser.focus_before_overlay = None;
                         } else {
-                            return;
+                            if navigating
+                                && shortcuts::command_for(key).is_none()
+                                && !(event.is_held && escape)
+                                && quick.update(cx, |view, cx| view.key(key, window, cx))
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // A field in the view takes its own Escape; a
+                            // held Escape's repeats never close the view.
+                            if escape && navigating {
+                                if !event.is_held {
+                                    browser.close_quick(cx);
+                                }
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // A command acts on the panes once the view
+                            // closes; any other key stays with the view,
+                            // never reaching the panes under it.
+                            if shortcuts::command_for(key).is_some()
+                                || shortcuts::numbered(key).is_some()
+                            {
+                                browser.close_quick_for_command(window, cx);
+                            } else {
+                                return;
+                            }
                         }
                     }
                     // Escape restores the pane layout before the reader or terminal
@@ -1570,7 +1575,6 @@ impl Browser {
     /// pane is still selected and it is still drawn; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
-        let settings_closed = std::mem::take(&mut self.settings_closed);
         let closed = (self.settings.is_none() && self.quick.open().is_none())
             .then(|| self.focus_before_overlay.take())
             .flatten();
@@ -1607,15 +1611,11 @@ impl Browser {
             if let Some(focus) = &self.navigation {
                 window.focus(focus, cx);
             }
-            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-        } else if self.quick.open().is_some()
-            && !settings_closed
-            && self.navigation.as_ref().is_some_and(|navigation| {
-                navigation.contains_focused(window, cx) && !navigation.is_focused(window)
-            })
-        {
-            // A field typed into keeps the keys under a quick view: the
-            // panes under it never take them.
+            if terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx)) {
+                self.terminal_to_focus = None;
+            }
+        } else if self.quick.has_keys(window, cx) {
+            // A field typed into in a quick view keeps the keys.
         } else {
             // What had the keys may have gone since it was saved.
             let restored = previous.is_some_and(|focus| {
