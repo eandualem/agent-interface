@@ -172,6 +172,8 @@ pub fn key_hint(label: impl Into<SharedString>) -> Div {
 pub enum Button {
     Primary,
     Secondary,
+    /// Small and filled with a wash of the text, as in Settings.
+    Quiet,
     Danger,
 }
 
@@ -195,7 +197,7 @@ pub fn icon_label_button(
     let (t, c) = (tokens(), colors());
     let tint = match kind {
         Button::Primary => c.on_accent,
-        Button::Secondary => c.muted,
+        Button::Secondary | Button::Quiet => c.muted,
         Button::Danger => c.attention_text,
     };
     button_frame(id, kind)
@@ -229,6 +231,20 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .border_color(c.line_strong)
             .text_color(c.text)
             .hover(|el| el.bg(colors().hover)),
+        Button::Quiet => text(
+            base.h(px(t.size.button - t.space.s4))
+                .px(px(t.space.s10))
+                .gap(px(t.space.s6))
+                .bg(Rgba { a: 0.08, ..c.text })
+                .text_color(c.text)
+                .hover(|el| {
+                    el.bg(Rgba {
+                        a: 0.12,
+                        ..colors().text
+                    })
+                }),
+            &t.text.body,
+        ),
         Button::Danger => base
             .text_color(c.attention_text)
             .hover(|el| el.bg(colors().attention_soft)),

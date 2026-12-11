@@ -351,6 +351,8 @@ const COMPACT: f32 = 720.0;
 const RAIL: f32 = 44.0;
 /// How far down the window Settings starts, as a share of its height.
 const SETTINGS_TOP: f32 = 0.14;
+/// The theme cards in a row on the Appearance page.
+const THEME_COLUMNS: u16 = 7;
 
 fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().width) < COMPACT
@@ -363,7 +365,8 @@ pub(super) fn layer(
     window: &Window,
     cx: &mut Context<Browser>,
 ) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+    // Lifted as a quick view is: a step lighter than the panes in a dark theme.
+    let (t, c) = (tokens(), design::with_lifted(colors));
     // A narrow window keeps more of itself for Settings.
     let inset = if compact(window) {
         t.space.s8
@@ -407,7 +410,7 @@ pub(super) fn layer(
                 .rounded(px(t.radius.popover))
                 .overflow_hidden()
                 .border(px(t.size.hairline))
-                .border_color(c.line_strong)
+                .border_color(if t.light { c.line_strong } else { c.line })
                 .shadow(vec![BoxShadow {
                     color: c.shadow.into(),
                     offset: point(px(0.0), px(t.size.popover_shadow_offset)),
@@ -416,7 +419,7 @@ pub(super) fn layer(
                     inset: false,
                 }])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(view),
+                .child(design::Lifted(view.into_any_element())),
         )
         .into_any_element()
 }
@@ -817,7 +820,6 @@ impl SettingsWindow {
         let t = tokens();
         div()
             .min_h(px(t.size.setting_row))
-            .py(px(t.space.s4))
             .flex()
             .items_center()
             .gap(px(t.space.s24))
@@ -974,7 +976,7 @@ impl SettingsWindow {
                         .gap(px(t.space.s10))
                         .child(Self::value(library))
                         .child(
-                    ui::button("open-library", "Open another", ui::Button::Secondary)
+                    ui::button("open-library", "Open another", ui::Button::Quiet)
                         .h(px(t.size.button - t.space.s4))
                         .px(px(t.space.s10))
                         .child(ui::key_hint(
@@ -1118,7 +1120,7 @@ impl SettingsWindow {
                             if editing.discarding {
                                 ui::Button::Danger
                             } else {
-                                ui::Button::Secondary
+                                ui::Button::Quiet
                             },
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -1158,7 +1160,7 @@ impl SettingsWindow {
                             ),
                     )
                     .child(
-                        ui::button("theme-revert", "Revert", ui::Button::Secondary)
+                        ui::button("theme-revert", "Revert", ui::Button::Quiet)
                             .when(!unsaved, |el| el.opacity(0.5))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(editing) = &view.editing {
@@ -1213,14 +1215,14 @@ impl SettingsWindow {
             };
             div()
                 .id(SharedString::from(format!("theme-card-{theme}")))
-                .w(px(t.size.theme_card))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .cursor_pointer()
                 .child(
                     div()
-                        .h(px(t.size.theme_card * 0.6))
+                        .h(px(t.size.theme_card))
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s4))
@@ -1297,10 +1299,10 @@ impl SettingsWindow {
             .child(Self::group("Theme").pt_0())
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
+                    .grid()
+                    .grid_cols(THEME_COLUMNS)
                     .gap(px(t.space.s10))
-                    .pt(px(t.space.s4))
+                    .pt(px(t.space.s6))
                     .children(self.themes.iter().filter_map(|(entry, colours)| {
                         Some(card(entry, colours.as_ref()?))
                     })),
@@ -1308,19 +1310,18 @@ impl SettingsWindow {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .pt(px(t.space.s14))
+                    .pt(px(t.space.s12))
                     .child(
-                        ui::button("theme-customize", "Customize…", ui::Button::Secondary)
+                        ui::button("theme-customize", "Customize…", ui::Button::Quiet)
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.customize_theme(window, cx)
                             })),
                     )
                     .when(own, |el| {
                         el.child(
-                            ui::button("theme-edit", "Edit JSON", ui::Button::Secondary)
+                            ui::button("theme-edit", "Edit JSON", ui::Button::Quiet)
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.edit_theme(&themes::current(), window, cx)
                                 })),
@@ -1330,9 +1331,13 @@ impl SettingsWindow {
                         el.child(
                             ui::button(
                                 "theme-import-current",
-                                format!("Import \"{}\" from VS Code", chosen.name),
-                                ui::Button::Secondary,
+                                "Import from VS Code",
+                                ui::Button::Quiet,
                             )
+                            .tooltip({
+                                let name = format!("Import \"{}\", the theme VS Code uses", chosen.name);
+                                move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into()
+                            })
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.import_theme(
@@ -1349,18 +1354,26 @@ impl SettingsWindow {
                         ui::button(
                             "theme-import",
                             "Import VS Code theme file…",
-                            ui::Button::Secondary,
+                            ui::Button::Quiet,
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.import_theme_file(cx))),
-                    ),
-            )
-            .child(
-                Self::note(if own {
-                    "Your theme is a JSON file you can edit here. Unset values come from the theme it extends."
-                } else {
-                    "Customize copies this theme into a JSON file of your own to edit."
-                })
-                .pt(px(t.space.s8)),
+                    )
+                    // Beside the buttons, cut short when they leave it little room.
+                    .child({
+                        let line = if own {
+                            "Your theme is a JSON file you can edit here. Unset values come from the theme it extends."
+                        } else {
+                            "Customize copies this theme into a JSON file of your own to edit."
+                        };
+                        Self::note(line)
+                            .id("theme-note")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(line)).into())
+                    }),
             )
             .when_some(
                 self.theme_note.clone().or_else(themes::problem),
@@ -1695,7 +1708,7 @@ impl SettingsWindow {
                 ui::button(
                     "restore-shortcuts",
                     "Restore default shortcuts",
-                    ui::Button::Secondary,
+                    ui::Button::Quiet,
                 )
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.recording = None;

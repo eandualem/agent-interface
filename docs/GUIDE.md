@@ -265,8 +265,8 @@ you can change any colour, the interface and terminal fonts, type sizes and
 spacing; Command-S (Control-S on Linux) saves and applies it, **Revert**
 restores the editor's last saved text, and the editor
 shows a mistake, marking its line when it can. When VS Code is installed,
-**Import "…" from VS Code** brings in the colour theme you use there in one
-click; **Import VS Code theme file…** does the same for any colour theme file
+**Import from VS Code** brings in the colour theme you use there in one
+click (its tooltip names it); **Import VS Code theme file…** does the same for any colour theme file
 you choose. Your themes are files in `agent-interface/themes/` beside the
 settings file; [Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their

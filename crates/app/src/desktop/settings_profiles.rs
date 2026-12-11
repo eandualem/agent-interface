@@ -387,14 +387,14 @@ impl Render for Profiles {
                         .flex()
                         .gap(px(t.space.s8))
                         .child(
-                            ui::button("profiles-retry", "Check again", ui::Button::Secondary)
+                            ui::button("profiles-retry", "Check again", ui::Button::Quiet)
                                 .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
                         )
                         .child(
                             ui::button(
                                 "settings-join-profile",
                                 "Join a profile",
-                                ui::Button::Secondary,
+                                ui::Button::Quiet,
                             )
                             .on_click(cx.listener(|page, _, window, cx| page.join(window, cx))),
                         ),
@@ -461,29 +461,25 @@ impl Render for Profiles {
                         .gap(px(t.space.s8))
                         .pt(px(t.space.s8))
                         .child(
-                            ui::button(
-                                "settings-new-profile",
-                                "New profile",
-                                ui::Button::Secondary,
-                            )
-                            // One more profile needs Pro: said on the
-                            // button, which works as ever.
-                            .children(
-                                (!items.is_empty() && pro::one_profile(cx))
-                                    .then(|| pro::tag(cx))
-                                    .flatten(),
-                            )
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                let client = page.client.clone();
-                                let origin = page.origin.clone();
-                                cx.defer(move |cx| new_profile(&origin, client, cx));
-                            })),
+                            ui::button("settings-new-profile", "New profile", ui::Button::Quiet)
+                                // One more profile needs Pro: said on the
+                                // button, which works as ever.
+                                .children(
+                                    (!items.is_empty() && pro::one_profile(cx))
+                                        .then(|| pro::tag(cx))
+                                        .flatten(),
+                                )
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    let client = page.client.clone();
+                                    let origin = page.origin.clone();
+                                    cx.defer(move |cx| new_profile(&origin, client, cx));
+                                })),
                         )
                         .child(
                             ui::button(
                                 "settings-join-profile",
                                 "Join a profile",
-                                ui::Button::Secondary,
+                                ui::Button::Quiet,
                             )
                             .on_click(cx.listener(|page, _, window, cx| page.join(window, cx))),
                         ),
@@ -495,7 +491,7 @@ impl Render for Profiles {
                 ui::button(
                     "settings-profile-requests",
                     "Saved requests",
-                    ui::Button::Secondary,
+                    ui::Button::Quiet,
                 )
                 .on_click(cx.listener(|page, _, window, cx| page.open(None, window, cx))),
             ),
