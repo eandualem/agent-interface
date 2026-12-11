@@ -671,8 +671,10 @@ fn place(
                 refused = refused.or(Some(why));
                 // Taking the whole paste back, the space put before it goes too.
                 let name = token(n);
+                let whole = back.is_some() && apart;
                 let forms = [
-                    (back.is_some() && apart).then(|| format!(" {name} ")),
+                    whole.then(|| format!(" {name} ")),
+                    whole.then(|| format!(" {name}")),
                     Some(format!("{name} ")),
                     Some(name),
                 ];
@@ -2221,10 +2223,14 @@ mod tests {
             // After a word, the space put before the name goes with it.
             pad.body.update(cx, |field, cx| field.insert("x", cx));
             pad.add_images(vec![views::ImageSource::Refused("Not an image")], cx);
+            // Even with what was typed after the name meanwhile.
+            pad.body.update(cx, |field, cx| {
+                field.set_value("word [Image #1] x [Image #2].", cx)
+            });
         });
         vcx.run_until_parked();
         pad.read_with(vcx, |pad, cx| {
-            assert_eq!(text(&pad.body, cx), "word [Image #1] x");
+            assert_eq!(text(&pad.body, cx), "word [Image #1] x.");
         });
     }
 
