@@ -622,11 +622,11 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .text_color(tone)
                 .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
-                .when_some(plan, |el, plan| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
-                        }))
+                .when(plan.is_some(), |el| {
+                    let link = link.clone();
+                    el.cursor_pointer().on_click(
+                        cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)),
+                    )
                 }),
         );
     }

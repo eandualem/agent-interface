@@ -10,13 +10,13 @@ use super::{
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
-    name::NameField,
+    name::{NameEvent, NameField},
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::access::{
     Access, BulkEdit, BulkResult, BulkRevoke, Capability, Grant, RepositoryAccess,
 };
-use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
 /// What the bulk edit does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub(super) struct Bulk {
     /// revocation is not yet confirmed.
     pub revoked: bool,
     pub error: Option<String>,
+    /// Escape in the target gives the keys back.
+    _escape: Subscription,
 }
 
 impl Pane {
@@ -64,6 +66,12 @@ impl Pane {
         if self.sending.as_deref() == Some("access-bulk") {
             return;
         }
+        let target = cx.new(|cx| NameField::bare("", window, cx));
+        let escape = cx.subscribe_in(&target, window, |pane, _, event: &NameEvent, window, cx| {
+            if matches!(event, NameEvent::Cancel) {
+                pane.leave_field(window, cx);
+            }
+        });
         self.bulk = Some(Bulk {
             agents: Vec::new(),
             edit: Edit::Add,
@@ -73,11 +81,12 @@ impl Pane {
             capability: Capability::Folders,
             enable: true,
             every: false,
-            target: cx.new(|cx| NameField::bare("", window, cx)),
+            target,
             results: Vec::new(),
             skipped: Vec::new(),
             revoked: false,
             error: None,
+            _escape: escape,
         });
         cx.notify();
     }

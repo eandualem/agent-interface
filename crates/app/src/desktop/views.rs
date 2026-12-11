@@ -142,6 +142,10 @@ Submit them, or leave again to discard them.";
 /// its pane to leave for the new-pane chooser.
 pub(super) struct Leave;
 
+/// A view drawn by its own entity, such as Access, gives the keys back to
+/// its pane, as when Escape leaves a field that had them.
+pub(super) struct KeysBack;
+
 /// What a view asks its owner to do.
 pub(super) enum ViewEvent {
     /// Open this view in a new pane beside this one.
@@ -1271,6 +1275,8 @@ impl ViewPane {
                 }));
             pane._search
                 .push(cx.subscribe(&access, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            pane._search
+                .push(cx.subscribe(&access, |_, _, _: &KeysBack, cx| cx.emit(ViewEvent::Focus)));
             pane.access = Some(access);
             return pane;
         }

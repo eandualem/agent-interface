@@ -180,6 +180,11 @@ impl QuickViews {
     pub(super) fn shown(&self) -> Option<Entity<views::ViewPane>> {
         self.kept.get(&self.open?).map(|(pane, _)| pane.clone())
     }
+
+    #[cfg(test)]
+    pub(super) fn keeps(&self, kind: Quick) -> bool {
+        self.kept.contains_key(&kind)
+    }
 }
 
 impl Browser {
@@ -213,9 +218,13 @@ impl Browser {
         };
         self.close_menus();
         self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
-        if let Some(shown) = self.quick.shown() {
-            shown.read(cx).set_visible(false, true, cx);
+        if self.quick.open.is_none() {
+            self.focus_before_overlay = window
+                .focused(cx)
+                .or_else(|| self.navigation.clone())
+                .map(|focus| (focus, self.selected_pane_id()));
         }
+        self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
             Some((pane, _)) => pane.clone(),
             None => {
@@ -269,22 +278,28 @@ impl Browser {
         })
     }
 
-    /// Close the quick view shown, keeping it for next time; Access is read
+    /// Hide the quick view shown, keeping it for next time; Access is read
     /// afresh, as a hidden one would keep its browser stream open.
-    pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
+    fn hide_quick(&mut self, cx: &mut Context<Self>) -> Option<Quick> {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, true, cx);
         }
-        if let Some(closed) = self.quick.open.take() {
-            if closed == Quick::Access {
-                self.quick.kept.remove(&closed);
-            }
+        let hidden = self.quick.open.take();
+        if hidden == Some(Quick::Access) {
+            self.quick.kept.remove(&Quick::Access);
+        }
+        hidden
+    }
+
+    /// Close the quick view shown.
+    pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
+        if self.hide_quick(cx).is_some() {
             // What was answered or read there shows in the counts at once.
             if let Some(counts) = &self.quick.counts {
                 counts.set_active(false);
                 counts.set_active(!self.window_hidden);
             }
-            // The keyboard goes back to the selected pane.
+            // The keyboard goes back to what had it before.
             self.reset_focus = true;
             cx.notify();
         }
@@ -424,10 +439,12 @@ impl Browser {
                 };
                 let profile = connection.identity().profile_id.clone();
                 self.close_quick(cx);
+                self.focus_before_overlay = None;
                 self.watch_browser(&profile, watch, window, cx)
             }
             views::ViewEvent::Connect => {
                 self.close_quick(cx);
+                self.focus_before_overlay = None;
                 self.connect_from_view(window, cx);
             }
             // A field let go of the keys: they go back to the view.
@@ -444,6 +461,8 @@ impl Browser {
     /// Open what a quick view asked for in the selected pane when it holds
     /// nothing, or in a new pane beside it.
     fn open_from_quick(&mut self, content: Beside, window: &mut Window, cx: &mut Context<Self>) {
+        // What it opens takes the keys, not what had them before the view.
+        self.focus_before_overlay = None;
         let Some(leaf) = self
             .layout
             .as_ref()

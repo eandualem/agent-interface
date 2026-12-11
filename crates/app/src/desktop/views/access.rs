@@ -457,11 +457,16 @@ impl Pane {
         let add_field = cx.new(|cx| NameField::bare("", window, cx));
         let name_field = cx.new(|cx| NameField::bare("", window, cx));
         let opens_field = cx.new(|cx| NameField::bare("", window, cx));
-        let changed = cx.subscribe(&query, |_, _, event: &NameEvent, cx| {
-            if matches!(event, NameEvent::Changed(_)) {
-                cx.notify();
-            }
-        });
+        let changed =
+            cx.subscribe_in(
+                &query,
+                window,
+                |pane, _, event: &NameEvent, window, cx| match event {
+                    NameEvent::Changed(_) => cx.notify(),
+                    NameEvent::Cancel => pane.leave_field(window, cx),
+                    NameEvent::Save => {}
+                },
+            );
         // Leaving a field gives the keys back to the pane.
         let added = cx.subscribe_in(
             &add_field,
@@ -1662,19 +1667,30 @@ impl Pane {
 
     /// Whether one of the pane's own fields has keyboard focus.
     fn in_field(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.add_field, &self.name_field, &self.opens_field]
-            .iter()
-            .any(|field| field.read(cx).focus.is_focused(window))
+        let secret = self.secret.as_ref();
+        [
+            &self.query,
+            &self.add_field,
+            &self.name_field,
+            &self.opens_field,
+        ]
+        .into_iter()
+        .chain(secret.map(|form| &form.name))
+        .chain(self.bulk.as_ref().map(|bulk| &bulk.target))
+        .any(|field| field.read(cx).focus.is_focused(window))
+            || secret.is_some_and(|form| form.value.read(cx).focus.is_focused(window))
     }
 
     /// Give focus back to what had it before a field took it. It is kept,
     /// as a kept draft can be clicked into again without passing through
     /// [`Self::enter_field`].
     fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_field(window, cx)
-            && let Some(focus) = self.return_focus.clone()
-        {
-            window.focus(&focus, cx);
+        if self.in_field(window, cx) {
+            match self.return_focus.clone() {
+                Some(focus) => window.focus(&focus, cx),
+                // A field clicked into first: the pane takes the keys.
+                None => cx.emit(super::KeysBack),
+            }
         }
         cx.notify();
     }
@@ -2113,6 +2129,7 @@ fn band(message: String) -> Div {
 
 impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
 impl gpui::EventEmitter<super::Leave> for Pane {}
+impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
     /// Follow `browser.changed` and `agent.access` on an I/O worker of its

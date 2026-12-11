@@ -238,7 +238,7 @@ impl Browser {
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
-        self.focus_before_settings = window
+        self.focus_before_overlay = window
             .focused(cx)
             .map(|focus| (focus, self.selected_pane_id()));
         let focus = view.read(cx).focus_handle();

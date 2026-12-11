@@ -1961,6 +1961,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The value field takes the keys as it is made: what had them
+        // before gets them back when the form closes.
+        if !self.in_field(window, cx) {
+            self.return_focus = window.focused(cx);
+        }
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let value = cx.new(|cx| Masked::new(window, cx));
         let named =
@@ -2062,8 +2067,8 @@ impl Pane {
     }
 
     fn close_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.secret = None;
         self.leave_field(window, cx);
+        self.secret = None;
     }
 
     /// The add-secret form: its name, its value, the machine it is stored

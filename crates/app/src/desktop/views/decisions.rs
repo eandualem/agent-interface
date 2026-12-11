@@ -504,7 +504,11 @@ fn note_field(
         if let NameEvent::Save = event {
             submit(pane, cx);
         } else if let NameEvent::Cancel = event {
-            pane.reports.waiting.escape();
+            // Escape closes what is open over the note, then gives the keys
+            // back to the queue.
+            if !pane.reports.waiting.escape() {
+                cx.emit(super::ViewEvent::Focus);
+            }
             cx.notify();
         } else if let NameEvent::Changed(value) = event {
             pane.reports

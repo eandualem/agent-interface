@@ -104,14 +104,12 @@ impl Render for Browser {
         // what the status row counts.
         self.sync_quick(cx);
         if std::mem::take(&mut self.reset_focus) {
-            // Settings closed: what had the keyboard before gets it back,
-            // unless the selection changed or a terminal that connected under
-            // Settings waits for it.
+            // Settings or a quick view closed: what had the keyboard before
+            // gets it back, unless the selection changed or a terminal that
+            // connected under it waits for it.
             let selected = self.selected_pane_id();
-            let closed = self
-                .settings
-                .is_none()
-                .then(|| self.focus_before_settings.take())
+            let closed = (self.settings.is_none() && self.quick.open().is_none())
+                .then(|| self.focus_before_overlay.take())
                 .flatten();
             let waiting = closed
                 .as_ref()
@@ -465,7 +463,8 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings it waits: closing Settings focuses it.
+                        // Under Settings or a quick view it waits: closing
+                        // either focuses it.
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
                             && browser.quick.open().is_none()
@@ -1297,10 +1296,13 @@ impl Render for Browser {
                     // A quick view has the keys before the panes under it;
                     // Escape closes it once it has none of its own to close.
                     if let Some(quick) = browser.quick.shown() {
-                        let navigating = browser
-                            .navigation
-                            .as_ref()
-                            .is_some_and(|focus| focus.is_focused(window));
+                        // Nothing focused, as when a field closes under
+                        // the keys, counts as the view's own.
+                        let navigating = window.focused(cx).is_none()
+                            || browser
+                                .navigation
+                                .as_ref()
+                                .is_some_and(|focus| focus.is_focused(window));
                         let escape = key.key == "escape" && !key.modifiers.modified();
                         if navigating
                             && shortcuts::command_for(key).is_none()
@@ -1325,7 +1327,19 @@ impl Render for Browser {
                         if shortcuts::command_for(key).is_some()
                             || shortcuts::numbered(key).is_some()
                         {
+                            // The keys go back at once, so what the command
+                            // focuses keeps them.
                             browser.close_quick(cx);
+                            browser.reset_focus = false;
+                            let selected = browser.selected_pane_id();
+                            match browser.focus_before_overlay.take() {
+                                Some((focus, pane)) if pane == selected => window.focus(&focus, cx),
+                                _ => {
+                                    if let Some(focus) = &browser.navigation {
+                                        window.focus(focus, cx);
+                                    }
+                                }
+                            }
                         } else {
                             return;
                         }

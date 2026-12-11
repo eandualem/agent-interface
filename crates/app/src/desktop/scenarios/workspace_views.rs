@@ -1185,3 +1185,47 @@ fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
     assert!(open.is_none(), "Escape left the quick view open");
     close_browser(window, &mut vcx);
 }
+
+/// Moving from Access to another quick view lets Access go, as closing it
+/// does; a command from a quick view closes it and keeps the focus the
+/// command places, as Jump's field.
+#[gpui::test]
+fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let backbone = FakeBackbone::start("quick-command");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Access, window, cx);
+            browser.open_quick(Quick::Usage, window, cx);
+            assert!(
+                !browser.quick.keeps(Quick::Access),
+                "Access was kept hidden"
+            );
+        })
+        .expect("switch quick views");
+    vcx.run_until_parked();
+
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    vcx.run_until_parked();
+    let (open, jump_focused) = window
+        .update(&mut vcx, |browser, window, cx| {
+            let focused = browser
+                .jump
+                .as_ref()
+                .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window));
+            (browser.quick.open(), focused)
+        })
+        .expect("read browser");
+    assert!(open.is_none(), "the command left the quick view open");
+    assert!(jump_focused, "Jump's field lost the keys");
+    close_browser(window, &mut vcx);
+}

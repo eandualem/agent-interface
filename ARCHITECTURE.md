@@ -1016,8 +1016,12 @@ opened from the status row as one panel lifted over the panes. Each is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
 which trims its header and footers; it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and
-are dropped when the shown workspace's profile changes. Escape or a click
-beside the panel closes it, and its pop-out opens the same view in a pane.
+are dropped when the shown workspace's profile changes; Access is dropped
+whenever it is hidden, so its browser stream ends. Escape or a click beside
+the panel closes it, and its pop-out opens the same view in a pane. While it
+is open it has the keys: commands close it first, and what had the keys
+when it opened gets them back on close (`focus_before_overlay`, shared with
+Settings).
 The status row's counts (open decisions and join requests waiting, unread
 responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
