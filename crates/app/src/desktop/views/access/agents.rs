@@ -415,7 +415,7 @@ impl Pane {
             self.add_error = None;
             self.notice = None;
             self.restore_add_draft_for_agent(cx);
-            self.fold = self.adding.map(Fold::of);
+            self.fold = self.draft_fold();
             self.leave_field(window, cx);
         }
         cx.notify();
@@ -2706,15 +2706,20 @@ pub(super) fn fold_summary(
             )
         }
         Fold::Other => {
-            let n = other_access_entries(agent, model).len();
+            let entries = other_access_entries(agent, model);
+            let n = entries.len();
             if n == 0 {
                 return None;
             }
             // Until the browsers are read, an unlisted one may be there.
-            let what = if model.browsers_read {
-                "this version can't change"
-            } else {
+            let unread = !model.browsers_read
+                && entries
+                    .iter()
+                    .any(|entry| matches!(entry.grant, Grant::Browser { .. }));
+            let what = if unread {
                 "waiting for a fresh read"
+            } else {
+                "this version can't change"
             };
             (
                 format!("{n} grant{} {what}", if n == 1 { "" } else { "s" }),

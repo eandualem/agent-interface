@@ -944,7 +944,32 @@ impl Pane {
         if self.shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
         }
-        self.fold = self.adding.map(agents::Fold::of);
+        self.fold = self.draft_fold();
+    }
+
+    /// The row of the chosen agent's kept form: an add draft, else a
+    /// secret being stored for it.
+    fn draft_fold(&self) -> Option<agents::Fold> {
+        self.adding.map(agents::Fold::of).or_else(|| {
+            self.secret
+                .as_ref()
+                .filter(|form| self.selected.as_deref() == Some(form.agent.as_str()))
+                .map(|_| agents::Fold::Secrets)
+        })
+    }
+
+    /// A refused form's message: shown in the form when it is `drawn` and
+    /// its `row` can open without closing another, else as a notice too.
+    fn refused_in(&mut self, row: agents::Fold, drawn: bool, message: String) {
+        if drawn && self.fold.is_none_or(|open| open == row) {
+            self.fold = Some(row);
+            self.notice = None;
+        } else {
+            self.notice = Some(Notice {
+                text: message,
+                refused: true,
+            });
+        }
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -1239,10 +1264,12 @@ impl Pane {
                     && let Err(failure) = &result
                     && let Some(form) = &mut pane.secret
                 {
-                    form.error = Some(refusal(failure.clone()));
-                    pane.notice = None;
-                    // The refusal is shown in the form, in its row.
-                    pane.fold = Some(agents::Fold::Secrets);
+                    let message = refusal(failure.clone());
+                    form.error = Some(message.clone());
+                    let drawn = pane.shown == Shown::Agents
+                        && pane.bulk.is_none()
+                        && pane.selected.as_deref() == Some(form.agent.as_str());
+                    pane.refused_in(agents::Fold::Secrets, drawn, message);
                     // A failure can leave the agent read-only until read
                     // again, and only then does the form show its refusal.
                     pane.read(cx);
@@ -1328,17 +1355,20 @@ impl Pane {
                                         && current_text.trim() == sent_value
                                     {
                                         pane.add_error = Some(message.clone());
-                                        pane.fold = Some(agents::Fold::of(sent_adding));
                                         pane.add_drafts.insert(
                                             (agent, is_repo),
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: current_text,
-                                                error: Some(message),
+                                                error: Some(message.clone()),
                                                 generation: submit_gen,
                                             },
                                         );
-                                        pane.notice = None;
+                                        pane.refused_in(
+                                            agents::Fold::of(sent_adding),
+                                            true,
+                                            message,
+                                        );
                                     } else {
                                         pane.notice = Some(Notice {
                                             text: message,
@@ -1713,9 +1743,9 @@ impl Pane {
         self.add_error = None;
         if shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
-            // A restored draft is drawn in its row.
-            if let Some(adding) = self.adding {
-                self.fold = Some(agents::Fold::of(adding));
+            // A kept form is drawn in its row.
+            if let Some(fold) = self.draft_fold() {
+                self.fold = Some(fold);
             }
         }
         self.leave_field(window, cx);

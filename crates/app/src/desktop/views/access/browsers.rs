@@ -311,7 +311,8 @@ impl Pane {
             cx.notify();
             return;
         }
-        if self.browser_sheet_in_flight() {
+        // Not while a change is under way, such as removing this browser.
+        if self.sending.is_some() {
             return;
         }
         // Its detail is read for the sheet, as for the new browser's.

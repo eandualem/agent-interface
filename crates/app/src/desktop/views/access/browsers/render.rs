@@ -391,6 +391,7 @@ impl Pane {
                         "chevron-right"
                     },
                 )
+                .role(gpui::accesskit::Role::Button)
                 .aria_label(label)
                 .aria_expanded(open)
                 .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_browser(&id, cx))),
