@@ -587,6 +587,9 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
+    /// Where the navigation panel's workspace block was last drawn: its
+    /// menu drops below it rather than over it.
+    workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
