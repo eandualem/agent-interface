@@ -75,6 +75,15 @@ pub(super) struct State {
 /// The most answers whose chain is remembered beyond the page read.
 const CHAINS: usize = 4096;
 
+/// The inbox's current tab and open-response selection, used to detect user
+/// navigation while an async linked-response read is in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    tab: Tab,
+    selected: Option<String>,
+    opened: Option<u64>,
+}
+
 impl State {
     /// Entered again: Unread lists only what is unread now.
     pub(super) fn enter(&mut self) {
@@ -91,12 +100,13 @@ impl State {
         self.close();
     }
 
-    /// What response is currently selected and opened in the inbox.
-    pub(super) fn selection(&self) -> (Option<String>, Option<u64>) {
-        (
-            self.selected.clone(),
-            self.opened.as_ref().map(|item| item.id),
-        )
+    /// What tab and response are currently selected in the inbox.
+    pub(super) fn selection(&self) -> Selection {
+        Selection {
+            tab: self.tab,
+            selected: self.selected.clone(),
+            opened: self.opened.as_ref().map(|item| item.id),
+        }
     }
 
     /// Nothing open: for another agent, another page or another tab.
@@ -444,18 +454,23 @@ fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) 
     cx.notify();
 }
 
+/// Mark `item` read; if it was unread, keep its chain on Unread for this visit.
+pub(super) fn mark_seen(pane: &mut ViewPane, item: &ReportItem, cx: &mut Context<ViewPane>) {
+    if let Some(connection) = &pane.connection {
+        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
+            seen.item(item).0
+        });
+        if !read {
+            pane.reports.inbox.visit.insert(chain(item));
+        }
+        seen::mark(item, connection.identity(), cx);
+    }
+}
+
 /// Keep `item` as the open response, and mark it read: unread, it stays on
 /// Unread for this visit.
 fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
-    if let Some(connection) = &pane.connection {
-        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
-            seen.item(&item).0
-        });
-        if !read {
-            pane.reports.inbox.visit.insert(chain(&item));
-        }
-        seen::mark(&item, connection.identity(), cx);
-    }
+    mark_seen(pane, &item, cx);
     pane.reports.inbox.opened = Some(item);
 }
 

@@ -1513,8 +1513,9 @@ impl ViewPane {
     }
 
     /// Start a new visit to Responses so previously read items move from
-    /// Unread to All on reopen.
+    /// Unread to All on reopen, and drop any in-flight link from the prior visit.
     pub(super) fn enter_responses(&mut self) {
+        self.reports.waiting.drop_links();
         self.reports.inbox.enter();
     }
 
@@ -1661,9 +1662,7 @@ impl ViewPane {
         // An answer's own list is not shown; it opens over its feed, read once
         // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
-        if let Some(connection) = &self.connection {
-            seen::mark(&item, connection.identity(), cx);
-        }
+        inbox::mark_seen(self, &item, cx);
         self.reports.open = Some(item);
         // Opened from Interactions, the pane still reopens there.
         self.from_interactions = from_interactions;

@@ -772,6 +772,7 @@ fn show_pins(pane: &mut ViewPane, shown: Vec<DocumentMetadata>, cx: &mut Context
 }
 
 pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     let item = item(metadata);
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
