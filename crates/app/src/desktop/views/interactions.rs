@@ -346,8 +346,9 @@ impl Interactions {
 
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
+        let leaving = !shown && self.shown;
         self.shown = shown;
-        if !shown {
+        if leaving {
             // Left another way, it no longer goes back by itself.
             self.return_on_back = false;
             self.custom = false;
@@ -662,6 +663,14 @@ impl Interactions {
     pub(super) fn open_agent_returning(&mut self, id: String, cx: &mut Context<Self>) {
         self.open_agent(id, cx);
         self.return_on_back = true;
+    }
+
+    /// Hide it for a record it links to: backing out of the record comes
+    /// back here, and from here still to the view that opened it.
+    pub(super) fn hide_for_record(&mut self, cx: &mut Context<Self>) {
+        let returning = self.return_on_back;
+        self.set_shown(false, cx);
+        self.return_on_back = returning;
     }
 
     fn close_conversation(&mut self, cx: &mut Context<Self>) {

@@ -1775,6 +1775,9 @@ impl ViewPane {
         let Some(item) = page.items.first().cloned() else {
             return false;
         };
+        if from_interactions && let Some(view) = &self.interactions {
+            view.update(cx, |view, cx| view.hide_for_record(cx));
+        }
         // An answer's own list is not shown; it opens over its feed, read once
         // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
@@ -1975,6 +1978,12 @@ impl ViewPane {
         captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
         cx: &mut Context<Self>,
     ) {
+        // Its shelf is listed beside it, whichever list opened it.
+        if let (Target::Skill(path), Some(Data::Skills(library))) = (&target, &self.data)
+            && let Some(shelf) = skills::shelf_of(self, library, path)
+        {
+            self.shelf = shelf;
+        }
         let bound = self.connection.as_ref().and_then(|connection| {
             let Target::Skill(path) = &target else {
                 return None;
@@ -2238,9 +2247,21 @@ impl ViewPane {
                     Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
                         if accepted {
                             // Side by side, the policy beside it takes its
-                            // place: the list read before still holds it,
-                            // and its first would open it again.
+                            // place. It leaves the list read before at once,
+                            // or its first would open it again.
                             let next = pane.split_shown().then(|| pane.neighbour()).flatten();
+                            if let (Some(open), Some(Data::Policies(library))) =
+                                (&pane.open, &mut pane.data)
+                                && let Target::Policy(path) = &open.target
+                            {
+                                let kept =
+                                    |source: &views::Source| source.path.as_ref() != path.as_str();
+                                for category in &mut library.categories {
+                                    category.sources.retain(kept);
+                                }
+                                library.unassigned.retain(kept);
+                                library.amendments.retain(kept);
+                            }
                             match next {
                                 Some(next) => pane.open(next, cx),
                                 None => pane.close(cx),
@@ -2489,7 +2510,7 @@ impl ViewPane {
             return false;
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
-            return plans::key(&plans, key, cx) || self.leave_on(key, cx);
+            return plans::key(&plans, key, self.quick, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));

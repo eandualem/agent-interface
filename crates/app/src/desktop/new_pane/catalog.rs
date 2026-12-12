@@ -624,7 +624,11 @@ pub(super) fn fixed_score(row: &Row, query: &str) -> Option<u8> {
         Row::Terminal => score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query),
         Row::More => score(MORE, &["more"], query),
         Row::View(index) => score(VIEWS[*index].label, &[VIEWS[*index].group()], query),
-        Row::Section(index) => score(SECTIONS[*index].label, &["workspace"], query),
+        // Waiting on You is Decisions in the status row.
+        Row::Section(index) => match SECTIONS[*index].section {
+            Section::Waiting => score(SECTIONS[*index].label, &["workspace", "decisions"], query),
+            _ => score(SECTIONS[*index].label, &["workspace"], query),
+        },
         _ => None,
     }
 }

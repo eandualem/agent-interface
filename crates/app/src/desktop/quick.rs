@@ -795,6 +795,15 @@ impl Browser {
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
             views::ViewEvent::Decide(decision) => {
+                // Taken out of the row, Decisions opens in a pane instead.
+                let shown = super::settings::status_row()
+                    .shown()
+                    .any(|kind| kind == Quick::Decisions);
+                if !shown {
+                    self.close_quick(cx);
+                    let waiting = views::Opening::Section(views::Section::Waiting);
+                    return self.open_from_quick(Beside::Opening(waiting), window, cx);
+                }
                 self.open_quick(Quick::Decisions, window, cx);
                 if self.quick.open == Some(Quick::Decisions)
                     && let Some(pane) = self.quick.shown()

@@ -340,13 +340,16 @@ impl Browser {
 
     /// The groups as the row draws them in `room`, folding by themselves
     /// the Fleet, then Setup, then For you, for as long as the row does not
-    /// fit; a group unfolded last keeps its room longest. Also says whether
-    /// the row fits once folded.
+    /// fit; a group unfolded last keeps its room longest. `fixed` is what
+    /// does not fold on the left, Notes in the middle (none when 0) and
+    /// what does not fold on the right. Notes stay centred: each side then
+    /// has half of what they leave. Also says whether the row fits
+    /// once folded.
     fn drawn_groups(
         &self,
         chosen: &StatusRow,
         connected: bool,
-        fixed: f32,
+        fixed: (f32, f32, f32),
         room: Option<f32>,
         measure: &mut Measure,
         cx: &gpui::App,
@@ -399,12 +402,18 @@ impl Browser {
         let mut order = vec![Group::Fleet, Group::Setup, Group::ForYou];
         order.retain(|group| Some(*group) != self.row_peek);
         let fits = |groups: &[Drawn], measure: &mut Measure| {
-            fixed
-                + groups
-                    .iter()
-                    .map(|drawn| width(drawn, measure))
-                    .sum::<f32>()
-                <= room
+            let (mut left, notes, mut right) = fixed;
+            for drawn in groups {
+                match drawn.group {
+                    Group::ForYou => left += width(drawn, measure),
+                    _ => right += width(drawn, measure),
+                }
+            }
+            if notes > 0.0 {
+                notes + 2.0 * left.max(right) <= room
+            } else {
+                left + right <= room
+            }
         };
         for squeeze in order {
             if fits(&groups, measure) {
@@ -728,26 +737,39 @@ impl Browser {
                 .in_group(None)
                 .any(|(_, on)| on)
                 .then_some(Quick::Notes);
-            // What does not fold: the presence or the mode, the middle and
-            // the editor's control, with the gaps between the three parts.
+            // What does not fold: the presence or the mode on the left, the
+            // editor's control on the right, and Notes in the middle. The
+            // row's padding and the gaps between the three parts come off
+            // the room.
             let mut measure = Measure { window };
-            let mut fixed = t.space.s10 + t.space.s18 + t.space.s18 * 2.0;
-            fixed += t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
+            let mut left_width = 0.0;
+            let right_width = t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
             if let Some((state, ..)) = &presence
                 && mode.is_none()
             {
-                fixed +=
+                left_width +=
                     t.size.icon + t.space.s4 + measure.word(presence_words(*state).0, 0, false);
             }
             for (words, _) in mode.iter().flatten() {
-                fixed += measure.text(words, false) + t.space.s12;
+                left_width += measure.text(words, false) + t.space.s12;
             }
-            if notes.is_some() && keys.is_empty() && message.is_none() {
-                fixed += measure.word(Quick::Notes.label(), 0, false);
-            }
-            let room = self.row_width.get().map(f32::from);
-            let (groups, fits) =
-                self.drawn_groups(&chosen, connected, fixed, room, &mut measure, cx);
+            let middle = if notes.is_some() && keys.is_empty() && message.is_none() {
+                measure.word(Quick::Notes.label(), 0, false)
+            } else {
+                0.0
+            };
+            let room = self
+                .row_width
+                .get()
+                .map(|width| f32::from(width) - t.space.s10 - t.space.s18 - t.space.s18 * 2.0);
+            let (groups, fits) = self.drawn_groups(
+                &chosen,
+                connected,
+                (left_width, middle, right_width),
+                room,
+                &mut measure,
+                cx,
+            );
             // Too narrow even folded: Notes leave the middle whole rather
             // than be cut.
             if !fits {
@@ -873,11 +895,13 @@ impl Browser {
         }
         // The middle stays centred while the sides leave it room; each side
         // keeps the width of what it holds, and the middle gives way first.
+        // With nothing in the middle, each side starts from what it holds,
+        // so one side has the room the other does not use.
+        let centred = !centre.is_empty() || has_keys;
         let side = || {
             div()
                 .flex()
-                .flex_1()
-                .flex_basis(px(0.))
+                .map(|el| if centred { el.flex_1() } else { el.flex_auto() })
                 .items_center()
                 .gap(px(t.space.s2))
         };

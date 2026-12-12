@@ -839,8 +839,9 @@ impl Plans {
         true
     }
 
-    /// Open the item the keyboard is on; whether there was one.
-    fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Open the item the keyboard is on; whether there was one. In a quick
+    /// view an agent opens on its current direction, as a click does.
+    fn open_key(&mut self, quick: bool, cx: &mut Context<Self>) -> bool {
         let frame = &self.frame;
         let Some(key) = frame.key.clone() else {
             return false;
@@ -856,7 +857,18 @@ impl Plans {
             return false;
         };
         match to {
-            Ok(focus) => self.focus(Some(focus), cx),
+            Ok(mut focus) => {
+                if quick && frame.focus.is_none() {
+                    focus.direction = frame
+                        .fleet
+                        .plans
+                        .iter()
+                        .find(|plan| plan.author_id == focus.author)
+                        .and_then(plan_words::current_direction)
+                        .map(|direction| direction.node_id.clone());
+                }
+                self.focus(Some(focus), cx)
+            }
             Err(step) => {
                 let unfolded = &mut self.frame.unfolded;
                 unfolded.step = (unfolded.step.as_deref() != Some(&step)).then_some(step);
@@ -1192,6 +1204,7 @@ fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
 pub(super) fn key(
     plans: &Entity<Plans>,
     key: &gpui::Keystroke,
+    quick: bool,
     cx: &mut Context<ViewPane>,
 ) -> bool {
     if key.modifiers.modified() {
@@ -1201,7 +1214,7 @@ pub(super) fn key(
         "escape" => plans.out(cx),
         "down" | "right" => plans.move_key(1, cx),
         "up" | "left" => plans.move_key(-1, cx),
-        "enter" | "space" => plans.open_key(cx),
+        "enter" | "space" => plans.open_key(quick, cx),
         _ => false,
     })
 }

@@ -1863,7 +1863,10 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if view.agent.as_ref() != Some(&id) {
+                        // Another agent beside it keeps the way back.
+                        let returning = view.return_on_back;
                         view.open_agent(id.clone(), cx);
+                        view.return_on_back = returning;
                     }
                 })),
         );

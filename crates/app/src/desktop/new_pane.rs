@@ -169,6 +169,8 @@ pub(super) struct NewPane {
     directions: std::collections::HashMap<String, String>,
     /// Where Open terminal starts, with its branch, as the terminal's row says.
     folder: Option<String>,
+    /// The folder [`Self::folder`] is to be read for.
+    folder_of: Option<String>,
     /// Reads the sheets while the chooser shows.
     _sheets: Option<Task<()>>,
     /// Reads the plans once each time the chooser shows.
@@ -315,6 +317,7 @@ impl NewPane {
             documents_source,
             directions: Default::default(),
             folder: None,
+            folder_of: None,
             _sheets: None,
             _plans: None,
             _updates: updates,
@@ -347,9 +350,18 @@ impl NewPane {
         }));
     }
 
-    /// Where Open terminal starts, shown on the terminal's row.
-    pub fn set_folder(&mut self, folder: Option<String>) {
-        self.folder = folder;
+    /// Where Open terminal starts: `cwd`, shown on the terminal's row once
+    /// its line is read by [`Self::set_folder`].
+    pub fn ask_folder(&mut self, cwd: String) {
+        self.folder_of = Some(cwd);
+    }
+
+    /// Show `line` on the terminal's row, read for `cwd`; a line read for a
+    /// folder asked before the latest is dropped.
+    pub fn set_folder(&mut self, cwd: &str, line: String) {
+        if self.folder_of.as_deref() == Some(cwd) {
+            self.folder = Some(line);
+        }
     }
 
     /// Read the profile's sheets now and every [`SHELF_EVERY`] after, until

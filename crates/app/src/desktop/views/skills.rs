@@ -258,6 +258,24 @@ pub(super) fn targets(pane: &ViewPane, library: &SkillLibrary) -> Vec<Target> {
     targets
 }
 
+/// The shelf listing the skill at `path`: `pane`'s own when it is there,
+/// else the first that does; none when no shelf lists it.
+pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> Option<Shelf> {
+    let sections = sections(pane, library);
+    let lists = |shelf: Shelf| {
+        sections.get(shelf.index()).is_some_and(|section| {
+            section
+                .groups
+                .iter()
+                .flat_map(|group| &group.rows)
+                .any(|row| row.path() == path)
+        })
+    };
+    std::iter::once(pane.shelf)
+        .chain(Shelf::ALL)
+        .find(|shelf| lists(*shelf))
+}
+
 /// A store skill's delivery as pills: `all`, its tags, and how many agents it
 /// names directly.
 pub(super) fn delivery(tags: &[String]) -> Div {

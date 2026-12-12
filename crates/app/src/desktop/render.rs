@@ -990,10 +990,6 @@ impl Render for Browser {
                     };
                     chooser.placement = placement.clone();
                     chooser
-                        .set_folder(cwd.as_deref().map(|cwd| {
-                            new_pane::folder_line(cwd, std::env::home_dir().as_deref())
-                        }));
-                    chooser
                 });
                 let events =
                     cx.subscribe_in(&chooser, window, |browser, chooser, event, window, cx| {
@@ -1037,7 +1033,10 @@ impl Render for Browser {
                         });
                         browser.new_pane_choice(&pane, event, went, placed, window, cx);
                     });
-                self.new_panes.insert(id, (chooser, events));
+                self.new_panes.insert(id.clone(), (chooser, events));
+                if let Some(cwd) = cwd {
+                    self.fill_folder(&id, cwd, cx);
+                }
             }
         }
         // Only an open chooser lists them.

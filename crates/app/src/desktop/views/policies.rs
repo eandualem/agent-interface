@@ -463,17 +463,11 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
             ));
         }
     }
-    div()
+    // Under its control, never past the column's end however short the
+    // panel is sized: it scrolls instead.
+    let menu = div()
         .id("policies-audiences")
-        .absolute()
-        .left(px(t.space.s8))
-        .right(px(t.space.s8))
-        .top(px(t.space.s10
-            + t.size.filter
-            + t.space.s6
-            + t.size.quick_list_row
-            + t.space.s4))
-        .max_h(px(t.size.quick_height - t.size.quick_header - 120.0))
+        .max_h_full()
         .overflow_y_scroll()
         .p(px(t.space.s4))
         .rounded(px(t.radius.popover))
@@ -488,7 +482,20 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
             inset: false,
         }])
         .occlude()
-        .child(list)
+        .child(list);
+    div()
+        .absolute()
+        .left(px(t.space.s8))
+        .right(px(t.space.s8))
+        .top(px(t.space.s10
+            + t.size.filter
+            + t.space.s6
+            + t.size.quick_list_row
+            + t.space.s4))
+        .bottom(px(t.space.s8))
+        .flex()
+        .flex_col()
+        .child(menu)
 }
 
 /// The policy open beside the list: its place, whom it is given to (a pill

@@ -237,6 +237,38 @@ pub(super) fn remember_directories(
 
 const DIRECTORY_DEADLINE: Duration = Duration::from_secs(3);
 
+/// Where `leaf`'s own shell is now, read as a save reads it before a split:
+/// from the profile's shell on `profile_shells`, else from the library's
+/// ordinary shell. None when it cannot be read. Run off the UI thread.
+pub(super) fn live_directory(
+    leaf: &Leaf,
+    profile_shells: Option<&Path>,
+    directory: Option<&Path>,
+) -> Option<String> {
+    if leaf.attachment.is_some() && profile_shells.is_some() {
+        return None;
+    }
+    let mut observed = leaf.clone();
+    match profile_shells {
+        Some(socket) => {
+            let session = format!("shell-{}", leaf.id);
+            observed.cwd = Some(
+                agent_interface_tmux::discovery::read_session_directory(socket, &session).ok()?,
+            );
+        }
+        None => {
+            let directory = library::library_directory(directory).ok()?;
+            let (socket, sessions) = library::existing_shell_sessions(&directory).ok()??;
+            let session = library::ordinary_session(&leaf.id)?;
+            if !sessions.contains(&session) {
+                return None;
+            }
+            library::remember_shell_directory(&mut observed, &socket).ok()?;
+        }
+    }
+    observed.cwd
+}
+
 fn remember_directories_until(
     model: &mut Layout,
     previous: &Tab,
