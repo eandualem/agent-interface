@@ -2660,7 +2660,7 @@ fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestApp
         FakeReply::raw(409, github_fixture!("github-signin-credential-exists.json")),
     );
     h.github(|github, cx| github.sign_in(false, cx));
-    h.wait_github(|github| github.replacing_token);
+    h.wait_github(|github| github.replacing_token.is_some());
     h.backbone.enqueue(
         "POST",
         "/api/github/sign-in",
@@ -2688,7 +2688,7 @@ fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestApp
         let sign_in = github.sign_in.as_ref().unwrap();
         assert_eq!(sign_in.state, SignInState::Pending);
         assert_eq!(sign_in.user_code.as_deref(), Some("ABCD-EFGH"));
-        assert!(!github.replacing_token);
+        assert!(github.replacing_token.is_none());
     });
     // The pane's next read follows the pending sign-in.
     h.backbone.route(

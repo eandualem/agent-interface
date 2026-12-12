@@ -64,7 +64,9 @@ pub(super) struct GitHub {
     /// Why signing in can't start on this Backbone.
     pub(super) sign_in_off: Option<String>,
     /// Signing in again replaces the stored token: waiting for the confirm.
-    pub(super) replacing_token: bool,
+    /// Backbone's words on the credential a sign-in would replace, which
+    /// may be the App's rather than a stored token.
+    pub(super) replacing_token: Option<String>,
     /// Why the sign-in couldn't be started or followed; the App's
     /// changes keep theirs in `note`.
     pub(super) sign_in_note: Option<String>,
@@ -88,7 +90,7 @@ impl GitHub {
             replacing: None,
             sign_in: None,
             sign_in_off: None,
-            replacing_token: false,
+            replacing_token: None,
             sign_in_note: None,
             visit: 0,
         }
@@ -169,14 +171,6 @@ impl GitHub {
                             .is_some_and(|r| r.attempt.as_deref() != attempt)
                     {
                         view.replacing = None;
-                    }
-                    // No token left to replace.
-                    if read
-                        .identity
-                        .as_ref()
-                        .is_some_and(|identity| !identity.personal_token_stored)
-                    {
-                        view.replacing_token = false;
                     }
                     view.read = Some(read);
                 }
@@ -292,7 +286,7 @@ impl GitHub {
         if self.sending {
             return;
         }
-        self.replacing_token = false;
+        self.replacing_token = None;
         self.sign_in_off = None;
         self.sign_in_note = None;
         let visit = self.visit;
@@ -304,7 +298,7 @@ impl GitHub {
                     if view.visit != visit
                         && refusal.reason.as_deref() == Some("credential_exists") => {}
                 Err(Failure::Refused(refusal)) => match refusal.reason.as_deref() {
-                    Some("credential_exists") => view.replacing_token = true,
+                    Some("credential_exists") => view.replacing_token = Some(refusal.message),
                     // The pending one is read, and shown.
                     Some("sign_in_pending") => {
                         if let Some(id) = refusal.sign_in_id.clone() {
@@ -346,7 +340,7 @@ impl GitHub {
         // A confirm is answered from what is shown now: shown again
         // after other reads were missed, it may name what changed.
         self.replacing = None;
-        self.replacing_token = false;
+        self.replacing_token = None;
         self.visit += 1;
         // Nothing shown before is acted on again: the next read draws the
         // tab afresh, and one already under way is not shown.
@@ -1029,26 +1023,32 @@ impl GitHub {
         if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
             return column;
         }
-        if self.replacing_token {
+        if let Some(words) = &self.replacing_token {
             return column.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s6))
-                    .child(div().text_color(c.text).child("Replace your stored GitHub token?"))
-                    .child(meta(
-                        "Agents acting as you use the account you sign in with. Agents acting as the bot keep using the App.",
-                    ))
+                    .child(
+                        div()
+                            .text_color(c.text)
+                            .child("The profile already has a GitHub credential. Sign in anyway?"),
+                    )
+                    .child(meta(words.clone()))
                     .child(
                         actions()
                             .child(
-                                ui::button("access-github-token-replace", "Replace", Button::Danger)
-                                    .on_click(cx.listener(|view, _, _, cx| view.sign_in(true, cx))),
+                                ui::button(
+                                    "access-github-token-replace",
+                                    "Sign in anyway",
+                                    Button::Danger,
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| view.sign_in(true, cx))),
                             )
                             .child(
-                                ui::button("access-github-token-keep", "Keep", Button::Secondary)
+                                ui::button("access-github-token-keep", "Cancel", Button::Secondary)
                                     .on_click(cx.listener(|view, _, _, cx| {
-                                        view.replacing_token = false;
+                                        view.replacing_token = None;
                                         cx.notify();
                                     })),
                             ),
