@@ -695,6 +695,7 @@ pub(super) fn open_link(
             if std::mem::take(&mut pane.reports.waiting.linking) {
                 pane.pace();
             }
+            pane.reports.opening = None;
             let Some(connection) = pane.connection.clone() else {
                 return;
             };

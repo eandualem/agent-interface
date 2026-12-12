@@ -474,13 +474,26 @@ fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
     pane.reports.inbox.opened = Some(item);
 }
 
-/// The open response under the key its chain has now, when a read named
-/// the chain since it was opened: it stays open, and on Unread.
+/// The open response and visited chains under the key their chain has now,
+/// when a read named the chain since it was opened: it stays open, and on Unread.
 fn follow_chain(pane: &mut ViewPane) {
     let Some(super::Data::Reports(page)) = &pane.data else {
         return;
     };
-    let inbox = &pane.reports.inbox;
+    let mut promote = Vec::new();
+    for item in &page.items {
+        let key = chain(item);
+        if let Some((first, _)) = key.split_once('@')
+            && pane.reports.inbox.visit.contains(first)
+        {
+            promote.push((first.to_owned(), key));
+        }
+    }
+    let inbox = &mut pane.reports.inbox;
+    for (was, key) in promote {
+        inbox.visit.remove(&was);
+        inbox.visit.insert(key);
+    }
     let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {
         return;
     };

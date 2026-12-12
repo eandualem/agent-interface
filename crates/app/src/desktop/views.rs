@@ -1521,9 +1521,11 @@ impl ViewPane {
     }
 
     /// Start a new visit to Responses so previously read items move from
-    /// Unread to All on reopen, and drop any in-flight link from the prior visit.
+    /// Unread to All on reopen, and drop any in-flight link or correction from
+    /// the prior visit.
     pub(super) fn enter_responses(&mut self) {
         self.reports.waiting.drop_links();
+        self.reports.opening = None;
         self.reports.inbox.enter();
     }
 
