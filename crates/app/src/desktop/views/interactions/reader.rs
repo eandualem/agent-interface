@@ -422,6 +422,13 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         None => None,
     };
     navigation = navigation.children(chat);
+    // Side by side, the open message closes from its own column.
+    if view.split() {
+        navigation = navigation.child(
+            ui::interaction_icon_button("interaction-close", "x", "Close the message")
+                .on_click(cx.listener(|view, _, _, cx| view.close_message(cx))),
+        );
+    }
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();

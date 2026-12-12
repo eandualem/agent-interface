@@ -141,6 +141,14 @@ pub(super) struct Interactions {
     conversation: Option<Entity<Conversation>>,
     /// Redraws the view when a time or day label it shows changes.
     clock: super::Clock,
+    /// Shown as a quick view, where it draws its own header and, wide
+    /// enough, its agents, messages and the open message side by side.
+    pub(super) quick: bool,
+    /// The quick view's agent search.
+    find: Entity<NameField>,
+    /// The last agents' summary read, kept while the next read is on its
+    /// way so the quick view's agent column stays in place.
+    roster: Option<api::Summary>,
     _poll: Task<()>,
     subscriptions: Vec<Subscription>,
 }
@@ -236,10 +244,16 @@ impl Interactions {
                 cx,
             )
         });
+        let find = cx.new(|cx| NameField::bare_filter(window, cx));
         match previous {
             Some(previous) => window.focus(&previous, cx),
             None => window.blur(cx),
         }
+        let searched = cx.subscribe(&find, |_, _, event, cx| {
+            if let crate::desktop::name::NameEvent::Changed(_) = event {
+                cx.notify();
+            }
+        });
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 if this
@@ -301,8 +315,11 @@ impl Interactions {
             conversations: HashMap::new(),
             conversation: None,
             clock: super::Clock::default(),
+            quick: false,
+            find,
+            roster: None,
             _poll: poll,
-            subscriptions: vec![],
+            subscriptions: vec![searched],
         }
     }
 
@@ -400,7 +417,9 @@ impl Interactions {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.link_generation += 1;
-        self.snapshot = None;
+        if let Some(snapshot) = self.snapshot.take() {
+            self.roster = Some(snapshot.summary);
+        }
         self.pending = None;
         self.error = None;
         self.dirty = true;
@@ -648,15 +667,25 @@ impl Interactions {
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.narrow_reader(cx) && self.selected.is_some() {
-            self.detail_generation += 1;
-            self.detail_dirty = None;
-            self.detail_error = None;
-            self.close_conversation(cx);
-            self.selected = None;
-            cx.notify();
+            self.close_message(cx);
             return;
         }
         self.back_agent(cx);
+    }
+
+    fn close_message(&mut self, cx: &mut Context<Self>) {
+        self.detail_generation += 1;
+        self.detail_dirty = None;
+        self.detail_error = None;
+        self.close_conversation(cx);
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Whether it shows as a quick view wide enough for its agents, messages
+    /// and the open message side by side.
+    fn split(&self) -> bool {
+        self.quick && self.width.get() >= crate::desktop::design::tokens().size.quick_split
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
@@ -690,6 +719,10 @@ impl Interactions {
 
     fn narrow_reader(&self, cx: &gpui::App) -> bool {
         use crate::desktop::{components as ui, design::tokens};
+        // Side by side, the open message always has its column.
+        if self.split() {
+            return false;
+        }
         let t = tokens();
         let open = self.discussion_open(cx);
         // A closed discussion is only its Chat word in the reader's toolbar and takes no width.
@@ -1011,6 +1044,13 @@ impl Interactions {
                 if self.agent.is_none() && !(self.narrow_reader(cx) && self.selected.is_some()) =>
             {
                 return false;
+            }
+            // Side by side, Escape closes the open message, then the view.
+            "escape" if self.split() => {
+                if self.selected.is_none() {
+                    return false;
+                }
+                self.close_message(cx);
             }
             "escape" => self.go_back(cx),
             "p" => self.pivot(cx),

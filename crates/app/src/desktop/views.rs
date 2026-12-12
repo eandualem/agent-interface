@@ -2666,6 +2666,12 @@ impl ViewPane {
             if let Some(conversation) = self.conversation.take() {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
+            let quick = self.quick;
+            view.update(cx, |view, _| view.quick = quick);
+            // A quick view draws its own header.
+            if quick {
+                return div().size_full().bg(colors().surface).child(view);
+            }
             let frame = if view.read(cx).is_open() {
                 reports::plain_frame(self, reports::Reach::Pane, None, view, cx)
             } else {

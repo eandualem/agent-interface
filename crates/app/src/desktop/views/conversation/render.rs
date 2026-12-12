@@ -1037,10 +1037,16 @@ impl Conversation {
                 },
             ))
             .on_drop(cx.listener(Self::drop_note))
+            .when(self.fills, |panel| panel.flex_1().pl(px(t.space.s8)))
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.
-            .children(self.resize_handle(cx))
+            .children(
+                (!self.fills)
+                    .then(|| self.resize_handle(cx))
+                    .into_iter()
+                    .flatten(),
+            )
             .into_any_element()
     }
 }
