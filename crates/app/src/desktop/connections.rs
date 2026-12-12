@@ -60,12 +60,16 @@ pub(super) fn sleep_backoff(
     true
 }
 
-fn existing_pane(space: &Workspace, kind: ViewKind) -> Option<(&str, &str)> {
+fn existing_connections_pane(space: &Workspace) -> Option<(&str, &str)> {
     space.tabs.iter().find_map(|tab| {
         tab.tree
             .leaves()
             .into_iter()
-            .find(|leaf| leaf.view.as_ref().is_some_and(|view| view.kind == kind))
+            .find(|leaf| {
+                leaf.view
+                    .as_ref()
+                    .is_some_and(|view| view.kind == ViewKind::Connections)
+            })
             .map(|leaf| (tab.id.as_str(), leaf.id.as_str()))
     })
 }
@@ -96,12 +100,12 @@ enum Place {
     NewTab,
 }
 
-/// Choose where the view `kind` opens: the workspace's pane of it, else
+/// Choose where Connections opens: the workspace's pane of it, else
 /// the chooser's pane, else (unless `new_tab`) a visible empty pane, else
 /// beside the focused pane. A running terminal is never replaced.
-fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
+fn place(model: &Layout, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
     let space = model.workspace()?;
-    if let Some((tab, leaf)) = existing_pane(space, kind) {
+    if let Some((tab, leaf)) = existing_connections_pane(space) {
         return Some(Place::Existing(tab.to_owned(), leaf.to_owned()));
     }
     if let Some(pane) = chooser {
@@ -116,19 +120,15 @@ fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -
     })
 }
 
+/// Add a tab, named Connections, that shows the Connections view.
 fn add_connections_tab(model: &mut Layout) -> bool {
-    add_view_tab(model, ViewKind::Connections)
-}
-
-/// Add a tab, named for the view `kind`, that shows it.
-fn add_view_tab(model: &mut Layout, kind: ViewKind) -> bool {
-    let name = super::views::about(kind).label;
+    let name = super::views::about(ViewKind::Connections).label;
     if !model.add_tab(Some(name.into()), "/".into(), true) {
         return false;
     }
     let tab = model.tab().expect("added tab").id.clone();
     let pane = model.pane().expect("new tab has a pane").id.clone();
-    model.show_view(&tab, &pane, View::of(kind))
+    model.show_view(&tab, &pane, View::of(ViewKind::Connections))
 }
 
 /// How many connection rows the panel shows before "N more".
@@ -208,7 +208,7 @@ impl Browser {
     /// Whether the shown workspace already has its Connections pane.
     pub(super) fn has_connections(&self) -> bool {
         self.connections_workspace()
-            .is_some_and(|space| existing_pane(space, ViewKind::Connections).is_some())
+            .is_some_and(|space| existing_connections_pane(space).is_some())
     }
 
     /// Connections as a finder chose it, in the finder's pane `chooser` or
@@ -269,7 +269,7 @@ impl Browser {
                     .find(|s| s.profile_id.as_deref() == Some(profile))
             });
         if let Some(space) = existing
-            && let Some((tab, pane)) = existing_pane(space, ViewKind::Connections)
+            && let Some((tab, pane)) = existing_connections_pane(space)
         {
             let (id, t, p) = (space.id.clone(), tab.to_owned(), pane.to_owned());
             let model = self.layout.as_mut().unwrap().model_mut();
@@ -326,19 +326,6 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.open_profile_view(ViewKind::Connections, target, chooser, new_tab, window, cx)
-    }
-
-    /// Open the profile's view `kind` where [`place`] says.
-    fn open_profile_view(
-        &mut self,
-        kind: ViewKind,
-        target: Option<&creation_origin::Target>,
-        chooser: Option<&str>,
-        new_tab: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
         if let Some(update) = self
             .library
             .as_ref()
@@ -366,12 +353,7 @@ impl Browser {
         {
             return false;
         }
-        let Some(place) = place(
-            self.layout.as_ref().unwrap().model(),
-            kind,
-            chooser,
-            new_tab,
-        ) else {
+        let Some(place) = place(self.layout.as_ref().unwrap().model(), chooser, new_tab) else {
             return false;
         };
         self.editing = None;
@@ -393,7 +375,7 @@ impl Browser {
                 return true;
             }
             Place::Here(pane) => {
-                return self.open_view(&pane, View::of(kind), window, cx);
+                return self.open_view(&pane, View::of(ViewKind::Connections), window, cx);
             }
             Place::Beside => {
                 // Split the focused pane as any view opened beside it is.
@@ -403,7 +385,12 @@ impl Browser {
                     .and_then(|layout| layout.model().pane())
                     .map(|pane| pane.id.clone())
                 {
-                    self.open_beside(&pane, super::Beside::View(View::of(kind)), window, cx);
+                    self.open_beside(
+                        &pane,
+                        super::Beside::View(View::of(ViewKind::Connections)),
+                        window,
+                        cx,
+                    );
                     return true;
                 }
             }
@@ -411,7 +398,7 @@ impl Browser {
         }
         let layout = self.layout.as_ref().unwrap();
         let (base, mut proposed) = layout.save_snapshot();
-        if !add_view_tab(&mut proposed, kind) {
+        if !add_connections_tab(&mut proposed) {
             return false;
         }
         self.creation_from = Some(Selection::capture(layout.model()));

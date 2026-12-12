@@ -1,5 +1,5 @@
-//! Backbone's Response reads, and the record sections a pane shows; these
-//! never publish or acknowledge.
+//! Backbone's Response reads and the record feeds shown by quick views and
+//! Documents panes; these never publish or acknowledge.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ use super::{
     document,
 };
 
-/// A record section of a pane, and the page of its feed it reads.
+/// A record feed, and the page of it to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReportQuery {
     /// Waiting on You, which reads the Decisions routes: it is no feed here,
@@ -23,7 +23,7 @@ pub enum ReportQuery {
     Documents(Option<u64>, Option<String>),
 }
 
-/// A pane opens on what waits on its owner.
+/// Default query before a feed is selected.
 impl Default for ReportQuery {
     fn default() -> Self {
         Self::Waiting

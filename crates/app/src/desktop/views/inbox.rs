@@ -1594,14 +1594,16 @@ mod tests {
                 .expect("start bound live agents");
             let pane_agents = agents.clone();
             let (window, mut visual) = open_window(cx, |window, cx| {
-                ViewPane::new_bound(
+                let mut pane = ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
                     pane_agents,
                     test_folders(),
                     window,
                     cx,
-                )
+                );
+                pane.make_quick(cx);
+                pane
             });
 
             let cursor = backbone.request_cursor();
@@ -1965,6 +1967,54 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn opening_response_link_in_quick_responses_opens_linked_response(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::views::decisions::{Link, Target};
+        let mut h = InboxHarness::open(cx, "inbox-response-link");
+        h.backbone.route(
+            "GET",
+            "/api/responses/404",
+            FakeReply::ok(response_record(
+                404,
+                404,
+                "2026-12-10T12:00:00Z",
+                "Did the build pass?",
+                "All checks passed.",
+                None,
+            )),
+        );
+        let cursor = h.backbone.request_cursor();
+        let link = Link {
+            title: "Did the build pass?".into(),
+            target: Target::Response {
+                conversation_id: 404,
+            },
+            state: Default::default(),
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.open_on(super::super::Opening::Link(link), window, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/responses/404",
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.reports
+                .open
+                .as_ref()
+                .is_some_and(|item| item.id == 404)
+        });
         h.finish();
     }
 }

@@ -257,12 +257,13 @@ impl Browser {
         let shown = match content {
             Beside::View(view) => proposed.show_view(&tab, &added, view),
             Beside::Session(attachment) => proposed.attach(Some(attachment)),
-            Beside::Opening(opening) => {
+            Beside::Link(link) => {
                 let (Some(workspace), Some(owner)) =
                     (proposed.workspace().map(|space| space.id.clone()), owner)
                 else {
                     return;
                 };
+                let opening = views::Opening::Link(link);
                 let view = workspace_view(&opening);
                 owed = Some(Owed {
                     workspace,

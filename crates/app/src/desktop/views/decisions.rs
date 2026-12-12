@@ -267,15 +267,6 @@ impl State {
         }
     }
 
-    /// Whether answers would be lost with the pane: written and not sent,
-    /// being sent, or sent and not confirmed.
-    pub(super) fn unsent(&self) -> bool {
-        self.sending
-            || self.unconfirmed.is_some()
-            || !self.written.is_empty()
-            || self.picks.values().any(|pick| pick.option.is_some())
-    }
-
     #[cfg(test)]
     pub(super) fn pick_option_for_test(
         &mut self,
@@ -625,6 +616,8 @@ pub(super) fn open_link(
     cx: &mut Context<ViewPane>,
 ) {
     let from = pane.shown;
+    let from_query = pane.reports.query.clone();
+    let from_open = pane.reports.open.as_ref().map(|item| item.id);
     let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
@@ -674,7 +667,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, moves, cx) {
+                    if !still_waiting(pane, chosen, from, &from_query, from_open, moves, cx) {
                         return;
                     }
                     let opened = match result {
@@ -703,7 +696,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, moves, cx) {
+                    if !still_waiting(pane, chosen, from, &from_query, from_open, moves, cx) {
                         return;
                     }
                     match result {
@@ -734,12 +727,14 @@ pub(super) fn open_link(
 }
 
 /// Whether the link `chosen` from the section `from` still waits to open:
-/// none chosen since, and the section still shown as it was, Plans still at
-/// the place `moves` counts.
+/// none chosen since, the section and feed (and open record, if any) still
+/// shown as they were, and Plans still at the place `moves` counts.
 fn still_waiting(
     pane: &ViewPane,
     chosen: u64,
     from: super::Shown,
+    from_query: &views::ReportQuery,
+    from_open: Option<u64>,
     moves: Option<u64>,
     cx: &Context<ViewPane>,
 ) -> bool {
@@ -747,7 +742,8 @@ fn still_waiting(
         && pane.shown == from
         && plan_moves(pane, cx) == moves
         && (from != super::Shown::Records
-            || (pane.reports.open.is_none() && pane.reports.query == views::ReportQuery::Waiting))
+            || (pane.reports.open.as_ref().map(|item| item.id) == from_open
+                && pane.reports.query == *from_query))
 }
 
 /// How often Plans changed focus, while they are shown.

@@ -90,7 +90,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = super::view_header(pane, "bot", "Team", cx)
+    let header = ui::quick_header("Team")
         .child(format!(
             "{} · {online} online",
             match team.members.len() {
@@ -499,7 +499,7 @@ fn by_machine(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui:
 
 /// One agent on a card: its state, name, CLI and tags, what it is doing and
 /// for how long. `guide` draws its place under a coordinator.
-pub(super) fn agent_row(
+fn agent_row(
     pane: &ViewPane,
     member: &Member,
     guide: &'static str,

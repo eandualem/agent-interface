@@ -149,8 +149,8 @@ pub struct View {
     pub section: Option<AgentSection>,
     /// Durable registration captured for a profile-bound agent view.
     pub registration_id: Option<String>,
-    /// The feed a Workspace view was left on; none for every other kind, and
-    /// none means Waiting on You.
+    /// The feed a Documents/Sheets pane was left on (`Documents` or `Sheets`);
+    /// none for every other kind (and for quick views).
     pub feed: Option<Feed>,
 }
 
@@ -223,7 +223,8 @@ impl View {
     }
 }
 
-/// The views a pane can show.
+/// The Backbone views the app renders: Agent, Connections and Reports
+/// (Documents/Sheets) open in panes; the rest open only as status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
     /// Agents by folder, tag, swarm or machine, with their states.
@@ -282,8 +283,8 @@ impl ViewKind {
     }
 }
 
-/// The feeds of the Workspace view: its bar's five in order, then
-/// Interactions, which the bar does not list.
+/// The feeds of the Reports view family: Documents and Sheets open in panes;
+/// Waiting, Responses, Plans and Interactions open only as status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
     /// Decisions waiting for the person's answer.

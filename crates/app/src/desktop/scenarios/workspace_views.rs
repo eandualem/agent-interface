@@ -3,16 +3,13 @@
 //!
 //! Contract fixtures referenced in this file:
 //! - `crates/roster/src/views/fixtures/document-summary.json`
-//! - `crates/roster/src/views/fixtures/agent-plans.json`
-//! - `crates/roster/src/views/fixtures/agent-plan.json`
 //! - `crates/roster/tests/fixtures/sheets-api.json`
-//! - `crates/roster/tests/fixtures/interactions/{summary,history,detail,state-spans}.json`
 //! - `crates/roster/src/profiles/peers/fixtures/{peer-overview,peer-reviews,peer-history,peer-shares,peer-share-keep-as}.json`
 //! - `crates/roster/tests/fixtures/swarms-integration.json`
 //!
-//! Note: inline payloads for `GET /api/responses?` and `GET /api/documents/{id}/revisions?limit=1`
-//! match `crates/roster/src/views/{reports,documents}.rs` directly because no upstream JSON
-//! fixture exists for those two list envelopes.
+//! Note: the inline payload for `GET /api/documents/{id}/revisions?limit=1`
+//! matches `crates/roster/src/views/documents.rs` directly because no upstream
+//! JSON fixture exists for that list envelope.
 
 use std::sync::{
     Arc,

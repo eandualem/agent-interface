@@ -1673,14 +1673,18 @@ mod tests {
             let doc = fixture_doc_41();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let rev_id = doc["id"].as_u64().unwrap();
-            let mut harness = BoundViewHarness::open(
+            let mut harness = BoundViewHarness::open_section(
                 "doc-open-link",
-                agent_interface_core::View::of(agent_interface_core::ViewKind::Reports),
+                Section::Documents,
                 move |backbone| {
                     backbone.route(
                         "GET",
-                        "/api/decisions",
-                        FakeReply::ok(json!({ "items": [], "older": null })),
+                        "/api/documents?limit=100",
+                        FakeReply::ok(json!({
+                            "items": [],
+                            "has_more": false,
+                            "next_before_id": null
+                        })),
                     );
                     backbone.route(
                         "GET",
@@ -1703,7 +1707,7 @@ mod tests {
                 },
                 cx,
             );
-            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Decisions(_))));
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
 
             let since = harness.backbone.requests().len();
             harness.update(|pane, window, cx| {

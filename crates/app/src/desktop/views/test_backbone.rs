@@ -221,13 +221,25 @@ impl BoundViewHarness {
 
     /// Start a fake Backbone with `setup` routes, open a bound [`super::ViewPane`] for `view`,
     /// subscribe to its [`super::ViewEvent`]s, and activate visibility.
+    /// Views that only open from the status row are configured as quick views.
     pub fn open(
         label: &str,
         view: View,
         setup: impl FnOnce(&FakeBackbone),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        Self::open_configured(label, view, setup, |_, _, _| {}, cx)
+        let quick = !view.opens_in_pane();
+        Self::open_configured(
+            label,
+            view,
+            setup,
+            move |pane, _, cx| {
+                if quick {
+                    pane.make_quick(cx);
+                }
+            },
+            cx,
+        )
     }
 
     /// Open `View::Reports` directly onto `section` before starting visibility polling.

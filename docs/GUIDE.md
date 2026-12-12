@@ -23,8 +23,8 @@ you accepted; on macOS, the **Help** menu links to them too.
 Accepting covers the Agent Backbone the installer adds.
 
 If no library exists, the first launch creates one empty workspace. Add a tab
-with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose **Open
-terminal** or pick a tmux session from its list. Opening an empty workspace does not start a
+with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose
+**terminal** or pick a tmux session from its list. Opening an empty workspace does not start a
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
@@ -553,13 +553,13 @@ or On hover in Settings. Saving uses the same **Retry saving** and **Discard** c
 
 ## Open a shell or attach a session
 
-Choose **Open terminal** in an empty pane (or in tab options, in a workspace
+Choose **terminal** in an empty pane (or **Open terminal** in tab options, in a workspace
 without a profile) to start its
 login shell, or reuse it if already running. The pane is saved before its shell
 starts; a save error offers **Retry saving** or **Discard**. The new shell uses its saved directory
 and the creating window's allowed environment. Existing shells retain their process
 and environment. Navigating away before saving finishes cancels pending startup;
-choose Open terminal again when returning. Exited shells retain their output and
+choose it again when returning. Exited shells retain their output and
 are not restarted by this action.
 
 In a zsh, bash or fish terminal of a workspace without a profile, typing
@@ -1471,7 +1471,7 @@ then the earlier library if you chose **Open library in place** at first start.
 The default folder is `$XDG_DATA_HOME/agent-interface`, or
 `~/.local/share/agent-interface` when `XDG_DATA_HOME` is unset.
 On first launch, an absent library is created with one empty workspace. Add a
-tab and choose **Open terminal** or pick a tmux session to start working; no other
+tab and choose **terminal** or pick a tmux session to start working; no other
 setup is required. Existing libraries are opened without
 initialization or repair. An unreadable or invalid library shows an error and
 can be replaced through **Open Library…**. Keep its database and journal files

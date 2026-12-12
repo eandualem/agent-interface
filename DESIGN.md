@@ -154,7 +154,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
 | `button` | `Primary` (accent fill), `Secondary` (field with border), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
-| `dot` | Small filled mark: needs you on tabs and slots, the saved light |
+| `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
 | `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips use the lifted page with a `line` edge and shadow. A subject header pairs the name with its state or ID. Only section labels use uppercase. Items align the mark, label and key. |
@@ -231,10 +231,9 @@ inside it, and the prompt names the group in a chip;
 inside Documents or Sheets the list is the newest 50 under a heading that
 counts them ("N · newest first", or "N of M" for a search), and its last row
 opens the whole view. Escape empties the prompt, then leaves the group. A chosen section, or
-the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in
-`desktop/views/` and follows its design board with its own header
-(`view_header`), controls, list and footer; a view pane has no generic pane
-header. The workspace view's pane has one bar (`view_bar` high): a grid
+the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in `desktop/views/` and follows its design board with its own
+header (`view_header` for pane views, `quick_header` for quick views), controls
+and list; pane views also draw a footer and have no generic pane header. The workspace view's pane has one bar (`view_bar` high): a grid
 button that returns the pane to the chooser, then Documents and Sheets as
 tabs; as a quick view (Decisions, Responses, Plans) the bar
 names it and what waits there instead. Inside something, its own toolbar is a

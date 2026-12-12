@@ -727,7 +727,7 @@ impl Render for BrowserView {
             .when_some(site, |names, site| names.child("·").child(named(site)));
         let header = ui::view_header("globe", "Browser")
             .child(names)
-            // Backbone's own browser is shown to the person from the Access pane.
+            // Backbone's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
             .when_some(self.clean.as_ref(), |header, clean| {
                 header.children(clean_header(clean, &self.agent, cx))

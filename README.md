@@ -29,11 +29,11 @@ with that team.
 - **Real terminals.** Panes are drawn natively with GPUI and Ghostty's terminal
   core. tmux keeps every process running, and you can attach the sessions you
   already use.
-- **The team beside the work.** Open Team, Activity, Usage, Skills, Policies and
-  Tags views in a pane, next to the agents they describe.
-- **Your workspace.** The workspace views gather what waits on you, answers to
-  your questions, plans, Documents and Sheets. Reply to the author from the
-  record you are reading.
+- **The team beside the work.** Open Team, Activity, Usage, Skills, Policies,
+  Access, Decisions, Responses, Plans, Interactions and Notes from the status
+  row as quick views lifted over your panes.
+- **Documents and Sheets.** Open Documents and Sheets in panes beside your
+  terminals, and reply to the author from the record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
@@ -76,14 +76,15 @@ downloads, Windows 11 / WSL setup, updates and removal.
 
 ## Get started
 
-1. Press **⌘T** (Ctrl+Shift+T on Linux), then choose **Open terminal** or pick a
+1. Press **⌘T** (Ctrl+Shift+T on Linux), then choose **terminal** or pick a
    running tmux session to attach it.
 2. Split the pane with **⌘D**, or **⌘⇧D** to split below (Ctrl+Shift+D and
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Backbone profile (see
-   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), type a
-   view's name, such as **Plans** or **Team**, in an empty pane, or pick it
-   from the list there.
+   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), open
+   **Documents**, **Sheets**, an agent or **Connections** from an empty pane,
+   or click **Decisions**, **Responses**, **Plans**, **Team** and the other
+   quick views in the status row.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
    agent in the sidebar to go there.
 
