@@ -9,7 +9,7 @@ use agent_interface_core::{AgentSection, View};
 use agent_interface_roster::{
     library_snapshots::{self, Kind},
     profiles::{
-        Connection, Error as ProfileError,
+        Connection, Error as ProfileError, access,
         runtime_context::{self, Target},
     },
     views::{Agent, Part, content},
@@ -119,13 +119,16 @@ enum Removal {
 }
 
 impl Card {
-    /// Escape while a removal waits to be confirmed keeps the agent; returns
-    /// whether it did.
+    /// Escape while a removal or a run's stop waits to be confirmed keeps
+    /// the agent or the run; returns whether it did.
     pub(super) fn keep_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.removal != Removal::Confirming {
+        if matches!(self.run_stop, agent::RunStop::Confirming(_)) {
+            self.run_stop = agent::RunStop::None;
+        } else if self.removal == Removal::Confirming {
+            self.removal = Removal::None;
+        } else {
             return false;
         }
-        self.removal = Removal::None;
         cx.notify();
         true
     }
@@ -176,6 +179,8 @@ pub(super) struct Card {
     removal_error: Option<&'static str>,
     action_in_flight: bool,
     action_notice: Option<String>,
+    /// A background run the person is asking to stop.
+    run_stop: agent::RunStop,
     reader: Option<Reader>,
     snapshot: Option<Agent>,
     section: AgentSection,
@@ -271,6 +276,7 @@ impl Card {
             removal_error: None,
             action_in_flight: false,
             action_notice: None,
+            run_stop: agent::RunStop::None,
             reader: Some(Reader {
                 connection,
                 name: name.clone(),
@@ -357,6 +363,53 @@ impl Card {
 
     fn open_view(&mut self, session: String, cx: &mut Context<Self>) {
         cx.emit(RunView(session));
+    }
+
+    /// Asking a run to stop takes a confirm; the stop is sent under the
+    /// card's registration, and what came of it shows as a notice.
+    fn stop_step(&mut self, step: agent::StopStep, cx: &mut Context<Self>) {
+        let run_id = match step {
+            agent::StopStep::Ask(run_id) => {
+                if !matches!(self.run_stop, agent::RunStop::Asking(_)) {
+                    self.run_stop = agent::RunStop::Confirming(run_id);
+                }
+                cx.notify();
+                return;
+            }
+            agent::StopStep::Keep => {
+                self.run_stop = agent::RunStop::None;
+                cx.notify();
+                return;
+            }
+            agent::StopStep::Confirm(run_id) => run_id,
+        };
+        if self.run_stop != agent::RunStop::Confirming(run_id.clone()) {
+            return;
+        }
+        self.run_stop = agent::RunStop::Asking(run_id.clone());
+        let connection = self.connection.clone();
+        let name = self.name.clone();
+        let registration = self.registration.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.stop_run(&name, &registration, &run_id) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |card, cx| {
+                card.run_stop = agent::RunStop::None;
+                card.action_notice = Some(match result {
+                    Ok(stopped) => agent::stop_notice(&stopped),
+                    Err(access::Failure::Refused(refusal)) => refusal.message,
+                    Err(_) => "Couldn't reach the profile's service.".into(),
+                });
+                card.refresh(cx);
+                if card.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Runs only after the person confirmed it. A closed pane still finishes the
@@ -655,7 +708,11 @@ impl Card {
                 &runs,
                 machine_label,
                 cx,
-                here.then_some(Self::open_view),
+                agent::RunActions {
+                    open_view: here.then_some(Self::open_view),
+                    stop: Self::stop_step,
+                    stopping: &self.run_stop,
+                },
             ));
         } else {
             body = body

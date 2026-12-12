@@ -468,7 +468,11 @@ has them. A run
 that Agent Backbone keeps a view of shows **View** when the agent runs on this
 machine. It opens the run's output read-only in a pane beside the card. A view
 lasts about 30 minutes after the run's output ends; then the pane says it has
-ended and does not reconnect. A rotating
+ended and does not reconnect. A queued or running run shows **Stop**; choose
+**Stop run** to confirm, or **Keep** (or Escape) to leave it. A queued run is
+withdrawn at once; a running one shows "stopping" until it ends. The row says
+who asked, and says "stopped by" only once Agent Backbone confirmed the stop: a
+run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent

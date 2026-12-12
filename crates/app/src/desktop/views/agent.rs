@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use agent_interface_core::AgentSection;
 use agent_interface_roster::{
     Background, Waiting,
-    profiles::runs::{Run, Runs},
+    profiles::runs::{Requester, RequesterKind, Run, Runs},
     views::{
         Agent, Instructions, Layer, Loadout, LocalSkill, Process, Reason, Received, Scope, Source,
         SourceKind, Usage, epoch_seconds, now,
@@ -566,17 +566,43 @@ pub(super) fn tab(id: SharedString, label: &'static str, on: bool) -> gpui::Stat
     .child(label)
 }
 
+/// Where asking a run to stop has got to, by the run's ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum RunStop {
+    #[default]
+    None,
+    /// The person chose Stop and has yet to confirm it.
+    Confirming(String),
+    /// Confirmed, and being sent.
+    Asking(String),
+}
+
+/// What the person did with a run's Stop.
+pub(super) enum StopStep {
+    Ask(String),
+    Confirm(String),
+    Keep,
+}
+
+/// What the Background rows offer for runs.
+pub(super) struct RunActions<'a, V> {
+    /// Opens a run's view, for each run whose view lasts.
+    pub open_view: Option<fn(&mut V, String, &mut Context<V>)>,
+    /// Takes a step in asking an active run to stop.
+    pub stop: fn(&mut V, StopStep, &mut Context<V>),
+    pub stopping: &'a RunStop,
+}
+
 /// `state` is the agent's state as the pane's header shows it: the card's
 /// details apply only while it is the state they were read with. `runs` are
-/// the agent's from its profile's roster. With `open_view`, each run whose
-/// view lasts offers to open it.
+/// the agent's from its profile's roster.
 pub(super) fn overview<V: 'static>(
     agent: &Agent,
     state: AgentState,
     runs: &Runs,
     machine_label: Option<String>,
     cx: &mut Context<V>,
-    open_view: Option<fn(&mut V, String, &mut Context<V>)>,
+    actions: RunActions<V>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let matching = state == AgentState::from_runtime(&agent.state);
@@ -737,7 +763,7 @@ pub(super) fn overview<V: 'static>(
         "newest first",
         &recent,
     ));
-    body = body.children(background(agent, runs, cx, open_view));
+    body = body.children(background(agent, runs, cx, actions));
     body.into_any_element()
 }
 
@@ -775,6 +801,46 @@ struct Work {
     text: String,
     /// The session showing a run's output, while it lasts.
     view: Option<String>,
+    /// The ID of an active run nobody has asked to stop yet.
+    stoppable: Option<String>,
+}
+
+/// Who asked for a stop, as a row says it.
+fn requester(by: Option<&Requester>) -> String {
+    let name = by
+        .and_then(|by| by.name.clone())
+        .filter(|name| !name.is_empty());
+    match by.map(|by| by.kind) {
+        Some(RequesterKind::Owner) => "you".into(),
+        Some(RequesterKind::System) => "Agent Backbone".into(),
+        Some(RequesterKind::Agent) => name.unwrap_or_else(|| "an agent".into()),
+        _ => name.unwrap_or_else(|| "someone".into()),
+    }
+}
+
+/// What a row says of a stop asked for: only a confirmed stop stopped the
+/// run; an ended run without one ended on its own.
+fn stop_words(run: &Run) -> Option<String> {
+    run.stop_requested_at.as_ref()?;
+    let by = requester(run.stop_requested_by.as_ref());
+    let ended = !matches!(run.state.as_str(), "queued" | "running");
+    Some(if ended && run.stop_confirmed_at.is_some() {
+        format!("stopped by {by}")
+    } else {
+        format!("stop requested by {by}")
+    })
+}
+
+/// What the card says once a stop was asked for.
+pub(super) fn stop_notice(stopped: &agent_interface_roster::profiles::runs::Stopped) -> String {
+    use agent_interface_roster::profiles::runs::Stopped;
+    match stopped {
+        Stopped::Accepted(run) if matches!(run.state.as_str(), "queued" | "running") => {
+            format!("Asked {} to stop.", line(&run.label))
+        }
+        Stopped::Accepted(run) => format!("Withdrew {}.", line(&run.label)),
+        Stopped::Ended(run) => format!("{} had already ended.", line(&run.label)),
+    }
 }
 
 /// A run's label, what a queued run waits on, and its last progress line.
@@ -792,12 +858,17 @@ fn active(run: &Run, now: f64) -> Work {
     } else {
         &run.started_at
     };
+    let result = match stop_words(run) {
+        Some(words) => format!("stopping · {words}"),
+        None => run.state.clone(),
+    };
     Work {
         what: run.kind.clone(),
         when: age(since.as_deref(), now),
-        result: line(&run.state),
+        result: line(&result),
         text: described(run),
         view: run.view().map(str::to_owned),
+        stoppable: run.stop_requested_at.is_none().then(|| run.run_id.clone()),
     }
 }
 
@@ -805,6 +876,7 @@ fn active(run: &Run, now: f64) -> Work {
 fn ended(run: &Run, now: f64) -> Work {
     let mut result = vec![run.state.clone()];
     result.extend(run.exit_code.map(|code| format!("exit {code}")));
+    result.extend(stop_words(run));
     let time = |at: &Option<String>| at.as_deref().and_then(epoch_seconds);
     if let (Some(start), Some(end)) = (time(&run.started_at), time(&run.finished_at)) {
         result.push(format!("ran {}", ago(end - start)));
@@ -815,6 +887,7 @@ fn ended(run: &Run, now: f64) -> Work {
         result: line(&result.join(" · ")),
         text: described(run),
         view: run.view().map(str::to_owned),
+        stoppable: None,
     }
 }
 
@@ -825,6 +898,7 @@ fn process(process: &Process, now: f64) -> Work {
         result: String::new(),
         text: line(&process.command),
         view: None,
+        stoppable: None,
     }
 }
 
@@ -882,7 +956,7 @@ fn background<V: 'static>(
     agent: &Agent,
     runs: &Runs,
     cx: &mut Context<V>,
-    open_view: Option<fn(&mut V, String, &mut Context<V>)>,
+    actions: RunActions<V>,
 ) -> Option<gpui::Div> {
     let counts = agent.background?;
     let (t, c) = (tokens(), colors());
@@ -922,16 +996,52 @@ fn background<V: 'static>(
                     .text_color(c.muted)
                     .child(row.text),
             )
-            .when_some(open_view.zip(row.view), |el, (open, view)| {
+            .when_some(actions.open_view.zip(row.view), |el, (open, view)| {
                 el.child(
                     ui::link(div().id(SharedString::from(format!("run-view-{view}"))))
                         .child("View")
                         .on_click(cx.listener(move |card, _, _, cx| open(card, view.clone(), cx))),
                 )
+            })
+            .when_some(row.stoppable, |el, id| {
+                el.children(stop_control(id, actions.stopping, actions.stop, cx))
             }),
         );
     }
     Some(section)
+}
+
+/// An active run's Stop, which asks for a confirm in the row before it is
+/// sent.
+fn stop_control<V: 'static>(
+    id: String,
+    stopping: &RunStop,
+    stop: fn(&mut V, StopStep, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> Vec<gpui::Stateful<Div>> {
+    let c = colors();
+    let link = |label: &'static str, step: fn(String) -> StopStep| {
+        let id = id.clone();
+        ui::link(div().id(SharedString::from(format!("run-stop-{label}-{id}"))))
+            .child(label)
+            .on_click(cx.listener(move |card, _, _, cx| stop(card, step(id.clone()), cx)))
+    };
+    match stopping {
+        RunStop::Confirming(run) if *run == id => vec![
+            link("Stop run", StopStep::Confirm).text_color(c.attention_text),
+            link("Keep", |_| StopStep::Keep),
+        ],
+        RunStop::Asking(run) if *run == id => vec![
+            ui::text(
+                div().id(SharedString::from(format!("run-stopping-{id}"))),
+                &tokens().text.status,
+            )
+            .flex_shrink_0()
+            .text_color(c.muted)
+            .child("Stopping…"),
+        ],
+        _ => vec![link("Stop", StopStep::Ask)],
+    }
 }
 
 fn messages(label: &str, note: &'static str, messages: &[&Received]) -> gpui::Div {
@@ -1074,5 +1184,69 @@ fn model_label(model: Option<&str>, source: Option<&str>) -> String {
         (Some(model), _) => model.into(),
         (None, Some("runtime_default")) => "its default model".into(),
         (None, _) => "model unknown".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_roster::profiles::runs::Stopped;
+
+    fn run(fixture: &str) -> Run {
+        serde_json::from_str(fixture).unwrap()
+    }
+    const PENDING: &str =
+        include_str!("../../../../roster/src/profiles/runs/fixtures/run-stop-pending.json");
+    const CONFIRMED: &str =
+        include_str!("../../../../roster/src/profiles/runs/fixtures/run-stop-confirmed.json");
+    const UNCONFIRMED: &str =
+        include_str!("../../../../roster/src/profiles/runs/fixtures/run-stop-unconfirmed.json");
+    const WITHDRAWN: &str =
+        include_str!("../../../../roster/src/profiles/runs/fixtures/run-stop-withdrawn.json");
+
+    #[test]
+    fn rows_say_who_asked_and_only_a_confirmed_stop_stopped_the_run() {
+        let pending = run(PENDING);
+        let row = active(&pending, 0.0);
+        assert_eq!(row.result, "stopping · stop requested by builder");
+        assert_eq!(row.stoppable, None);
+
+        let mut running = pending.clone();
+        running.stop_requested_at = None;
+        running.stop_requested_by = None;
+        let row = active(&running, 0.0);
+        assert_eq!(row.result, "running");
+        assert_eq!(row.stoppable.as_deref(), Some(running.run_id.as_str()));
+
+        assert!(
+            ended(&run(CONFIRMED), 0.0)
+                .result
+                .starts_with("cancelled · stopped by builder · ran ")
+        );
+        assert!(
+            ended(&run(UNCONFIRMED), 0.0)
+                .result
+                .starts_with("cancelled · stop requested by builder · ran ")
+        );
+        assert_eq!(
+            ended(&run(WITHDRAWN), 0.0).result,
+            "cancelled · stopped by you"
+        );
+    }
+
+    #[test]
+    fn a_stop_says_what_became_of_the_run() {
+        assert_eq!(
+            stop_notice(&Stopped::Accepted(run(PENDING))),
+            "Asked Review round 2, gpt-example to stop."
+        );
+        assert_eq!(
+            stop_notice(&Stopped::Accepted(run(WITHDRAWN))),
+            "Withdrew cargo build --workspace."
+        );
+        assert_eq!(
+            stop_notice(&Stopped::Ended(run(UNCONFIRMED))),
+            "Review round 2, gpt-example had already ended."
+        );
     }
 }
