@@ -641,6 +641,8 @@ impl Pane {
         if !self.visible.get() {
             return;
         }
+        // Shown again after being hidden: a new visit to the GitHub tab.
+        self.github.update(cx, |github, _| github.leave());
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();

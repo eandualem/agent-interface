@@ -68,6 +68,9 @@ pub(super) struct GitHub {
     /// Why the sign-in couldn't be started or followed; the App's
     /// changes keep theirs in `note`.
     pub(super) sign_in_note: Option<String>,
+    /// Bumped on leaving the tab: a refusal answering an earlier visit asks
+    /// no confirm.
+    visit: u64,
 }
 
 impl GitHub {
@@ -87,6 +90,7 @@ impl GitHub {
             sign_in_off: None,
             replacing_token: false,
             sign_in_note: None,
+            visit: 0,
         }
     }
 
@@ -232,6 +236,7 @@ impl GitHub {
             workflows_write: self.workflows_write,
         };
         self.replacing = None;
+        let visit = self.visit;
         self.send(
             move |connection| connection.start_bot_setup(&start),
             move |view, result, cx| match result {
@@ -241,6 +246,7 @@ impl GitHub {
                     }
                     view.show_setup(setup);
                 }
+                Err(_) if view.visit != visit => {}
                 Err(failure) => view.setup_refused(failure, Some(source)),
             },
             cx,
@@ -287,10 +293,12 @@ impl GitHub {
         self.replacing_token = false;
         self.sign_in_off = None;
         self.sign_in_note = None;
+        let visit = self.visit;
         self.send(
             move |connection| connection.start_github_sign_in(replace, &[]),
-            |view, result, cx| match result {
+            move |view, result, cx| match result {
                 Ok(sign_in) => view.sign_in = Some(sign_in),
+                Err(_) if view.visit != visit => {}
                 Err(Failure::Refused(refusal)) => match refusal.reason.as_deref() {
                     Some("credential_exists") => view.replacing_token = true,
                     // The pending one is read, and shown.
@@ -325,8 +333,9 @@ impl GitHub {
         self.reading
     }
 
-    /// Leaving the tab forgets a finished sign-in: the token may be
-    /// replaced elsewhere, such as in Settings, before it is shown again.
+    /// Leaving the tab, or the pane being hidden, ends a visit: it forgets
+    /// a finished sign-in, since the token may be replaced elsewhere, such as
+    /// in Settings, before it is shown again, and any confirm.
     pub(super) fn leave(&mut self) {
         self.note = None;
         self.sign_in_note = None;
@@ -334,6 +343,7 @@ impl GitHub {
         // after other reads were missed, it may name what changed.
         self.replacing = None;
         self.replacing_token = false;
+        self.visit += 1;
         if self
             .sign_in
             .as_ref()
