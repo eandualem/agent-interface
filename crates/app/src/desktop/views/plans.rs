@@ -1243,6 +1243,29 @@ pub(super) fn body(
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
+        (true, _, focused) if pane.quick => div()
+            .id(gpui::SharedString::from(match &frame.focus {
+                Some(focus) => format!("plans-quick-{}", focus.author),
+                None => "plans-quick".into(),
+            }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(frame.sight.handle())
+            .px(px(t.space.s16))
+            .pt(px(t.space.s2))
+            .pb(px(t.space.s16))
+            .flex()
+            .flex_col()
+            .child(plan_tree::quick_fleet(&tree, cx))
+            .when(focused.is_none(), |el| {
+                el.children(
+                    plan_tree::without_plan(&frame.without_plan())
+                        .map(|line| line.pt(px(t.space.s12))),
+                )
+            })
+            .child(plan_tree::legend_row().mt(px(t.space.s20)))
+            .into_any_element(),
         (true, _, focused) => {
             let mut column = div()
                 .w_full()
@@ -1325,6 +1348,16 @@ pub(super) fn body(
         .children(lost)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
+    if pane.quick {
+        return reports::quick_frame(
+            pane,
+            "each agent’s direction, what it is on now and what follows",
+            plan_tree::quick_controls(&tree, cx),
+            plan_tree::quick_path(&tree, cx),
+            content,
+            cx,
+        );
+    }
     reports::plain_frame(
         pane,
         reports::Reach::Column,

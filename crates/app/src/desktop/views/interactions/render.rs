@@ -485,9 +485,13 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         let card = if item.latest.is_some() {
             let mut peers: Vec<_> = item.counterparties.iter().collect();
             peers.sort_by_key(|a| (a.kind != "owner", a.kind == "unknown", actor_name(a)));
+            // The same party can be recorded under more than one actor:
+            // each name is said once.
+            let mut said = HashSet::new();
             let peers = peers
                 .into_iter()
                 .map(actor_name)
+                .filter(|name| said.insert(*name))
                 .collect::<Vec<_>>()
                 .join(", ");
             card.child(ui::text(

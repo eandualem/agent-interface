@@ -151,22 +151,14 @@ pub(super) fn render(
     let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
         ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
     };
-    let bar = div()
+    // In a narrow pane the controls drop under the name rather than cut it.
+    let controls = div()
         .flex()
+        .flex_grow(1.)
         .flex_shrink_0()
+        .justify_end()
         .items_center()
         .gap(px(t.space.s8))
-        .h(px(t.size.row + t.space.s10))
-        .px(px(t.space.s10))
-        .border_b(px(t.size.hairline))
-        .border_color(ui::rule())
-        .child(
-            ui::back_button("reader-back", page.back).on_click(cx.listener(|pane, _, _, cx| {
-                pane.close(cx);
-            })),
-        )
-        .child(mono(page.name).min_w_0().text_color(c.text))
-        .child(div().flex_1())
         .child(step("reader-previous", "chevron-up", -1, cx))
         .child(
             ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
@@ -184,6 +176,34 @@ pub(super) fn render(
                 .clone()
                 .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
         );
+    let bar = div()
+        .flex()
+        .flex_wrap()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s8))
+        .min_h(px(t.size.row + t.space.s10))
+        .py(px(t.space.s2))
+        .px(px(t.space.s10))
+        .border_b(px(t.size.hairline))
+        .border_color(ui::rule())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .max_w_full()
+                .min_w_0()
+                .child(
+                    ui::back_button("reader-back", page.back).on_click(cx.listener(
+                        |pane, _, _, cx| {
+                            pane.close(cx);
+                        },
+                    )),
+                )
+                .child(mono(page.name).min_w_0().text_color(c.text)),
+        )
+        .child(controls);
     let content: AnyElement = match page.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
             .child("Reading…")
@@ -397,15 +417,21 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
     let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
         ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
     };
-    let place = ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status);
-    let top = div()
+    let place = ui::text(
+        div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_color(c.muted),
+        &t.text.status,
+    );
+    // The name keeps its line; what follows it drops under it when the
+    // two do not fit side by side.
+    let controls = div()
         .flex()
+        .flex_grow(1.)
+        .flex_shrink_0()
         .items_center()
         .gap(px(t.space.s8))
-        .child(ui::text(
-            mono(side.name).min_w_0().text_color(c.text),
-            &t.text.group_title,
-        ))
         .map(|top| {
             if side.steps {
                 top.child(div().flex_1())
@@ -413,7 +439,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                     .child(step("reader-previous", "chevron-up", -1, cx))
                     .child(step("reader-next", "chevron-down", 1, cx))
             } else {
-                top.child(place.flex_1().flex_shrink(1.).min_w_0().child(side.place))
+                top.child(place.child(side.place)).child(div().flex_1())
             }
         })
         .children(copy)
@@ -422,6 +448,17 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 .clone()
                 .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
         );
+    let top = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(t.space.s12))
+        .gap_y(px(t.space.s6))
+        .child(ui::text(
+            mono(side.name).max_w_full().text_color(c.text),
+            &t.text.group_title,
+        ))
+        .child(controls);
     let content: AnyElement = match side.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
             .child("Reading…")

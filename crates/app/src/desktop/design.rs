@@ -663,6 +663,8 @@ fn lift(design: &Design) -> Colors {
         selected: over(page, c.text, 0.1),
         line: over(page, white, 0.08),
         line_strong: over(page, white, 0.12),
+        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        muted: over(c.muted, c.text, 0.1),
         ..c.clone()
     }
 }
