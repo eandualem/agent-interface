@@ -93,20 +93,18 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
         .children(after)
 }
 
-/// The view's header, then the reader in place of its list.
-pub(super) fn render(
+/// Copy Markdown, once the text is read: it copies exactly what was read.
+fn copy(
     pane: &ViewPane,
-    header: Div,
-    page: Page<'_>,
+    text: &Text<'_>,
     cx: &mut Context<ViewPane>,
-) -> AnyElement {
+) -> Option<gpui::Stateful<Div>> {
     let (t, c) = (tokens(), colors());
-    // Copy exactly what was read.
-    let source = match page.text {
-        Text::Ready(text) => Some(text.clone()),
+    let source = match text {
+        Text::Ready(text) => Some((*text).clone()),
         _ => None,
     };
-    let copy = source.map(|source| {
+    source.map(|source| {
         ui::button(
             "reader-copy",
             if pane.copied {
@@ -138,7 +136,18 @@ pub(super) fn render(
             })
             .detach();
         }))
-    });
+    })
+}
+
+/// The view's header, then the reader in place of its list.
+pub(super) fn render(
+    pane: &ViewPane,
+    header: Div,
+    page: Page<'_>,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let copy = copy(pane, &page.text, cx);
     let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
         ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
     };
@@ -213,7 +222,8 @@ pub(super) fn render(
     if pane.conversation.is_some() {
         hints.push(("C", "conversation"));
     }
-    let footer = ui::view_footer(&hints, "read-only");
+    // A quick view has no hints.
+    let footer = (!pane.quick).then(|| ui::view_footer(&hints, "read-only"));
     div()
         .size_full()
         .flex()
@@ -233,9 +243,251 @@ pub(super) fn render(
                         .flex()
                         .flex_col()
                         .child(body)
-                        .child(footer),
+                        .children(footer),
                 )
                 .children(pane.conversation.clone()),
         )
+        .into_any_element()
+}
+
+/// The document open beside a quick view's list.
+pub(super) struct Side<'a> {
+    pub name: String,
+    /// What it is and its place in the list, such as "shared skill · 3 of 24".
+    pub place: String,
+    /// Whether previous and next stand beside the place.
+    pub steps: bool,
+    /// Whom it reaches: a word, then pills.
+    pub given: Div,
+    /// The card under that, such as its summary.
+    pub card: Option<Div>,
+    pub text: Text<'a>,
+    pub frame: Option<Frame<'a>>,
+    /// What closes it, such as Delete for a policy of the owner's own.
+    pub foot: Option<Div>,
+}
+
+/// A quick view's list `width` wide, with its rule, beside `side`.
+pub(super) fn split(list: impl IntoElement, width: f32, side: AnyElement) -> Div {
+    div()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(
+            div()
+                .relative()
+                .w(px(width))
+                .flex_shrink_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .border_r(px(tokens().size.hairline))
+                .border_color(ui::rule())
+                .child(list),
+        )
+        .child(side)
+}
+
+/// A quick view's list column under what stays at its top, such as its
+/// search: the rest scrolls.
+pub(super) fn list_column(id: &'static str, top: Div, rows: Div) -> Div {
+    let t = tokens();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            top.flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(t.space.s6))
+                .px(px(t.space.s8))
+                .pt(px(t.space.s10))
+                .pb(px(t.space.s2)),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(t.space.s8))
+                .pb(px(t.space.s10))
+                .child(rows.flex().flex_col()),
+        )
+}
+
+/// A quick view's search frame around `field`, with `hint` while it is empty.
+pub(super) fn search(
+    field: &gpui::Entity<crate::desktop::name::NameField>,
+    hint: &'static str,
+    cx: &gpui::App,
+) -> Div {
+    ui::filter_frame()
+        .w_full()
+        .child(super::connections::hinted(field, hint, cx))
+}
+
+/// The heading of a group in a quick view's list.
+pub(super) fn list_heading(label: impl IntoElement, note: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .px(px(t.space.s8))
+            .pt(px(t.space.s10))
+            .pb(px(t.space.s4))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .overflow_hidden()
+    .child(label)
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(note),
+    )
+}
+
+/// A row of a quick view's list: a name in mono, the chosen one on the
+/// selected ground.
+pub(super) fn list_row(
+    id: impl Into<gpui::SharedString>,
+    name: impl Into<gpui::SharedString>,
+    chosen: bool,
+    failed: bool,
+) -> gpui::Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id.into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.quick_list_row))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.row))
+            .cursor_pointer()
+            .when(chosen, |el| el.bg(c.selected))
+            .when(!chosen, |el| el.hover(|el| el.bg(colors().hover))),
+        &t.text.row,
+    )
+    .child(
+        mono(name.into())
+            .min_w_0()
+            .text_color(match (failed, chosen) {
+                (true, _) => c.attention_text,
+                (false, true) => c.text,
+                (false, false) => c.text_2,
+            }),
+    )
+}
+
+/// The document open beside a quick view's list.
+pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let copy = copy(pane, &side.text, cx);
+    let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
+        ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
+    };
+    let place = ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status);
+    let top = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .child(ui::text(
+            mono(side.name).min_w_0().text_color(c.text),
+            &t.text.group_title,
+        ))
+        .map(|top| {
+            if side.steps {
+                top.child(div().flex_1())
+                    .child(place.font_family(t.font.mono.clone()).child(side.place))
+                    .child(step("reader-previous", "chevron-up", -1, cx))
+                    .child(step("reader-next", "chevron-down", 1, cx))
+            } else {
+                top.child(place.flex_1().flex_shrink(1.).min_w_0().child(side.place))
+            }
+        })
+        .children(copy)
+        .children(
+            pane.conversation
+                .clone()
+                .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
+        );
+    let content: AnyElement = match side.text {
+        Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
+            .child("Reading…")
+            .into_any_element(),
+        Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
+            .child(error)
+            .into_any_element(),
+        Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
+            .child(note)
+            .into_any_element(),
+        Text::Ready(text) => match &side.frame {
+            Some(frame) => framed(frame, pane, cx).into_any_element(),
+            None => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .child(markdown::render(&markdown::document(text), pane, cx))
+                .into_any_element(),
+        },
+    };
+    let column = div()
+        .id("reader-side")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .px(px(t.space.s24))
+        .pt(px(t.space.s16))
+        .pb(px(t.space.s18))
+        .child(top)
+        .child(
+            ui::text(
+                div()
+                    .mt(px(t.space.s10))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child(side.given),
+        )
+        .children(side.card.map(|card| div().mt(px(t.space.s16)).child(card)))
+        .child(div().mt(px(t.space.s20)).child(content))
+        .children(side.foot.map(|foot| {
+            ui::text(
+                div()
+                    .mt(px(t.space.s24))
+                    .pt(px(t.space.s14))
+                    .border_t(px(t.size.hairline))
+                    .border_color(ui::rule())
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child(foot)
+        }));
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .child(column)
+        .children(pane.conversation.clone())
         .into_any_element()
 }

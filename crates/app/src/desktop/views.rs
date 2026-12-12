@@ -371,6 +371,15 @@ pub(super) struct ViewPane {
     copied: bool,
     /// The tag whose agents the tags view lists in place of its cards.
     carriers_of: Option<String>,
+    /// Where the skills a quick Skills view lists live.
+    shelf: skills::Shelf,
+    /// The audience a quick Policies view lists the policies of, and
+    /// whether its menu is open.
+    audience: Option<views::Scope>,
+    audience_menu: bool,
+    /// The width a quick view's body was last drawn at: wide enough, it
+    /// shows its list and what it opens side by side.
+    split: listing::Width,
     selection: RefCell<selection::Selection>,
     reports: reports::State,
     additions: additions::State,
@@ -1163,6 +1172,10 @@ impl ViewPane {
             open: None,
             copied: false,
             carriers_of: None,
+            shelf: skills::Shelf::default(),
+            audience: None,
+            audience_menu: false,
+            split: listing::Width::default(),
             selection: RefCell::default(),
             reports: reports::State::default(),
             additions: additions::State::default(),
@@ -1329,8 +1342,16 @@ impl ViewPane {
             pane.access = Some(access);
             return pane;
         }
-        if matches!(pane.view.kind, ViewKind::Skills | ViewKind::Reports) {
-            let field = cx.new(|cx| NameField::filter(window, cx));
+        if matches!(
+            pane.view.kind,
+            ViewKind::Skills | ViewKind::Policies | ViewKind::Reports
+        ) {
+            // Skills and Policies draw their search in their own frame.
+            let kind = pane.view.kind;
+            let field = cx.new(|cx| match kind {
+                ViewKind::Reports => NameField::filter(window, cx),
+                _ => NameField::bare_filter(window, cx),
+            });
             pane._search
                 .push(cx.subscribe(&field, |pane, _, event, cx| {
                     match event {
@@ -1860,7 +1881,7 @@ impl ViewPane {
     fn targets(&self) -> Vec<Target> {
         match &self.data {
             Some(Data::Skills(library)) => skills::targets(self, library),
-            Some(Data::Policies(library)) => policies::targets(library),
+            Some(Data::Policies(library)) => policies::targets(self, library),
             Some(Data::Agent(agent)) => agent::targets(self, agent),
             _ => Vec::new(),
         }
@@ -2258,6 +2279,36 @@ impl ViewPane {
         .detach();
     }
 
+    /// Whether a quick Skills or Policies view shows its list and what it
+    /// opens side by side: once it is drawn wide enough for both.
+    fn split_shown(&self) -> bool {
+        self.quick
+            && matches!(self.view.kind, ViewKind::Skills | ViewKind::Policies)
+            && self.split.get() >= tokens().size.quick_split
+    }
+
+    /// List the skills that live in `shelf`, with its first open.
+    fn choose_shelf(&mut self, shelf: skills::Shelf, cx: &mut Context<Self>) {
+        if self.shelf != shelf {
+            self.shelf = shelf;
+            self.open = None;
+            self.copied = false;
+            cx.notify();
+        }
+    }
+
+    /// List only the policies `audience` is given, with the first open
+    /// unless the one open is among them.
+    fn choose_audience(&mut self, audience: Option<views::Scope>, cx: &mut Context<Self>) {
+        self.audience = audience;
+        self.audience_menu = false;
+        let open = self.open.as_ref().map(|open| open.target.clone());
+        if open.is_some_and(|open| !self.targets().contains(&open)) {
+            self.open = None;
+        }
+        cx.notify();
+    }
+
     /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.leave_warned = false;
@@ -2453,6 +2504,20 @@ impl ViewPane {
                 return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
             return self.leave_on(key, cx);
+        }
+        // Beside its list, the open document is the list's choice: Escape
+        // closes the quick view.
+        if self.split_shown() {
+            match key.key.as_str() {
+                "[" => self.step(-1, cx),
+                "]" => self.step(1, cx),
+                "escape" if self.audience_menu => {
+                    self.audience_menu = false;
+                    cx.notify();
+                }
+                _ => return self.leave_on(key, cx),
+            }
+            return true;
         }
         match key.key.as_str() {
             "escape" => self.close(cx),
@@ -2799,6 +2864,9 @@ impl ViewPane {
             .flex()
             .flex_col()
             .bg(c.surface)
+            .when(self.quick, |el| {
+                el.child(listing::measure(&self.split, &cx.entity()))
+            })
             .child(
                 div()
                     .w_full()
