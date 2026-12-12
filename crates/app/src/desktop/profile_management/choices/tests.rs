@@ -572,8 +572,11 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    form.read_with(cx, |view, _| {
+    form.update_in(cx, |view, _, cx| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
+        assert_eq!(view.runtime.as_deref(), Some("opencode"));
+        // Arrow keys must not switch back to the local machine's Codex.
+        view.step_tool(1, cx);
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
     });
 }

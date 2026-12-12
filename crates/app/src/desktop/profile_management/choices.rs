@@ -561,7 +561,7 @@ impl Form {
 
     /// Choose the previous or next tool that can run.
     fn step_tool(&mut self, step: isize, cx: &mut Context<Self>) {
-        let State::Ready { catalog, .. } = &self.state else {
+        let Some(catalog) = self.catalog() else {
             return;
         };
         let ready: Vec<String> = catalog
