@@ -25,7 +25,10 @@ impl Target {
     }
 
     fn current(&self, browser: &Browser, cx: &App) -> Option<peer_rows::Entry> {
-        if browser.connections_collapsed || !browser.creation_is_current(&self.origin) {
+        if browser.railed()
+            || browser.connections_collapsed
+            || !browser.creation_is_current(&self.origin)
+        {
             return None;
         }
         let space = browser.connections_workspace()?;
@@ -567,6 +570,22 @@ mod tests {
                     .is_some_and(|r| r.name.as_deref() == Some("Harbor"))
         });
         assert!(!window.read_with(&vcx, |b, _| b.has_connections()).unwrap());
+        // Another window can collapse navigation while the field has focus.
+        window
+            .update(&mut vcx, |b, w, cx| {
+                b.peer_action(&target, Action::Rename, w, cx)
+            })
+            .unwrap();
+        vcx.refresh().unwrap();
+        assert!(
+            window
+                .read_with(&vcx, |b, _| b.peer_edit.is_some())
+                .unwrap()
+        );
+        crate::desktop::settings::set_sidebar_collapsed(true);
+        vcx.refresh().unwrap();
+        wait_until(&mut vcx, window, |b, _| b.peer_edit.is_none());
+        crate::desktop::settings::set_sidebar_collapsed(false);
         close_browser(window, &mut vcx);
     }
 }

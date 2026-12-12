@@ -510,7 +510,7 @@ impl Browser {
 
     /// Whether the panel shows as its rail: collapsed, and not naming a
     /// workspace or tab, which takes the whole panel until it ends.
-    fn railed(&self) -> bool {
+    pub(super) fn railed(&self) -> bool {
         settings::sidebar_collapsed() && self.editing.is_none()
     }
 
