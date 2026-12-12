@@ -1,4 +1,5 @@
 use super::*;
+use crate::profiles::access::Failure;
 use crate::profiles::secrets::tests::served;
 use serde_json::{Value as Json, json};
 
@@ -7,6 +8,12 @@ fn fixture(name: &str) -> Json {
     serde_json::from_str(match name {
         "runs" => include_str!("fixtures/runs.json"),
         "run" => include_str!("fixtures/run.json"),
+        "run-stop-pending" => include_str!("fixtures/run-stop-pending.json"),
+        "run-stop-confirmed" => include_str!("fixtures/run-stop-confirmed.json"),
+        "run-stop-unconfirmed" => include_str!("fixtures/run-stop-unconfirmed.json"),
+        "run-stop-withdrawn" => include_str!("fixtures/run-stop-withdrawn.json"),
+        "error-run-ended" => include_str!("fixtures/error-run-ended.json"),
+        "error-run-not-found" => include_str!("fixtures/error-run-not-found.json"),
         _ => panic!("no fixture {name}"),
     })
     .unwrap()
@@ -141,6 +148,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
         progress: None,
         session: session.map(str::to_owned),
         review: None,
+        stop_requested_by: None,
+        stop_requested_at: None,
+        stop_confirmed_at: None,
     };
 
     // Run::view only accepts `run-<own_run_id>` (rejecting other IDs or non-view sessions).
@@ -285,4 +295,70 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert!(requests[4].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
     assert!(requests[5].starts_with(&format!("GET /api/runs/{THIRD} HTTP/1.1\r\n")));
     assert!(requests[8].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
+}
+
+const AGENT: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b";
+
+#[test]
+fn stopping_a_run_reads_who_asked_and_whether_it_was_confirmed() {
+    let (connection, server) = served(vec![
+        (200, fixture("run-stop-pending")),
+        (409, fixture("error-run-ended")),
+        (404, fixture("error-run-not-found")),
+    ]);
+    let Stopped::Accepted(pending) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("a running run is accepted");
+    };
+    let by = pending.stop_requested_by.unwrap();
+    assert_eq!(
+        (by.kind, by.name.as_deref()),
+        (RequesterKind::Agent, Some("builder"))
+    );
+    assert_eq!(
+        pending.stop_requested_at.as_deref(),
+        Some("2026-11-10T10:16:00Z")
+    );
+    assert_eq!(pending.stop_confirmed_at, None);
+    let Stopped::Ended(ended) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("an ended run comes back as it ended");
+    };
+    assert_eq!(
+        ended.stop_confirmed_at.as_deref(),
+        Some("2026-11-10T10:16:06Z")
+    );
+    let Err(Failure::Refused(refusal)) = connection.stop_run("builder", AGENT, BUILD) else {
+        panic!("another agent's run is refused with the service's words");
+    };
+    assert_eq!(refusal.code, "not_found");
+    let requests = server.join().unwrap();
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")
+        || request.starts_with(&format!(
+            "POST /api/agents/builder/runs/{BUILD}/stop?expected_registration_id={AGENT} HTTP/1.1\r\n"
+        ))));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.starts_with("POST "))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn an_unconfirmed_stop_and_a_withdrawn_queued_run_read_apart() {
+    let unconfirmed: Run = serde_json::from_value(fixture("run-stop-unconfirmed")).unwrap();
+    assert!(unconfirmed.stop_requested_at.is_some() && unconfirmed.stop_confirmed_at.is_none());
+    let withdrawn: Run = serde_json::from_value(fixture("run-stop-withdrawn")).unwrap();
+    let by = withdrawn.stop_requested_by.unwrap();
+    assert_eq!((by.kind, by.name), (RequesterKind::Owner, None));
+    assert!(withdrawn.stop_confirmed_at.is_some());
+    // An unknown kind or a mistyped requester never hides the run.
+    let mut odd = fixture("run-stop-pending");
+    odd["stop_requested_by"] = json!({"kind": "robot"});
+    let odd: Run = serde_json::from_value(odd).unwrap();
+    assert_eq!(odd.stop_requested_by.unwrap().kind, RequesterKind::Unknown);
+    let mut mistyped = fixture("run-stop-pending");
+    mistyped["stop_requested_by"] = json!("builder");
+    let mistyped: Run = serde_json::from_value(mistyped).unwrap();
+    assert_eq!(mistyped.stop_requested_by, None);
 }

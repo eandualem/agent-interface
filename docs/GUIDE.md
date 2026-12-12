@@ -256,8 +256,9 @@ when that name is taken) before this copy saves.
 Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
-dot) when you are away from the app but reachable through Telegram or another
-channel, or **Quiet** (moon) when you are unavailable. Click it to
+dot) when you are away from the app and supervisors can contact you through
+configured channels, such as Telegram, when a decision needs your attention, or
+**Quiet** (moon) when you are unavailable and nothing is forwarded. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one
 profile and Quiet in another, and the row follows a change made
 elsewhere, such as with `backbone presence`. The app never guesses your
