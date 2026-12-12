@@ -3,16 +3,33 @@ use super::card::{self, LOCAL_AGENT};
 use super::rules;
 use super::*;
 use crate::desktop::peer_inbox::{Inbox, Selection, Summary, Updated, failure};
-use crate::desktop::views::clock::Local;
+use crate::desktop::views::clock::{Local, epoch};
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
 use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
+mod gate;
+mod page;
+mod rename;
+mod render;
+
+pub(super) use gate::ProGate;
+pub(super) use rename::{Rename, RenameState, Renaming};
+pub(in crate::desktop) use render::peer_mark;
+pub(super) use render::tip;
+use render::{in_thread, oldest_shown};
+
 #[derive(Clone)]
 pub(super) enum Change {
-    Invite(String),
-    Answer(String, bool),
+    /// Ask a profile to connect, with the owner's own name for it.
+    Invite(String, Option<String>),
+    /// Accept or decline a request to this profile; an accept may name it.
+    Answer(String, bool, Option<String>),
+    /// Withdraw a request this profile sent, by its request ID.
+    Withdraw(String),
+    /// Remove a request or connection that ended from the list.
+    Remove(Selection),
     Gates(String, Vec<(Direction, Policy, String)>),
     Review(Box<api::Message>, DecisionKind),
     Disconnect(String),
@@ -45,8 +62,8 @@ pub(super) enum DecisionKind {
 impl Change {
     fn belongs_to(&self, selected: Option<&Selection>) -> bool {
         match (self, selected) {
-            (Self::Invite(_), _) => true,
-            (Self::Answer(request, _), Some(Selection::Request(current))) => request == current,
+            // A request names its own target, so the list answers it too.
+            (Self::Invite(..) | Self::Answer(..) | Self::Withdraw(_) | Self::Remove(_), _) => true,
             (Self::Disconnect(g) | Self::Gates(g, _), Some(Selection::Peer(current))) => {
                 g == &current.generation
             }
@@ -59,12 +76,18 @@ impl Change {
     }
     fn target(&self, overview: &api::Overview) -> Option<Selection> {
         match self {
-            Self::Invite(_) => None,
-            Self::Answer(request, _) => overview
+            Self::Invite(..) => None,
+            Self::Answer(request, ..) => overview
                 .invitations
                 .iter()
                 .any(|r| &r.request_id == request && r.state != "accepted")
                 .then(|| Selection::Request(request.clone())),
+            Self::Withdraw(request) => overview
+                .invitations
+                .iter()
+                .any(|r| &r.request_id == request && r.state == "pending")
+                .then(|| Selection::Request(request.clone())),
+            Self::Remove(selection) => removable(overview, selection).then(|| selection.clone()),
             Self::Disconnect(g) | Self::Gates(g, _) => overview
                 .connections
                 .iter()
@@ -86,12 +109,17 @@ impl Change {
     fn still_pending(&self, snapshot: &Snapshot) -> bool {
         let overview = &snapshot.summary.overview;
         match self {
-            Self::Invite(_) => true,
-            Self::Answer(request, _) => overview.invitations.iter().any(|r| {
+            // Sent once the overview lists the request to that profile.
+            Self::Invite(id, _) => !overview.invitations.iter().any(|r| {
+                &r.peer_id == id && r.direction == Direction::Outgoing && r.state == "pending"
+            }),
+            Self::Answer(request, ..) => overview.invitations.iter().any(|r| {
                 &r.request_id == request
                     && r.direction == Direction::Incoming
                     && r.state == "pending"
             }),
+            Self::Withdraw(request) => sent_and_waiting(overview, request),
+            Self::Remove(selection) => removable(overview, selection),
             Self::Disconnect(g) => overview
                 .connections
                 .iter()
@@ -173,19 +201,30 @@ impl Change {
                 .find(|p| p.connection.generation == g)
                 .map_or_else(
                     || "this connection".to_owned(),
-                    |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                    |p| known_as(p.name(), &p.connection.peer_id),
+                )
+        };
+        let by_request = |request: &str| {
+            overview
+                .and_then(|o| o.invitations.iter().find(|r| r.request_id == request))
+                .map_or_else(
+                    || "this profile".to_owned(),
+                    |r| known_as(r.name(), &r.peer_id),
                 )
         };
         match self {
-            Self::Invite(id) => format!("Connection request to {}", known_as(None, id)),
-            Self::Answer(request, _) => {
-                let name = overview
-                    .and_then(|o| o.invitations.iter().find(|r| &r.request_id == request))
-                    .map_or_else(
-                        || "this profile".to_owned(),
-                        |r| known_as(r.display_name.as_deref(), &r.peer_id),
-                    );
-                format!("Answer to {name}")
+            Self::Invite(id, name) => {
+                format!("Connection request to {}", known_as(name.as_deref(), id))
+            }
+            Self::Answer(request, ..) => format!("Answer to {}", by_request(request)),
+            Self::Withdraw(request) => {
+                format!("Withdrawing the request to {}", by_request(request))
+            }
+            Self::Remove(Selection::Request(request)) => {
+                format!("Removing {} from the list", by_request(request))
+            }
+            Self::Remove(Selection::Peer(g)) => {
+                format!("Removing {} from the list", by_generation(&g.generation))
             }
             Self::Disconnect(g) => format!("Disconnect from {}", by_generation(g)),
             Self::Gates(g, _) => format!("Gate change for {}", by_generation(g)),
@@ -195,7 +234,7 @@ impl Change {
                     .find(|p| p.connection == share.connection)
                     .map_or_else(
                         || known_as(None, &share.connection.peer_id),
-                        |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                        |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 let what = share_noun(share.kind);
                 let at = rules::clock(&share.submitted_at);
@@ -215,7 +254,7 @@ impl Change {
                     .find(|p| p.connection == m.connection)
                     .map_or_else(
                         || known_as(None, &m.connection.peer_id),
-                        |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                        |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 format!(
                     "Decision on the {} message {} {name}",
@@ -231,8 +270,13 @@ impl Change {
 
     fn send(&self, connection: &Connection, key: &str) -> Result<(), AddError> {
         match self {
-            Self::Invite(id) => connection.invite_peer(id, key).map(drop),
-            Self::Answer(id, accept) => connection.answer_peer(id, *accept, key).map(drop),
+            Self::Invite(id, name) => connection.invite_peer(id, name.as_deref(), key).map(drop),
+            Self::Answer(id, accept, name) => connection
+                .answer_peer(id, *accept, name.as_deref(), key)
+                .map(drop),
+            Self::Withdraw(id) => connection.withdraw_peer_request(id, key).map(drop),
+            Self::Remove(Selection::Request(id)) => connection.remove_peer_request(id, key),
+            Self::Remove(Selection::Peer(g)) => connection.remove_peer(&g.generation, key),
             Self::Gates(generation, changes) => {
                 for (direction, policy, key) in changes {
                     connection.set_peer_gate(generation, *direction, *policy, key)?;
@@ -323,6 +367,10 @@ pub(super) enum Form {
     Decline(api::Message),
     Revise(api::Message),
     Disconnect(String),
+    /// Ask before withdrawing the request with this ID.
+    Withdraw(String),
+    /// Ask before removing an ended request or connection from the list.
+    Remove(Selection),
     /// Confirm declining or deleting a share from the peer.
     Share(api::Share, ShareAction),
     /// Choose the agent that owns a kept Sheet.
@@ -548,6 +596,21 @@ fn on_card(action: &Change, shown: &Snapshot, selected: Option<&Selection>) -> b
     }
 }
 
+/// An action's result atop the column.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Notice {
+    pub text: String,
+    /// What happened as asked, said quietly; otherwise a refusal or a
+    /// failure, in the attention tint.
+    pub calm: bool,
+}
+
+impl Notice {
+    fn refused(text: String) -> Self {
+        Self { text, calm: false }
+    }
+}
+
 struct PendingRetry {
     action: Change,
     key: String,
@@ -582,11 +645,12 @@ pub(super) struct Live {
     stream_ok: bool,
     reading: bool,
     dirty: bool,
-    sending: bool,
+    pub(super) sending: bool,
     retry: Option<PendingRetry>,
     status: Option<String>,
-    /// A refused action: shown until dismissed, without pausing the pane.
-    notice: Option<String>,
+    /// An action's result: shown atop the column until dismissed, without
+    /// pausing the pane.
+    notice: Option<Notice>,
     read_at: Option<String>,
     older_loading: bool,
     oldest: Option<String>,
@@ -658,12 +722,49 @@ impl Pane {
         }
     }
 
-    /// When the shown records were read from Agent Backbone, for the view's
-    /// header; nothing in the preview or before the first read.
-    pub(super) fn read_at(&self) -> Option<&str> {
+    /// The note at the right of the view's header: Preview over sample
+    /// records, when the shown records were read while updates arrive, or
+    /// when they were last read once updates stopped.
+    pub(super) fn header_note(&self) -> Option<Div> {
+        if self.preview.is_some() {
+            return Some(ui::tag("Preview", ui::Tone::Quiet));
+        }
         let at = self.live.read_at.as_deref()?;
-        (self.preview.is_none() && self.live.stream_ok && self.live.snapshot.is_some())
-            .then_some(at)
+        self.live.snapshot.as_ref()?;
+        if self.live.stream_ok {
+            return Some(ui::live_read_note(at));
+        }
+        let (t, c) = (tokens(), colors());
+        Some(
+            ui::text(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child(
+                div()
+                    .size(px(t.size.dot))
+                    .rounded_full()
+                    .border(px(t.size.hairline))
+                    .border_color(c.muted),
+            )
+            .child(format!("Last read {at}")),
+        )
+    }
+
+    /// The records shown with their counts: the preview's, or the
+    /// service's last read.
+    pub(super) fn summary(&self) -> Option<Arc<Summary>> {
+        match &self.preview {
+            Some(sample) => Some(Arc::new(Summary::with_counts(
+                sample.overview.clone(),
+                sample.counts(),
+            ))),
+            None => Some(self.live.snapshot.as_ref()?.summary.clone()),
+        }
     }
 
     pub(in crate::desktop) fn pick_peer(&mut self, target: Selection, cx: &mut Context<Self>) {
@@ -673,21 +774,96 @@ impl Pane {
         self.pick(Some(target), cx);
     }
 
-    /// Open the connect popover, as the panel's "Connect a profile" asks.
+    /// The sidebar can open the question, never submit the change.
+    pub(in crate::desktop) fn ask_disconnect(
+        &mut self,
+        peer: api::Generation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inbox = self.live.inbox.read(cx);
+        // A new pane gets its first stream update after this draw. Check
+        // the shared inbox directly without replacing a pending operation.
+        // A previous history error can block submission, not this question.
+        if self.live.sending
+            || self.live.retry.is_some()
+            || inbox.error.is_some()
+            || !inbox.summary.as_ref().is_some_and(|s| {
+                s.overview
+                    .connections
+                    .iter()
+                    .any(|p| p.connection == peer && p.state == "connected")
+            })
+        {
+            return;
+        }
+        self.pick_peer(Selection::Peer(peer.clone()), cx);
+        self.show_form(Form::Disconnect(peer.generation), window, cx);
+    }
+
+    /// Open the connect popover on the list, as the panel's "Connect a
+    /// profile" asks.
     pub(in crate::desktop) fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() {
             self.preview(false, cx);
         }
+        if self.live.selected.is_some() {
+            self.cursor = self.live.selected.clone();
+            self.pick(None, cx);
+        }
+        self.connect_failure = None;
         self.show_form(Form::Connect, window, cx);
     }
 
-    /// Open the connect popover with `peer_id` filled in, for a connection
-    /// that ended and can only be requested again.
-    fn connect_again(&mut self, peer_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the connect popover on the list with `peer_id` filled in, for a
+    /// request or connection that ended and can only be asked again.
+    pub(super) fn connect_again(
+        &mut self,
+        peer_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // As the pane's other Connect controls: a preview stays a preview.
+        if self.live.selected.is_some() {
+            self.cursor = self.live.selected.clone();
+            self.pick(None, cx);
+        }
+        self.connect_failure = None;
         self.show_form(Form::Connect, window, cx);
         self.input
             .update(cx, |field, cx| field.set_value(peer_id, cx));
+    }
+
+    /// Close the connect popover, giving up a request whose reply was lost
+    /// or that was refused; one still going stays.
+    pub(super) fn close_connect(&mut self, cx: &mut Context<Self>) {
+        if self.sending_request() {
+            return;
+        }
+        if self
+            .live
+            .retry
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.action, Change::Invite(..)))
+        {
+            self.live.retry = None;
+        }
+        self.connect_failure = None;
+        self.close_gate();
+        if self.connecting() {
+            self.live.form = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether a connection request is going now.
+    pub(super) fn sending_request(&self) -> bool {
+        self.live.sending
+            && self
+                .live
+                .retry
+                .as_ref()
+                .is_some_and(|pending| matches!(pending.action, Change::Invite(..)))
     }
 
     pub(in crate::desktop) fn needs_review(&self, cx: &gpui::App) -> bool {
@@ -713,7 +889,9 @@ impl Pane {
             self.live.dirty = true;
             return;
         }
-        let Some(summary) = self.live.inbox.read(cx).summary.clone() else {
+        let inbox = self.live.inbox.read(cx);
+        let summary_read = inbox.summary_read;
+        let Some(summary) = inbox.summary.clone() else {
             return;
         };
         let connection = self.live.connection.clone();
@@ -732,12 +910,22 @@ impl Pane {
                 if live.selected == expected && live.stream_ok {
                     match result {
                         Ok(snapshot) => {
+                            // A later edit can supersede our save before we ever read it.
+                            // Judge the overview we actually used, not a newer one in the inbox.
+                            if matches!(pane.renaming.as_ref().map(|r| &r.state),
+                                Some(RenameState::Saved { after_read, .. }) if summary_read > *after_read)
+                            {
+                                pane.renaming = None;
+                            }
                             let connected = |id: &str| {
                                 snapshot.summary.overview.connections.iter().any(|p| {
                                     p.connection.generation == id && p.state == "connected"
                                 })
                             };
+                            let overview = &snapshot.summary.overview;
                             if matches!(&live.form, Some(Form::Disconnect(id)) if !connected(id))
+                                || matches!(&live.form, Some(Form::Withdraw(id)) if !sent_and_waiting(overview, id))
+                                || matches!(&live.form, Some(Form::Remove(selection)) if !removable(overview, selection))
                                 || matches!(&live.form, Some(Form::Decline(m) | Form::Revise(m)) if !connected(&m.connection.generation))
                                 // A share's confirmation goes once its share
                                 // no longer offers that choice.
@@ -758,6 +946,15 @@ impl Pane {
                                 .is_some_and(|pending| !pending.action.still_pending(&snapshot))
                             {
                                 live.retry = None;
+                            }
+                            // A request shown that is no longer listed.
+                            if matches!(live.selected, Some(Selection::Request(_)))
+                                && snapshot.selection.is_none()
+                            {
+                                live.notice = Some(Notice {
+                                    text: "That request no longer exists.".into(),
+                                    calm: true,
+                                });
                             }
                             live.selected = snapshot.selection.clone();
                             live.snapshot = Some(snapshot);
@@ -780,7 +977,95 @@ impl Pane {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn share_ready_for_test(&self, share_id: &str) -> bool {
+        self.live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .is_some_and(|page| page.items.iter().any(|item| item.share_id == share_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn keep_share_as_document_for_test(
+        &mut self,
+        share_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(share) = self
+            .live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .and_then(|page| page.items.iter().find(|item| item.share_id == share_id))
+            .cloned()
+        else {
+            return false;
+        };
+        if !keepable(&share) {
+            return false;
+        }
+        self.decide(Change::KeepAs(Box::new(share), None), window, cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn share_kept_document_id_for_test(
+        &self,
+        share_id: &str,
+    ) -> Option<String> {
+        if self.live.sending {
+            return None;
+        }
+        let share = self
+            .live
+            .snapshot
+            .as_ref()?
+            .shares
+            .as_ref()?
+            .items
+            .iter()
+            .find(|item| item.share_id == share_id)?;
+        match share.kept_as.as_ref()? {
+            api::KeptAs::Document { document_id } => Some(document_id.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop::views) fn open_kept_document_for_test(
+        &mut self,
+        share_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(link) = self
+            .live
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.shares.as_ref())
+            .and_then(|page| page.items.iter().find(|item| item.share_id == share_id))
+            .and_then(kept_link)
+        else {
+            return false;
+        };
+        cx.emit(OpenKept(link));
+        true
+    }
+
     pub(super) fn pick(&mut self, target: Option<Selection>, cx: &mut Context<Self>) {
+        // Leaving a name field saves it; one that was not saved closes.
+        if matches!(
+            self.renaming.as_ref().map(|r| &r.state),
+            Some(RenameState::Failed(_))
+        ) {
+            self.renaming = None;
+        }
+        self.commit_rename(cx);
+        // A request to accept starts with no name.
+        if target.is_some() {
+            self.name_input.update(cx, |field, cx| field.clear(cx));
+        }
         self.live.oldest = None;
         self.live.selected = target;
         self.live.form = None;
@@ -806,6 +1091,7 @@ impl Pane {
             return;
         }
         self.live.notice = None;
+        self.connect_failure = None;
         self.live.retry = Some(PendingRetry {
             action,
             key: request_key(),
@@ -823,8 +1109,35 @@ impl Pane {
             return;
         }
         match action {
-            Change::Invite(id) => sample.invite(&id),
-            Change::Answer(request, accept) => sample.answer(&request, accept),
+            Change::Invite(id, name) => {
+                sample.invite(&id, name);
+                self.focus_new = Some(id);
+                self.needs_you = false;
+                self.filter.update(cx, |field, cx| field.clear(cx));
+            }
+            Change::Answer(request, accept, name) => {
+                if !accept {
+                    self.live.notice = Some(declined(&sample.overview, &request));
+                }
+                sample.answer(&request, accept, name);
+                if !accept && self.live.selected == Some(Selection::Request(request)) {
+                    self.live.selected = None;
+                }
+            }
+            Change::Withdraw(request) => {
+                self.live.notice = Some(withdrawn(&sample.overview, &request));
+                sample.withdraw(&request);
+                if self.live.selected == Some(Selection::Request(request)) {
+                    self.live.selected = None;
+                }
+            }
+            Change::Remove(selection) => {
+                self.live.notice = Some(removed(&sample.overview, &selection));
+                sample.remove(&selection);
+                if self.live.selected.as_ref() == Some(&selection) {
+                    self.live.selected = None;
+                }
+            }
             Change::Gates(generation, changes) => {
                 for (direction, policy, _) in changes {
                     sample.set_gate(&generation, direction, policy);
@@ -888,9 +1201,29 @@ impl Pane {
                 .as_ref()
                 .map(|snapshot| &snapshot.summary.overview),
         );
-        let invite = matches!(change, Change::Invite(_));
+        let invite = match &change {
+            Change::Invite(id, _) => Some(id.clone()),
+            _ => None,
+        };
+        // A decline, a withdraw or a removal, from the list or its page,
+        // says so once it is done.
+        let closed = match &change {
+            Change::Answer(request, false, _) => self
+                .overview()
+                .map(|o| (Selection::Request(request.clone()), declined(o, request))),
+            Change::Withdraw(request) => self
+                .overview()
+                .map(|o| (Selection::Request(request.clone()), withdrawn(o, request))),
+            Change::Remove(selection) => self
+                .overview()
+                .map(|o| (selection.clone(), removed(o, selection))),
+            _ => None,
+        };
         self.live.sending = true;
-        self.live.form = None;
+        // The connect popover stays open to show the request going.
+        if invite.is_none() {
+            self.live.form = None;
+        }
         let service = self.live.connection.clone();
         let operation = cx
             .background_executor()
@@ -903,33 +1236,91 @@ impl Pane {
                     Ok(()) => {
                         pane.live.retry = None;
                         pane.live.status = None;
+                        if let Some(id) = invite {
+                            // Sent: the popover closes, and the new row
+                            // takes the keyboard once it is listed. One
+                            // held for a Pro sign-in says so in it instead.
+                            if !pane.resumed(&id, Ok(()), cx) {
+                                pane.live.form = None;
+                            }
+                            pane.focus_new = Some(id);
+                            pane.needs_you = false;
+                            pane.filter.update(cx, |field, cx| field.clear(cx));
+                        }
+                        if let Some((selection, notice)) = closed {
+                            pane.live.notice = Some(notice);
+                            if pane.live.selected == Some(selection) {
+                                pane.pick(None, cx);
+                            }
+                        }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     // The service said why it refused; nothing was changed.
+                    // A request says so in its popover.
                     Err(AddError::Refused(reason)) => {
                         pane.live.retry = None;
-                        pane.live.notice = Some(format!("{description}: {reason}"));
+                        if let Some(id) = &invite {
+                            pane.resumed(id, Err(None), cx);
+                            pane.connect_failure = Some(reason);
+                        } else {
+                            pane.live.notice =
+                                Some(Notice::refused(format!("{description}: {reason}")));
+                        }
+                        pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
+                    // A request is held, and the popover offers Pro.
+                    Err(AddError::NeedsPro(feature)) => {
+                        pane.live.retry = None;
+                        match &invite {
+                            Some(id) => {
+                                let still = feature.needs_pro().to_owned();
+                                if !pane.resumed(id, Err(Some(still)), cx) {
+                                    pane.refused_for_pro(id, cx);
+                                }
+                            }
+                            None => {
+                                pane.live.notice = Some(Notice::refused(format!(
+                                    "{description}: {}",
+                                    feature.needs_pro()
+                                )))
+                            }
+                        }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     Err(AddError::Connection(error)) => {
+                        if let Some(id) = &invite {
+                            pane.resumed(id, Err(None), cx);
+                        }
                         // A lost reply may already have committed. Retry the same bytes and key.
                         if matches!(
                             error,
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
                         ) {
                             if let Some(pending) = &mut pane.live.retry {
-                                pending.error = Some(format!("{description}: {}", failure(error)));
+                                pending.error = Some(if invite.is_some() {
+                                    failure(error)
+                                } else {
+                                    format!("{description}: {}", failure(error))
+                                });
                             }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         } else {
                             pane.live.retry = None;
-                            pane.live.notice = Some(match (invite, error) {
+                            match (invite, error) {
                                 // The service has no invitation route yet.
-                                (true, Error::Refused(404)) => {
-                                    "This Agent Backbone can\u{2019}t send connection requests yet. Nothing was sent.".into()
+                                (Some(_), Error::Refused(404)) => {
+                                    pane.connect_failure = Some(
+                                        "This Agent Backbone can\u{2019}t send connection requests yet.".into(),
+                                    );
                                 }
-                                (_, error) => format!("{description}: {}", failure(error)),
-                            });
+                                (Some(_), error) => pane.connect_failure = Some(failure(error)),
+                                (None, error) => {
+                                    pane.live.notice = Some(Notice::refused(format!(
+                                        "{description}: {}",
+                                        failure(error)
+                                    )))
+                                }
+                            }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                         }
                     }
@@ -952,35 +1343,38 @@ impl Pane {
 
     pub(super) fn focus_after_connect(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.live.form, Some(Form::Connect)) {
-            self.keep_focus(&self.entry, window, cx);
+            self.keep_focus(&self.survivor(), window, cx);
+        }
+    }
+
+    /// The name typed for a profile asked to connect, if any.
+    pub(super) fn typed_name(&self, cx: &gpui::App) -> Option<String> {
+        let name = self.name_input.read(cx).value().trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// The records shown: the preview's, or the service's last snapshot.
+    pub(super) fn overview(&self) -> Option<&api::Overview> {
+        match &self.preview {
+            Some(sample) => Some(&sample.overview),
+            None => Some(&self.live.snapshot.as_ref()?.summary.overview),
         }
     }
 
     /// This profile's connection ID, from the records shown.
     fn local_id(&self) -> Option<String> {
-        match &self.preview {
-            Some(sample) => Some(sample.overview.local_id.clone()),
-            None => Some(
-                self.live
-                    .snapshot
-                    .as_ref()?
-                    .summary
-                    .overview
-                    .local_id
-                    .clone(),
-            ),
-        }
+        Some(self.overview()?.local_id.clone())
     }
 
     /// Send a decision whose control goes away once it is made, first moving
-    /// keyboard focus somewhere that stays: the thread for a message, the
-    /// pane's ＋ or chooser for a request or a disconnect.
+    /// keyboard focus somewhere that stays: the thread for a message, else
+    /// Connect a profile on the list or the pane on a page.
     pub(super) fn decide(&mut self, action: Change, window: &mut Window, cx: &mut Context<Self>) {
         let stays = match &action {
             Change::Review(..) | Change::Share(..) | Change::KeepAs(..) => {
                 self.thread_focus.clone()
             }
-            _ => self.entry.clone(),
+            _ => self.survivor(),
         };
         self.keep_focus(&stays, window, cx);
         self.change(action, cx);
@@ -993,11 +1387,24 @@ impl Pane {
         }
         match &self.live.form {
             // Only an ID Agent Backbone would take is sent.
+            // A profile already asked or connected is shown, not asked again.
             Some(Form::Connect) => {
                 if let Some(local) = self.local_id()
                     && let rules::IdCheck::Valid { id, .. } = rules::check_id(&value, &local)
                 {
-                    self.change(Change::Invite(id), cx)
+                    match self.overview().and_then(|o| existing(o, &id)) {
+                        Some(found) => self.open_row(found, window, cx),
+                        // On Free, Enter is the popover's one button.
+                        None if self.held(cx).is_some() => {}
+                        None if crate::desktop::pro::without(cx).is_some_and(|(phase, _)| {
+                            phase == crate::desktop::pro::Phase::Free
+                        }) =>
+                        {
+                            self.claim(id, cx)
+                        }
+                        None if crate::desktop::pro::without(cx).is_some() => {}
+                        None => self.change(Change::Invite(id, self.typed_name(cx)), cx),
+                    }
                 }
             }
             Some(Form::Revise(m)) => {
@@ -1013,1657 +1420,22 @@ impl Pane {
     }
 }
 
-impl Pane {
-    pub(super) fn live_button(
-        &self,
-        id: impl Into<String>,
-        label: impl Into<String>,
-        style: ui::Button,
-        cx: &Context<Self>,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> gpui::Stateful<Div> {
-        ui::button(id.into(), label.into(), style)
-            .focus_visible(|el| {
-                el.border(px(tokens().size.focus_ring))
-                    .border_color(colors().focus)
-            })
-            .focusable()
-            .tab_stop(true)
-            .on_click(cx.listener(move |pane, _, window, cx| action(pane, window, cx)))
-    }
-
-    pub(super) fn show_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Menu::None;
-        // A confirmation takes focus on its Cancel; Escape there cancels.
-        match &form {
-            Form::Decline(m) => self.decline_opener = Some(m.message_id.clone()),
-            Form::Share(share, _) => self.decline_opener = Some(share.share_id.clone()),
-            Form::KeepSheet(share) => self.keep_opener = Some(share.share_id.clone()),
-            Form::Revise(m) => self.revise_opener = Some(m.message_id.clone()),
-            _ => {}
-        }
-        if matches!(
-            &form,
-            Form::Disconnect(_) | Form::Decline(_) | Form::Share(..) | Form::KeepSheet(_)
-        ) {
-            window.focus(&self.confirm_focus, cx);
-        }
-        if matches!(&form, Form::Connect | Form::Revise(_)) {
-            self.input.update(cx, |field, cx| {
-                field.clear(cx);
-                window.focus(&field.focus, cx);
-            });
-        }
-        self.live.form = Some(form);
-        cx.notify();
-    }
-
-    /// A confirmation, gate choice or note, drawn where it applies.
-    fn live_form(&self, cx: &Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let Some(form) = &self.live.form else {
-            return div();
-        };
-        let cancel = self
-            .live_button(
-                "live-cancel",
-                "Cancel",
-                ui::Button::Secondary,
-                cx,
-                |pane, window, cx| pane.cancel_form(window, cx),
-            )
-            .track_focus(&self.confirm_focus);
-        let strip = |text: String| {
-            div()
-                .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        pane.cancel_form(window, cx);
-                    }
-                }))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(
-                    ui::text(
-                        div()
-                            .flex_grow(1.0)
-                            .flex_basis(px(t.size.empty_width / 2.0))
-                            .min_w_0()
-                            .text_color(c.text_2),
-                        &t.text.body,
-                    )
-                    .child(text),
-                )
-        };
-        let (label, prompt, action) = match form {
-            // These are drawn in the connect panel and in their message's or
-            // share's card.
-            Form::Connect
-            | Form::Revise(_)
-            | Form::Decline(_)
-            | Form::Share(..)
-            | Form::KeepSheet(_) => return div(),
-            Form::Disconnect(id) => (
-                "Disconnect",
-                "Disconnect? Delivery stops here at once; the other profile confirms when it next connects.".to_owned(),
-                Change::Disconnect(id.clone()),
-            ),
-        };
-        strip(prompt)
-            .child(self.live_button(
-                "live-confirm",
-                label,
-                ui::Button::Danger,
-                cx,
-                move |pane, window, cx| pane.decide(action.clone(), window, cx),
-            ))
-            .child(cancel)
-    }
-
-    /// ＋'s popover: paste another profile's ID, checked as it is typed, or
-    /// copy this one's to send them.
-    fn connect_panel(
-        &self,
-        local: &str,
-        actions: bool,
-        anchored: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        let scroll = self.list_scroll("connect-panel-scroll", window, cx);
-        let meta =
-            |text: &'static str| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
-        let close = |pane: &mut Self, cx: &mut Context<Self>| {
-            pane.live.form = None;
-            cx.notify();
-        };
-        let check = rules::check_id(self.input.read(cx).value(), local);
-        let status = match &check {
-            rules::IdCheck::Empty => None,
-            rules::IdCheck::Valid { ending, .. } => Some(
-                ui::text(
-                    div().flex().items_center().gap(px(t.space.s4)),
-                    &t.text.meta,
-                )
-                .text_color(c.muted)
-                .child(ui::icon("check", t.size.icon - 2.0, c.ok))
-                .child("Valid ID, ending")
-                .child(
-                    ui::text(div().font_family(t.font.mono.clone()), &t.text.key)
-                        .text_color(c.text_2)
-                        .child(ending.clone()),
-                ),
-            ),
-            rules::IdCheck::Invalid(reason) => {
-                Some(ui::text(div().text_color(c.attention_text), &t.text.meta).child(*reason))
-            }
-        };
-        let valid = matches!(check, rules::IdCheck::Valid { .. });
-        let send = if valid && actions {
-            let send = self.live_button(
-                "live-submit",
-                "Send request",
-                ui::Button::Primary,
-                cx,
-                |pane, window, cx| {
-                    pane.submit_live_form(window, cx);
-                    pane.focus_after_connect(window, cx);
-                },
-            );
-            self.in_view(send, None, &scroll, window, cx)
-        } else {
-            ui::button("live-submit", "Send request", ui::Button::Primary).opacity(0.35)
-        };
-        // Under ＋ in the list or the strip; elsewhere, centred near the top.
-        let (left, top) = match (self.width, self.list_minimised()) {
-            _ if !anchored => (0.0, 0.0),
-            (peers::Width::Narrow, _) => (t.space.s8, t.space.s8),
-            (_, true) => (
-                t.size.peer_strip + t.space.s4,
-                t.space.s8 * 2.0 + t.size.icon_button * 2.0,
-            ),
-            (_, false) => (
-                t.size.peer_list - t.size.icon_button * 2.0 + t.space.s6,
-                t.space.s8 + t.size.row + t.space.s4,
-            ),
-        };
-        let copied = self.copied.as_deref() == Some("copy-local-id-popover");
-        let mine = local.to_owned();
-        let cancel = self.live_button(
-            "live-cancel",
-            "Cancel",
-            ui::Button::Secondary,
-            cx,
-            move |pane, window, cx| {
-                close(pane, cx);
-                pane.focus_after_connect(window, cx);
-            },
-        );
-        let cancel = self.in_view(cancel, None, &scroll, window, cx);
-        let copy =
-            peers::small_button(
-                "copy-local-id-popover",
-                if copied { "Copied" } else { "Copy ID" },
-            )
-            .on_click(cx.listener(move |p, _, _, cx| {
-                p.copy("copy-local-id-popover".into(), mine.clone(), cx)
-            }));
-        let copy = self.in_view(copy, None, &scroll, window, cx);
-        let field = self.input.read(cx).focus.clone();
-        ui::menu()
-            .id("connect-panel")
-            .track_focus(&self.connect_focus)
-            .track_scroll(&scroll)
-            .when(anchored, |el| el.absolute().top(px(top)).left(px(left)))
-            .w(px(t.size.connect_popover))
-            .max_w(gpui::relative(0.92))
-            .max_h(gpui::relative(0.94))
-            .overflow_y_scroll()
-            .p(px(t.space.s14))
-            .gap(px(t.space.s12))
-            .on_key_down(
-                cx.listener(move |pane, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        close(pane, cx);
-                        pane.focus_after_connect(window, cx);
-                    }
-                }),
-            )
-            .on_mouse_down_out(cx.listener(move |pane, _, window, cx| {
-                // Focus anywhere in the closing popover goes back to ＋.
-                if pane.connect_focus.contains_focused(window, cx) {
-                    pane.keep_focus(&pane.entry.clone(), window, cx);
-                }
-                pane.dismissed = Some((Menu::Connect, std::time::Instant::now()));
-                close(pane, cx)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::text(div().flex_1().text_color(c.text), &t.text.workspace)
-                            .child("Connect a profile"),
-                    )
-                    .child(ui::keycap("esc")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s6))
-                    .child(meta("Their connection ID"))
-                    .child(
-                        field_box(hinted(&self.input, "v1:…", cx))
-                            .font_family(t.font.mono.clone())
-                            .border_color(c.accent)
-                            .relative()
-                            .child(self.reveal.within(&field, &scroll)),
-                    )
-                    .children(status),
-            )
-            .child(meta(
-                "They have to accept before any message flows. Both directions start on Review.",
-            ))
-            .when(!actions, |el| {
-                el.child(meta("Sending is paused until Agent Backbone answers."))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(send)
-                    .child(cancel),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .pt(px(t.space.s12))
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .whitespace_nowrap()
-                    .child(
-                        ui::text(
-                            div().flex_1().min_w_0().overflow_hidden().text_ellipsis(),
-                            &t.text.meta,
-                        )
-                        .text_color(c.muted)
-                        .child("Or send them yours: ")
-                        .child(
-                            ui::text(div().font_family(t.font.mono.clone()), &t.text.key)
-                                .text_color(c.text_2)
-                                .child(rules::fingerprint(local)),
-                        )
-                        .flex()
-                        .items_center(),
-                    )
-                    .child(copy),
-            )
-    }
-
-    fn copy_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        local: String,
-        entry: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let copied = self.copied.as_deref() == Some(id);
-        let button = self.live_button(
-            id,
-            if copied { "Copied" } else { label },
-            ui::Button::Secondary,
-            cx,
-            move |p, _, cx| p.copy(id.into(), local.clone(), cx),
-        );
-        if entry {
-            button.track_focus(&self.entry)
-        } else {
-            button
-        }
-    }
-
-    fn live_older(&mut self, cx: &mut Context<Self>) {
-        let Some(Selection::Peer(id)) = self.live.selected.clone() else {
-            return;
-        };
-        let Some(snapshot) = &self.live.snapshot else {
-            return;
-        };
-        if snapshot.selection != self.live.selected || self.live.older_loading {
-            return;
-        }
-        let Some(before) = snapshot.history.as_ref().and_then(|h| h.older.clone()) else {
-            return;
-        };
-        self.live.older_loading = true;
-        let c = self.live.connection.clone();
-        let req = id.clone();
-        let cursor = before.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { c.peer_history(&req, Some(&cursor)) });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |pane, cx| {
-                pane.live.older_loading = false;
-                if pane.live.selected == Some(Selection::Peer(id))
-                    && let Some(history) =
-                        pane.live.snapshot.as_mut().and_then(|s| s.history.as_mut())
-                    && history.older.as_ref() == Some(&before)
-                {
-                    match result {
-                        Ok(mut page) if page.older.as_ref() != Some(&before) => {
-                            prepend(history, &mut page);
-                            pane.live.oldest = page.items.first().map(|m| m.message_id.clone());
-                            if pane.live.reading {
-                                pane.live.dirty = true;
-                            }
-                            *history = page;
-                        }
-                        _ => pane.live.status = Some("Could not read older history".into()),
-                    }
-                }
-                if pane.live.visible.get() {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Under the narrow width, a thread with no peer still offers the
-    /// chooser.
-    fn chooser_bar(&self, s: &Summary, cx: &Context<Self>) -> Option<Div> {
-        let (t, c) = (tokens(), colors());
-        (self.width == peers::Width::Narrow).then(|| {
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .h(px(t.size.peer_header))
-                .px(px(t.space.s14))
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
-                .child(self.peer_chooser(s, None, "Choose a peer", None, cx))
-        })
-    }
-
-    /// The thread's 48 px top line: a way back on a narrow tile, the peer's
-    /// mark, name and state, its short fingerprint with a copy button, then
-    /// any controls at the right.
-    fn live_header(
-        &self,
-        s: &Summary,
-        name: Option<&str>,
-        peer_id: &str,
-        state: Option<Div>,
-        controls: Option<Div>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let (t, c) = (tokens(), colors());
-        let copied = self.copied.as_deref() == Some("copy-peer-id");
-        let copy = ui::interaction_icon_button(
-            "copy-peer-id",
-            if copied { "check" } else { "copy" },
-            "Copy its connection ID",
-        )
-        .tab_stop(true);
-        let id = peer_id.to_owned();
-        let fit = self.header_fit();
-        // What names the connection gives way to the controls, which are
-        // never pushed out of the header.
-        let named = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s10))
-            .whitespace_nowrap()
-            .map(|el| {
-                if self.width == peers::Width::Narrow {
-                    el.child(self.peer_chooser(
-                        s,
-                        name,
-                        rules::display_name(name),
-                        Some(peer_id),
-                        cx,
-                    ))
-                } else {
-                    el.child(peer_mark(name, t.size.view_tile - t.space.s4))
-                        .child(
-                            ui::text(
-                                // The name keeps its width up to a limit; with
-                                // less room it ends in an ellipsis before the
-                                // state tag beside it is cut.
-                                div()
-                                    .min_w_0()
-                                    .max_w(px(t.size.peer_list - t.size.view_tile * 2.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(c.text),
-                                &t.text.workspace,
-                            )
-                            .child(rules::display_name(name).to_owned()),
-                        )
-                }
-            })
-            .children(state.map(|tag| tag.flex_shrink_0()))
-            .when(fit.fingerprint, |el| {
-                el.child(
-                    ui::text(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_family(t.font.mono.clone()),
-                        &t.text.key,
-                    )
-                    .text_color(c.muted)
-                    .child(rules::fingerprint(peer_id)),
-                )
-                .child(copy.flex_shrink_0().on_click(
-                    cx.listener(move |p, _, _, cx| p.copy("copy-peer-id".into(), id.clone(), cx)),
-                ))
-            });
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.peer_header))
-            .pl(px(t.space.s20))
-            .pr(px(t.space.s14))
-            .border_b(px(t.size.hairline))
-            .border_color(c.line)
-            .whitespace_nowrap()
-            .child(named)
-            .children(controls.map(|controls| controls.flex_shrink_0()))
-    }
-
-    /// How the thread header fits its width now.
-    pub(super) fn header_fit(&self) -> peers::HeaderFit {
-        let list = match (self.width, self.list_minimised()) {
-            (peers::Width::Narrow, _) => 0.0,
-            (_, true) => tokens().size.peer_strip,
-            (_, false) => tokens().size.peer_list,
-        };
-        peers::header_fit(self.width, self.pane_width - list)
-    }
-
-    /// Each gate's label and its Review and Auto segments, in a row or,
-    /// in the folded gates' menu, `stacked`. Without `words` a label is its
-    /// direction icon, with the word as its tooltip and accessible name.
-    fn gate_rows(
-        &self,
-        peer: &api::Peer,
-        actions: bool,
-        stacked: bool,
-        words: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let (t, c) = (tokens(), colors());
-        let mut controls = div().flex().items_center().gap(px(t.space.s6));
-        for (direction, icon, label, current) in [
-            (
-                Direction::Incoming,
-                "arrow-down-left",
-                "Incoming",
-                peer.gates.incoming,
-            ),
-            (
-                Direction::Outgoing,
-                "arrow-up-right",
-                "Outgoing",
-                peer.gates.outgoing,
-            ),
-        ] {
-            controls = controls.child(
-                ui::text(
-                    div()
-                        .id(format!("gate-label-{direction:?}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .when(direction == Direction::Outgoing && !stacked, |el| {
-                            el.ml(px(t.space.s6))
-                        })
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .child(ui::icon(icon, t.size.icon - 2.0, c.muted))
-                .map(|el| {
-                    if words {
-                        el.child(label)
-                    } else {
-                        el.tooltip(move |_, cx| cx.new(|_| tip(label)).into())
-                    }
-                }),
-            );
-            if current == Policy::Unknown {
-                controls = controls.child(ui::tag("unknown to this version", ui::Tone::Quiet));
-                continue;
-            }
-            let mut segments = ui::segments();
-            for (choice, on, change) in
-                gate_choices(&peer.connection.generation, direction, current)
-            {
-                let mut segment = gate_segment(direction, label, choice, on);
-                if choice == Policy::Auto {
-                    segment = segment.tooltip(|_, cx| cx.new(|_| tip(AUTO_NOTE)).into());
-                }
-                if let Some(change) = change.filter(|_| actions) {
-                    segment = segment
-                        .on_click(cx.listener(move |p, _, _, cx| p.change(change.clone(), cx)));
-                }
-                segments = segments.child(segment);
-            }
-            controls = controls.child(
-                segments
-                    .border(px(t.size.hairline))
-                    .border_color(c.line_strong),
-            );
-        }
-        controls
-    }
-
-    /// Both gates as Review and Auto, each applied as it is chosen, then the
-    /// ⋯ menu with Disconnect.
-    fn peer_controls(&self, peer: &api::Peer, actions: bool, cx: &Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let mut controls = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s6));
-        let gates = self.header_fit().gates;
-        if gates == peers::Gates::Folded {
-            // Without room for both rows, the gates fold into one button
-            // that opens them.
-            let letter = |policy: Policy| match policy {
-                Policy::Review => "Review",
-                Policy::Auto => "Auto",
-                Policy::Unknown => "?",
-            };
-            let mut gates = div().relative().child(
-                ui::text(
-                    div()
-                        .id("folded-gates")
-                        .focus_visible(|el| {
-                            el.border(px(tokens().size.focus_ring))
-                                .border_color(colors().focus)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .h(px(t.size.icon_button + t.space.s4))
-                        .px(px(t.space.s8))
-                        .rounded(px(t.radius.row))
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .bg(c.field)
-                        .text_color(c.text_2)
-                        .cursor_pointer()
-                        .hover(|el| el.bg(colors().hover)),
-                    &t.text.meta,
-                )
-                .child(ui::icon("arrow-down-left", t.size.icon - 2.0, c.muted))
-                .child(letter(peer.gates.incoming))
-                .child(ui::icon("arrow-up-right", t.size.icon - 2.0, c.muted))
-                .child(letter(peer.gates.outgoing))
-                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-                .track_focus(&self.gates_focus)
-                .on_click(cx.listener(|p, _, w, cx| p.toggle_menu(Menu::Gates, w, cx))),
-            );
-            if self.menu == Menu::Gates {
-                gates = gates.child(
-                    gpui::deferred(
-                        self.menu_frame(cx)
-                            .absolute()
-                            .top(px(t.size.icon_button + t.space.s4))
-                            .right_0()
-                            .gap(px(t.space.s8))
-                            .child(
-                                self.gate_rows(peer, actions, true, true, cx)
-                                    .flex_col()
-                                    .items_start(),
-                            ),
-                    )
-                    .with_priority(1),
-                );
-            }
-            controls = controls.child(gates);
-        } else {
-            controls = controls.child(self.gate_rows(
-                peer,
-                actions,
-                false,
-                gates == peers::Gates::Words,
-                cx,
-            ));
-        }
-        let generation = peer.connection.generation.clone();
-        let mut more = div().relative().ml(px(t.space.s4)).child(
-            ui::interaction_icon_button("peer-more", "ellipsis", "More for this connection")
-                .track_focus(&self.more_focus)
-                .on_click(cx.listener(|p, _, w, cx| p.toggle_menu(Menu::More, w, cx))),
-        );
-        // The menu stays drawn while a read or change is in flight, with
-        // Disconnect waiting for it, so it never opens later by itself.
-        if self.menu == Menu::More {
-            more = more.child(
-                gpui::deferred(
-                    self.menu_frame(cx)
-                        .absolute()
-                        .top(px(t.size.icon_button + t.space.s4))
-                        .right_0()
-                        .child(
-                            ui::menu_item(
-                                "peer-disconnect",
-                                Some(ui::icon("link-2-off", t.size.icon, c.attention_text)),
-                                "Disconnect",
-                                None,
-                            )
-                            .focus_visible(|el| {
-                                el.border(px(tokens().size.focus_ring))
-                                    .border_color(colors().focus)
-                            })
-                            .focusable()
-                            .tab_stop(true)
-                            .text_color(c.attention_text)
-                            .when(!actions, |el| el.opacity(0.35))
-                            .on_click(cx.listener(
-                                move |p, _, w, cx| {
-                                    if !actions {
-                                        return;
-                                    }
-                                    p.menu = Menu::None;
-                                    p.show_form(Form::Disconnect(generation.clone()), w, cx)
-                                },
-                            )),
-                        ),
-                )
-                .with_priority(1),
-            );
-        }
-        controls.child(more)
-    }
-
-    fn live_thread(
-        &self,
-        snapshot: &Snapshot,
-        actions: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (t, c) = (tokens(), colors());
-        let column = div().flex_1().min_w_0().min_h_0().flex().flex_col();
-        let body = div()
-            .id("peer-history")
-            .track_scroll(&self.thread_scroll)
-            .track_focus(&self.thread_focus)
-            // A press in the thread lets the copy and select-all keys act
-            // on its text.
-            .capture_any_mouse_down(cx.listener(|pane, _, window, cx| {
-                window.focus(&pane.thread_focus, cx);
-            }))
-            .on_action(cx.listener(|pane, _: &crate::desktop::Copy, _, cx| {
-                pane.selection.borrow().copy(cx);
-            }))
-            .on_action(cx.listener(|pane, _: &crate::desktop::SelectAll, _, cx| {
-                pane.selection.borrow_mut().select_all();
-                cx.notify();
-            }))
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(if self.width == peers::Width::Narrow {
-                t.space.s14
-            } else {
-                t.space.s20
-            }))
-            .py(px(t.space.s16))
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s12));
-        let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
-        // Without a peer header, a narrow tile still needs its way back.
-        let empty = |title: &'static str, body: &'static str| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .children(self.chooser_bar(&snapshot.summary, cx))
-                .child(div().flex_1().min_h_0().child(ui::empty_state(
-                    ui::empty_tile("link-2", c.selected, c.muted),
-                    title,
-                    body,
-                )))
-        };
-        if self.live.selected != snapshot.selection {
-            return empty("Reading conversation…", "");
-        }
-        match &snapshot.selection {
-            None => empty("No peer selected", "Choose a peer to see its conversation."),
-            Some(Selection::Request(id)) => {
-                let Some(r) = snapshot
-                    .summary
-                    .overview
-                    .invitations
-                    .iter()
-                    .find(|r| &r.request_id == id)
-                else {
-                    return empty("No longer listed", "Choose another peer.");
-                };
-                let scroll = self.list_scroll(
-                    SharedString::from(format!("request-scroll-{id}")),
-                    window,
-                    cx,
-                );
-                let name = rules::display_name(r.display_name.as_deref());
-                let incoming = r.direction == Direction::Incoming;
-                let waiting = incoming && r.state == "pending";
-                let state = match (incoming, r.state.as_str()) {
-                    (true, "pending") => ui::tag("Wants to connect", ui::Tone::Tag),
-                    (false, "pending") => ui::tag("Pending", ui::Tone::Quiet),
-                    (false, "declined") => ui::tag("Declined", ui::Tone::Attention),
-                    (_, s) => ui::tag(s.replace('_', " "), ui::Tone::Quiet),
-                };
-                let profile = self.profile_name.as_deref().unwrap_or("this profile");
-                let (title, explanation) = match (incoming, r.state.as_str()) {
-                    (true, "pending") => (
-                        format!("A profile wants to connect to {profile}"),
-                        format!(
-                            "Accepting lets its agent send messages to this profile. Each one waits for your review before it reaches {LOCAL_AGENT}. Both directions start on Review, and you can disconnect at any time."
-                        ),
-                    ),
-                    (false, "pending") => (
-                        format!("Waiting for {name} to accept"),
-                        "No message flows until they accept. Both directions start on Review."
-                            .to_owned(),
-                    ),
-                    (false, "declined") => (
-                        "They declined the connection request".to_owned(),
-                        "Nothing was kept. Send a new request if they ask for one.".to_owned(),
-                    ),
-                    (_, state) => (
-                        format!(
-                            "{} request · {}",
-                            if incoming { "Incoming" } else { "Outgoing" },
-                            state.replace('_', " ")
-                        ),
-                        String::new(),
-                    ),
-                };
-                let copied = self.copied.as_deref() == Some("copy-request-id");
-                let full = r.peer_id.clone();
-                let mut card = div()
-                    .w(px(t.size.request_card))
-                    .max_w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s16))
-                    .p(px(t.space.s24))
-                    .rounded(px(t.radius.card))
-                    .bg(c.panel)
-                    .border(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s6))
-                            .child(
-                                ui::text(div().text_color(c.text), &t.text.empty_title)
-                                    .child(title),
-                            )
-                            .when(!explanation.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_color(c.muted)
-                                        .line_height(gpui::relative(1.5))
-                                        .child(explanation),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s6))
-                            .child(meta(if incoming {
-                                "Its connection ID. Check it matches the one they sent you.".into()
-                            } else {
-                                "Their connection ID".into()
-                            }))
-                            .child(
-                                field_box(
-                                    ui::text(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .font_family(t.font.mono.clone())
-                                            .text_color(c.text)
-                                            .line_height(gpui::relative(1.5)),
-                                        &t.text.key,
-                                    )
-                                    .child(r.peer_id.clone()),
-                                )
-                                .gap(px(t.space.s8))
-                                .bg(c.field)
-                                .child({
-                                    let copy = ui::interaction_icon_button(
-                                        "copy-request-id",
-                                        if copied { "check" } else { "copy" },
-                                        "Copy this connection ID",
-                                    )
-                                    .tab_stop(true)
-                                    .on_click(cx.listener(move |p, _, _, cx| {
-                                        p.copy("copy-request-id".into(), full.clone(), cx)
-                                    }));
-                                    self.in_view(copy, None, &scroll, window, cx)
-                                }),
-                            ),
-                    );
-                if waiting && actions {
-                    let (accept, decline) = (id.clone(), id.clone());
-                    let accept = self.live_button(
-                        "answer-true",
-                        "Accept",
-                        ui::Button::Primary,
-                        cx,
-                        move |p, w, cx| p.decide(Change::Answer(accept.clone(), true), w, cx),
-                    );
-                    let accept = self.in_view(accept, None, &scroll, window, cx);
-                    let decline = ui::text_action("answer-false", "Decline")
-                        .focus_visible(|el| {
-                            el.border(px(tokens().size.focus_ring))
-                                .border_color(colors().focus)
-                        })
-                        .text_color(c.text_2)
-                        .h(px(t.size.button))
-                        .px(px(t.space.s10))
-                        .focusable()
-                        .tab_stop(true)
-                        .on_click(cx.listener(move |p, _, w, cx| {
-                            p.decide(Change::Answer(decline.clone(), false), w, cx)
-                        }));
-                    let decline = self.in_view(decline, None, &scroll, window, cx);
-                    card = card.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .pt(px(t.space.s4))
-                            .child(accept)
-                            .child(decline)
-                            .child(div().flex_1())
-                            .child(meta("Declining tells them, and nothing is kept.".into())),
-                    );
-                }
-                column
-                    .child(self.live_header(
-                        &snapshot.summary,
-                        r.display_name.as_deref(),
-                        &r.peer_id,
-                        Some(state),
-                        None,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .id("request")
-                            .track_scroll(&scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .p(px(t.space.s24))
-                            .child(card),
-                    )
-            }
-            Some(Selection::Peer(id)) => {
-                let Some(peer) = snapshot
-                    .summary
-                    .overview
-                    .connections
-                    .iter()
-                    .find(|p| &p.connection == id)
-                else {
-                    return empty("No longer listed", "Choose another peer.");
-                };
-                let name = rules::display_name(peer.display_name.as_deref());
-                let connected = peer.state == "connected";
-                let state = if connected {
-                    ui::tag("Connected", ui::Tone::Done)
-                } else if link_failed(peer) {
-                    // Only a disconnect the relay refused, or an ending the
-                    // service explains, asks for attention.
-                    ui::tag(link_status(peer), ui::Tone::Attention)
-                } else {
-                    ui::tag(link_status(peer), ui::Tone::Quiet)
-                };
-                let controls = connected.then(|| self.peer_controls(peer, actions, cx));
-                let mut column = column.child(self.live_header(
-                    &snapshot.summary,
-                    peer.display_name.as_deref(),
-                    &id.peer_id,
-                    Some(state),
-                    controls,
-                    cx,
-                ));
-                // An open form stays usable while only a read is in flight: the
-                // service checks each change, and the next read reconciles it.
-                // The preview's records never wait on Agent Backbone.
-                let settled = self.preview.is_some()
-                    || self.live.stream_ok
-                        && !self.live.sending
-                        && self.live.status.is_none()
-                        && self.live.retry.is_none();
-                let held = connected && settled;
-                if held && matches!(self.live.form, Some(Form::Disconnect(_))) {
-                    column = column.child(
-                        div()
-                            .px(px(t.space.s12))
-                            .py(px(t.space.s8))
-                            .bg(c.panel)
-                            .border_b(px(t.size.hairline))
-                            .border_color(c.line)
-                            .child(self.live_form(cx)),
-                    );
-                }
-                let note = revocation_note(peer);
-                // Counts the thread's rows, to find the first waiting card.
-                let mut rows = usize::from(note.is_some());
-                let mut waiting_at = None;
-                let mut body = body.children(note.map(|note| {
-                    ui::text(div().text_color(c.attention_text), &t.text.meta).child(note)
-                }));
-                // Nothing reconnects by itself: offer a new request to the
-                // same profile, which the person still sends.
-                if relay_forgot(peer) && settled {
-                    rows += 1;
-                    let peer_id = id.peer_id.clone();
-                    let again = self.live_button(
-                        "connect-again",
-                        "Connect again…",
-                        ui::Button::Secondary,
-                        cx,
-                        move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
-                    );
-                    let again = self.in_view(again, None, &self.thread_scroll, window, cx);
-                    body = body.child(div().flex().child(again));
-                }
-                let Some(history) = &snapshot.history else {
-                    return column.child(body);
-                };
-                if history.older.is_some() {
-                    rows += 1;
-                    let older = self.live_button(
-                        "older-history",
-                        "Older messages",
-                        ui::Button::Secondary,
-                        cx,
-                        // The button goes once the oldest page is in.
-                        |pane, window, cx| {
-                            pane.keep_focus(&pane.thread_focus.clone(), window, cx);
-                            pane.live_older(cx)
-                        },
-                    );
-                    let older = self.in_view(older, None, &self.thread_scroll, window, cx);
-                    body = body.child(div().flex().justify_center().child(older));
-                }
-                let now = Local::now();
-                let mut day: Option<Local> = None;
-                for item in with_shares(thread(history), history, snapshot.shares.as_ref()) {
-                    let at = item.at();
-                    let line = match item {
-                        ThreadItem::Event(e) => match event_line(e, history) {
-                            Some(line) => line,
-                            None => continue,
-                        },
-                        ThreadItem::Message(m) if m.state == "revision_requested" => {
-                            // A record without its event: the note is not known.
-                            event(
-                                "corner-down-left",
-                                format!("You asked {} to revise its message", card::local_agent(m)),
-                                String::new(),
-                            )
-                        }
-                        ThreadItem::Message(m) => {
-                            self.message_card(name, m, actions && connected, held, window, cx)
-                        }
-                        // A kept share stays, and can be deleted, after the
-                        // connection stops; only a connected one is reviewed.
-                        ThreadItem::Share(share) => {
-                            self.share_card(name, share, actions, settled, connected, window, cx)
-                        }
-                    };
-                    let waits = match item {
-                        ThreadItem::Message(m) => m.state == "pending_review",
-                        ThreadItem::Share(share) => {
-                            share.direction == Direction::Incoming
-                                && share.state == api::ShareState::PendingReview
-                        }
-                        ThreadItem::Event(_) => false,
-                    };
-                    if let Some(at) = epoch(at).and_then(Local::at)
-                        && let Some(now) = &now
-                        && !day.is_some_and(|d| d.same_day(&at))
-                    {
-                        rows += 1;
-                        body = body.child(ui::thread_divider(at.day_name(now), false));
-                        day = Some(at);
-                    }
-                    if waits && waiting_at.is_none() {
-                        waiting_at = Some(rows);
-                    }
-                    rows += 1;
-                    body = body.child(line);
-                }
-                // A thread opens on its first message waiting for the person,
-                // with its choices in view, else on its latest message.
-                // A thread drawn for the first time has no size yet to scroll
-                // within, so it waits one frame.
-                if self.scroll_on_open.get() {
-                    if self.thread_scroll.bounds().size.height > px(0.0) {
-                        self.scroll_on_open.set(false);
-                        match waiting_at {
-                            Some(row) => self.thread_scroll.scroll_to_item(row),
-                            None => self.thread_scroll.scroll_to_bottom(),
-                        }
-                    } else if self.scroll_waits.get() < 2 {
-                        // Two frames at most: a thread that never gets a
-                        // height is left where it is.
-                        self.scroll_waits.set(self.scroll_waits.get() + 1);
-                        self.redraw_next_frame(window, cx);
-                    } else {
-                        self.scroll_on_open.set(false);
-                    }
-                }
-                if history.items.is_empty() {
-                    body = body.child(event(
-                        "message-square",
-                        "No messages yet.".into(),
-                        String::new(),
-                    ));
-                }
-                if !connected && !ends_disconnected(history, peer) {
-                    body = body.child(event("link-2-off", link_status(peer), String::new()));
-                }
-                column.child(body)
-            }
-        }
-    }
-
-    /// The preview's records as a read of the service would give them.
-    fn sample_snapshot(&self, sample: &model::Sample) -> Snapshot {
-        let selection = resolve(&sample.overview, self.live.selected.clone());
-        let history = match &selection {
-            Some(Selection::Peer(generation)) => Some(sample.history(generation)),
-            _ => None,
-        };
-        Snapshot {
-            summary: Arc::new(Summary::with_counts(
-                sample.overview.clone(),
-                sample.counts(),
-            )),
-            selection,
-            history,
-            shares: None,
-        }
-    }
-
-    pub(super) fn live_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let mut view = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col();
-        let refresh = self.live_button(
-            "live-refresh",
-            "Retry",
-            ui::Button::Secondary,
-            cx,
-            |pane, window, cx| {
-                pane.keep_focus(&pane.entry.clone(), window, cx);
-                pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx))
-            },
-        );
-        let buttons = || {
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(t.space.s8))
-        };
-        let sample = self
-            .preview
-            .as_ref()
-            .map(|sample| self.sample_snapshot(sample));
-        let Some(s) = sample.as_ref().or(self.live.snapshot.as_ref()) else {
-            let failed = self.live.status.clone();
-            return view.child(ui::empty_state(
-                ui::empty_tile(
-                    "unplug",
-                    c.selected,
-                    if failed.is_some() {
-                        c.attention
-                    } else {
-                        c.muted
-                    },
-                ),
-                if failed.is_some() {
-                    "Connections unavailable"
-                } else {
-                    "Reading profile connections…"
-                },
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(t.space.s12))
-                    .children(failed)
-                    .child(
-                        buttons().child(refresh).child(
-                            self.live_button(
-                                "preview-connections",
-                                "Preview with sample data",
-                                ui::Button::Secondary,
-                                cx,
-                                |pane, _, cx| pane.preview(true, cx),
-                            )
-                            .track_focus(&self.entry),
-                        ),
-                    ),
-            ));
-        };
-        let preview = self.preview.is_some();
-        let actions = preview
-            || self.live.stream_ok
-                && !self.live.reading
-                && !self.live.sending
-                && self.live.status.is_none()
-                && self.live.retry.is_none();
-        let local = s.summary.overview.local_id.clone();
-        let overview = &s.summary.overview;
-        // An invitation waits only for the service, not for a read in flight.
-        let can_send = preview
-            || self.live.stream_ok
-                && !self.live.sending
-                && self.live.status.is_none()
-                && self.live.retry.is_none();
-        let listed = !overview.connections.is_empty()
-            || overview.invitations.iter().any(|r| r.state != "accepted");
-        let mut main = div().relative().flex_1().min_h_0().min_w_0().flex();
-        if !listed {
-            let mut choices = buttons();
-            if can_send {
-                choices = choices.child(self.live_button(
-                    "invite-peer",
-                    "Connect a profile",
-                    ui::Button::Primary,
-                    cx,
-                    |p, w, cx| p.show_form(Form::Connect, w, cx),
-                ));
-            }
-            main = main.child(ui::empty_state(
-                ui::empty_tile("link-2", c.selected, c.muted),
-                "No profile connections yet",
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(t.space.s12))
-                    .child(
-                        "Connect this profile to another Agent Backbone profile so your agents can message each other, with your review in each direction.",
-                    )
-                    .child(choices.child(self.copy_button(
-                        "copy-my-id",
-                        "Copy my ID",
-                        local.clone(),
-                        true,
-                        cx,
-                    ))),
-            ));
-        } else {
-            if self.width != peers::Width::Narrow {
-                main = main.child(if self.list_minimised() {
-                    self.peer_strip(&s.summary, window, cx)
-                } else {
-                    self.peer_list(&s.summary, window, cx)
-                });
-            }
-            {
-                main = main.child(loop {
-                    // As in a reader: a block that changed after earlier ones
-                    // were drawn clears the selection, so draw them again.
-                    self.selection.borrow_mut().begin();
-                    let thread = self.live_thread(s, actions, window, cx);
-                    if !self.selection.borrow_mut().finish() {
-                        break thread;
-                    }
-                });
-            }
-        }
-        if matches!(self.live.form, Some(Form::Connect)) {
-            // ＋ is drawn only beside a list or strip; otherwise the popover
-            // opens centred near the top of the pane.
-            let anchored = listed && self.width != peers::Width::Narrow;
-            let panel = self.connect_panel(&local, can_send, anchored, window, cx);
-            main = main.child(if anchored {
-                panel.into_any_element()
-            } else {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .pt(px(t.space.s24))
-                    .child(panel)
-                    .into_any_element()
-            });
-        }
-        view = view.child(main).child(selection::events(cx));
-        // The preview's records never reach Agent Backbone, so its state
-        // and refusals are not shown over them.
-        if preview {
-        } else if let Some(error) = &self.live.status {
-            view = view.child(band(error.clone()).child(refresh));
-        } else if let Some(notice) = &self.live.notice {
-            view = view.child(band(notice.clone()).child(self.live_button(
-                "dismiss-notice",
-                "Dismiss",
-                ui::Button::Secondary,
-                cx,
-                |p, w, cx| {
-                    p.keep_focus(&p.entry.clone(), w, cx);
-                    p.live.notice = None;
-                    cx.notify();
-                },
-            )));
-        }
-        // A lost decision on a message in the shown thread is offered again
-        // on that message's card only.
-        if !preview
-            && let Some(pending) = &self.live.retry
-            && let Some(error) = &pending.error
-            && !on_card(&pending.action, s, self.live.selected.as_ref())
-        {
-            let mut banner = band(error.clone());
-            if pending.action.belongs_to(self.live.selected.as_ref()) {
-                if self.live.stream_ok && !self.live.sending {
-                    banner = banner.child(self.live_button(
-                        "retry-action",
-                        "Retry action",
-                        ui::Button::Secondary,
-                        cx,
-                        |p, w, cx| {
-                            p.keep_focus(&p.entry.clone(), w, cx);
-                            p.send_live(cx)
-                        },
-                    ));
-                }
-            } else if let Some(target) = pending.action.target(&s.summary.overview) {
-                banner = banner.child(self.live_button(
-                    "retry-target",
-                    "Show target",
-                    ui::Button::Secondary,
-                    cx,
-                    move |p, w, cx| {
-                        p.keep_focus(&p.entry.clone(), w, cx);
-                        p.pick(Some(target.clone()), cx)
-                    },
-                ));
-            }
-            banner = banner.child(self.live_button(
-                "dismiss-retry",
-                "Dismiss",
-                ui::Button::Secondary,
-                cx,
-                |p, w, cx| {
-                    p.keep_focus(&p.entry.clone(), w, cx);
-                    p.live.retry = None;
-                    cx.notify();
-                },
-            ));
-            view = view.child(banner);
-        }
-        let waiting = s.summary.reviews();
-        let requests = s.summary.requests();
-        let count = [
-            (requests, "request", "requests"),
-            (
-                waiting,
-                "waiting for your review",
-                "waiting for your review",
-            ),
-        ]
-        .into_iter()
-        .filter(|(n, ..)| *n > 0)
-        .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let mut footer = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s12))
-            .h(px(t.size.view_footer))
-            .px(px(t.space.s20))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
-            .child(
-                ui::text(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .when(self.width != peers::Width::Narrow, |el| {
-                    el.child("Agents write here. You decide what crosses a review gate.")
-                }),
-            );
-        // The count opens the next peer waiting on the person.
-        let next = peers::next_waiting(&peers::entries(&s.summary), self.live.selected.as_ref());
-        if !count.is_empty()
-            && let Some(next) = next
-        {
-            footer = footer.child(
-                ui::text(
-                    div()
-                        .id("next-waiting")
-                        .focus_visible(|el| {
-                            el.border(px(tokens().size.focus_ring))
-                                .border_color(colors().focus)
-                        })
-                        .flex_shrink_0()
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .text_color(c.accent_text)
-                        .hover(|el| el.underline()),
-                    &t.text.meta,
-                )
-                .child(count)
-                .on_click(cx.listener(move |p, _, _, cx| p.pick(Some(next.clone()), cx))),
-            );
-        } else if !count.is_empty() {
-            // Nothing listed to open, but the count still says what waits.
-            footer = footer.child(
-                ui::text(
-                    div().flex_shrink_0().text_color(c.accent_text),
-                    &t.text.meta,
-                )
-                .child(count),
-            );
-        }
-        view.child(footer)
-    }
-}
-
-/// A padded attention band along the bottom: what went wrong, then its buttons.
-fn band(message: String) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_shrink_0()
-        .flex_wrap()
-        .items_center()
-        .gap(px(t.space.s8))
-        .px(px(t.space.s12))
-        .py(px(t.space.s6))
-        .bg(c.attention_soft)
-        .border_t(px(t.size.hairline))
-        .border_color(c.line)
-        .child(
-            ui::text(
-                // A readable width before the buttons may sit beside it.
-                div()
-                    .flex_grow(1.0)
-                    .flex_basis(px(t.size.empty_width / 2.0))
-                    .min_w_0()
-                    .text_color(c.attention_text),
-                &t.text.meta,
-            )
-            .child(message),
-        )
-}
-
-const AUTO_NOTE: &str =
-    "Future messages on an Auto direction skip review. Already-waiting messages stay in review.";
-
-/// A line of help shown on hover, no wider than the connect popover.
-pub(super) fn tip(text: impl Into<SharedString>) -> ui::Tip {
-    ui::Tip::new(text).max_width(tokens().size.connect_popover)
-}
-
-/// A connection's mark: its name's first letter, or a dashed tile with a
-/// link when it has no name.
-pub(in crate::desktop) fn peer_mark(name: Option<&str>, size: f32) -> Div {
-    let (t, c) = (tokens(), colors());
-    match name.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => ui::profile_mark(name, size),
-        None => div()
-            .flex_shrink_0()
-            .size(px(size))
-            .rounded(px(size * ui::PROFILE_MARK_ROUND))
-            .border(px(t.size.hairline))
-            .border_dashed()
-            .border_color(c.faint)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon("link-2", size / 2.0, c.muted)),
-    }
-}
-
-/// One entry in a thread, in the order it is drawn.
-#[derive(Clone, Copy, Debug)]
-enum ThreadItem<'a> {
-    Event(&'a api::Event),
-    Message(&'a api::Message),
-    Share(&'a api::Share),
-}
-
-impl ThreadItem<'_> {
-    /// When it happened, as the service stamped it.
-    fn at(&self) -> &str {
-        match self {
-            Self::Event(e) => &e.at,
-            Self::Message(m) => &m.submitted_at,
-            Self::Share(share) => &share.submitted_at,
-        }
-    }
-}
-
-/// A thread's messages and the events this app knows, oldest first. An
-/// event goes after a message sent at its own time, and a draft sent back
-/// gives way to the event that says so.
-fn thread(history: &api::History) -> Vec<ThreadItem<'_>> {
-    let sent_back: HashSet<&str> = history
-        .events
+/// What already stands between this profile and `peer_id`: a request either
+/// way that waits for its answer, or a connection. Agent Backbone refuses a
+/// new request to such a profile.
+pub(super) fn existing(overview: &api::Overview, peer_id: &str) -> Option<Selection> {
+    overview
+        .connections
         .iter()
-        .filter_map(|e| match &e.kind {
-            EventKind::RevisionRequested { message_id, .. } => Some(message_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    let mut events = history
-        .events
-        .iter()
-        .filter(|e| e.kind != EventKind::Unknown)
-        .map(|e| (epoch(&e.at).unwrap_or(f64::MIN), e))
-        .peekable();
-    let mut items = Vec::with_capacity(history.items.len() + history.events.len());
-    for m in &history.items {
-        let sent = epoch(&m.submitted_at).unwrap_or(f64::MAX);
-        // An event without a readable time never holds back the ones after it.
-        while let Some((_, e)) = events.next_if(|&(at, _)| at < sent) {
-            items.push(ThreadItem::Event(e));
-        }
-        if !(m.state == "revision_requested" && sent_back.contains(m.message_id.as_str())) {
-            items.push(ThreadItem::Message(m));
-        }
-    }
-    items.extend(events.map(|(_, e)| ThreadItem::Event(e)));
-    items
-}
-
-/// The thread with the connection's `shares` among its items by when each
-/// was shared. While older messages are not loaded, a share from before the
-/// oldest one shown waits with them, unless it waits for the person.
-/// When older history is still to load, the time of the oldest message
-/// shown, before which only waiting shares are drawn.
-fn oldest_shown(history: &api::History) -> Option<f64> {
-    history
-        .older
-        .as_ref()
-        .and_then(|_| history.items.first())
-        .and_then(|m| epoch(&m.submitted_at))
-}
-
-/// Whether the thread draws `share`: a waiting one always, any other once
-/// the history shown reaches back to it.
-fn in_thread(share: &api::Share, oldest: Option<f64>) -> bool {
-    share.state == api::ShareState::PendingReview
-        || oldest.is_none_or(|oldest| epoch(&share.submitted_at).unwrap_or(f64::MAX) >= oldest)
-}
-
-fn with_shares<'a>(
-    items: Vec<ThreadItem<'a>>,
-    history: &api::History,
-    shares: Option<&'a api::SharePage>,
-) -> Vec<ThreadItem<'a>> {
-    let Some(shares) = shares else {
-        return items;
-    };
-    let oldest = oldest_shown(history);
-    let mut shares: Vec<(f64, &api::Share)> = shares
-        .items
-        .iter()
-        .filter(|share| in_thread(share, oldest))
-        .map(|share| (epoch(&share.submitted_at).unwrap_or(f64::MAX), share))
-        .collect();
-    shares.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut shares = shares.into_iter().peekable();
-    let mut merged = Vec::with_capacity(items.len() + shares.len());
-    for item in items {
-        let at = epoch(item.at()).unwrap_or(f64::MIN);
-        while let Some((_, share)) = shares.next_if(|&(shared, _)| shared < at) {
-            merged.push(ThreadItem::Share(share));
-        }
-        merged.push(item);
-    }
-    merged.extend(shares.map(|(_, share)| ThreadItem::Share(share)));
-    merged
-}
-
-/// Whether the thread's last shown event already says what the connection's
-/// closing line would.
-fn ends_disconnected(history: &api::History, peer: &api::Peer) -> bool {
-    peer.state == "disconnected"
-        && history
-            .events
-            .iter()
-            .rfind(|e| e.kind != EventKind::Unknown)
-            .is_some_and(|e| e.kind == EventKind::Disconnected)
-}
-
-/// The line a connection event leaves in its thread, or none for a kind
-/// this app does not know.
-fn event_line(e: &api::Event, history: &api::History) -> Option<Div> {
-    let (icon, happened, subject) = match &e.kind {
-        EventKind::Connected => ("link-2", "Connected".to_owned(), String::new()),
-        EventKind::GateChanged { direction, to, .. } => (
-            "sliders-horizontal",
-            format!(
-                "{} gate set to {to:?}",
-                match direction {
-                    Direction::Incoming => "Incoming",
-                    Direction::Outgoing => "Outgoing",
-                }
-            ),
-            String::new(),
-        ),
-        EventKind::RevisionRequested { message_id, note } => {
-            let agent = history
-                .items
+        .find(|p| p.connection.peer_id == peer_id && p.state == "connected")
+        .map(|p| Selection::Peer(p.connection.clone()))
+        .or_else(|| {
+            overview
+                .invitations
                 .iter()
-                .find(|m| &m.message_id == message_id)
-                .map_or(LOCAL_AGENT, card::local_agent);
-            (
-                "corner-down-left",
-                format!("You asked {agent} to revise its message"),
-                format!(": \u{201c}{}\u{201d}", note.lines().next().unwrap_or("")),
-            )
-        }
-        EventKind::DisconnectRequested => {
-            ("link-2-off", "You disconnected".to_owned(), String::new())
-        }
-        EventKind::RelayForgot => (
-            "unplug",
-            "The relay forgot this connection".to_owned(),
-            String::new(),
-        ),
-        EventKind::Disconnected => ("link-2-off", "Disconnected".to_owned(), String::new()),
-        EventKind::Unknown => return None,
-    };
-    Some(event(
-        icon,
-        format!("{} · {happened}", rules::clock(&e.at)),
-        subject,
-    ))
-}
-
-/// Something that happened in a thread, centred on one muted line.
-fn event(icon: &str, happened: String, subject: String) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_shrink_0()
-        .justify_center()
-        .min_w_0()
-        .child(ui::thread_event(
-            ui::icon(icon, t.size.icon - 2.0, c.muted),
-            happened,
-            subject,
-            "",
-        ))
-}
-
-/// Seconds since the epoch for a service timestamp.
-fn epoch(stamp: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .ok()
-        .map(|at| at.timestamp_millis() as f64 / 1000.0)
+                .find(|r| r.peer_id == peer_id && r.state == "pending")
+                .map(|r| Selection::Request(r.request_id.clone()))
+        })
 }
 
 /// A change's repeat key: Agent Backbone takes only a UUIDv7 in 32 hex digits
@@ -2672,21 +1444,96 @@ fn request_key() -> String {
     uuid::Uuid::now_v7().simple().to_string()
 }
 
-// Local revocation has stopped delivery; the peer has not yet acknowledged it,
-// and may never learn of it once the relay has refused the revocation.
-fn link_status(peer: &api::Peer) -> String {
-    match (peer.state.as_str(), &peer.revocation_failure) {
-        ("revocation_pending", Some(_)) => "Stopped here, relay refused the disconnect".into(),
-        ("revocation_pending", None) => "Stopped here, remote confirmation pending".into(),
-        ("disconnected", _) if relay_forgot(peer) => "Ended, the relay forgot it".into(),
-        // A reason this app does not know: its words match the section's.
-        ("disconnected", _) if peer.disconnect_reason.is_some() => "Ended".into(),
-        (s, _) => s.replace('_', " "),
+/// The calm notice a declined request leaves, naming who asked.
+fn declined(overview: &api::Overview, request: &str) -> Notice {
+    let name = overview
+        .invitations
+        .iter()
+        .find(|r| r.request_id == request)
+        .map_or_else(
+            || "that profile".to_owned(),
+            |r| known_as(r.name(), &r.peer_id),
+        );
+    Notice {
+        text: format!("You declined the request from {name}."),
+        calm: true,
     }
 }
 
-/// Whether the connection ended because the relay no longer knew it, so
-/// only a new connection request connects again.
+/// The calm notice a withdrawn request leaves, naming who it was to.
+fn withdrawn(overview: &api::Overview, request: &str) -> Notice {
+    let name = overview
+        .invitations
+        .iter()
+        .find(|r| r.request_id == request)
+        .map_or_else(
+            || "that profile".to_owned(),
+            |r| known_as(r.name(), &r.peer_id),
+        );
+    Notice {
+        text: format!("Request to {name} withdrawn."),
+        calm: true,
+    }
+}
+
+/// The calm notice a removal leaves, naming what went.
+fn removed(overview: &api::Overview, selection: &Selection) -> Notice {
+    let name = match selection {
+        Selection::Request(id) => overview
+            .invitations
+            .iter()
+            .find(|r| &r.request_id == id)
+            .map(|r| known_as(r.name(), &r.peer_id)),
+        Selection::Peer(g) => overview
+            .connections
+            .iter()
+            .find(|p| &p.connection == g)
+            .map(|p| known_as(p.name(), &p.connection.peer_id)),
+    };
+    Notice {
+        text: format!(
+            "{} removed from the list.",
+            name.as_deref().unwrap_or("That profile")
+        ),
+        calm: true,
+    }
+}
+
+/// Whether `selection` is listed in a state the owner can remove: a request
+/// that ended unanswered or answered no, or a connection that ended.
+pub(super) fn removable(overview: &api::Overview, selection: &Selection) -> bool {
+    match selection {
+        Selection::Request(id) => overview.invitations.iter().any(|r| {
+            &r.request_id == id && matches!(r.state.as_str(), "declined" | "expired" | "withdrawn")
+        }),
+        Selection::Peer(g) => overview
+            .connections
+            .iter()
+            .any(|p| &p.connection == g && p.state == "disconnected"),
+    }
+}
+
+/// Whether the request with this ID is one this profile sent that still
+/// waits for its answer, so it can be withdrawn.
+fn sent_and_waiting(overview: &api::Overview, request: &str) -> bool {
+    overview.invitations.iter().any(|r| {
+        r.request_id == request && r.direction == Direction::Outgoing && r.state == "pending"
+    })
+}
+
+/// A connection's state in a word: Stopped once this profile disconnected,
+/// Ended when the service explains why, Disconnected otherwise.
+fn link_status(peer: &api::Peer) -> String {
+    match peer.state.as_str() {
+        "revocation_pending" => "Stopped".into(),
+        "disconnected" if peer.disconnect_reason.is_some() => "Ended".into(),
+        "disconnected" => "Disconnected".into(),
+        state => rules::sentence(&state.replace('_', " ")),
+    }
+}
+
+/// Whether the connection ended because Agent Backbone no longer knew it,
+/// so only a new connection request connects again.
 pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
     peer.state == "disconnected"
         && peer
@@ -2695,396 +1542,9 @@ pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
             .is_some_and(|reason| reason.code == api::DisconnectCode::RelayForgot)
 }
 
-/// Whether the connection ended in a way the owner should notice: the relay
-/// refused its disconnect, or the service explains why it ended.
-fn link_failed(peer: &api::Peer) -> bool {
-    match peer.state.as_str() {
-        "revocation_pending" => peer.revocation_failure.is_some(),
-        "disconnected" => peer.disconnect_reason.is_some(),
-        _ => false,
-    }
-}
-
-// The full reason, shown below the header where it can wrap: the relay's
-// refusal of a disconnect, or the service's own sentence for why the
-// connection ended, whatever its code.
-fn revocation_note(peer: &api::Peer) -> Option<String> {
-    match peer.state.as_str() {
-        "revocation_pending" => peer.revocation_failure.as_ref().map(|failure| {
-            format!(
-                "The relay refused the disconnect ({}), so the other side may not learn of it.",
-                failure.code
-            )
-        }),
-        "disconnected" => {
-            let reason = peer.disconnect_reason.as_ref()?;
-            let note = reason.note.trim();
-            if !note.is_empty() {
-                Some(note.to_owned())
-            } else {
-                relay_forgot(peer).then(|| {
-                    "The relay no longer knows this connection, so nothing more can pass on it."
-                        .to_owned()
-                })
-            }
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_inbox_change_while_hidden_is_read_once_when_shown() {
-        let mut hidden = HiddenChange::default();
-        assert!(hidden.read_now(true));
-        assert!(!hidden.shown());
-        // Hidden: no read, however many changes come.
-        assert!(!hidden.read_now(false));
-        assert!(!hidden.read_now(false));
-        // Shown: one read.
-        assert!(hidden.shown());
-        assert!(!hidden.shown());
-        // A read made before the pane is drawn again, as a pick from the
-        // panel makes, leaves none to make when it is.
-        assert!(!hidden.read_now(false));
-        assert!(hidden.read_now(true));
-        assert!(!hidden.shown());
-    }
-
-    #[test]
-    fn a_gate_segment_is_a_named_radio_button() {
-        use gpui::{Element, accesskit};
-        let segment = gate_segment(Direction::Incoming, "Incoming", Policy::Review, true);
-        assert_eq!(segment.a11y_role(), Some(accesskit::Role::RadioButton));
-        let mut node = accesskit::Node::new(accesskit::Role::RadioButton);
-        segment.write_a11y_info(&mut node);
-        assert_eq!(node.label(), Some("Incoming: Review"));
-        assert_eq!(node.toggled(), Some(accesskit::Toggled::True));
-        let mut node = accesskit::Node::new(accesskit::Role::RadioButton);
-        gate_segment(Direction::Outgoing, "Outgoing", Policy::Auto, false)
-            .write_a11y_info(&mut node);
-        assert_eq!(node.label(), Some("Outgoing: Auto"));
-        assert_eq!(node.toggled(), Some(accesskit::Toggled::False));
-    }
-
-    #[test]
-    fn a_gate_segment_shows_the_service_policy_and_sends_one_change() {
-        let [review, auto] = gate_choices("gen_1", Direction::Outgoing, Policy::Review);
-        assert!(review.1 && review.2.is_none());
-        assert!(!auto.1);
-        let Some(Change::Gates(generation, changes)) = auto.2 else {
-            panic!("choosing Auto sends a gate change");
-        };
-        assert_eq!(generation, "gen_1");
-        assert!(matches!(
-            changes.as_slice(),
-            [(Direction::Outgoing, Policy::Auto, key)] if key.len() == 32
-        ));
-        // Until the service reports the new policy, the segments stay put;
-        // a refused change is never shown as made.
-        let refused = Snapshot {
-            summary: Arc::new(Summary::from_overview(api::Overview {
-                local_id: "peer_local".into(),
-                pending_reviews: 0,
-                pending_share_reviews: 0,
-                invitations: vec![],
-                connections: vec![api::Peer {
-                    connection: api::Generation {
-                        peer_id: "peer_a".into(),
-                        generation: "gen_1".into(),
-                    },
-                    display_name: None,
-                    state: "connected".into(),
-                    gates: api::Gates {
-                        incoming: Policy::Review,
-                        outgoing: Policy::Review,
-                    },
-                    revocation_failure: None,
-                    disconnect_reason: None,
-                }],
-            })),
-            selection: None,
-            history: None,
-            shares: None,
-        };
-        let change = Change::Gates(generation, changes);
-        assert!(change.still_pending(&refused));
-    }
-
-    #[test]
-    fn a_notice_names_the_connection_never_its_ids() {
-        let overview: api::Overview = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-overview.json"
-        )))
-        .unwrap();
-        let peer = &overview.connections[0];
-        let generation = peer.connection.generation.clone();
-        let name = known_as(peer.display_name.as_deref(), &peer.connection.peer_id);
-        for change in [
-            Change::Disconnect(generation.clone()),
-            Change::Gates(generation.clone(), vec![]),
-        ] {
-            let text = change.description(Some(&overview));
-            assert!(text.ends_with(&name), "{text}");
-            assert!(!text.contains(&generation) && !text.contains(&peer.connection.peer_id));
-        }
-        let unnamed = format!("v1:a1b2c3d4{}9e8f", "0".repeat(52));
-        assert_eq!(
-            Change::Invite(unnamed.clone()).description(None),
-            "Connection request to Unnamed profile a1b2c3d4…9e8f"
-        );
-        assert_eq!(
-            Change::Disconnect(generation).description(None),
-            "Disconnect from this connection"
-        );
-    }
-
-    #[test]
-    fn request_keys_are_the_uuid_v7_agent_backbone_accepts() {
-        let key = request_key();
-        assert_eq!(key.len(), 32);
-        assert_eq!(uuid::Uuid::parse_str(&key).unwrap().get_version_num(), 7);
-    }
-
-    #[test]
-    fn a_local_disconnect_reads_as_stopped_until_the_peer_confirms() {
-        let actions: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-actions.json"
-        )))
-        .unwrap();
-        let peer = |key: &str| serde_json::from_value::<api::Peer>(actions[key].clone()).unwrap();
-        assert_eq!(
-            link_status(&peer("disconnect_requested")),
-            "Stopped here, remote confirmation pending"
-        );
-        assert_eq!(link_status(&peer("disconnect_confirmed")), "disconnected");
-        let refused: api::Peer = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-disconnect-refused.json"
-        )))
-        .unwrap();
-        assert_eq!(
-            link_status(&refused),
-            "Stopped here, relay refused the disconnect"
-        );
-        assert_eq!(
-            revocation_note(&refused).as_deref(),
-            Some(
-                "The relay refused the disconnect (generation_expired), so the other side may not learn of it."
-            )
-        );
-        assert_eq!(revocation_note(&peer("disconnect_requested")), None);
-        assert!(link_failed(&refused));
-        assert!(!link_failed(&peer("disconnect_requested")));
-        assert!(!link_failed(&peer("disconnect_confirmed")));
-        assert!(!relay_forgot(&peer("disconnect_confirmed")));
-    }
-
-    fn relay_forgot_fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-connection-relay-forgot.json"
-        )))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_connection_the_relay_forgot_says_so_with_the_services_note() {
-        let pane = relay_forgot_fixture();
-        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
-        assert!(relay_forgot(&forgot));
-        assert!(link_failed(&forgot));
-        assert_eq!(link_status(&forgot), "Ended, the relay forgot it");
-        assert_eq!(
-            revocation_note(&forgot).as_deref(),
-            Some(
-                "The relay no longer knows this connection, so nothing more can pass on it; to connect again, send a new connection request."
-            )
-        );
-        // A blank note still says what happened.
-        let mut blank = forgot.clone();
-        blank.disconnect_reason.as_mut().unwrap().note = "  ".into();
-        assert_eq!(
-            revocation_note(&blank).as_deref(),
-            Some("The relay no longer knows this connection, so nothing more can pass on it.")
-        );
-        // A code this app does not know: its note is shown, with no action.
-        let mut later = forgot.clone();
-        later.disconnect_reason = Some(api::DisconnectReason {
-            code: api::DisconnectCode::Unknown,
-            note: " The relay moved; pair again. ".into(),
-        });
-        assert!(!relay_forgot(&later));
-        assert!(link_failed(&later));
-        assert_eq!(link_status(&later), "Ended");
-        assert_eq!(
-            revocation_note(&later).as_deref(),
-            Some("The relay moved; pair again.")
-        );
-        blank.disconnect_reason.as_mut().unwrap().code = api::DisconnectCode::Unknown;
-        assert_eq!(revocation_note(&blank), None);
-        // The reason belongs to the ended connection only.
-        let mut connected = forgot.clone();
-        connected.state = "connected".into();
-        assert!(!relay_forgot(&connected));
-        assert!(!link_failed(&connected));
-        assert_eq!(revocation_note(&connected), None);
-    }
-
-    #[test]
-    fn the_relay_forgetting_a_connection_shows_in_its_thread_before_it_ends() {
-        let pane = relay_forgot_fixture();
-        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
-        let history: api::History = serde_json::from_value(pane["history"].clone()).unwrap();
-        let order = order(&history);
-        let at = |line: &str| order.iter().position(|l| l == line).unwrap();
-        assert!(at("event 2") < at("event 3"));
-        // The thread's last event says it ended, so no closing line repeats it.
-        assert!(ends_disconnected(&history, &forgot));
-    }
-
-    fn events_fixture() -> api::History {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-history-events.json"
-        )))
-        .unwrap()
-    }
-
-    fn order(history: &api::History) -> Vec<String> {
-        thread(history)
-            .into_iter()
-            .map(|item| match item {
-                ThreadItem::Event(e) => format!("event {}", e.id),
-                ThreadItem::Message(m) => format!("message {}", &m.message_id[30..]),
-                ThreadItem::Share(share) => format!("share {}", share.share_id),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn events_sit_among_messages_by_time_and_a_sent_back_draft_gives_way() {
-        let mut history = events_fixture();
-        // Event 4 is at message 71's own time, so it follows it; the draft
-        // sent back (70) is replaced by its revision event (3).
-        let expected = [
-            "event 1",
-            "event 2",
-            "event 3",
-            "message 71",
-            "event 4",
-            "message 72",
-            "event 5",
-            "event 6",
-        ];
-        assert_eq!(order(&history), expected);
-        // An unreadable time never holds back the events after it.
-        history.events[0].at = "not a time".into();
-        assert_eq!(order(&history), expected);
-        history.events[1].kind = EventKind::Unknown;
-        assert!(!order(&history).contains(&"event 2".to_owned()));
-        // Without its event, the draft keeps its place.
-        history.events.retain(|e| e.id != 3);
-        assert_eq!(order(&history)[1], "message 70");
-    }
-
-    #[test]
-    fn a_thread_ending_in_its_disconnect_has_no_second_line() {
-        let mut history = events_fixture();
-        let mut peer = api::Peer {
-            connection: history.items[0].connection.clone(),
-            display_name: None,
-            state: "disconnected".into(),
-            gates: api::Gates {
-                incoming: Policy::Review,
-                outgoing: Policy::Review,
-            },
-            revocation_failure: None,
-            disconnect_reason: None,
-        };
-        assert!(ends_disconnected(&history, &peer));
-        let mut later = history.events[0].clone();
-        later.kind = EventKind::Unknown;
-        history.events.push(later);
-        assert!(ends_disconnected(&history, &peer));
-        peer.state = "revocation_pending".into();
-        assert!(!ends_disconnected(&history, &peer));
-    }
-
-    #[test]
-    fn an_older_page_goes_first_and_keeps_one_of_each() {
-        let whole = events_fixture();
-        let mut newer = whole.clone();
-        let mut older = whole.clone();
-        newer.items.drain(..1);
-        newer.events.drain(..2);
-        older.items.truncate(2);
-        older.events.truncate(3);
-        prepend(&mut newer, &mut older);
-        let ids = |h: &api::History| {
-            (
-                h.items
-                    .iter()
-                    .map(|m| m.message_id.clone())
-                    .collect::<Vec<_>>(),
-                h.events.iter().map(|e| e.id).collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(ids(&older), ids(&whole));
-    }
-
-    #[test]
-    fn a_lost_decision_is_offered_on_its_card_only_when_the_card_is_shown() {
-        let history: api::History = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-history.json"
-        )))
-        .unwrap();
-        let waiting = history
-            .items
-            .iter()
-            .find(|m| m.state == "pending_review")
-            .unwrap()
-            .clone();
-        let peer = Selection::Peer(waiting.connection.clone());
-        let shown = |items: Vec<api::Message>| Snapshot {
-            summary: Arc::new(Summary::from_overview(api::Overview {
-                local_id: "peer_local".into(),
-                pending_reviews: 0,
-                pending_share_reviews: 0,
-                invitations: vec![],
-                connections: vec![],
-            })),
-            selection: Some(peer.clone()),
-            history: Some(api::History {
-                items,
-                older: None,
-                events: vec![],
-            }),
-            shares: None,
-        };
-        let lost = Change::Review(Box::new(waiting.clone()), DecisionKind::Pass);
-        assert!(on_card(&lost, &shown(history.items.clone()), Some(&peer)));
-        // Not on the loaded page: the band keeps it, with Retry and Dismiss.
-        let others = history
-            .items
-            .iter()
-            .filter(|m| m.message_id != waiting.message_id)
-            .cloned()
-            .collect();
-        assert!(!on_card(&lost, &shown(others), Some(&peer)));
-        assert!(!on_card(&lost, &shown(history.items.clone()), None));
-        assert!(!on_card(
-            &Change::Disconnect("gen".into()),
-            &shown(vec![]),
-            Some(&peer)
-        ));
-    }
 
     #[test]
     fn retry_reconciliation_clears_committed_answer_and_disconnect() {
@@ -3105,6 +1565,10 @@ mod tests {
                     expires_at: "2026-11-23T00:00:00Z".into(),
                     state: "accepted".into(),
                     generation: Some("gen_1".into()),
+                    requested_at: None,
+                    answered_at: None,
+                    delivery: None,
+                    local_name: None,
                 }],
                 connections: vec![api::Peer {
                     connection: generation.clone(),
@@ -3116,335 +1580,1155 @@ mod tests {
                     },
                     revocation_failure: None,
                     disconnect_reason: None,
+                    last_message_at: None,
+                    ended_at: None,
+                    ended_by: None,
+                    local_name: None,
                 }],
+                relay: None,
             })),
             selection: Some(Selection::Peer(generation)),
             history: None,
             shares: None,
         };
-        assert!(!Change::Answer("req_1".into(), true).still_pending(&accepted));
+        assert!(!Change::Answer("req_1".into(), true, None).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
     }
 
-    fn share_page() -> api::SharePage {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
-        )))
-        .unwrap()
-    }
+    mod view_tests {
+        use super::*;
+        use crate::desktop::views::test_backbone::{BoundViewHarness, FakeBackbone, FakeReply};
+        use agent_interface_core::{View, ViewKind};
+        use serde_json::{Value, json};
 
-    fn history_fixture() -> api::History {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-history.json"
-        )))
-        .unwrap()
-    }
+        const GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+        const PEER_ID: &str = "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
 
-    fn share<'a>(page: &'a api::SharePage, id: &str) -> &'a api::Share {
-        page.items
-            .iter()
-            .find(|s| s.share_id.ends_with(id))
-            .expect("a share in the fixture")
-    }
+        fn peer_overview() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+            ))
+            .expect("peer-overview fixture")
+        }
 
-    /// A snapshot showing `shares` on their connection, with `waiting`
-    /// reviews counted on it.
-    fn showing(shares: Option<api::SharePage>, waiting: usize) -> Snapshot {
-        showing_on(shares, waiting, "connected")
-    }
+        fn peer_history() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-history.json"
+            ))
+            .expect("peer-history fixture")
+        }
 
-    /// As [`showing`], with the shares' connection in `state`.
-    fn showing_on(shares: Option<api::SharePage>, waiting: usize, state: &str) -> Snapshot {
-        let generation = share_page().items[0].connection.clone();
-        let fixture: api::Overview = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-overview.json"
-        )))
-        .unwrap();
-        let mut peer = fixture.connections[0].clone();
-        peer.connection = generation.clone();
-        peer.state = state.into();
-        Snapshot {
-            summary: Arc::new(Summary::with_counts(
-                api::Overview {
-                    local_id: "peer_local".into(),
-                    pending_reviews: 0,
-                    pending_share_reviews: waiting,
-                    invitations: vec![],
-                    connections: vec![peer],
+        fn peer_reviews() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-reviews.json"
+            ))
+            .expect("peer-reviews fixture")
+        }
+
+        fn peer_shares() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-shares.json"
+            ))
+            .expect("peer-shares fixture")
+        }
+
+        fn peer_actions() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-actions.json"
+            ))
+            .expect("peer-actions fixture")
+        }
+
+        fn peer_share_keep_as() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-share-keep-as.json"
+            ))
+            .expect("peer-share-keep-as fixture")
+        }
+
+        fn peer_disconnect_fixture() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/peers/fixtures/peer-disconnect.json"
+            ))
+            .expect("peer-disconnect fixture")
+        }
+
+        fn peer_generation() -> api::Generation {
+            api::Generation {
+                peer_id: PEER_ID.into(),
+                generation: GEN_ID.into(),
+            }
+        }
+
+        fn open_connections(
+            label: &str,
+            setup: impl FnOnce(&FakeBackbone),
+            cx: &mut gpui::TestAppContext,
+        ) -> BoundViewHarness {
+            let mut harness = BoundViewHarness::open(
+                label,
+                View::of(ViewKind::Connections),
+                move |backbone| {
+                    backbone.enable_peer_stream();
+                    backbone.route(
+                        "GET",
+                        "/api/peer-connections",
+                        FakeReply::ok(peer_overview()),
+                    );
+                    backbone.route(
+                        "GET",
+                        "/api/peer-connections/reviews",
+                        FakeReply::ok(peer_reviews()),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/history"),
+                        FakeReply::ok(peer_history()),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/shares"),
+                        FakeReply::ok(peer_shares()),
+                    );
+                    setup(backbone);
                 },
-                [(generation.generation.clone(), waiting)].into(),
-            )),
-            selection: Some(Selection::Peer(generation)),
-            history: None,
-            shares,
+                cx,
+            );
+            harness.wait_until(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).live.snapshot.is_some())
+            });
+            harness.draw();
+            harness
         }
-    }
 
-    #[test]
-    fn shares_sit_among_messages_by_when_they_were_shared() {
-        let mut history = history_fixture();
-        let page = share_page();
-        let order = |history: &api::History, page: Option<&api::SharePage>| {
-            with_shares(thread(history), history, page)
-                .into_iter()
-                .map(|item| match item {
-                    ThreadItem::Event(e) => format!("event {}", e.id),
-                    ThreadItem::Message(m) => format!("message {}", &m.message_id[30..]),
-                    ThreadItem::Share(share) => format!("share {}", &share.share_id[30..]),
+        fn select_example_peer(harness: &mut BoundViewHarness) {
+            let target = Selection::Peer(peer_generation());
+            harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
+            harness.wait_until(|pane, cx| {
+                pane.connections.as_ref().is_some_and(|c| {
+                    let c = c.read(cx);
+                    !c.live.reading
+                        && c.live.snapshot.as_ref().is_some_and(|s| {
+                            s.selection == Some(Selection::Peer(peer_generation()))
+                                && s.history.is_some()
+                        })
                 })
-                .collect::<Vec<_>>()
-        };
-        // Older messages are not loaded: shares from before the oldest shown
-        // wait with them, except the one waiting for the person. A share at
-        // a message's own time follows it.
-        assert!(history.older.is_some());
-        let expected = [
-            "share 0d",
-            "message 60",
-            "share 0c",
-            "message 61",
-            "message 62",
-            "message 63",
-            "share 0b",
-            "share 0a",
-            "share 09",
-            "share 08",
-            "share 07",
-            "share 06",
-            "share 05",
-            "share 04",
-            "share 03",
-            "share 02",
-            "share 01",
-        ];
-        assert_eq!(order(&history, Some(&page)), expected);
-        // The whole history is loaded: every share is shown.
-        history.older = None;
-        let all = order(&history, Some(&page));
-        assert_eq!(all.len(), history.items.len() + page.items.len());
-        assert_eq!(all[..2], ["share 14", "share 13"]);
-        // A share with an unreadable time goes last rather than vanishing.
-        let mut odd = page.clone();
-        odd.items[19].submitted_at = "not a time".into();
-        assert_eq!(
-            order(&history, Some(&odd)).last().map(String::as_str),
-            Some("share 14")
-        );
-        // A service without shares leaves the thread as it was.
-        assert_eq!(order(&history, None).len(), history.items.len());
-    }
-
-    #[test]
-    fn a_share_confirmation_stays_while_its_choice_is_offered() {
-        let page = share_page();
-        let snapshot = showing(Some(page.clone()), 1);
-        let waiting = share(&page, "4d0d");
-        let kept = share(&page, "4d0e");
-        assert!(snapshot.offers(waiting, ShareAction::Decline));
-        assert!(!snapshot.offers(waiting, ShareAction::Delete));
-        assert!(snapshot.offers(kept, ShareAction::Delete));
-        assert!(!snapshot.offers(kept, ShareAction::Decline));
-        // The owner's own shares offer neither.
-        let outgoing = share(&page, "4d04");
-        assert!(!snapshot.offers(outgoing, ShareAction::Delete));
-        // Gone from the list, or no shares read: the confirmation goes.
-        let mut gone = page.clone();
-        gone.items.retain(|s| s.share_id != kept.share_id);
-        assert!(!showing(Some(gone), 1).offers(kept, ShareAction::Delete));
-        assert!(!showing(None, 1).offers(waiting, ShareAction::Decline));
-        // Once the connection stops, the waiting share is no longer reviewed,
-        // and a kept one can still be deleted.
-        let stopped = showing_on(Some(page.clone()), 1, "revocation_pending");
-        assert!(!stopped.offers(waiting, ShareAction::Decline));
-        assert!(!stopped.offers(waiting, ShareAction::Keep));
-        assert!(stopped.offers(kept, ShareAction::Delete));
-    }
-
-    #[test]
-    fn a_share_decision_waits_until_the_service_shows_its_outcome() {
-        let page = share_page();
-        let waiting = share(&page, "4d0d").clone();
-        let keep = Change::Share(Box::new(waiting.clone()), ShareAction::Keep);
-        assert!(keep.still_pending(&showing(Some(page.clone()), 1)));
-        // A stopped connection reviews nothing: no retry waits on it.
-        assert!(!keep.still_pending(&showing_on(Some(page.clone()), 1, "disconnected")));
-        // Not shown: the count alone says it still waits.
-        assert!(keep.still_pending(&showing(None, 1)));
-        // Nothing waits on the connection any more.
-        assert!(!keep.still_pending(&showing(Some(page.clone()), 0)));
-        // Shown as kept.
-        let mut decided = page.clone();
-        decided
-            .items
-            .iter_mut()
-            .find(|s| s.share_id == waiting.share_id)
-            .unwrap()
-            .state = api::ShareState::Kept;
-        assert!(!keep.still_pending(&showing(Some(decided), 1)));
-
-        let kept = share(&page, "4d0e").clone();
-        let delete = Change::Share(Box::new(kept.clone()), ShareAction::Delete);
-        assert!(delete.still_pending(&showing(Some(page.clone()), 0)));
-        assert!(delete.still_pending(&showing(None, 0)));
-        let mut deleted = page.clone();
-        deleted.items.retain(|s| s.share_id != kept.share_id);
-        assert!(!delete.still_pending(&showing(Some(deleted.clone()), 0)));
-
-        // A lost decision is offered on the share's card only when the
-        // thread draws that card; otherwise the pane's own band offers it.
-        let peer = Selection::Peer(kept.connection.clone());
-        let threaded = |shares: Option<api::SharePage>, older: bool| {
-            let mut history = history_fixture();
-            if !older {
-                history.older = None;
-            }
-            Snapshot {
-                history: Some(history),
-                ..showing(shares, 0)
-            }
-        };
-        assert!(on_card(
-            &delete,
-            &threaded(Some(page.clone()), false),
-            Some(&peer)
-        ));
-        // Older messages not loaded: the kept share is not drawn yet.
-        assert!(!on_card(
-            &delete,
-            &threaded(Some(page.clone()), true),
-            Some(&peer)
-        ));
-        // A waiting share is drawn either way.
-        assert!(on_card(
-            &keep,
-            &threaded(Some(page.clone()), true),
-            Some(&peer)
-        ));
-        assert!(!on_card(
-            &delete,
-            &threaded(Some(deleted), false),
-            Some(&peer)
-        ));
-        assert!(!on_card(&delete, &threaded(None, false), Some(&peer)));
-        // No thread read: nothing is drawn.
-        assert!(!on_card(&delete, &showing(Some(page), 0), Some(&peer)));
-    }
-
-    fn kept_as_page() -> api::SharePage {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-shares-kept-as.json"
-        )))
-        .unwrap()
-    }
-
-    #[test]
-    fn only_a_kept_share_from_the_peer_can_become_the_owners_own() {
-        let page = share_page();
-        // Kept and not kept as anything yet: a Document, and a Sheet.
-        let kept = share(&page, "4d0e");
-        assert!(keepable(kept));
-        let mut sheet = kept.clone();
-        sheet.kind = api::ShareKind::Sheet;
-        assert!(keepable(&sheet));
-        // Waiting, declined, or the owner's own: not yet, or never.
-        assert!(!keepable(share(&page, "4d0d")));
-        assert!(!keepable(share(&page, "4d0f")));
-        assert!(!keepable(share(&page, "4d04")));
-        // A kind this client does not know is left alone.
-        let mut unknown = kept.clone();
-        unknown.kind = api::ShareKind::Unknown;
-        assert!(!keepable(&unknown));
-        // Already kept as a Document or Sheet: it offers no second keep.
-        let made = kept_as_page();
-        assert!(!keepable(share(&made, "4d24")));
-        assert!(!keepable(share(&made, "4d25")));
-
-        // The sheet chooser stays only while the shown share offers a
-        // keep as a Sheet: the same share, of the same connection.
-        let mut sheets = page.clone();
-        for item in &mut sheets.items {
-            item.kind = api::ShareKind::Sheet;
+            });
+            harness.draw();
         }
-        let kept_sheet = share(&sheets, "4d0e");
-        let snapshot = showing(Some(sheets.clone()), 0);
-        assert!(snapshot.keeps(kept_sheet));
-        assert!(!snapshot.keeps(share(&sheets, "4d0d")));
-        assert!(!showing(Some(page.clone()), 0).keeps(kept));
-        assert!(!showing(None, 0).keeps(kept_sheet));
-        let mut elsewhere = kept_sheet.clone();
-        elsewhere.connection.generation = "another".into();
-        assert!(!snapshot.keeps(&elsewhere));
-        let mut gone = sheets.clone();
-        gone.items.retain(|s| s.share_id != kept.share_id);
-        assert!(!showing(Some(gone), 0).keeps(kept_sheet));
-    }
 
-    #[test]
-    fn a_share_made_the_owners_own_opens_where_it_now_lives() {
-        let made = kept_as_page();
-        let document = kept_link(share(&made, "4d24")).unwrap();
-        assert_eq!(
-            document.target,
-            Target::Document {
-                document_id: "019a8c3d6e207d4fab523a7c9d1e2f34".into()
+        #[gpui::test]
+        fn connect_popover_submits_valid_peer_invitation(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            let invite_reply = actions["invite"]["response"].clone();
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-ok",
+                move |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::ok(invite_reply),
+                    );
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(req.json(), json!({ "peer_id": target_id }));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_sends_the_name_typed_for_the_list(cx: &mut gpui::TestAppContext) {
+            let reply = peer_actions()["invite"]["response"].clone();
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-named",
+                move |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::ok(reply),
+                    );
+                },
+                cx,
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.name_input
+                        .update(cx, |f, cx| f.set_value(" Cool team ", cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                req.json(),
+                json!({ "peer_id": target_id, "local_name": "Cool team" })
+            );
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_request_refused_for_want_of_pro_is_held_and_goes_once_signed_in(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::desktop::{pro, tests::write_test_script};
+            const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+            const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().display();
+            // Free until the browser sign-in completes on its first poll.
+            let script = format!(
+                "#!/bin/sh\ncase \"$2 $3\" in\n\
+                 \x20 'status --json') if [ -f '{d}/done' ]; then printf '%s\\n' '{TRIAL}'; else printf '%s\\n' '{FREE}'; fi ;;\n\
+                 \x20 'login start') printf '{{\"login_id\":\"l1\",\"authorize_url\":\"https://example.com/in\"}}\\n' ;;\n\
+                 \x20 'login status') touch '{d}/done'; printf '{{\"login_id\":\"l1\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' '{TRIAL}' ;;\n\
+                 \x20 *) exit 1 ;;\nesac\n"
+            );
+            let client = crate::profiles::Client::for_test(
+                write_test_script(dir.path(), "backbone", &script),
+                dir.path().to_path_buf(),
+                vec![("PATH".into(), "/usr/bin:/bin".into())],
+            );
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-pro",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::json(
+                            403,
+                            json!({"detail":{"code":"pro_required","feature":"connections"}}),
+                        ),
+                    );
+                },
+                cx,
+            );
+            harness.update(|_, _, cx| {
+                pro::use_session(client, cx);
+            });
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.name_input.update(cx, |f, cx| f.set_value("Mira", cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.held(cx).as_deref() == Some(target_id)
+                    && pro::read(cx).is_some_and(|s| s.status().is_some())
+            });
+            harness.draw();
+            // Signed in with Pro on: the same request goes, with no second press.
+            let reply = peer_actions()["invite"]["response"].clone();
+            harness.backbone.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::ok(reply),
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|_, _, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
+            harness.visual.run_until_parked();
+            harness
+                .visual
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                req.json(),
+                json!({ "peer_id": target_id, "local_name": "Mira" })
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.gate.sent.is_some()
+            });
+            harness.draw();
+            let (open, held) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (c.connecting(), pro::read(cx).unwrap().pending.is_some())
+            });
+            assert!(open, "the popover says the request went");
+            assert!(!held, "the request is no longer held");
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_keeps_a_refused_request_open_with_its_reason(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-refused",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::refused(409, "conflict", "Already connected to this peer."),
+                    );
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.connect_failure.is_some()
+            });
+            harness.draw();
+            let (failure, open, notice) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    c.connect_failure.clone().unwrap(),
+                    c.connecting(),
+                    c.live.notice.clone(),
+                )
+            });
+            assert!(
+                failure.contains("Already connected to this peer."),
+                "unexpected failure: {failure}"
+            );
+            assert!(open, "the popover closed on a refusal");
+            assert_eq!(notice, None);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_lost_request_stays_offered_once_its_popover_closes(cx: &mut gpui::TestAppContext) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let mut harness = open_connections(
+                "conn-invite-lost",
+                |backbone| {
+                    backbone.route(
+                        "POST",
+                        "/api/peer-connections/requests",
+                        FakeReply::raw(503, ""),
+                    );
+                },
+                cx,
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let first =
+                harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.retry.as_ref().is_some_and(|r| r.error.is_some())
+            });
+            // Another menu closes the popover; the lost request must not
+            // then hold every action back unseen.
+            let shown = harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.toggle_menu(Menu::Gates, window, cx);
+                    assert!(!p.connecting());
+                    let snapshot = p.live.snapshot.as_ref().unwrap();
+                    p.notice_bar(snapshot, cx).is_some()
+                })
+            });
+            assert!(shown, "the lost request is not offered");
+
+            harness.backbone.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::ok(peer_actions()["invite"]["response"].clone()),
+            );
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.connect_again(target_id, window, cx);
+                    p.send_live(cx);
+                });
+            });
+            let again =
+                harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            assert_eq!(
+                again.header("x-backbone-request-id"),
+                first.header("x-backbone-request-id")
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.retry.is_none() && !c.connecting()
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_popover_shows_a_request_already_waiting_instead_of_sending(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
+            let waiting = "0190c3a2c1107a3b8c9d0e1f2a3b4c03";
+            let mut overview = peer_overview();
+            overview["invitations"].as_array_mut().unwrap().push(json!({
+                "request_id": waiting,
+                "peer_id": target_id,
+                "display_name": null,
+                "direction": "outgoing",
+                "expires_at": "2026-12-17T00:00:00Z",
+                "state": "pending",
+                "generation": null,
+            }));
+            let mut harness = open_connections(
+                "conn-invite-waiting",
+                move |backbone| {
+                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                },
+                cx,
+            );
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input.update(cx, |f, cx| f.set_value(target_id, cx));
+                    // As its button does.
+                    p.submit_live_form(window, cx);
+                    p.focus_after_connect(window, cx);
+                });
+            });
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.live.form.is_none() && c.live.selected == Some(Selection::Request(waiting.into()))
+            });
+            harness.draw();
+            // The page draws no Connect a profile: the pane keeps the keys.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.as_ref().unwrap().read(cx);
+                assert!(conn.root_focus.is_focused(window), "focus left the page");
+            });
+            let sent = harness.backbone.requests()[since..]
+                .iter()
+                .any(|r| r.method == "POST");
+            let notice = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .notice
+                    .clone()
+            });
+            assert!(!sent, "a second request was sent");
+            assert_eq!(notice, None);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn changing_each_gate_sends_only_the_chosen_direction_and_policy(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let path = format!("/api/peer-connections/{GEN_ID}/gates");
+            let mut harness = open_connections("conn-gates", |_| {}, cx);
+            select_example_peer(&mut harness);
+            for (direction, key) in [
+                (Direction::Incoming, "incoming"),
+                (Direction::Outgoing, "outgoing"),
+            ] {
+                for (current, policy) in [(Policy::Review, "auto"), (Policy::Auto, "review")] {
+                    let mut peer = peer_actions()["gate"]["response"].clone();
+                    peer["gates"][key] = json!(policy);
+                    harness.backbone.route("PATCH", &path, FakeReply::ok(peer));
+                    let since = harness.backbone.requests().len();
+                    let change = gate_choices(GEN_ID, direction, current)
+                        .into_iter()
+                        .find_map(|(_, _, change)| change)
+                        .unwrap();
+                    harness.update(|pane, _, cx| {
+                        pane.connections
+                            .as_ref()
+                            .unwrap()
+                            .update(cx, |p, cx| p.change(change, cx));
+                    });
+                    let req = harness.drive_until_request(since, "PATCH", &path);
+                    assert_eq!(req.json(), json!({"direction": key, "policy": policy}));
+                    assert!(req.header("x-backbone-request-id").is_some());
+                    harness.wait_until(|pane, cx| {
+                        let c = pane.connections.as_ref().unwrap().read(cx);
+                        !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
+                    });
+                }
             }
-        );
-        assert_eq!(document.title, "Release plan");
-        let sheet = kept_link(share(&made, "4d25")).unwrap();
-        assert_eq!(
-            sheet.target,
-            Target::Sheet {
-                sheet_id: "019a8c3e00107c229d345e6f7a8b9c02".into()
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn passing_or_declining_sends_only_the_verdict(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            for (verdict, fixture) in [
+                (DecisionKind::Pass, "pass_outgoing"),
+                (DecisionKind::Decline, "decline_outgoing"),
+            ] {
+                let reply = actions[fixture]["response"].clone();
+                let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+                let review_path =
+                    format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
+                let expected_path = review_path.clone();
+
+                let mut harness = open_connections(
+                    fixture,
+                    move |backbone| {
+                        backbone.route("POST", &review_path, FakeReply::ok(reply));
+                    },
+                    cx,
+                );
+                select_example_peer(&mut harness);
+
+                let pending_msg = harness.read(|pane, cx| {
+                    pane.connections
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .live
+                        .snapshot
+                        .as_ref()
+                        .unwrap()
+                        .history
+                        .as_ref()
+                        .unwrap()
+                        .items[0]
+                        .clone()
+                });
+
+                let since = harness.backbone.requests().len();
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.decide(Change::Review(Box::new(pending_msg), verdict), window, cx);
+                    });
+                });
+                let req = harness.drive_until_request(since, "POST", &expected_path);
+                assert_eq!(req.json(), actions[fixture]["request"]);
+                assert!(req.header("x-backbone-request-id").is_some());
+                harness.wait_until(|pane, cx| {
+                    let c = pane.connections.as_ref().unwrap().read(cx);
+                    !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
+                });
+                harness.draw();
+                harness.finish();
             }
-        );
-        assert_eq!(sheet.title, "Q3 tracker");
-        // Kept only under its connection, or kept as a kind this client
-        // does not know: nothing to open.
-        let page = share_page();
-        assert!(kept_link(share(&page, "4d0e")).is_none());
-        let mut unknown = share(&made, "4d24").clone();
-        unknown.kept_as = Some(api::KeptAs::Unknown);
-        assert!(kept_link(&unknown).is_none());
-        // Only a share from the peer that is still kept opens.
-        let mut outgoing = share(&made, "4d24").clone();
-        outgoing.direction = Direction::Outgoing;
-        assert!(kept_link(&outgoing).is_none());
-        let mut ended = share(&made, "4d25").clone();
-        ended.state = api::ShareState::Declined;
-        assert!(kept_link(&ended).is_none());
-    }
+        }
 
-    #[test]
-    fn a_keep_waits_until_the_share_names_what_it_became() {
-        let page = share_page();
-        let kept = share(&page, "4d0e").clone();
-        let keep = Change::KeepAs(Box::new(kept.clone()), None);
-        assert!(keep.still_pending(&showing(Some(page.clone()), 0)));
-        // It needs no connection: the content is already here.
-        assert!(keep.still_pending(&showing_on(Some(page.clone()), 0, "disconnected")));
-        // Not shown: it is taken to wait.
-        assert!(keep.still_pending(&showing(None, 0)));
-        // Shown as kept as a Document, or gone: done.
-        let mut made = page.clone();
-        made.items
-            .iter_mut()
-            .find(|s| s.share_id == kept.share_id)
-            .unwrap()
-            .kept_as = Some(api::KeptAs::Document {
-            document_id: "doc".into(),
-        });
-        assert!(!keep.still_pending(&showing(Some(made), 0)));
-        let mut gone = page.clone();
-        gone.items.retain(|s| s.share_id != kept.share_id);
-        assert!(!keep.still_pending(&showing(Some(gone), 0)));
+        #[gpui::test]
+        fn asking_to_revise_pending_review_posts_trimmed_note_body(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            let revise_reply = actions["revise"]["response"].clone();
+            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+            let review_path = format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
+            let expected_path = review_path.clone();
 
-        let sheet = Change::KeepAs(Box::new(kept.clone()), Some("planner".into()));
-        let said = sheet.description(Some(&showing(None, 0).summary.overview));
-        assert!(said.starts_with("Keeping the document "), "{said}");
-        assert!(said.ends_with(" as your own"), "{said}");
+            let mut harness = open_connections(
+                "conn-review-revise",
+                move |backbone| {
+                    backbone.route("POST", &review_path, FakeReply::ok(revise_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let pending_msg = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .clone()
+            });
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Revise(pending_msg), window, cx);
+                    p.input.update(cx, |f, cx| {
+                        f.set_value("  Please include the version.  ", cx)
+                    });
+                    p.submit_live_form(window, cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(
+                req.json(),
+                json!({
+                    "action": "ask_to_revise",
+                    "note": "Please include the version."
+                })
+            );
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn reviewing_incoming_share_closes_confirm_form_posting_verdict(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let shares = peer_shares();
+            let raw_pending = shares["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["state"] == "pending_review")
+                .unwrap()
+                .clone();
+            let pending_share: api::Share = serde_json::from_value(raw_pending.clone()).unwrap();
+            let mut kept_reply = raw_pending;
+            kept_reply["state"] = json!("kept");
+            let share_review_path = format!(
+                "/api/peer-connections/{GEN_ID}/shares/{}/review",
+                pending_share.share_id
+            );
+            let expected_path = share_review_path.clone();
+
+            let mut harness = open_connections(
+                "conn-share-review",
+                move |backbone| {
+                    backbone.route("POST", &share_review_path, FakeReply::ok(kept_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(
+                        Form::Share(pending_share.clone(), ShareAction::Keep),
+                        window,
+                        cx,
+                    );
+                    assert!(matches!(p.live.form, Some(Form::Share(..))));
+                    p.decide(
+                        Change::Share(Box::new(pending_share), ShareAction::Keep),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({ "decision": "pass" }));
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn keeping_share_as_sheet_closes_chooser_posting_chosen_agent(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let keep_as = peer_share_keep_as();
+            let mut keep_reply = keep_as["keep_sheet"]["response"].clone();
+            let shares = peer_shares();
+            let mut kept_share: api::Share = serde_json::from_value(
+                shares["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["direction"] == "incoming" && s["state"] == "kept")
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            kept_share.kind = api::ShareKind::Sheet;
+            keep_reply["record"]["origin"]["share_id"] = json!(kept_share.share_id);
+            let keep_path = format!(
+                "/api/peer-connections/{GEN_ID}/shares/{}/keep-as",
+                kept_share.share_id
+            );
+            let expected_path = keep_path.clone();
+
+            let mut harness = open_connections(
+                "conn-keep-sheet",
+                move |backbone| {
+                    backbone.route("POST", &keep_path, FakeReply::json(201, keep_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::KeepSheet(kept_share.clone()), window, cx);
+                    assert!(matches!(p.live.form, Some(Form::KeepSheet(_))));
+                    p.decide(
+                        Change::KeepAs(Box::new(kept_share), Some("example-agent".into())),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({ "agent": "example-agent" }));
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn disconnecting_peer_closes_confirm_form_posting_disconnect_route(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let disconnect_reply = peer_disconnect_fixture();
+            let path = format!("/api/peer-connections/{GEN_ID}/disconnect");
+            let expected_path = path.clone();
+
+            let mut harness = open_connections(
+                "conn-disconnect",
+                move |backbone| {
+                    backbone.route("POST", &path, FakeReply::ok(disconnect_reply));
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    let mut old = peer_generation();
+                    old.generation = "old".into();
+                    p.live.sending = true;
+                    p.ask_disconnect(peer_generation(), window, cx);
+                    assert!(p.live.form.is_none());
+                    p.live.sending = false;
+                    p.ask_disconnect(old, window, cx);
+                    assert!(p.live.form.is_none());
+                    p.ask_disconnect(peer_generation(), window, cx);
+                    assert!(matches!(&p.live.form, Some(Form::Disconnect(id)) if id == GEN_ID));
+                    assert!(!p.live.sending);
+                    p.change(Change::Disconnect(GEN_ID.into()), cx);
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &expected_path);
+            assert_eq!(req.json(), json!({}));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending
+                    && c.live.form.is_none()
+                    && c.live.notice.is_none()
+                    && c.live.retry.is_none()
+            });
+            harness.draw();
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn removing_a_declined_request_asks_first_then_leaves_a_notice(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let declined = "0190c3a2c1107a3b8c9d0e1f2a3b4c04";
+            let mut overview = peer_overview();
+            overview["invitations"].as_array_mut().unwrap().push(json!({
+                "request_id": declined,
+                "peer_id": format!("v1:{}", "5c".repeat(32)),
+                "display_name": "Staging",
+                "direction": "outgoing",
+                "expires_at": "2026-12-17T00:00:00Z",
+                "state": "declined",
+                "generation": null,
+            }));
+            let path = format!("/api/peer-connections/requests/{declined}");
+            let expected = path.clone();
+            let mut harness = open_connections(
+                "conn-remove",
+                move |backbone| {
+                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                    backbone.route("DELETE", &path, FakeReply::raw(204, ""));
+                },
+                cx,
+            );
+            let target = Selection::Request(declined.into());
+            harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
+            harness.draw();
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Remove(target.clone()), window, cx);
+                    assert!(p.confirm_focus.is_focused(window), "Keep takes focus");
+                });
+            });
+            // The question is drawn atop the request's page, nothing sent yet.
+            harness.draw();
+            assert!(
+                !harness.backbone.requests()[since..]
+                    .iter()
+                    .any(|r| r.method == "DELETE")
+            );
+            // Keep gives focus back to Remove from list, so Enter asks again.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.cancel_form(window, cx));
+            });
+            harness.draw();
+            // A button clicks when Enter is let go.
+            harness.visual.simulate_keystrokes("enter");
+            harness.visual.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            harness.draw();
+            let asked = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(&c.live.form, Some(Form::Remove(s)) if *s == target)
+            });
+            assert!(asked, "Enter on Remove from list asks again");
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.change(Change::Remove(target.clone()), cx));
+            });
+            let req = harness.drive_until_request(since, "DELETE", &expected);
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                !c.live.sending && c.live.selected.is_none()
+            });
+            let notice = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                c.live.notice.as_ref().map(|n| (n.text.clone(), n.calm))
+            });
+            assert_eq!(
+                notice,
+                Some(("Staging removed from the list.".to_owned(), true))
+            );
+            harness.finish();
+        }
+
+        /// Open the example connection's name field from its page and
+        /// save `name` in it.
+        fn rename_example_peer(harness: &mut BoundViewHarness, name: &str) {
+            let name = name.to_owned();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    let summary = p.summary().unwrap();
+                    let rows = list::rows(&summary);
+                    let row = rows.iter().find(|r| r.peer_id() == PEER_ID).unwrap();
+                    p.start_rename(Rename::of(row), p.more_focus.clone(), window, cx);
+                    assert!(p.renaming_at(&row.selection).is_some());
+                    p.rename_input.update(cx, |f, cx| f.set_value(&name, cx));
+                    p.save_rename(window, cx);
+                });
+            });
+        }
+
+        fn rename_path() -> String {
+            format!(
+                "/api/peer-connections/peers/{}",
+                PEER_ID.replace(':', "%3A")
+            )
+        }
+
+        #[gpui::test]
+        fn renaming_a_connection_shows_the_name_it_sends(cx: &mut gpui::TestAppContext) {
+            let reply = json!({"peer_id": PEER_ID, "local_name": "Harbor team"});
+            let mut harness = open_connections(
+                "conn-rename",
+                move |backbone| backbone.route("PATCH", &rename_path(), FakeReply::ok(reply)),
+                cx,
+            );
+            select_example_peer(&mut harness);
+            // The save succeeds while hidden. The first overview after it
+            // already reflects a second rename from another window.
+            harness.update(|pane, _, cx| {
+                pane.set_visible(false, false, cx);
+            });
+            let mut later = peer_overview();
+            later["connections"][0]["local_name"] = json!("Newer name");
+            harness
+                .backbone
+                .route("GET", "/api/peer-connections", FakeReply::ok(later));
+            let since = harness.backbone.requests().len();
+            rename_example_peer(&mut harness, "  Harbor team ");
+            let req = harness.drive_until_request(since, "PATCH", &rename_path());
+            assert_eq!(req.json(), json!({"local_name": "Harbor team"}));
+            assert!(req.header("x-backbone-request-id").is_some());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(
+                    c.renaming.as_ref().map(|r| &r.state),
+                    Some(RenameState::Saved { after_read, .. }) if c.live.inbox.read(cx).summary_read > *after_read
+                )
+            });
+            // Until the pane applies that overview, the saved name shows.
+            let shown = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                let summary = c.summary().unwrap();
+                let rows = list::rows(&summary);
+                let row = rows.iter().find(|r| r.peer_id() == PEER_ID).unwrap();
+                c.name_of(row).map(str::to_owned)
+            });
+            assert_eq!(shown.as_deref(), Some("Harbor team"));
+            harness.update(|pane, _, cx| {
+                pane.set_visible(true, false, cx);
+                pane.wake(cx);
+            });
+            harness.draw();
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                let summary = c.summary().unwrap();
+                list::rows(&summary)
+                    .iter()
+                    .any(|row| row.peer_id() == PEER_ID && c.name_of(row) == Some("Newer name"))
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_refused_rename_keeps_the_field_with_its_reason(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections(
+                "conn-rename-refused",
+                |backbone| {
+                    backbone.route(
+                        "PATCH",
+                        &rename_path(),
+                        FakeReply::refused(422, "invalid_name", "Names are 1 to 80 characters."),
+                    )
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+            let since = harness.backbone.requests().len();
+            rename_example_peer(&mut harness, "Harbor team");
+            harness.drive_until_request(since, "PATCH", &rename_path());
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                matches!(
+                    c.renaming.as_ref().map(|r| &r.state),
+                    Some(RenameState::Failed(_))
+                )
+            });
+            harness.draw();
+            let (state, typed, open) = harness.read(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    c.renaming.as_ref().unwrap().state.clone(),
+                    c.rename_input.read(cx).value().to_owned(),
+                    c.renaming_at(&Selection::Peer(peer_generation())).is_some(),
+                )
+            });
+            assert_eq!(
+                state,
+                RenameState::Failed("Names are 1 to 80 characters.".into())
+            );
+            assert_eq!(typed, "Harbor team");
+            assert!(open, "the field closed on a refusal");
+            // Escape closes it, the name read still in force.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.cancel_rename(window, cx));
+            });
+            assert!(harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .renaming
+                    .is_none()
+            }));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn the_preview_renames_every_record_of_a_profile(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections("conn-preview-rename", |_| {}, cx);
+            let since = harness.backbone.requests().len();
+            let peer_id = harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.preview(true, cx);
+                    let summary = p.summary().unwrap();
+                    let rows = list::rows(&summary);
+                    let row = rows.iter().find(|r| r.renamable()).unwrap();
+                    let peer_id = row.peer_id().to_owned();
+                    p.start_rename(Rename::of(row), p.list_focus.clone(), window, cx);
+                    p.rename_input.update(cx, |f, cx| f.set_value("Mine", cx));
+                    p.save_rename(window, cx);
+                    peer_id
+                })
+            });
+            harness.draw();
+            let names = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                assert!(p.renaming.is_none());
+                let o = &p.preview.as_ref().unwrap().overview;
+                o.connections
+                    .iter()
+                    .filter(|c| c.connection.peer_id == peer_id)
+                    .map(|c| c.local_name.clone())
+                    .chain(
+                        o.invitations
+                            .iter()
+                            .filter(|r| r.peer_id == peer_id)
+                            .map(|r| r.local_name.clone()),
+                    )
+                    .collect::<Vec<_>>()
+            });
+            assert!(!names.is_empty());
+            assert!(names.iter().all(|n| n.as_deref() == Some("Mine")));
+            assert!(
+                harness
+                    .backbone
+                    .requests()
+                    .into_iter()
+                    .skip(since)
+                    .all(|req| req.method.eq_ignore_ascii_case("GET")),
+                "a preview rename must not reach Agent Backbone"
+            );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn sample_preview_handles_changes_locally_without_backbone_requests(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = open_connections("conn-preview-toggle", |_| {}, cx);
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.preview(true, cx));
+            });
+            harness.draw();
+            // The preview opens on its list; open a connected sample peer.
+            let generation = harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    assert_eq!(p.live.selected, None);
+                    let sample = p.preview.as_ref().expect("sample preview active");
+                    let peer = sample
+                        .overview
+                        .connections
+                        .iter()
+                        .find(|c| c.state == "connected")
+                        .expect("a connected sample peer");
+                    let key = peer.connection.clone();
+                    p.pick(Some(Selection::Peer(key.clone())), cx);
+                    key.generation
+                })
+            });
+            harness.draw();
+            assert_eq!(generation.len(), 32);
+            assert!(generation.bytes().all(|b| b.is_ascii_hexdigit()));
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.change(Change::Disconnect(generation.clone()), cx);
+                });
+            });
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, cx| {
+                    let p = pane.connections.as_ref().unwrap().read(cx);
+                    p.preview
+                        .as_ref()
+                        .expect("sample preview active")
+                        .overview
+                        .connections
+                        .iter()
+                        .find(|c| c.connection.generation == generation)
+                        .expect("disconnected sample peer present")
+                        .state
+                        .clone()
+                }),
+                "revocation_pending"
+            );
+            let mutating: Vec<_> = harness
+                .backbone
+                .requests()
+                .into_iter()
+                .skip(since)
+                .filter(|req| {
+                    req.method.eq_ignore_ascii_case("POST") || req.path.contains("disconnect")
+                })
+                .collect();
+            assert!(
+                mutating.is_empty(),
+                "sample preview disconnect must not hit Agent Backbone: {mutating:?}"
+            );
+
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.preview(false, cx));
+            });
+            harness.draw();
+            assert!(harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                p.preview.is_none() && p.live.selected.is_none()
+            }));
+            harness.finish();
+        }
     }
 }

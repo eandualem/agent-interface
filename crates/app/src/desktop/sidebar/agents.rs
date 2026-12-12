@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use super::super::{
     Browser, agent_groups, components as ui,
     design::{colors, tokens},
+    notes::NoteDrag,
 };
 use super::section_toggle;
 use ui::AgentState;
@@ -96,12 +97,18 @@ impl Browser {
                 c.muted,
             ),
         };
-        let heading = section_toggle("AGENTS", self.agents_collapsed)
-            .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
-            .on_click(cx.listener(|browser, _, _, cx| {
-                browser.agents_collapsed = !browser.agents_collapsed;
-                cx.notify();
-            }));
+        // A note held over the panel goes to the agent it is dropped on.
+        let note = self.note_dragging(cx);
+        let heading = section_toggle(
+            if note { "DROP ON AN AGENT" } else { "AGENTS" },
+            self.agents_collapsed,
+        )
+        .when(note, |heading| heading.text_color(c.accent_text))
+        .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
+        .on_click(cx.listener(|browser, _, _, cx| {
+            browser.agents_collapsed = !browser.agents_collapsed;
+            cx.notify();
+        }));
         if self.agents_collapsed {
             return Some(heading.into_any_element());
         }
@@ -129,7 +136,8 @@ impl Browser {
                 (window.viewport_size().height * 0.4)
                     .min(px(t.size.row * 9.0 + t.size.hairline * 8.0)),
             )
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.agents_scroll);
         match &entries {
             None if observed && not_answering => {
                 let read = self.active_agents().and_then(|agents| agents.observed_at());
@@ -236,6 +244,9 @@ impl Browser {
                         let menu_name = name.to_owned();
                         let options_name = name.to_owned();
                         let click_name = name.to_owned();
+                        let (note_over, note_to) = (name.to_owned(), name.to_owned());
+                        let note_through = browser.quick_connection();
+                        let here = cx.entity_id();
                         // Why its deliveries are held, as the row's tooltip.
                         let held = status.as_ref().and_then(|status| status.held);
                         let tag = machine.map(|machine| {
@@ -321,13 +332,16 @@ impl Browser {
                             .right(px(options_right))
                             .flex()
                             .items_center()
-                            .bg(c.hover)
+                            // Opaque, to hide the row's end: the washed row on
+                            // the window midway down.
+                            .bg(ui::over(ui::wash(false), ui::window_at(0.5)))
                             .invisible()
                             .group_hover(group.clone(), |style| style.visible())
                             .child(
-                                ui::icon_button(
+                                ui::nav_icon_button(
                                     SharedString::from(format!("agent-options-{id}")),
                                     "ellipsis",
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     move |browser, event: &gpui::ClickEvent, window, cx| {
@@ -358,7 +372,7 @@ impl Browser {
                                     cx.new(|_| ui::Tip::new(label)).into()
                                 })
                             });
-                        ui::row(SharedString::from(id.clone()), false)
+                        ui::nav_row(SharedString::from(id.clone()), false)
                             .relative()
                             .group(group)
                             .when_some(held, |row, why| {
@@ -402,6 +416,27 @@ impl Browser {
                             )
                             .children(chevron)
                             .child(options)
+                            // Only this window's pad's notes land here.
+                            .drag_over::<NoteDrag>(move |style, drag, _, _| {
+                                if drag.browser == here {
+                                    style.bg(colors().accent_soft)
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drag_move(cx.listener(
+                                move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                                    // A row scrolled out of the list is not under it.
+                                    let at = event.event.position;
+                                    let over = event.drag(cx).browser == cx.entity_id()
+                                        && event.bounds.contains(&at)
+                                        && browser.agents_scroll.bounds().contains(&at);
+                                    browser.note_over(&note_over, over, at, cx);
+                                },
+                            ))
+                            .on_drop(cx.listener(move |browser, dragged: &NoteDrag, _, cx| {
+                                browser.send_note(dragged, &note_to, note_through.clone(), cx)
+                            }))
                             .on_click(cx.listener(
                                 move |browser, event: &gpui::ClickEvent, window, cx| {
                                     if state == AgentState::Offline {
@@ -420,13 +455,14 @@ impl Browser {
                     // Only the chevron folds; a click elsewhere on its row
                     // still goes where the row goes.
                     let chevron = |id: String, open: bool| {
-                        ui::icon_button(
+                        ui::nav_icon_button(
                             SharedString::from(id),
                             if open {
                                 "chevron-down"
                             } else {
                                 "chevron-right"
                             },
+                            false,
                         )
                     };
                     // The depth of the row above: a level's line goes on from it
@@ -508,7 +544,7 @@ impl Browser {
                                 .when(view.is_some(), |el| {
                                     el.rounded(px(t.radius.row))
                                         .cursor_pointer()
-                                        .hover(|el| el.bg(colors().hover))
+                                        .hover(|el| el.bg(ui::wash(false)))
                                 })
                                 .children(symbol)
                                 .children(label)
@@ -541,7 +577,7 @@ impl Browser {
                                 }
                             }
                             agent_groups::Row::Browser { agent, swarm, .. } => {
-                                let row = ui::row(
+                                let row = ui::nav_row(
                                     SharedString::from(format!(
                                         "browser-{}/{agent}",
                                         swarm.as_deref().unwrap_or_default()
@@ -597,7 +633,7 @@ impl Browser {
                                 let stage = self
                                     .active_agents()
                                     .and_then(|agents| agents.swarm_label(&name));
-                                let row = ui::row(
+                                let row = ui::nav_row(
                                     SharedString::from(format!("swarm-{initiator}/{name}")),
                                     false,
                                 )
@@ -684,8 +720,6 @@ impl Browser {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
                 .pt(px(t.space.s4))
                 .pb(px(t.space.s8))
                 .child(heading)

@@ -126,7 +126,7 @@
     [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
-  // The document's own page and text lightness, measured before mapping.
+  // Page lightness and distance to text, measured before mapping.
   let page = { from: 1, span: -1 };
 
   // `color` in the theme. `fill` says whether it is a background (true), a
@@ -134,6 +134,7 @@
   // custom property, where a colour close to the page is taken as a fill.
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
+    // Map the colour only. The browser composites it over the actual backdrop.
     const at = Math.min(1, (l - page.from) / page.span);
     if (c >= 0.045 && hues.length) {
       const turn = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
@@ -437,16 +438,22 @@
   const measure = () => {
     const solid = (element, property) => {
       const color = element && parse(getComputedStyle(element)[property]);
-      return color && color.a > 0.5 ? oklch(color).l : null;
+      return color && color.a > 0.5 ? color : null;
     };
-    const text = solid(document.body || document.documentElement, 'color') ?? 0;
-    const from =
+    const white = { r: 1, g: 1, b: 1 };
+    const black = { r: 0, g: 0, b: 0 };
+    const ink = solid(document.body || document.documentElement, 'color');
+    const text = ink ? oklch(ink).l : 0;
+    const fill =
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? 0 : 1);
+      (text > 0.6 ? black : white);
+    const from = oklch(fill).l;
     // Text too close to its page says nothing about which end is which.
     page = Math.abs(text - from) < 0.2
-      ? { from: text > 0.5 ? 0 : 1, span: text > 0.5 ? 1 : -1 }
+      ? text > 0.5
+        ? { from: 0, span: 1 }
+        : { from: 1, span: -1 }
       : { from, span: text - from };
   };
 

@@ -350,6 +350,10 @@ impl InnerWebView {
         },
         #[cfg(target_os = "macos")]
         accept_first_mouse: Bool::new(attributes.accept_first_mouse),
+        #[cfg(target_os = "macos")]
+        host_handles_drops: std::cell::Cell::new(false),
+        #[cfg(target_os = "macos")]
+        hole: std::cell::Cell::new(None),
         #[cfg(target_os = "ios")]
         input_accessory_view_builder: pl_attrs.input_accessory_view_builder,
         custom_protocol_task_ids: Default::default(),
@@ -1121,6 +1125,61 @@ impl InnerWebView {
 
   pub fn set_visible(&self, visible: bool) -> Result<()> {
     self.webview.setHidden(!visible);
+    Ok(())
+  }
+
+  /// Cut `hole` out of the view: a layer mask keeps the page off it and
+  /// `hitTest:` passes pointer input there to the views beneath.
+  #[cfg(target_os = "macos")]
+  pub fn set_hole(&self, hole: Option<Rect>) -> Result<()> {
+    use objc2::{class, msg_send};
+    let view = &*self.webview;
+    let scale = view.window().map_or(1., |window| window.backingScaleFactor());
+    let bounds = view.bounds();
+    let hole = hole.map(|hole| {
+      let (x, y): (f64, f64) = hole.position.to_logical::<f64>(scale).into();
+      let (width, height): (f64, f64) = hole.size.to_logical::<f64>(scale).into();
+      // Given from the top; an unflipped view counts from its bottom.
+      let y = if view.isFlipped() { y } else { bounds.size.height - y - height };
+      CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+    });
+    view.ivars().hole.set(hole);
+    view.setWantsLayer(true);
+    // SAFETY: on the main thread that owns the view. These are CALayer and
+    // NSView methods with these argument and return types.
+    unsafe {
+      let layer: *mut AnyObject = msg_send![view, layer];
+      let Some(layer) = layer.as_ref() else {
+        return Ok(());
+      };
+      let Some(hole) = hole else {
+        let _: () = msg_send![layer, setMask: std::ptr::null::<AnyObject>()];
+        return Ok(());
+      };
+      let (x, y) = (hole.origin.x - bounds.origin.x, hole.origin.y - bounds.origin.y);
+      let kept = crate::around(
+        (bounds.size.width, bounds.size.height),
+        (x, y, hole.size.width, hole.size.height),
+      );
+      // The mask covers the layer and is opaque only where the page shows.
+      let mask: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+      let whole: CGRect = msg_send![layer, bounds];
+      let _: () = msg_send![&*mask, setFrame: whole];
+      let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
+      let black: *const std::ffi::c_void = msg_send![black, CGColor];
+      for (x, y, width, height) in kept {
+        let part = CGRect::new(
+          CGPoint::new(bounds.origin.x + x, bounds.origin.y + y),
+          CGSize::new(width, height),
+        );
+        let part: CGRect = msg_send![view, convertRectToLayer: part];
+        let piece: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+        let _: () = msg_send![&*piece, setFrame: part];
+        let _: () = msg_send![&*piece, setBackgroundColor: black];
+        let _: () = msg_send![&*mask, addSublayer: &*piece];
+      }
+      let _: () = msg_send![layer, setMask: &*mask];
+    }
     Ok(())
   }
 

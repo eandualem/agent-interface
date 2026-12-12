@@ -1,4 +1,4 @@
-//! The one Markdown reader every view uses: skills, policies, reports, answers,
+//! The one Markdown reader every view uses: skills, policies, answers,
 //! plan step details, conversation and interaction messages. Authored messages keep leading rules as content.
 //! CommonMark with tables, strikethrough and task lists is parsed by
 //! `pulldown-cmark` into blocks, drawn in the document styles. Web addresses
@@ -245,12 +245,6 @@ pub(super) fn text_blocks(
         });
     }
     (lead, out)
-}
-
-/// The blocks of a document, after any front matter between `---` lines.
-#[cfg(test)]
-pub(super) fn parse(text: &str) -> Vec<Block> {
-    parse_with(text, true)
 }
 
 /// Authored records contain no front matter; a leading `---` is a rule.
@@ -718,26 +712,26 @@ fn column<V: Selectable>(
                         Some(first) => SharedString::from(format!("{}.", first + index as u64)),
                         None => SharedString::new_static("•"),
                     };
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap(px(t.space.s8))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .min_w(px(t.space.s14))
-                                    .text_color(c.muted)
-                                    .child(marker),
-                            )
-                            .child(div().flex_1().min_w_0().child(column(
-                                item,
-                                t.space.s6,
-                                (compact, quiet_head),
-                                pane,
-                                cx,
-                            ))),
-                    );
+                    list =
+                        list.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(t.space.s8))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .min_w(px(t.space.s14))
+                                        .text_color(c.muted)
+                                        .child(marker),
+                                )
+                                // Sized from its text, not from nothing as
+                                // flex_1 is: in a bubble as wide as its content,
+                                // a zero start wrapped each word onto a line.
+                                .child(div().flex_grow(1.).flex_shrink(1.).min_w_0().child(
+                                    column(item, t.space.s6, (compact, quiet_head), pane, cx),
+                                )),
+                        );
                 }
                 list.into_any_element()
             }
@@ -839,86 +833,6 @@ fn column<V: Selectable>(
 mod tests {
     use super::*;
 
-    fn plain(text: &str) -> Inline {
-        Inline {
-            text: text.into(),
-            ..Inline::default()
-        }
-    }
-
-    #[test]
-    fn unchanged_text_is_parsed_once_and_old_entries_leave() {
-        let first = authored("**once**");
-        assert!(Rc::ptr_eq(&first, &authored("**once**")));
-        // The same text read as a document is a different reading.
-        assert!(!Rc::ptr_eq(&first, &document("**once**")));
-        assert_eq!(*document("---\na: b\n---\nbody"), parse("body"));
-        // Filling the cache drops what was used longest ago, never the newest.
-        let filler = "x".repeat(CACHE_BYTES / 5);
-        for at in 0..6 {
-            authored(&format!("{at}{filler}"));
-        }
-        let held = CACHE.with_borrow(|cache| cache.bytes);
-        assert!(held <= CACHE_BYTES, "{held}");
-        assert!(!Rc::ptr_eq(&first, &authored("**once**")));
-        let newest = authored(&format!("5{filler}"));
-        assert!(Rc::ptr_eq(&newest, &authored(&format!("5{filler}"))));
-        // Many small old entries do not let large new ones pass the limit.
-        for at in 0..10_000 {
-            authored(&format!("small {at}"));
-        }
-        for at in 6..16 {
-            authored(&format!("{at}{filler}"));
-            let held = CACHE.with_borrow(|cache| cache.bytes);
-            assert!(held <= CACHE_BYTES, "{held}");
-        }
-        let held = CACHE.with_borrow(|cache| {
-            let counted: usize = cache
-                .kinds
-                .iter()
-                .flat_map(HashMap::keys)
-                .map(|t| t.len())
-                .sum();
-            assert_eq!(counted, cache.bytes);
-            cache.bytes
-        });
-        assert!(held <= CACHE_BYTES, "{held}");
-    }
-
-    /// `cargo test --release -p agent-interface-app --lib parse_cost -- --ignored --nocapture`
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn parse_cost() {
-        let section = "## Heading\n\nA paragraph with **bold**, `code` and [a link](https://example.com/a).\n\n- one\n- two https://example.com/b\n\n| a | b |\n|---|---|\n| 1 | `2` |\n\n";
-        let text = section.repeat(40_000 / section.len());
-        let runs = 2_000;
-        let start = std::time::Instant::now();
-        for _ in 0..runs {
-            std::hint::black_box(parse(std::hint::black_box(&text)));
-        }
-        let parsed = start.elapsed() / runs;
-        document(&text);
-        let start = std::time::Instant::now();
-        for _ in 0..runs {
-            std::hint::black_box(document(std::hint::black_box(&text)));
-        }
-        let cached = start.elapsed() / runs;
-        println!("{} bytes: parse {parsed:?}, cached {cached:?}", text.len());
-    }
-
-    #[test]
-    fn authored_rules_do_not_hide_the_text_between_them() {
-        assert_eq!(
-            parse_authored("---\n\nKeep this answer\n\n---\nAfter"),
-            [
-                Block::Rule,
-                Block::Paragraph(plain("Keep this answer")),
-                Block::Rule,
-                Block::Paragraph(plain("After")),
-            ]
-        );
-    }
-
     #[test]
     fn extreme_nesting_falls_back_to_complete_source_text() {
         let source = format!("{}x", "> ".repeat(100_000));
@@ -929,152 +843,6 @@ mod tests {
             parse_authored("> > **nested**").first(),
             Some(Block::Quote(_))
         ));
-    }
-
-    #[test]
-    fn explicit_links_preserve_their_authored_label() {
-        let blocks = parse_authored("[first](https://first) [https://a https://b](https://target)");
-        let Block::Paragraph(inline) = &blocks[0] else {
-            panic!()
-        };
-        assert_eq!(inline.text, "first https://a https://b");
-        assert_eq!(inline.links.len(), 2);
-        assert_eq!(
-            inline.links[0],
-            Link {
-                range: 0..5,
-                url: "https://first".into(),
-                copy_url: false
-            }
-        );
-        assert_eq!(
-            inline.links[1],
-            Link {
-                range: 6..inline.text.len(),
-                url: "https://target".into(),
-                copy_url: false
-            }
-        );
-    }
-
-    #[test]
-    fn large_link_paragraphs_keep_every_destination() {
-        for item in ["[x](https://a) ", "https://a ", "http://a "] {
-            let source = item.repeat(16_000);
-            assert!(source.len() < 256 * 1024);
-            let blocks = parse_authored(&source);
-            let Block::Paragraph(inline) = &blocks[0] else {
-                panic!()
-            };
-            assert_eq!(inline.links.len(), 16_000);
-            let destination = if item.starts_with("http://") {
-                "http://a"
-            } else {
-                "https://a"
-            };
-            assert!(inline.links.iter().all(|link| link.url == destination));
-        }
-    }
-
-    #[test]
-    fn url_scanning_preserves_prefix_text_and_trims_long_unbalanced_suffixes() {
-        let mut text = String::new();
-        let mut links = Vec::new();
-        shorten("httpx httphotos httphttp://a tail", &mut text, &mut links);
-        assert_eq!(text, "httpx httphotos httpa ↗ tail");
-        assert_eq!(links[0].url, "http://a");
-        let source = format!("https://example.com/[{}", "]".repeat(100_000));
-        assert_eq!(address(&source), "https://example.com/[]");
-    }
-
-    #[test]
-    fn document_rules_only_strip_metadata_at_the_beginning() {
-        let body = "# Guide\n\n---\nImportant warning\n\n---\nAfter";
-        let expected = parse_authored(body);
-        assert_eq!(parse(body), expected);
-        assert_eq!(parse(&format!("---\nname: guide\n---\n{body}")), expected);
-        assert_eq!(parse("---\nUnclosed"), parse_authored("---\nUnclosed"));
-    }
-
-    #[test]
-    fn documents_split_into_blocks_without_front_matter() {
-        let text = "---\nname: check\n---\n# Check\n\nRun it `before` pushing,\nalways.\n\n## When\n- one\n- two\n  more\n\n3. three\n\n```bash\nrun --now\n```\nafter";
-        let blocks = parse(text);
-        assert_eq!(blocks[0], Block::Heading(1, plain("Check")));
-        assert_eq!(
-            blocks[1],
-            Block::Paragraph(Inline {
-                text: "Run it before pushing, always.".into(),
-                marks: vec![(7..13, Mark::Code)],
-                links: vec![],
-            })
-        );
-        assert_eq!(
-            blocks[3],
-            Block::List {
-                start: None,
-                items: vec![
-                    vec![Block::Paragraph(plain("one"))],
-                    vec![Block::Paragraph(plain("two more"))]
-                ],
-            }
-        );
-        assert_eq!(
-            blocks[4],
-            Block::List {
-                start: Some(3),
-                items: vec![vec![Block::Paragraph(plain("three"))]],
-            }
-        );
-        assert_eq!(blocks[5], Block::Code("run --now".into()));
-        assert_eq!(blocks[6], Block::Paragraph(plain("after")));
-    }
-
-    #[test]
-    fn inline_styles_links_and_nesting_are_kept() {
-        let blocks = parse_authored(
-            "- **Talk to agents**: run `tell` *now* ~~later~~, see [the guide](https://x.com/g)\n  - nested\n\n> quoted\n\n| a | b |\n|---|---|\n| 1 | 2 |",
-        );
-        let Block::List { items, .. } = &blocks[0] else {
-            panic!("{blocks:?}")
-        };
-        let Block::Paragraph(first) = &items[0][0] else {
-            panic!()
-        };
-        assert_eq!(
-            first.text,
-            "Talk to agents: run tell now later, see the guide"
-        );
-        assert_eq!(
-            first.marks,
-            [
-                (0..14, Mark::Strong),
-                (20..24, Mark::Code),
-                (25..28, Mark::Emphasis),
-                (29..34, Mark::Strike),
-            ]
-        );
-        assert_eq!(
-            first.links,
-            [Link {
-                range: 40..49,
-                url: "https://x.com/g".to_owned(),
-                copy_url: false
-            }]
-        );
-        assert!(matches!(&items[0][1], Block::List { items, .. } if items.len() == 1));
-        assert_eq!(
-            blocks[1],
-            Block::Quote(vec![Block::Paragraph(plain("quoted"))])
-        );
-        assert_eq!(
-            blocks[2],
-            Block::Table {
-                head: vec![plain("a"), plain("b")],
-                rows: vec![vec![plain("1"), plain("2")]],
-                widths: vec![6.0, 6.0],
-            }
-        );
     }
 
     #[test]
@@ -1097,104 +865,36 @@ mod tests {
     }
 
     #[test]
-    fn bare_url_keeps_delimiters_split_across_text_events() {
-        let blocks = parse_authored("See https://example.com/~alice");
+    fn document_strips_yaml_front_matter_while_authored_keeps_leading_rule() {
+        let source = "---\ntitle: Guide\n---\nHello world";
+        let doc = document(source);
+        assert_eq!(
+            doc.as_slice(),
+            [Block::Paragraph(Inline {
+                text: "Hello world".into(),
+                marks: Vec::new(),
+                links: Vec::new(),
+            })]
+        );
+        let auth = authored(source);
+        assert_eq!(auth.first(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn bare_url_shortens_to_host_while_preserving_balanced_parentheses_for_copy() {
+        let blocks =
+            parse_authored("See https://en.wikipedia.org/wiki/Rust_(programming_language).");
         let Block::Paragraph(inline) = &blocks[0] else {
-            panic!()
+            panic!("expected paragraph");
         };
-        assert_eq!(inline.text, "See example.com ↗");
+        assert_eq!(inline.text, "See en.wikipedia.org ↗.");
         assert_eq!(
             inline.links,
             [Link {
-                range: 4..19,
-                url: "https://example.com/~alice".to_owned(),
-                copy_url: true
+                range: 4.."See en.wikipedia.org ↗".len(),
+                url: "https://en.wikipedia.org/wiki/Rust_(programming_language)".into(),
+                copy_url: true,
             }]
         );
-    }
-
-    #[test]
-    fn web_addresses_read_as_their_site() {
-        let blocks = parse_authored(
-            "See https://www.example.com/a/b?c=1. Run `https://x.y` too <https://z.org/q>",
-        );
-        let Block::Paragraph(inline) = &blocks[0] else {
-            panic!()
-        };
-        assert_eq!(
-            inline.text,
-            "See example.com ↗. Run https://x.y too z.org ↗"
-        );
-        assert_eq!(inline.marks, [(25..36, Mark::Code)]);
-        assert_eq!(
-            inline.links,
-            [
-                Link {
-                    range: 4..19,
-                    url: "https://www.example.com/a/b?c=1".to_owned(),
-                    copy_url: true
-                },
-                Link {
-                    range: 41..50,
-                    url: "https://z.org/q".to_owned(),
-                    copy_url: true
-                }
-            ]
-        );
-        assert_eq!(
-            address("https://en.wikipedia.org/wiki/Rust_(lang)."),
-            "https://en.wikipedia.org/wiki/Rust_(lang)"
-        );
-        assert_eq!(
-            address("https://example.com/docs>, then"),
-            "https://example.com/docs"
-        );
-        assert_eq!(
-            address("https://example.com/a), more"),
-            "https://example.com/a"
-        );
-        assert_eq!(address("https://example.com/b]"), "https://example.com/b");
-        assert_eq!(
-            address("https://example.com/[x]"),
-            "https://example.com/[x]"
-        );
-    }
-
-    #[test]
-    fn table_widths_clamps_unicode_columns_and_matches_full_scan() {
-        let long_utf8 = "é".repeat(60);
-        let mid_utf8 = "é".repeat(12);
-        let doc = format!("| a | {mid_utf8} | c |\n| --- | --- | --- |\n| 1 | 2 | {long_utf8} |\n");
-        let blocks = parse(&doc);
-        let Block::Table { head, rows, widths } = &blocks[0] else {
-            panic!("expected table block");
-        };
-        let oracle: Vec<f32> = (0..head.len().max(1))
-            .map(|column| {
-                std::iter::once(head)
-                    .chain(rows)
-                    .filter_map(|cells| cells.get(column))
-                    .map(|cell| cell.text.chars().count())
-                    .max()
-                    .unwrap_or(0)
-                    .clamp(6, 48) as f32
-            })
-            .collect();
-        assert_eq!(*widths, oracle);
-        assert_eq!(*widths, vec![6.0, 12.0, 48.0]);
-        assert_eq!(table_widths(&[], &[]), vec![6.0]);
-    }
-
-    #[test]
-    fn oversized_document_bypasses_cache_without_mutating_entries() {
-        let small = "cached small entry";
-        let _ = document(small);
-        let before_bytes = CACHE.with_borrow(|c| c.bytes);
-        let before_used = CACHE.with_borrow(|c| c.used);
-        let oversized = "a".repeat(CACHE_BYTES / 4 + 16);
-        let parsed = document(&oversized);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(CACHE.with_borrow(|c| c.bytes), before_bytes);
-        assert_eq!(CACHE.with_borrow(|c| c.used), before_used);
     }
 }

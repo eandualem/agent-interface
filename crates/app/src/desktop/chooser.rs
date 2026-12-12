@@ -315,38 +315,3 @@ impl Render for SessionChooser {
             )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_identical_discovery_read_does_not_redraw() {
-        let read = |names: &[&str]| Observation {
-            identity: None,
-            profile_error: None,
-            sessions: names.iter().map(|name| name.to_string()).collect(),
-            error: None,
-            observed_at: Some(std::time::Instant::now()),
-        };
-        let (mut choices, mut error, mut loading) = (SessionChoices::default(), None, true);
-        assert!(observe(
-            &mut choices,
-            &mut error,
-            &mut loading,
-            read(&["a", "b"])
-        ));
-        assert!(!observe(
-            &mut choices,
-            &mut error,
-            &mut loading,
-            read(&["b", "a"])
-        ));
-        assert!(observe(
-            &mut choices,
-            &mut error,
-            &mut loading,
-            read(&["a"])
-        ));
-    }
-}

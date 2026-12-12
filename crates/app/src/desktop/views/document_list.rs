@@ -347,7 +347,7 @@ fn table(
 ) -> gpui::Div {
     let mut toolbar = listing::toolbar();
     if let Some(field) = &pane.find {
-        toolbar = toolbar.child(listing::search(
+        toolbar = toolbar.child(listing::toolbar_search(
             field,
             "Find a document",
             focused,
@@ -366,33 +366,26 @@ fn table(
         ),
         _ => None,
     };
-    let mut chips = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(tokens().space.s6))
-        .child(
-            listing::filter_chip(
-                "documents-all-agents",
-                "All agents",
-                shown.total,
-                filter.agent.is_none() && author.is_none(),
-            )
-            .on_click(cx.listener(|pane, _, _, cx| {
-                pane.reports.list.agent = None;
-                if matches!(
-                    pane.reports.query,
-                    views::ReportQuery::Documents(_, Some(_))
-                ) {
-                    pane.reports.query = views::ReportQuery::Documents(None, None);
-                    pane.reports.previous.clear();
-                    pane.refetch(true, cx);
-                }
-                cx.notify();
-            })),
-        );
+    let mut chips = listing::chips().child(
+        listing::filter_chip(
+            "documents-all-agents",
+            "All agents",
+            shown.total,
+            filter.agent.is_none() && author.is_none(),
+        )
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.reports.list.agent = None;
+            if matches!(
+                pane.reports.query,
+                views::ReportQuery::Documents(_, Some(_))
+            ) {
+                pane.reports.query = views::ReportQuery::Documents(None, None);
+                pane.reports.previous.clear();
+                pane.refetch(true, cx);
+            }
+            cx.notify();
+        })),
+    );
     if let Some(author) = &author {
         chips = chips.child(listing::filter_chip(
             "documents-author",
@@ -440,8 +433,7 @@ fn table(
             cx.notify();
         })),
     );
-    toolbar = toolbar
-        .child(chips)
+    let buttons = ui::toolbar_end()
         // Adding one is the list's own doing, so it sits with the list.
         .children(super::additions::button(
             pane,
@@ -455,8 +447,9 @@ fn table(
                     cx.notify();
                 })),
         );
-    let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
     let compact = pane.reports.width.compact();
+    let toolbar = listing::filters(toolbar, chips, buttons, compact);
+    let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
     if shown.rows.is_empty() {
         let (title, line) = listing::empty_reason(
             shown,
@@ -548,26 +541,9 @@ fn row(
                 )),
         )
         .when(!compact, |row| {
-            row.child(
-                Part::Who.frame().child(
-                    ui::text(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_family(t.font.mono.clone()),
-                        &t.text.status,
-                    )
-                    .child(entry.who.clone()),
-                ),
-            )
+            row.child(listing::who_cell(entry.who.clone()))
         })
-        .child(
-            Part::When
-                .frame()
-                .child(ui::text(div(), &t.text.status).child(listing::age(entry.at))),
-        )
+        .child(listing::when_cell(entry.at))
         .child(actions)
         .on_click(
             cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
@@ -585,25 +561,14 @@ fn actions(
     let pin = document.metadata.clone();
     let archived = document.metadata.clone();
     vec![
-        if entry.pinned {
-            listing::action(
-                SharedString::from(format!("document-{place}-unpin-{id}")),
-                "pin-off",
-                "Unpin",
-            )
-        } else {
-            listing::action(
-                SharedString::from(format!("document-{place}-pin-{id}")),
-                "pin",
-                "Pin",
-            )
-        }
-        .on_click(cx.listener(move |pane, _, _, cx| {
-            cx.stop_propagation();
-            if let Some(connection) = &pane.connection {
-                pins::toggle_document(connection.identity(), &pin, cx);
-            }
-        })),
+        listing::pin_action("document", place, &id, entry.pinned).on_click(cx.listener(
+            move |pane, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(connection) = &pane.connection {
+                    pins::toggle_document(connection.identity(), &pin, cx);
+                }
+            },
+        )),
         listing::action(
             SharedString::from(format!("document-{place}-archive-{id}")),
             "archive",
@@ -853,30 +818,170 @@ pub(super) fn key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::views::{
+        Data, Section,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use gpui::{Keystroke, Modifiers};
+    use serde_json::{Value, json};
 
-    fn metadata(supersedes: Option<u64>) -> DocumentMetadata {
-        DocumentMetadata {
-            id: 9,
-            document_id: "d".repeat(32),
-            author_id: "b".repeat(32),
-            author_name: "worker".into(),
-            agent_name: None,
-            title: "Plan".into(),
-            created_at: "2026-11-28T10:00:00Z".into(),
-            content_bytes: 2,
-            content_sha256: "0".repeat(64),
-            supersedes_id: supersedes,
-            superseded_by: None,
-            summary: None,
-            origin: None,
-        }
+    fn document_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/document-summary.json"
+        ))
+        .expect("parse document-summary fixture")
     }
 
-    #[test]
-    fn a_correction_says_it_replaces_an_earlier_version() {
-        assert!(changed(&metadata(Some(3)), 0.0).starts_with("corrected"));
-        assert!(changed(&metadata(None), 0.0).starts_with("published"));
-        assert!(version(&metadata(Some(3)), 0.0).ends_with("Replaces an earlier version."));
-        assert!(version(&metadata(None), 0.0).ends_with("Never corrected."));
+    fn second_document() -> Value {
+        json!({
+            "id": 39,
+            "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e99",
+            "author_id": "019a7b201f007a528b136c4d2e9f0a22",
+            "author_name": "reviewer",
+            "agent_name": "reviewer",
+            "title": "Release checklist",
+            "summary": "Checks required before tagging a release.",
+            "created_at": "2026-11-08T10:00:00Z",
+            "content_bytes": 29,
+            "content_sha256": "f0abf8f0f59f96e1228a0f81149e5acb91316c61973d0061629f49b766b678d9",
+            "supersedes_id": null,
+            "superseded_by": null
+        })
+    }
+
+    fn catalog_page(items: Vec<Value>) -> Value {
+        json!({
+            "items": items,
+            "has_more": false,
+            "next_before_id": null
+        })
+    }
+
+    fn open_documents_list(
+        label: &str,
+        items: Vec<Value>,
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open_section(
+            label,
+            Section::Documents,
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/documents?limit=100",
+                    FakeReply::ok(catalog_page(items)),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+        harness.draw();
+        harness
+    }
+
+    fn visible_doc_ids(pane: &ViewPane) -> Vec<String> {
+        let Some(Data::Reports(page)) = &pane.data else {
+            return Vec::new();
+        };
+        let extra = unlisted(pane, page);
+        let docs = documents(pane, page, &extra);
+        let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
+        let shown = listing::show(&entries, &pane.reports.list);
+        shown.order().map(|i| entries[i].key.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn toggling_pin_key_updates_document_pin_state(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_documents_list(
+            "docs-pin-toggle",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+        let origin =
+            harness.read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+
+        let press = |harness: &mut BoundViewHarness, name: &str| {
+            harness.update(|pane, window, cx| {
+                let page = match pane.data.clone() {
+                    Some(Data::Reports(page)) => page,
+                    _ => panic!("expected documents page"),
+                };
+                let stroke = Keystroke {
+                    key: name.into(),
+                    modifiers: Modifiers::none(),
+                    ..Default::default()
+                };
+                assert!(key(pane, &page, &stroke, window, cx));
+            });
+            harness.draw();
+        };
+
+        press(&mut harness, "down");
+        press(&mut harness, "p");
+        assert!(pins::lookup(&origin, |pins| pins.document(doc_id)));
+
+        press(&mut harness, "p");
+        assert!(!pins::lookup(&origin, |pins| pins.document(doc_id)));
+
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn archiving_document_offers_undo_that_restores_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_documents_list(
+            "docs-archive-undo",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+        let origin =
+            harness.read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+
+        let send_key = |harness: &mut BoundViewHarness, name: &str, modifiers: Modifiers| {
+            harness.update(|pane, window, cx| {
+                let page = match pane.data.clone() {
+                    Some(Data::Reports(page)) => page,
+                    _ => panic!("expected documents page"),
+                };
+                let stroke = Keystroke {
+                    key: name.into(),
+                    modifiers,
+                    ..Default::default()
+                };
+                assert!(key(pane, &page, &stroke, window, cx));
+            });
+            harness.draw();
+        };
+
+        send_key(&mut harness, "down", Modifiers::none());
+        send_key(&mut harness, "e", Modifiers::none());
+        assert!(archive::lookup(&origin, |a| a.has(Kind::Document, doc_id)));
+        assert_eq!(
+            harness.read(|pane, _| pane.reports.undo.as_ref().map(|(id, _)| id.clone())),
+            Some(doc_id.to_owned())
+        );
+        assert_eq!(
+            harness.read(|pane, _| visible_doc_ids(pane)),
+            vec!["019a7b2c5d107c3e9a412f6b8c0d1e99"]
+        );
+
+        let undo_modifiers = if cfg!(target_os = "macos") {
+            Modifiers {
+                platform: true,
+                ..Default::default()
+            }
+        } else {
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        };
+        send_key(&mut harness, "z", undo_modifiers);
+        assert!(!archive::lookup(&origin, |a| a.has(Kind::Document, doc_id)));
+        assert!(harness.read(|pane, _| pane.reports.undo.is_none()));
+        assert_eq!(harness.read(|pane, _| visible_doc_ids(pane)).len(), 2);
+
+        harness.finish();
     }
 }

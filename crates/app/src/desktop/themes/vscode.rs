@@ -243,13 +243,24 @@ fn over(top: Rgba, under: Rgba) -> Rgba {
 }
 
 /// `t` of the way from `from` to `to`.
-fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
+pub(super) fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
     let at = |a: f32, b: f32| a + (b - a) * t;
     Rgba {
         r: at(from.r, to.r),
         g: at(from.g, to.g),
         b: at(from.b, to.b),
         a: 1.0,
+    }
+}
+
+/// The window colour for a theme that does not set one: the ground for a
+/// light theme whose ground stands apart from its panes, otherwise a step
+/// from the surface toward the text.
+pub(super) fn chrome(light: bool, ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    if light && contrast(ground, surface) >= 1.1 {
+        ground
+    } else {
+        mix(surface, text, 0.09)
     }
 }
 
@@ -289,6 +300,7 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
             .find_map(|key| get(key).filter(|colour| colour.a >= 0.5))
     };
     let base = design.colors.clone();
+    let light = design.light;
     let c = &mut design.colors;
     let surface = first(&["editor.background"]).map(|colour| over(colour, c.surface));
     if let Some(surface) = surface {
@@ -353,9 +365,9 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
         .map(|colour| over(colour, surface))
         .filter(|colour| contrast(*colour, surface) > 1.1)
         .unwrap_or(made(c.line_strong, mix(surface, text, 0.16)));
-    c.edge = solid(&["editorGroup.border", "panel.border"])
-        .map(|colour| over(colour, c.ground))
-        .unwrap_or(made(c.edge, mix(surface, text, 0.11)));
+    if restyled || c.ground != base.ground {
+        c.chrome = chrome(light, c.ground, surface, text);
+    }
     // The accent is the first of the theme's highlights that stands out.
     let accent = [
         "activityBarBadge.background",
@@ -461,138 +473,129 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn a_vs_code_theme_maps_onto_the_app_and_reads_back() {
+    fn import_file_merges_included_parents_infers_lightness_maps_colours_and_rejects_bad_files() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file.json");
-        let text = r##"{
-            // VS Code writes comments and trailing commas.
-            "name": "Sample Night",
-            "type": "dark",
-            "colors": {
-                "editor.background": "#1a1b26",
-                "editor.foreground": "#a9b1d6",
-                "sideBar.background": "#16161e",
-                "list.activeSelectionBackground": "#202330",
-                "focusBorder": "#545c7e33",
-                "button.background": "#3d59a1dd",
-                "textLink.foreground": "#6183bb",
-                "terminal.ansiRed": "#f7768e",
-                "terminal.ansiBrightWhite": "#acb",
-            },
-            "tokenColors": [],
-        }"##;
-        std::fs::write(&path, text).unwrap();
-        let (name, json) = import_file(&path, None, None).unwrap();
-        assert_eq!(name, "Sample Night");
-        let design = super::super::resolve_text("sample", &json).unwrap();
-        assert!(!design.light);
-        assert_eq!(design.colors.surface, design::hex("#1a1b26").unwrap());
-        assert_eq!(design.colors.panel, design::hex("#16161e").unwrap());
-        assert_eq!(design.terminal.background, design::hex("#1a1b26").unwrap());
-        assert_eq!(design.terminal.palette[1], design::hex("#f7768e").unwrap());
-        assert_eq!(design.terminal.palette[15], design::hex("#aaccbb").unwrap());
-        // A faint focus border is passed over for a visible accent.
-        assert!(contrast(design.colors.accent, design.colors.surface) >= 2.0);
-        assert_eq!(design.colors.accent_text, design::hex("#6183bb").unwrap());
-        // Unset colours keep the built-in dark theme's.
-        assert_eq!(
-            design.colors.mark_eye,
-            design::builtin(false).colors.mark_eye
-        );
-    }
-
-    #[test]
-    fn light_themes_and_files_that_are_not_themes() {
-        let dir = tempfile::tempdir().unwrap();
-        let import_from = |file: &str, text: &str| {
-            let path = dir.path().join(file);
-            std::fs::write(&path, text).unwrap();
-            import_file(&path, None, None)
-        };
-        let (name, json) =
-            import_from("From-file.json", r#"{"type": "light", "colors": {}}"#).unwrap();
-        assert_eq!(name, "From file");
-        let design = super::super::resolve_text("x", &json).unwrap();
-        assert_eq!(design.colors, design::builtin(true).colors);
-        assert!(import_from("no-colors.json", r#"{"name": "x"}"#).is_err());
-        assert!(import_from("array.json", "[1]").is_err());
-        assert!(
-            import_from("broken.json", "{")
-                .unwrap_err()
-                .message
-                .contains("Line 1")
-        );
-        assert_eq!(colour("#abc"), design::hex("#aabbcc"));
-        assert_eq!(colour("#abcd"), design::hex("#aabbccdd"));
-        assert!(colour("abc").is_none());
-    }
-}
-
-#[cfg(test)]
-mod files {
-    use super::*;
-
-    #[test]
-    fn the_theme_chosen_in_vs_code_is_found_and_read_with_its_parents() {
-        let root = tempfile::tempdir().unwrap();
-        let write = |path: &str, text: &str| {
-            let path = root.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-        write(
-            "User/settings.json",
-            "{\n  // chosen\n  \"workbench.colorTheme\": \"Paper Day\",\n}",
-        );
-        write(
-            "ext/other/package.json",
-            r#"{"contributes": {"themes": [{"label": "Else", "path": "./x.json"}]}}"#,
-        );
-        write(
-            "ext/paper/package.json",
-            r#"{"contributes": {"themes": [{"label": "%day%", "uiTheme": "vs", "path": "./themes/day.json"}]}}"#,
-        );
-        write("ext/paper/package.nls.json", r#"{"day": "Paper Day"}"#);
-        write(
-            "ext/paper/themes/day.json",
-            r##"{"include": "./base.json", "colors": {"editor.background": "#fefefe"}}"##,
-        );
-        write(
-            "ext/paper/themes/base.json",
-            r##"{"colors": {"editor.background": "#000000", "editor.foreground": "#222222"}}"##,
-        );
-        let chosen = chosen_in(
-            &root.path().join("User/settings.json"),
-            &[root.path().join("ext")],
+        let parent = dir.path().join("base.json");
+        let child = dir.path().join("my-custom-color-theme.json");
+        fs::write(
+            &parent,
+            r##"{
+                // Parent sets dark type, base editor background, and a sidebar colour child overrides
+                "type": "dark",
+                "colors": {
+                    "editor.background": "#101218",
+                    "sideBar.background": "#111111",
+                    "foreground": "#e8ecf4",
+                    "terminal.ansiRed": "#ff5566",
+                }
+            }"##,
         )
         .unwrap();
-        assert_eq!(chosen.name, "Paper Day");
-        assert_eq!(chosen.light, Some(true));
-        let (name, json) = import_file(&chosen.path, chosen.light, Some(&chosen.name)).unwrap();
-        assert_eq!(name, "Paper Day");
-        let design = super::super::resolve_text("x", &json).unwrap();
-        assert!(design.light);
-        // The theme's own colour wins over its parent's, which fills the rest.
-        assert_eq!(design.colors.surface, design::hex("#fefefe").unwrap());
-        assert_eq!(design.terminal.text, design::hex("#222222").unwrap());
+        fs::write(
+            &child,
+            r##"{
+                "include": "base.json",
+                "colors": {
+                    "sideBar.background": "#161922",
+                    "button.background": "#3b82f6",
+                    "editor.foreground": "#f0f4ff",
+                    // Low-contrast descriptionForeground should be rejected in favour of mixed muted colour
+                    "descriptionForeground": "#101218",
+                }
+            }"##,
+        )
+        .unwrap();
 
-        write(
-            "User/settings.json",
-            r#"{"workbench.colorTheme": "Missing"}"#,
+        let (name, json_text) = import_file(&child, None, None).expect("import theme with parent");
+        // Stem strips `-color-theme` and turns hyphens into spaces.
+        assert_eq!(name, "my custom");
+        let parsed: serde_json::Value = serde_json::from_str(&json_text).expect("valid full_json");
+        assert_eq!(parsed["color"]["surface"], "#101218");
+        assert_eq!(parsed["color"]["panel"], "#161922");
+        assert_eq!(parsed["color"]["accent"], "#3b82f6");
+        // Low-contrast descriptionForeground was discarded in favour of a valid hex muted colour.
+        let muted = parsed["color"]["muted"].as_str().expect("muted hex colour");
+        assert!(muted.starts_with('#') && muted.len() == 7, "{muted}");
+        assert_ne!(muted, "#101218");
+        // Parent's terminal ANSI red carried through into palette[1].
+        assert_eq!(parsed["terminal"]["palette"][1], "#ff5566");
+
+        // File without a `colors` map is rejected.
+        let no_colors = dir.path().join("empty.json");
+        fs::write(&no_colors, r#"{"name": "Not a theme"}"#).unwrap();
+        assert!(import_file(&no_colors, None, None).is_err());
+
+        // Cyclic includes hit MAX_INCLUDES and return an error instead of looping forever.
+        let loop_a = dir.path().join("loop-a.json");
+        let loop_b = dir.path().join("loop-b.json");
+        fs::write(&loop_a, r#"{"include": "loop-b.json", "colors": {}}"#).unwrap();
+        fs::write(&loop_b, r#"{"include": "loop-a.json", "colors": {}}"#).unwrap();
+        let err = import_file(&loop_a, None, None).unwrap_err();
+        assert!(err.message.contains("too many parent themes"));
+
+        // Lightness inferred from bright editor.background when neither file nor caller specifies type.
+        let bright = dir.path().join("bright.json");
+        fs::write(
+            &bright,
+            r##"{"colors": {"editor.background": "#fafbfc", "foreground": "#111"}}"##,
+        )
+        .unwrap();
+        let (bright_name, bright_json) =
+            import_file(&bright, None, Some("  ")).expect("bright theme");
+        assert_eq!(bright_name, "Imported");
+        let bright_val: serde_json::Value = serde_json::from_str(&bright_json).unwrap();
+        assert_eq!(bright_val["extends"], "light");
+        assert_eq!(bright_val["color"]["surface"], "#fafbfc");
+        assert_eq!(bright_val["color"]["text"], "#111111");
+        // Its ground is its editor colour, so the window steps away from the panes.
+        assert_ne!(
+            bright_val["color"]["chrome"],
+            bright_val["color"]["surface"]
         );
-        assert!(
-            chosen_in(
-                &root.path().join("User/settings.json"),
-                &[root.path().join("ext")]
-            )
-            .is_none()
-        );
-        // Without a stated kind, the editor background decides.
-        let (_, json) =
-            import_file(&root.path().join("ext/paper/themes/day.json"), None, None).unwrap();
-        assert!(super::super::resolve_text("x", &json).unwrap().light);
-        assert!(import_file(&root.path().join("ext/paper/package.json"), None, None).is_err());
+    }
+
+    #[test]
+    fn chosen_in_resolves_theme_from_settings_and_extension_nls_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        fs::write(
+            &settings,
+            r#"{
+                // JSONC comment in VS Code user settings
+                "workbench.colorTheme": "Quiet Light Localized",
+            }"#,
+        )
+        .unwrap();
+        let ext_root = dir.path().join("extensions");
+        let theme_ext = ext_root.join("theme-ext");
+        fs::create_dir_all(&theme_ext).unwrap();
+        fs::write(
+            theme_ext.join("package.json"),
+            r#"{
+                "contributes": {
+                    "themes": [
+                        {
+                            "label": "%theme.label%",
+                            "uiTheme": "vs",
+                            "path": "./themes/quiet.json"
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            theme_ext.join("package.nls.json"),
+            r#"{"theme.label": "Quiet Light Localized"}"#,
+        )
+        .unwrap();
+
+        let chosen = chosen_in(&settings, &[ext_root]).expect("found chosen theme");
+        assert_eq!(chosen.name, "Quiet Light Localized");
+        assert_eq!(chosen.path, theme_ext.join("./themes/quiet.json"));
+        assert_eq!(chosen.light, Some(true));
     }
 }

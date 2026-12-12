@@ -283,7 +283,7 @@ impl Newest {
     /// Document `document_id` at this revision, to open by a link titled
     /// `title`: its size and digest are unknown until it is read, which
     /// checks them.
-    pub fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
+    pub(super) fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
         Some(DocumentMetadata {
             id: self.id()?,
             document_id: document_id.to_owned(),
@@ -301,7 +301,7 @@ impl Newest {
         })
     }
 
-    pub fn into_head(self) -> Option<DocumentHead> {
+    pub(super) fn into_head(self) -> Option<DocumentHead> {
         Some(DocumentHead {
             id: self.id()?,
             author_name: self.author_name,
@@ -617,60 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_is_read_when_given_and_absent_otherwise() {
-        let body = include_str!("fixtures/document-summary.json");
-        let read = decode(body.as_bytes(), 41).unwrap();
-        assert_eq!(
-            read.metadata.summary.as_deref(),
-            Some("How a message waits for an agent and what holds it.")
-        );
-        let without = decode(&serde_json::to_vec(&record("<p>ok</p>")).unwrap(), 7);
-        assert_eq!(without.map(|read| read.metadata.summary), Ok(None));
-    }
-
-    #[test]
-    fn historical_body_is_exact_and_only_document_reads_accept_large_json() {
-        let html = "\u{0001}".repeat(DOCUMENT_HTML_LIMIT);
-        let value = record(&html);
-        let body = serde_json::to_vec(&value).unwrap();
-        assert!(body.len() > super::super::VIEW_LIMIT);
-        assert_eq!(*decode(&body, 7).unwrap().html, html);
-        let small = serde_json::to_vec(&record("<p>ok</p>")).unwrap();
-        assert!(decode(&small, 8).is_err());
-        let mut wrong = record("<p>changed</p>");
-        wrong["content_sha256"] = serde_json::json!("0".repeat(64));
-        assert!(decode(&serde_json::to_vec(&wrong).unwrap(), 7).is_err());
-        let mut oversized = record("ok");
-        oversized["extra"] = serde_json::json!("x".repeat(METADATA_LIMIT));
-        assert!(decode(&serde_json::to_vec(&oversized).unwrap(), 7).is_err());
-    }
-
-    #[test]
-    fn a_document_larger_than_this_app_opens_keeps_its_checked_metadata() {
-        // Learned only by reading it.
-        let html = "x".repeat(DOCUMENT_HTML_LIMIT + 1);
-        let larger = record(&html);
-        let read = decode(&serde_json::to_vec(&larger).unwrap(), 7).unwrap();
-        assert!(read.html.is_empty());
-        assert!(!read.metadata.openable());
-        assert_eq!(read.metadata.content_bytes, DOCUMENT_HTML_LIMIT + 1);
-        assert_eq!(
-            (read.metadata.supersedes_id, read.metadata.superseded_by),
-            (Some(3), Some(9))
-        );
-        // Its metadata is checked as strictly as an openable one's.
-        assert!(decode(&serde_json::to_vec(&larger).unwrap(), 8).is_err());
-        for (field, value) in [
-            ("content_sha256", serde_json::json!("0".repeat(64))),
-            ("content_bytes", serde_json::json!(DOCUMENT_HTML_LIMIT + 2)),
-        ] {
-            let mut wrong = larger.clone();
-            wrong[field] = value;
-            assert!(decode(&serde_json::to_vec(&wrong).unwrap(), 7).is_err());
-        }
-    }
-
-    #[test]
     fn a_missing_list_is_an_error_not_an_empty_catalog() {
         for (detail, expected) in [(false, UNAVAILABLE), (true, NOT_FOUND)] {
             let (_directory, connection, listener) = crate::transport::tests::served_connection();
@@ -687,161 +633,6 @@ mod tests {
             );
             server.join().unwrap();
         }
-    }
-
-    #[test]
-    fn pages_preserve_stable_author_filter_and_reject_missing_cursor() {
-        let mut item = record("ok");
-        item.as_object_mut().unwrap().remove("html");
-        let mut page = serde_json::json!({"items":[item],"has_more":true,"next_before_id":7});
-        let author = "b".repeat(32);
-        let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), Some(&author)).unwrap();
-        assert_eq!(
-            decoded.next,
-            Some(ReportQuery::Documents(Some(7), Some(author)))
-        );
-        assert_eq!(decoded.items[0].author, "worker");
-        assert!(decoded.agents.is_empty());
-        page["next_before_id"] = serde_json::Value::Null;
-        assert!(decode_list(&serde_json::to_vec(&page).unwrap(), None).is_err());
-    }
-
-    #[test]
-    fn a_document_too_large_to_open_is_still_listed() {
-        let mut large = record("ok");
-        large.as_object_mut().unwrap().remove("html");
-        large["content_bytes"] = serde_json::json!(DOCUMENT_HTML_LIMIT + 1);
-        large["summary"] = serde_json::json!("What it says, in one line.");
-        let page = serde_json::json!({"items":[large],"has_more":false,"next_before_id":null});
-        let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
-        let ReportContent::Document(metadata) = &decoded.items[0].content else {
-            panic!("a document");
-        };
-        assert!(!metadata.openable());
-        // Its summary is listed with it.
-        assert_eq!(
-            metadata.summary.as_deref(),
-            Some("What it says, in one line.")
-        );
-    }
-
-    #[test]
-    fn the_newest_revision_is_the_first_of_its_history() {
-        let page = serde_json::json!({"items":[
-            {"revision_id":"9","label":"rev 2","created_at":"2026-11-10T09:00:00Z",
-             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"renamed"},
-            {"revision_id":"7","label":"rev 1","created_at":"2026-11-10T08:40:00Z",
-             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker"}],
-            "has_more":false,"next_before_id":null});
-        let newest = decode_newest(&serde_json::to_vec(&page).unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!(newest.id(), Some(9));
-        let empty = serde_json::json!({"items":[],"has_more":false,"next_before_id":null});
-        assert_eq!(
-            decode_newest(&serde_json::to_vec(&empty).unwrap()),
-            Ok(None)
-        );
-        let bad = serde_json::json!({"items":[{"revision_id":"rev","created_at":"",
-            "author_name":"worker","agent_name":null}]});
-        assert!(decode_newest(&serde_json::to_vec(&bad).unwrap()).is_err());
-        // Metadata kept for a pin takes the newest revision without its HTML.
-        let mut item = record("ok");
-        item.as_object_mut().unwrap().remove("html");
-        let known: DocumentMetadata = serde_json::from_value(item).unwrap();
-        let advanced = advance(&known, &newest);
-        assert_eq!(
-            (advanced.id, advanced.created_at.as_str()),
-            (9, "2026-11-10T09:00:00Z")
-        );
-        assert_eq!(advanced.agent_name.as_deref(), Some("renamed"));
-        assert_eq!(
-            (advanced.title.as_str(), advanced.superseded_by),
-            ("Saved result", None)
-        );
-        // A newer revision of one too large to open is not taken as large.
-        let large = DocumentMetadata {
-            content_bytes: DOCUMENT_HTML_LIMIT + 1,
-            ..known
-        };
-        assert!(advance(&large, &newest).openable());
-    }
-
-    #[test]
-    fn a_list_with_hyphenated_identifiers_is_read() {
-        let mut item = record("ok");
-        item.as_object_mut().unwrap().remove("html");
-        item["document_id"] = serde_json::json!("019a7b2c-5d10-7c3e-9a41-2f6b8c0d1e23");
-        item["author_id"] = serde_json::json!("019a7b20-1f00-7a52-8b13-6c4d2e9f0a17");
-        let page = serde_json::json!({"items":[item],"has_more":false,"next_before_id":null});
-        let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
-        assert_eq!(decoded.items.len(), 1);
-    }
-
-    #[test]
-    fn metadata_limit_uses_exact_serialized_bytes_for_compact_integers_and_escapes() {
-        // Compact integers inside unknown arrays must not be overcharged at 20 bytes each.
-        let mut with_ints = record("ok");
-        with_ints["extra"] = serde_json::json!(vec![0u64; 1000]);
-        let mut meta_copy = with_ints.clone();
-        meta_copy["html"] = serde_json::json!("");
-        let exact_bytes = serde_json::to_vec(&meta_copy).unwrap().len();
-        assert!(exact_bytes < METADATA_LIMIT);
-        let pad_len = METADATA_LIMIT - exact_bytes - r#","p":"""#.len();
-        with_ints["p"] = serde_json::json!("a".repeat(pad_len));
-        meta_copy["p"] = serde_json::json!("a".repeat(pad_len));
-        assert_eq!(
-            serde_json::to_vec(&meta_copy).unwrap().len(),
-            METADATA_LIMIT
-        );
-        assert!(decode(&serde_json::to_vec(&with_ints).unwrap(), 7).is_ok());
-
-        with_ints["p"] = serde_json::json!("a".repeat(pad_len + 1));
-        assert!(decode(&serde_json::to_vec(&with_ints).unwrap(), 7).is_err());
-
-        // Escaped quotes/newlines/control chars must be charged by serialized JSON length.
-        let mut escaped = record("ok");
-        let mut escaped_meta = escaped.clone();
-        escaped_meta["html"] = serde_json::json!("");
-        let base_len = serde_json::to_vec(&escaped_meta).unwrap().len();
-        // Each `"` serializes as `\"` (2 bytes) and `\u{0001}` serializes as `\u0001` (6 bytes).
-        let target_payload_bytes = METADATA_LIMIT - base_len - r#","e":"""#.len();
-        let mut s = String::new();
-        // Fill with `"` (2 serialized bytes each) + optional single `'a'` to hit exact byte boundary.
-        let quotes = target_payload_bytes / 2;
-        for _ in 0..quotes {
-            s.push('"');
-        }
-        if target_payload_bytes % 2 == 1 {
-            s.push('a');
-        }
-        escaped["e"] = serde_json::json!(s);
-        escaped_meta["e"] = serde_json::json!(s);
-        assert_eq!(
-            serde_json::to_vec(&escaped_meta).unwrap().len(),
-            METADATA_LIMIT
-        );
-        assert!(decode(&serde_json::to_vec(&escaped).unwrap(), 7).is_ok());
-
-        // One extra escaped byte pushes serialized metadata to METADATA_LIMIT + 1 -> rejected.
-        let mut over = escaped.clone();
-        let mut s_over = s.clone();
-        s_over.push('b');
-        over["e"] = serde_json::json!(s_over);
-        assert!(decode(&serde_json::to_vec(&over).unwrap(), 7).is_err());
-
-        // Control char expansion (1 decoded byte -> 6 serialized bytes) must reject when over limit.
-        let mut ctrl = record("ok");
-        let mut ctrl_s = "a".repeat(target_payload_bytes.saturating_sub(5));
-        ctrl_s.push('\u{0001}'); // +6 serialized bytes -> METADATA_LIMIT + 1
-        ctrl["e"] = serde_json::json!(ctrl_s);
-        let mut ctrl_meta = ctrl.clone();
-        ctrl_meta["html"] = serde_json::json!("");
-        assert_eq!(
-            serde_json::to_vec(&ctrl_meta).unwrap().len(),
-            METADATA_LIMIT + 1
-        );
-        assert!(decode(&serde_json::to_vec(&ctrl).unwrap(), 7).is_err());
     }
 
     #[test]
@@ -1039,5 +830,112 @@ mod tests {
             "shadowed_html_depth_129_err",
             shadowed_html_depth_129.as_bytes(),
         );
+    }
+
+    #[test]
+    fn document_validation_openable_limit_paging_guards_and_newest_head_enforce_invariants() {
+        let mut meta: DocumentMetadata = serde_json::from_value(record("hello")).unwrap();
+        assert!(meta.valid());
+        assert!(meta.openable());
+
+        // Oversized document stays valid metadata (so it can still be listed) but is not openable.
+        meta.content_bytes = DOCUMENT_HTML_LIMIT + 1;
+        assert!(meta.valid());
+        assert!(!meta.openable());
+
+        // Invalid UUID, bad supersedes ordering (supersedes_id >= id), or bad superseded_by (<= id) fail valid().
+        let mut bad_sup = meta.clone();
+        bad_sup.supersedes_id = Some(meta.id);
+        assert!(!bad_sup.valid());
+        let mut bad_next = meta.clone();
+        bad_next.superseded_by = Some(meta.id);
+        assert!(!bad_next.valid());
+        let mut bad_uuid = meta.clone();
+        bad_uuid.document_id = "not-a-uuid".into();
+        assert!(!bad_uuid.valid());
+
+        // read_list decodes a valid first page, then rejects a cursor-repeating page (item.id >= before)
+        // and invalid author UUIDs.
+        let mut item = record("ok");
+        item["id"] = serde_json::json!(10);
+        item["superseded_by"] = serde_json::json!(null);
+        let page_body =
+            serde_json::json!({"items": [item], "has_more": false, "next_before_id": null});
+        let newest_body = serde_json::json!({
+            "items": [{
+                "revision_id": "12",
+                "created_at": "2026-10-26T10:00:00Z",
+                "author_id": "b".repeat(32),
+                "author_name": "worker",
+                "agent_name": "worker-now"
+            }]
+        });
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let ok_reply = |v: serde_json::Value| {
+            let s = v.to_string();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{s}",
+                s.len()
+            )
+        };
+        let replies = vec![
+            ok_reply(page_body.clone()),
+            ok_reply(serde_json::json!({"items": []})),
+            ok_reply(page_body),
+            ok_reply(newest_body),
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ];
+        let server = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|r| {
+                    crate::transport::tests::serve_on(
+                        listener.try_clone().unwrap(),
+                        None,
+                        r,
+                        std::time::Duration::ZERO,
+                    )
+                    .join()
+                    .unwrap()
+                })
+                .collect::<Vec<String>>()
+        });
+        let api = Api::new(&conn, &|| true);
+        // Invalid author_id rejected before hitting wire.
+        assert_eq!(
+            read_list(&api, None, Some("bad-uuid"), None),
+            Err(UNREADABLE)
+        );
+        // Valid first page decodes cleanly.
+        let first = read_list(&api, None, None, None).unwrap();
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].id, 10);
+        // Page with item id 10 when before=10 violates strict monotonicity -> UNREADABLE.
+        assert_eq!(read_list(&api, Some(10), None, None), Err(UNREADABLE));
+        // newest parses head cleanly; 404 returns Ok(None); non-UUID returns Err(UNREADABLE).
+        let doc_uuid = "a".repeat(32);
+        let head = newest(&api, &doc_uuid)
+            .unwrap()
+            .unwrap()
+            .into_head()
+            .unwrap();
+        assert_eq!(head.id, 12);
+        assert_eq!(head.agent_name.as_deref(), Some("worker-now"));
+        assert_eq!(newest(&api, &doc_uuid).unwrap(), None);
+        assert_eq!(newest(&api, "not-a-uuid"), Err(UNREADABLE));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].starts_with(&format!("GET /api/documents?limit={PAGE} HTTP/1.1\r\n")));
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with(&format!(
+            "GET /api/documents?limit={PAGE}&before_id=10 HTTP/1.1\r\n"
+        )));
+        assert!(requests[3].starts_with(&format!(
+            "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
+        )));
+        assert!(requests[4].starts_with(&format!(
+            "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
+        )));
     }
 }

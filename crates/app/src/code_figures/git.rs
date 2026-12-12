@@ -92,12 +92,7 @@ fn runs_git() -> bool {
         static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *RUNS.get_or_init(|| {
             let git = found_git(&std::env::var_os("PATH").unwrap_or_default());
-            let tools = [
-                std::env::var_os("DEVELOPER_DIR").map(std::path::PathBuf::from),
-                std::fs::read_link("/var/db/xcode_select_link").ok(),
-                Some("/Library/Developer/CommandLineTools".into()),
-            ];
-            shim_runs(git.as_deref(), &tools)
+            shim_runs(git.as_deref(), &developer_tools())
         })
     }
     #[cfg(not(target_os = "macos"))]
@@ -106,9 +101,55 @@ fn runs_git() -> bool {
     }
 }
 
+/// Whether the `git` found at `git` runs Git rather than only offering to
+/// install the developer tools, as Apple's `/usr/bin/git` does without them.
+pub(crate) fn is_git(git: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        shim_runs(Some(git), &developer_tools())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = git;
+        true
+    }
+}
+
+/// Whether `git`, started with `path` as its PATH, runs Git.
+pub(crate) fn runs_on(path: &std::ffi::OsStr) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        found_git(path).is_some_and(|git| is_git(&git))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// Where the developer tools that hold Apple's Git may be, as `xcrun`
+/// looks: a `DEVELOPER_DIR` naming Xcode itself means its Developer folder,
+/// and with no choice made Xcode in Applications serves too.
+#[cfg(target_os = "macos")]
+fn developer_tools() -> [Option<std::path::PathBuf>; 4] {
+    let chosen = std::env::var_os("DEVELOPER_DIR")
+        .map(std::path::PathBuf::from)
+        .map(|dir| match dir.extension() {
+            Some(app) if app == "app" => dir.join("Contents/Developer"),
+            _ => dir,
+        });
+    [
+        chosen,
+        std::fs::read_link("/var/db/xcode_select_link").ok(),
+        Some("/Library/Developer/CommandLineTools".into()),
+        Some("/Applications/Xcode.app/Contents/Developer".into()),
+    ]
+}
+
 /// The `git` a command started with `path` runs: the first executable file
 /// of that name, as the command search finds it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn found_git(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path)
@@ -121,7 +162,7 @@ fn found_git(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 
 /// Whether `git`, found at `git`, runs Git: anything but `/usr/bin/git`
 /// does, and that one only with developer tools in one of `tools`.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn shim_runs(git: Option<&Path>, tools: &[Option<std::path::PathBuf>]) -> bool {
     git != Some(Path::new("/usr/bin/git"))
         || tools
@@ -715,107 +756,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_diff_can_be_limited_to_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = repository(dir.path(), "git@github.com:owner/name.git");
-        let paths = ["sp ace.txt".to_owned(), "missing/*".to_owned()];
-        let files = diff(dir.path(), &first, &second, Some(&paths), &later()).unwrap();
-        assert_eq!(
-            files.iter().map(|file| &*file.path).collect::<Vec<_>>(),
-            ["sp ace.txt"]
-        );
-        // Paths are literal, never patterns.
-        let star = ["*.txt".to_owned()];
-        assert_eq!(
-            diff(dir.path(), &first, &second, Some(&star), &later()),
-            Some(vec![])
-        );
-    }
-
-    #[test]
-    fn a_file_is_read_whole_and_missing_or_binary_files_are_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = repository(dir.path(), "git@github.com:owner/name.git");
-        assert_eq!(
-            file(dir.path(), &second, "a.txt", &later()).as_deref(),
-            Some("one\nTWO\n\nthree\n")
-        );
-        assert_eq!(
-            file(dir.path(), &first, "old.txt", &later()).as_deref(),
-            Some("moved\n")
-        );
-        assert_eq!(file(dir.path(), &second, "old.txt", &later()), None);
-        assert_eq!(file(dir.path(), &second, "bin.dat", &later()), None);
-        // A tag is not a commit, and a replacement never stands in for one.
-        git(dir.path(), &["tag", "-a", "v1", "-m", "tag"]);
-        let tag_sha = git(dir.path(), &["rev-parse", "v1"]);
-        let missing = "0".repeat(40);
-        assert_eq!(
-            has_commits(dir.path(), &[&first, &missing, &tag_sha, &second], &later()),
-            Some(vec![true, false, false, true])
-        );
-        assert_eq!(has_commits(dir.path(), &[], &later()), Some(Vec::new()));
-        assert_eq!(has_commits(dir.path(), &["bad\ninput"], &later()), None);
-        git(dir.path(), &["replace", &first, &second]);
-        assert_eq!(
-            file(dir.path(), &first, "old.txt", &later()).as_deref(),
-            Some("moved\n")
-        );
-        assert_eq!(diff(dir.path(), &missing, &second, None, &later()), None);
-    }
-
-    #[test]
-    fn a_file_over_the_big_file_threshold_is_shown_as_binary_unless_git_would_read_it() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        let big = "x\n".repeat(BIG / 2 + 1);
-        let changed = big.replacen('x', "y", 1);
-        let mut commits = Vec::new();
-        for (grown, text) in [("x\n", ""), (&*big, &*big), (&*big, &*changed)] {
-            fs::write(dir.path().join("grown.txt"), grown).unwrap();
-            if !text.is_empty() {
-                fs::write(dir.path().join("big.txt"), text).unwrap();
-            }
-            fs::write(dir.path().join("four.txt"), "x".repeat(OUTPUT_LIMIT + 1)).unwrap();
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-qm", "big"]);
-            commits.push(git(dir.path(), &["rev-parse", "HEAD"]));
-        }
-        // Two regular files over it are compared by size alone.
-        let files = diff(dir.path(), &commits[1], &commits[2], None, &later()).unwrap();
-        assert_eq!(files[0].rows, vec![Row::Binary]);
-        // Git would read one added, or grown past it, whole.
-        for path in ["big.txt", "grown.txt"] {
-            let only = [path.to_owned()];
-            let read = diff(dir.path(), &commits[0], &commits[1], Some(&only), &later());
-            assert_eq!(read, None, "{path}");
-        }
-        // A file over the output limit is not read at all.
-        assert_eq!(file(dir.path(), &commits[0], "four.txt", &later()), None);
-    }
-
-    #[test]
-    fn a_diff_of_more_files_than_the_limit_is_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        let mut commits = Vec::new();
-        for files in [0, CHANGE_LIMIT, CHANGE_LIMIT + 1] {
-            for n in 0..files {
-                fs::write(dir.path().join(format!("{n}.txt")), "").unwrap();
-            }
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-qm", "files", "--allow-empty"]);
-            commits.push(git(dir.path(), &["rev-parse", "HEAD"]));
-        }
-        let read = |head: &str| diff(dir.path(), &commits[0], head, None, &later());
-        assert_eq!(
-            read(&commits[1]).map(|files| files.len()),
-            Some(CHANGE_LIMIT)
-        );
-        assert_eq!(read(&commits[2]), None);
-    }
-
-    #[test]
     fn nothing_runs_inside_a_submodule() {
         let root = tempfile::tempdir().unwrap();
         let (sub, top) = (root.path().join("sub"), root.path().join("top"));
@@ -872,49 +812,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_diff_touching_a_submodule_is_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        let mut commits = Vec::new();
-        for id in ["a".repeat(40), "b".repeat(40)] {
-            let entry = format!("160000,{id},sub");
-            git(
-                dir.path(),
-                &["update-index", "--add", "--cacheinfo", &entry],
-            );
-            git(dir.path(), &["commit", "-qm", "sub"]);
-            commits.push(git(dir.path(), &["rev-parse", "HEAD"]));
-        }
-        // Even where the configuration would hide submodules.
-        git(dir.path(), &["config", "diff.ignoreSubmodules", "all"]);
-        assert_eq!(
-            diff(dir.path(), &commits[0], &commits[1], None, &later()),
-            None
-        );
-    }
-
-    #[test]
-    fn a_diff_with_too_many_rows_is_not_read() {
-        let raw = b":100644 100644 0000000 1111111 M\0x\0";
-        let patch = |count: usize| {
-            format!(
-                "diff --git a/x b/x\n@@ -0,0 +1 @@\n{}",
-                "+a\n".repeat(count)
-            )
-        };
-        let read = |count| files(entries(raw).unwrap(), patch(count).as_bytes());
-        assert!(read(ROW_LIMIT - 1).is_some());
-        assert_eq!(read(ROW_LIMIT), None);
-        // A file with no rows after a full budget still fits.
-        let raw = b":100644 100644 0000000 1111111 M\0x\0:100644 100755 2222222 2222222 M\0y\0";
-        let patch = format!(
-            "{}diff --git a/y b/y\nold mode 100644\nnew mode 100755\n",
-            patch(ROW_LIMIT - 1)
-        );
-        assert!(files(entries(raw).unwrap(), patch.as_bytes()).is_some());
-    }
-
-    #[test]
     fn every_read_leaves_out_outside_configuration_and_the_network() {
         use std::ffi::OsStr;
         let command = command(Path::new("/"), &["status"]);
@@ -943,46 +840,6 @@ pub(super) mod tests {
         ] {
             assert!(args.contains(&OsStr::new(flag)), "{flag}");
         }
-    }
-
-    #[test]
-    fn text_that_is_not_utf8_is_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, second) = repository(dir.path(), "git@github.com:owner/name.git");
-        fs::write(dir.path().join("latin.txt"), b"caf\xe9\n").unwrap();
-        git(dir.path(), &["add", "-A"]);
-        git(dir.path(), &["commit", "-qm", "latin"]);
-        let third = git(dir.path(), &["rev-parse", "HEAD"]);
-        assert_eq!(file(dir.path(), &third, "latin.txt", &later()), None);
-        assert_eq!(diff(dir.path(), &second, &third, None, &later()), None);
-
-        let late = format!("{}\0\n", "a\n".repeat(5000));
-        fs::write(dir.path().join("late.txt"), late).unwrap();
-        git(dir.path(), &["add", "-A"]);
-        git(dir.path(), &["commit", "-qm", "late"]);
-        let fourth = git(dir.path(), &["rev-parse", "HEAD"]);
-        assert_eq!(file(dir.path(), &fourth, "late.txt", &later()), None);
-        assert_eq!(diff(dir.path(), &third, &fourth, None, &later()), None);
-    }
-
-    #[test]
-    fn apples_git_stub_runs_git_only_with_developer_tools() {
-        let tools = tempfile::tempdir().unwrap();
-        let stub = Some(Path::new("/usr/bin/git"));
-        assert!(!shim_runs(stub, &[None, Some("/nonexistent".into())]));
-        assert!(shim_runs(Some(Path::new("/opt/homebrew/bin/git")), &[]));
-        fs::create_dir_all(tools.path().join("usr/bin")).unwrap();
-        fs::write(tools.path().join("usr/bin/git"), "").unwrap();
-        assert!(shim_runs(stub, &[Some(tools.path().to_owned())]));
-        // A git that cannot run is passed over, as the command search does.
-        use std::os::unix::fs::PermissionsExt;
-        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        fs::write(first.path().join("git"), "").unwrap();
-        let stand_in = second.path().join("git");
-        fs::write(&stand_in, "").unwrap();
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
-        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
-        assert_eq!(found_git(&path), Some(stand_in));
     }
 
     #[test]

@@ -13,9 +13,11 @@ mod browser_view;
 mod chooser;
 mod chooser_source;
 mod creation_origin;
+mod draft;
 mod layout_edit;
 mod name;
 mod new_pane;
+mod notes;
 mod swarm_stage;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
@@ -35,11 +37,13 @@ mod pane_cards;
 mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
-mod pro_banner;
+mod peer_panel;
+mod pro;
 mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
+mod quick;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
@@ -69,10 +73,12 @@ mod menu_actions;
 mod pane_open;
 mod render;
 #[cfg(test)]
-mod tests;
+mod scenarios;
+#[cfg(test)]
+pub(crate) mod tests;
 
 pub use launch::run;
-use launch::{browser_window, configure_menu, edit_key, open_browser_with_status};
+use launch::{browser_window, configure_menu, edit_key, open_browser_with_status, window_options};
 
 const APP_ID: &str = "io.github.eandualem.agent-interface";
 
@@ -85,9 +91,9 @@ actions!(
         NewWindow,
         /// Choose another library folder for the active window.
         OpenLibrary,
-        /// Show the Settings window.
+        /// Show Settings over the active window.
         OpenSettings,
-        /// Open first-run setup again.
+        /// Open New profile's screens in the active window.
         NewProfile,
         /// Close the focused pane; the last pane closes its tab.
         ClosePane,
@@ -104,7 +110,9 @@ actions!(
         /// Open the Terms of Service on the website.
         TermsOfService,
         /// Open the Privacy Policy on the website.
-        PrivacyPolicy
+        PrivacyPolicy,
+        /// A view let go of the keys: the window's panel takes them back.
+        GiveKeysBack
     ]
 );
 
@@ -130,6 +138,7 @@ enum TabAction {
     Pin(bool),
     ReturnToShell,
     OpenTerminal,
+    Attach,
     Detach,
     Transfer(String),
     Close,
@@ -142,7 +151,6 @@ struct TabMenu {
     workspace: String,
     tab: Tab,
     shell: Option<AttachmentTarget>,
-    creation: Option<creation_origin::Target>,
 }
 
 impl TabMenu {
@@ -292,7 +300,7 @@ fn leave_view_proposal(
     shown: &Leaf,
     view: &View,
 ) -> Option<(Document, Layout)> {
-    if shown.view.as_ref() != Some(view) {
+    if !shown.view.as_ref().is_some_and(|shown| shown.is_same(view)) {
         return None;
     }
     let (base, mut proposed) = layout.save_snapshot();
@@ -350,16 +358,6 @@ fn tab_name(label: &str) -> String {
     }
 }
 
-#[cfg(test)]
-fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
-    layout.workspaces.iter().any(|workspace| {
-        workspace.tabs.iter().any(|tab| {
-            tab.tree
-                .any_leaf(&mut |leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
-        })
-    })
-}
-
 /// Frame-local first-match index of every leaf in a layout, avoiding repeated
 /// full-layout scans during render reconciliation.
 struct LeafIndex<'a> {
@@ -388,7 +386,7 @@ impl<'a> LeafIndex<'a> {
     fn has_view(&self, id: &str, view: &View) -> bool {
         self.by_id
             .get(id)
-            .is_some_and(|(_, leaf)| leaf.view.as_ref() == Some(view))
+            .is_some_and(|(_, leaf)| leaf.view.as_ref().is_some_and(|shown| shown.is_same(view)))
     }
 }
 
@@ -505,6 +503,15 @@ struct Browser {
         gpui::Entity<profile_picker::ProfilePicker>,
         gpui::Subscription,
     )>,
+    /// Settings, a layer over the window until it closes.
+    settings: Option<(
+        gpui::Entity<settings_window::SettingsWindow>,
+        gpui::Subscription,
+    )>,
+    /// What had the keyboard when Settings or a quick view opened, and the
+    /// pane then selected: given back on close while that pane is still
+    /// selected.
+    focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
     /// First run asked to open its guide's pane and waits to hear how it went.
@@ -541,6 +548,9 @@ struct Browser {
     sidebar_drag: Option<(gpui::Pixels, gpui::Pixels, Option<u32>)>,
     agents_collapsed: bool,
     connections_collapsed: bool,
+    peer_menu: Option<peer_panel::Target>,
+    peer_edit: Option<peer_panel::Edit>,
+    peer_click: Option<Task<()>>,
     peer_inboxes: HashMap<
         String,
         (
@@ -584,13 +594,20 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
+    /// Where the navigation panel's workspace block was last drawn: its
+    /// menu drops below it rather than over it.
+    workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
-    pending_creation: Option<(Create, String)>,
+    /// Workspace panes whose feed changed in this window and is not saved yet.
+    unsaved_feeds: std::collections::HashSet<String>,
+    /// Whether the save under way is only `unsaved_feeds`.
+    feeds_saving: bool,
+    pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
     /// Agents whose started work is listed under them in the navigation panel.
     expanded_agents: std::collections::HashSet<String>,
@@ -605,6 +622,7 @@ struct Browser {
     watched_swarms: HashMap<(String, String), (String, std::collections::HashSet<String>)>,
     tabs_scroll: gpui::ScrollHandle,
     workspaces_scroll: gpui::ScrollHandle,
+    agents_scroll: gpui::ScrollHandle,
     /// The tab or workspace a drag is over, and whether it lands after it.
     reorder_target: Option<(String, bool)>,
     /// A drop made while a save ran, applied when that save finishes.
@@ -617,12 +635,13 @@ struct Browser {
     shell_environment: Option<Result<agent_interface_tmux::shells::Environment, String>>,
     shell_after_save: Option<Leaf>,
     shell_to_open: Option<Leaf>,
+    /// A new tab or pane whose finder is open; nothing of it is saved.
+    draft: Option<draft::Draft>,
+    /// A choice made in a draft, opened in its pane once that is saved.
+    draft_choice: Option<draft::Choice>,
     /// The profile's shells of panes being closed, ended once the close is
     /// saved and no pane holds them.
     shells_after_close: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,
-    /// A workspace being deleted, whose saved peer list choices are
-    /// forgotten once the deletion is saved.
-    forget_after_delete: Option<String>,
     /// A close waits for its shells' check, or for the person's answer.
     close_pending: bool,
     /// The pane Open terminal asked for, focused once its shell is attached.
@@ -659,15 +678,15 @@ struct Browser {
     browser_chosen: Option<String>,
     /// The viewport last set for each agent's page, shared by the views.
     browser_shapes: browser_view::Shapes,
-    /// What each pane opening Reports & updates shows once its view appears
+    /// What each pane opening the Workspace view shows once its view appears
     /// (a section, or a document or sheet in its own), and the pane whose
     /// save is still deciding its choice.
     openings: HashMap<String, Owed>,
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
+    /// The one-time code field of the Pro banner, once a sign-in waits.
+    pro_code: Option<gpui::Entity<name::NameField>>,
+    /// The quick views the status row opens over the panes.
+    quick: quick::QuickViews,
 }
-
-#[cfg(test)]
-#[path = "desktop/perf_r2_load5.rs"]
-mod perf_r2_load5;

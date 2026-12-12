@@ -22,16 +22,13 @@ pub(super) fn paths(paths: &ExternalPaths) -> Option<String> {
         .map(|paths| paths.join(" "))
 }
 
-pub(super) fn text(item: ClipboardItem) -> Option<String> {
+pub(super) fn copied_paths(item: &ClipboardItem) -> Option<&ExternalPaths> {
     // Finder also offers plain text containing only the display names. Prefer
     // the actual paths, preserving spaces and keeping multiple files separate.
-    if let Some(files) = item.entries().iter().find_map(|entry| match entry {
+    item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::ExternalPaths(paths) => Some(paths),
         _ => None,
-    }) {
-        return paths(files);
-    }
-    item.text()
+    })
 }
 
 #[cfg(test)]
@@ -52,12 +49,11 @@ mod tests {
         item.entries
             .push(ClipboardEntry::ExternalPaths(files.clone()));
         let expected = "'/tmp/Screenshot at 12.37.25 PM.png' '/tmp/reader'\\''s capture.png'";
-        assert_eq!(text(item).as_deref(), Some(expected));
-        assert_eq!(paths(&files).as_deref(), Some(expected));
         assert_eq!(
-            text(ClipboardItem::new_string("ordinary text".into())).as_deref(),
-            Some("ordinary text")
+            copied_paths(&item).and_then(paths).as_deref(),
+            Some(expected)
         );
+        assert_eq!(paths(&files).as_deref(), Some(expected));
         assert!(
             paths(&ExternalPaths(
                 ["/tmp/a\nb.png".into()].into_iter().collect()

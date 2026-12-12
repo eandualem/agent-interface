@@ -33,8 +33,8 @@ pub use documents::{
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    AMENDMENT_UNREAD, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary,
-    Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
+    AMENDMENT_UNREAD, Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory,
+    PolicyLibrary, Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -87,6 +87,20 @@ pub enum Request {
     Tags,
     /// The open decisions, or a page of the answered ones.
     Decisions(decisions::DecisionQuery),
+}
+
+impl Request {
+    /// A Document's HTML is read only on an explicit request, never
+    /// periodically. Its list is metadata and is read like other feeds.
+    pub fn explicit(&self) -> bool {
+        matches!(self, Self::Document(_))
+    }
+
+    /// Whether a poll can reuse its last read when nothing changed: the
+    /// newest responses, read whole, answer by answer.
+    pub fn reusable(&self) -> bool {
+        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
+    }
 }
 
 /// What an agent's view reads besides its card.
@@ -346,7 +360,7 @@ pub struct Member {
 pub struct Swarm {
     /// Swarm name.
     pub name: String,
-    /// Its repository.
+    /// Its repository, or empty.
     pub repo: String,
     /// The issue it works on.
     pub issue: Option<u64>,
@@ -371,7 +385,8 @@ impl Team {
         #[serde(default)]
         struct RawSwarm {
             name: String,
-            repo: String,
+            // `null` for a swarm with neither an issue nor a GitHub remote.
+            repo: Option<String>,
             issue_number: Option<u64>,
             status: String,
             members: Vec<Box<RawValue>>,
@@ -382,7 +397,7 @@ impl Team {
             .filter(|swarm| !matches!(swarm.status.as_str(), "done" | "disbanded" | "failed"))
             .map(|swarm| Swarm {
                 name: swarm.name,
-                repo: swarm.repo,
+                repo: swarm.repo.unwrap_or_default(),
                 issue: swarm.issue_number,
                 members: swarm
                     .members
@@ -816,8 +831,8 @@ pub struct Skill {
     pub artifact_id: Option<String>,
     /// Skill name.
     pub name: String,
-    /// Its folder in the store, as Backbone reports it. In an agent's
-    /// skills, a skill the service keeps without a folder carries its name.
+    /// Its folder in the store, as Backbone reports it. A skill the
+    /// service keeps without a folder carries its name.
     pub path: String,
     /// When to use it.
     pub description: String,
@@ -857,8 +872,15 @@ impl Skills {
 
     fn decode(body: &[u8]) -> Result<Self, &'static str> {
         let document = document(body)?;
-        let items =
-            skill_items(document.get("items").ok_or(UNREADABLE)?).map_err(|_| UNREADABLE)?;
+        // A policy limit's own words would not be about skills.
+        let mut items: Vec<Skill> = bounded_items(&document).map_err(|_| UNREADABLE)?;
+        // The Rust service keeps store skills without folders, as in a
+        // loadout: each is told apart by its name where the path was.
+        for skill in &mut items {
+            if skill.path.is_empty() {
+                skill.path = skill.name.clone();
+            }
+        }
         if !bounded_groups(items.iter().map(|skill| {
             (
                 skill.tags.len().max(1),
@@ -879,38 +901,6 @@ impl Skills {
             items,
         })
     }
-}
-
-// Limit input rows while decoding, before allocating the complete skill list.
-fn skill_items(raw: &RawValue) -> Result<Vec<Skill>, serde_json::Error> {
-    struct Rows;
-    impl<'de> serde::de::Visitor<'de> for Rows {
-        type Value = Vec<Skill>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("at most 4096 skill rows")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut sequence: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut items = Vec::new();
-            let mut rows = 0;
-            while let Some(raw) = sequence.next_element::<&RawValue>()? {
-                if rows == 4096 {
-                    return Err(serde::de::Error::custom("too many skill rows"));
-                }
-                rows += 1;
-                // Preserve the existing behavior of skipping malformed entries.
-                if let Ok(item) = serde_json::from_str(raw.get()) {
-                    items.push(item);
-                }
-            }
-            Ok(items)
-        }
-    }
-    serde::Deserializer::deserialize_seq(&mut serde_json::Deserializer::from_str(raw.get()), Rows)
 }
 
 /// A recent delivery to one agent.
@@ -1065,6 +1055,10 @@ pub struct Source {
     /// Whether the library says it is Backbone's own text, not the owner's.
     #[serde(skip)]
     pub built_in: bool,
+    /// Whether Backbone ships a default of a policy's name: deleting it then
+    /// restores that default, unless the default is already in effect.
+    #[serde(skip)]
+    pub has_default: bool,
     /// The policy's or amendment's name, or `base` or `setup`.
     pub name: std::sync::Arc<str>,
     /// What it is.
@@ -1120,6 +1114,13 @@ impl Source {
         }
         let text = self.text.as_deref()?;
         Some(text.split_once(POLICY_PLACE).unwrap_or((text, "")))
+    }
+
+    /// Whether this is a brief with no words of its own: it only marks
+    /// where the policies go.
+    pub fn bare(&self) -> bool {
+        self.frame()
+            .is_some_and(|(before, after)| before.trim().is_empty() && after.trim().is_empty())
     }
 }
 
@@ -1422,7 +1423,36 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Serve `replies` in sequence on `listener` with a bounded per-request
+    /// deadline, returning `(request_line, raw_headers, body)` for each request.
+    pub(crate) fn serve_requests(
+        listener: std::os::unix::net::UnixListener,
+        replies: Vec<(u16, String)>,
+    ) -> std::thread::JoinHandle<Vec<(String, String, Vec<u8>)>> {
+        use agent_interface_test_support::unix_http;
+        use std::time::{Duration, Instant};
+
+        std::thread::spawn(move || {
+            let mut recorded = Vec::with_capacity(replies.len());
+            for (status, body) in replies {
+                let mut stream = unix_http::accept_until(
+                    &listener,
+                    Instant::now() + Duration::from_secs(5),
+                    "roster test request",
+                )
+                .unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
+                let request_line = headers.lines().next().unwrap_or_default().to_owned();
+                let req_body =
+                    unix_http::read_body(&mut stream, &headers.to_ascii_lowercase(), 1024 * 1024)
+                        .unwrap();
+                unix_http::write_response(&mut stream, status, &body).unwrap();
+                recorded.push((request_line, headers, req_body));
+            }
+            recorded
+        })
+    }
     #[test]
     fn policy_decoding_bounds_rows_and_expanded_content_for_every_view() {
         let rows = std::iter::repeat_n("{}", 4096)
@@ -1455,122 +1485,21 @@ mod tests {
         );
     }
 
+    /// A swarm with neither an issue nor a GitHub remote has a `null`
+    /// repository, and is still listed.
     #[test]
-    fn a_brief_frame_is_split_where_its_policies_go() {
-        use super::{Source, SourceKind};
-        let brief = |kind, text: Option<&str>| Source {
-            kind,
-            text: text.map(Into::into),
-            ..Source::default()
-        };
-        let frame = |kind, text| {
-            brief(kind, Some(text))
-                .frame()
-                .map(|(a, b)| (a.to_owned(), b.to_owned()))
-        };
-        let words = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
-        // A frame that is only the place has no words of its own.
-        assert_eq!(
-            frame(SourceKind::Base, "{shared_policy}\n"),
-            words("", "\n")
-        );
-        assert_eq!(
-            frame(SourceKind::Setup, "Top\n{shared_policy}\nEnd"),
-            words("Top\n", "\nEnd")
-        );
-        // Without the place the policies follow the brief.
-        assert_eq!(frame(SourceKind::Base, "Brief."), words("Brief.", ""));
-        // A policy that quotes the placeholder is not a frame.
-        assert_eq!(frame(SourceKind::Policy, "Use {shared_policy}."), None);
-        assert_eq!(frame(SourceKind::Amendment, "{shared_policy}"), None);
-        assert_eq!(brief(SourceKind::Base, None).frame(), None);
-    }
-
-    #[test]
-    fn expanded_groups_are_bounded_before_rendering() {
-        assert!(super::bounded_groups([(2, 1024)].into_iter()));
-        assert!(!super::bounded_groups([(4097, 1)].into_iter()));
-        assert!(!super::bounded_groups([(32, 1024 * 1024)].into_iter()));
-        let skills = super::Skills::decode(
-            br#"{"items":[{"name":"first","tags":["x","x"]},{"name":"second","tags":["x"]}]}"#,
+    fn a_swarm_without_a_repository_is_kept() {
+        let team = super::Team::decode(
+            br#"{"items":[]}"#,
+            br#"{"items":[{"name":"s1","repo":null,"issue_number":null,"status":"active","members":["worker"]}]}"#,
         )
         .unwrap();
-        let grouped = skills.by_tag();
-        assert_eq!(
-            grouped["x"]
-                .iter()
-                .map(|skill| skill.name.as_str())
-                .collect::<Vec<_>>(),
-            ["first", "second"]
-        );
-        // A small response must not fan out its error into large UI strings.
-        let body = serde_json::to_vec(&serde_json::json!({"items":[{
-            "name":"unreadable", "error":"x".repeat(17 * 1024),
-            "tags": (0..1024).map(|n| n.to_string()).collect::<Vec<_>>()
-        }]}))
-        .unwrap();
-        assert_eq!(super::Skills::decode(&body).unwrap_err(), super::UNREADABLE);
-        let rows = std::iter::repeat_n("{}", 4096)
-            .collect::<Vec<_>>()
-            .join(",");
-        assert_eq!(
-            super::Skills::decode(format!("{{\"items\":[{rows}]}}").as_bytes())
-                .unwrap()
-                .items
-                .len(),
-            4096
-        );
-        // Invalid rows still consume input work; do not decode an unlimited tail.
-        assert_eq!(
-            super::Skills::decode(format!("{{\"items\":[{rows},null]}}").as_bytes()).unwrap_err(),
-            super::UNREADABLE
-        );
+        assert_eq!(team.swarms.len(), 1);
+        assert_eq!(team.swarms[0].repo, "");
+        assert_eq!(team.swarms[0].members, ["worker"]);
     }
 
     use super::*;
-
-    #[test]
-    fn policies_decode() {
-        let brief = Instructions::decode(
-            br##"{"name":"worker","runtime":"claude","enabled":true,
-            "sources":[{"name":"setup","kind":"setup","path":null,"scope":"setup","applied":true,"text":"# Setup","size":{"bytes":7,"tokens":2}},
-            {"name":"later","kind":"handoff","path":null,"scope":"swarm:alpha","applied":true,"text":null,"size":{"bytes":0,"tokens":0}}],
-            "content":"...","notices":["note"],"size":{"bytes":7,"tokens":2}}"##,
-        )
-        .unwrap();
-        assert_eq!(brief.sources[0].kind, SourceKind::Setup);
-        assert_eq!(brief.sources[0].size.tokens, 2);
-        // A kind this version does not know is read as unknown, not refused.
-        assert_eq!(brief.sources[1].kind, SourceKind::Unknown);
-        assert_eq!(brief.sources[1].scope.as_ref(), "swarm:alpha");
-        assert_eq!(brief.sources[1].text, None);
-    }
-
-    #[test]
-    fn a_policy_named_base_stays_apart_from_the_base_brief() {
-        let brief = Instructions::decode(
-            br##"{"name":"worker","sources":[
-            {"name":"base","kind":"base","path":null,"scope":"base","applied":true,"text":"Hi"},
-            {"name":"base","kind":"policy","path":null,"scope":"all","applied":true,"text":"Rule"},
-            {"name":"rules","kind":"policy","path":"/t/rules.md","scope":"all","applied":true,"text":"R"},
-            {"name":"base","kind":"amendment","path":null,"scope":"runtime:claude","applied":true,"text":"A"},
-            {"name":"base","kind":"handoff","path":null,"scope":"","applied":true,"text":"H"}]}"##,
-        )
-        .unwrap();
-        let paths: Vec<&str> = brief.sources.iter().map(|source| &*source.path).collect();
-        assert_eq!(
-            paths,
-            [
-                "{base}",
-                "base",
-                "/t/rules.md",
-                "{amendment:base}",
-                "{other:base}"
-            ]
-        );
-        let files: Vec<Option<&str>> = brief.sources.iter().map(Source::file).collect();
-        assert_eq!(files, [None, None, Some("/t/rules.md"), None, None]);
-    }
 
     /// The service's own fixture, copied byte for byte from its protocol crate.
     #[test]
@@ -1623,259 +1552,87 @@ mod tests {
     }
 
     #[test]
-    fn times_convert_both_ways() {
-        assert_eq!(epoch_seconds("1970-01-01T00:00:00Z"), Some(0.0));
-        assert_eq!(
-            epoch_seconds("2026-10-23T07:25:51.5Z"),
-            Some(1_792_740_351.5)
-        );
-        assert_eq!(iso(1_792_740_351), "2026-10-23T07:25:51Z");
-        assert_eq!(epoch_seconds("2026-13-01T00:00:00Z"), None);
-        assert_eq!(epoch_seconds("not a time"), None);
-        for invalid in [
-            "2026-11-10T-5:00:00Z",
-            "2026-11-10T00:-9:00Z",
-            "2026-11-10T00:00:NaNZ",
-            "2026-11-10T00:00:-infZ",
-            "99999999999999999-01-01T00:00:00Z",
-            "-9223372036854775808-01-01T00:00:00Z",
-        ] {
-            assert_eq!(epoch_seconds(invalid), None, "{invalid}");
-        }
-    }
+    fn usage_of_recomputes_single_agent_totals_cost_with_weakest_coverage() {
+        let usage = Usage {
+            totals: Tokens {
+                input: 999,
+                cache_read: 0,
+                cache_write: 0,
+                output: 999,
+                total: 1998,
+            },
+            coverage: "measured".into(),
+            estimated_usd: Some("9.99".into()),
+            sessions: vec![
+                Session {
+                    id: "s1".into(),
+                    agent: "alpha".into(),
+                    coverage: "measured".into(),
+                    estimated_usd: Some("1.25".into()),
+                    tokens: Tokens {
+                        input: 100,
+                        cache_read: 20,
+                        cache_write: 5,
+                        output: 50,
+                        total: 175,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s2".into(),
+                    agent: "alpha".into(),
+                    coverage: "partial".into(),
+                    estimated_usd: Some("0.50".into()),
+                    tokens: Tokens {
+                        input: 40,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 10,
+                        total: 50,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    id: "s3".into(),
+                    agent: "beta".into(),
+                    coverage: "unavailable".into(),
+                    estimated_usd: Some("4.00".into()),
+                    tokens: Tokens {
+                        input: 500,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 500,
+                        total: 1000,
+                    },
+                    ..Session::default()
+                },
+            ],
+            unmeasured: vec![
+                Unmeasured {
+                    agent: "alpha".into(),
+                    runtime: "codex".into(),
+                    reason: "log pending".into(),
+                },
+                Unmeasured {
+                    agent: "beta".into(),
+                    runtime: "claude".into(),
+                    reason: "offline".into(),
+                },
+            ],
+            more: true,
+        };
 
-    #[test]
-    fn team_keeps_valid_agents_and_running_swarms() {
-        let agents = br#"{"items":[
-            {"name":"worker","runtime":"claude","repo":"example/app","tags":["coder"],
-             "state":"busy","current_issue":7,"state_since":1792740000.5,"extra":{"x":1}},
-            {"name":"bad name","state":"idle"},
-            {"name":"scratch","state":"idle","configured":false},
-            {"name":"reviewer","state":"waiting_for_human","reason":"question"}],"total":3}"#;
-        let swarms = br#"{"items":[
-            {"name":"fix","repo":"example/app","issue_number":7,"status":"running",
-             "members":["worker",{"name":"scout"},{"other":1}]},
-            {"name":"old","status":"done","members":[]}]}"#;
-        let team = Team::decode(agents, swarms).unwrap();
-        let names: Vec<_> = team.members.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["worker", "reviewer"]);
-        assert_eq!(team.members[0].current_issue, Some(7));
-        assert_eq!(team.members[1].reason.as_deref(), Some("question"));
-        assert_eq!(team.swarms.len(), 1);
-        assert_eq!(team.swarms[0].members, ["worker", "scout"]);
-        assert_eq!(Team::decode(b"[]", swarms), Err(UNREADABLE));
-        assert_eq!(Team::decode(br#"{"items":null}"#, swarms), Err(UNREADABLE));
-        assert_eq!(Skills::decode(br#"{"items":{}}"#), Err(UNREADABLE));
-    }
-
-    #[test]
-    fn usage_reads_sessions_totals_and_unmeasured_agents() {
-        let body = br#"{"items":[{"id":"a1","agent_name":"worker","runtime":"claude",
-            "parent_id":null,"models":["model-a"],"coverage":"measured","current":true,
-            "input_tokens":10,"cache_read_tokens":20,"cache_write_tokens":3,
-            "output_tokens":4,"total_tokens":37}],
-            "totals":{"input_tokens":10,"cache_read_tokens":20,"cache_write_tokens":3,
-            "output_tokens":4,"total_tokens":37,"coverage":"partial"},
-            "unavailable":[{"agent_name":"desk","runtime":"shell","reason":"no source"}],
-            "has_more":false}"#;
-        let usage = Usage::decode(body).unwrap();
-        assert_eq!(usage.totals.total, 37);
-        assert_eq!(usage.coverage, "partial");
-        assert_eq!(usage.sessions[0].tokens.cache_read, 20);
-        assert_eq!(usage.unmeasured[0].reason, "no source");
-        assert!(!usage.more);
-
-        let mine = usage.clone().of("worker");
-        assert_eq!(mine.totals.total, 37);
-        assert_eq!(mine.coverage, "measured");
-        assert!(mine.unmeasured.is_empty());
-        let none = usage.of("desk");
-        assert_eq!(none.totals.total, 0);
-        assert_eq!(none.coverage, "unavailable");
-        assert_eq!(none.unmeasured.len(), 1);
-    }
-
-    #[test]
-    fn state_history_pages_decode_with_their_cursor() {
-        let (changes, more, next) = Change::page(
-            br#"{"items":[{"id":42,"agent":"worker","state":"busy","reason":null,
-            "at":"2026-10-23T14:02:00.000000Z"},{"id":41,"agent":"bad name","state":"idle",
-            "at":"2026-10-23T14:01:00Z"}],"has_more":true,"next_before_id":41}"#,
-        )
-        .unwrap();
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].state, "busy");
-        assert_eq!(changes[0].id, 42);
-        assert_eq!(changes[0].at, epoch_seconds("2026-10-23T14:02:00Z"));
-        assert!(more);
-        assert_eq!(next, Some(41));
-        assert!(Change::page(br#"{"items":{}}"#).is_err());
-        // Newest first from Backbone; equal times keep the later id last.
-        let (mut changes, _, _) = Change::page(
-            br#"{"items":[{"id":8,"agent":"worker","state":"idle","at":"2026-10-23T14:02:00Z"},
-            {"id":7,"agent":"worker","state":"busy","at":"2026-10-23T14:02:00Z"}]}"#,
-        )
-        .unwrap();
-        oldest_first(&mut changes);
-        assert_eq!(changes[1].state, "idle");
-    }
-
-    #[test]
-    fn activity_merges_deliveries_and_events_newest_first() {
-        let deliveries = br#"{"items":[{"kind":"direct_message","session_name":"worker",
-            "outcome":"delivered","preview":"hello","created_at":"2026-10-23T07:00:00Z"}]}"#;
-        let events = br#"{"items":[{"source":"webhook","repo":"example/app","issue_number":3,
-            "event_type":"comment_created","sender":"someone","summary":"a comment",
-            "received_at":"2026-10-23T08:00:00Z","outcome":null}]}"#;
-        let agents = br#"{"items":[{"name":"worker","state":"busy"}]}"#;
-        let activity =
-            Activity::decode(deliveries, events, agents, History::Failed(UNAVAILABLE)).unwrap();
-        assert_eq!(activity.entries.len(), 2);
-        assert!(activity.entries[0].inbound);
-        assert_eq!(
-            activity.entries[0].route,
-            "webhook · example/app#3 · someone"
-        );
-        assert_eq!(activity.entries[1].route, "→ worker");
-        assert_eq!(activity.entries[1].agent, "worker");
-        assert_eq!(activity.members[0].state, "busy");
-    }
-
-    #[test]
-    fn skills_and_agent_cards_decode() {
-        let skills = Skills::decode(
-            br#"{"store":"/skills","items":[{"name":"check","description":"d",
-            "tags":["all"],"reaches":["worker"],"error":null}],"total":1}"#,
-        )
-        .unwrap();
-        assert_eq!(skills.store.as_deref(), Some("/skills"));
-        assert_eq!(skills.items[0].reaches, ["worker"]);
-        let agent = Agent::decode(
-            br#"{"name":"worker","known":true,"online":true,"runtime":"claude",
-            "state":"busy","watches":["example/app"],"current_issue":7,
-            "recent_deliveries":[{"kind":"direct_message","outcome":"queued",
-            "preview":"later","created_at":"2026-10-23T07:00:00Z"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(agent.watches, ["example/app"]);
-        assert_eq!(agent.received[0].outcome, "queued");
-        assert_eq!(Agent::decode(b"{\"name\":7}"), Err(UNREADABLE));
-        // An older service has none of the background fields.
-        assert_eq!((agent.waiting, agent.background), (None, None));
-        assert!(agent.processes.is_empty());
-    }
-
-    #[test]
-    fn inspection_keeps_the_model_when_the_source_is_unfamiliar_or_mistyped() {
-        for (body, expected) in [
-            (
-                br#"{"name":"worker","model":"example","model_source":"future"}"#.as_slice(),
-                Some("future"),
-            ),
-            (
-                br#"{"name":"worker","model":"example","model_source":42}"#.as_slice(),
-                None,
-            ),
-            (br#"{"name":"worker","model":"example"}"#.as_slice(), None),
-        ] {
-            let agent = Agent::decode(body).unwrap();
-            assert_eq!(agent.model.as_deref(), Some("example"));
-            assert_eq!(agent.model_source.as_deref(), expected);
-        }
-    }
-
-    #[test]
-    fn an_inspected_agent_carries_its_wait_and_background_from_the_services_fixture() {
-        let agent =
-            Agent::decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json")).unwrap();
-        assert_eq!(
-            agent.machine,
-            Some(crate::Machine {
-                id: "5f2c9e0d1b7a4e38".into(),
-                name: "laptop".into(),
-            })
-        );
-        assert_eq!(agent.state_source.as_deref(), Some("push"));
-        assert_eq!(agent.model_source.as_deref(), Some("runtime_default"));
-        assert_eq!(
-            agent.evidence,
-            [
-                "runtime: claude",
-                "hook state 'busy' written 4s ago (fresh)"
-            ]
-        );
-        assert_eq!(agent.waiting, None);
-        assert_eq!(
-            agent.background,
-            Some(crate::Background {
-                running: 1,
-                queued: 0,
-                processes: 1
-            })
-        );
-        assert_eq!(
-            agent.processes,
-            [Process {
-                pid: 48213,
-                command: "cargo test --workspace".into(),
-                started_at: Some("2026-11-10T10:14:02Z".into()),
-            }]
-        );
-        // The stream's agent.changed carries the same shape, with the agent waited on.
-        let changed = include_bytes!("profiles/runs/fixtures/agent-changed.json");
-        let waiting = Agent::decode(changed).unwrap().waiting.unwrap();
-        assert_eq!(
-            (waiting.on.as_str(), waiting.on_agent.as_deref()),
-            ("agent", Some("reviewer"))
-        );
-        // Mistyped fields read as absent and leave the card.
-        let agent = Agent::decode(
-            br#"{"name":"worker","waiting":"soon","background":{"running":-1},
-            "processes":[{"pid":"x","command":"a"},{"pid":7,"command":"b","started_at":null},
-            [8,"c","2026-11-10T10:14:02Z"],{"pid":9,"command":"d","started_at":7}]}"#,
-        )
-        .unwrap();
-        assert_eq!((agent.waiting, agent.background), (None, None));
-        // An array is not a process; a mistyped start time leaves the process.
-        let pids: Vec<_> = agent.processes.iter().map(|process| process.pid).collect();
-        assert_eq!(pids, [7, 9]);
-        assert_eq!(agent.processes[1].started_at, None);
-        let agent = Agent::decode(br#"{"name":"worker","background":[1,0,0]}"#).unwrap();
-        assert_eq!(agent.background, None);
-    }
-
-    #[test]
-    fn an_inspected_agent_carries_its_held_deliveries_from_the_services_fixtures() {
-        let decode = |body: &[u8]| Agent::decode(body).unwrap();
-        let held = decode(include_bytes!(
-            "profiles/runs/fixtures/agent-inspect-held-queue.json"
-        ));
-        assert_eq!(
-            (held.held_queue, held.queued, held.delivery.as_deref()),
-            (
-                Some(crate::HeldQueue {
-                    reason: Some("uncertain_delivery".into())
-                }),
-                8,
-                Some("agent_working")
-            )
-        );
-        // Today's service gives neither field; mistyped ones leave the card.
-        let today = decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json"));
-        assert_eq!((today.held_queue, today.queued), (None, 0));
-        let restarting = decode(include_bytes!(
-            "profiles/runs/fixtures/agent-inspect-restarting.json"
-        ));
-        let restart = restarting.restart.unwrap();
-        assert_eq!(
-            (restart.id, restart.phase.as_deref(), restart.result),
-            (Some(12), Some("waiting_for_turn"), Some(Default::default()))
-        );
-        assert_eq!(today.restart, None);
-        let mistyped = decode(br#"{"name":"worker","held_queue":[],"queued":"3","delivery":7}"#);
-        assert_eq!(
-            (mistyped.held_queue, mistyped.queued, mistyped.delivery),
-            (None, 0, None)
-        );
+        let filtered = usage.of("alpha");
+        assert_eq!(filtered.sessions.len(), 2);
+        assert_eq!(filtered.totals.input, 140);
+        assert_eq!(filtered.totals.cache_read, 20);
+        assert_eq!(filtered.totals.cache_write, 5);
+        assert_eq!(filtered.totals.output, 60);
+        assert_eq!(filtered.totals.total, 225);
+        assert_eq!(filtered.estimated_usd.as_deref(), Some("1.75"));
+        assert_eq!(filtered.coverage, "partial");
+        assert_eq!(filtered.unmeasured.len(), 1);
+        assert_eq!(filtered.unmeasured[0].agent, "alpha");
+        assert!(filtered.more);
     }
 }

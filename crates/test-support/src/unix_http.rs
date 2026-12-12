@@ -21,7 +21,7 @@ pub fn bind_private(directory: &Path, name: &str) -> io::Result<(PathBuf, UnixLi
 }
 
 /// Binds a Unix socket at `path` with mode `0o600`.
-pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
+fn bind_socket(path: &Path) -> io::Result<UnixListener> {
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
@@ -70,7 +70,7 @@ pub fn accept_until(
 
 /// Configures an accepted fixture stream for blocking I/O with 5-second
 /// read/write timeouts.
-pub fn configure_stream(stream: &UnixStream) -> io::Result<()> {
+fn configure_stream(stream: &UnixStream) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;

@@ -1,162 +1,14 @@
 use super::*;
+use crate::desktop::tests::{FakeBackbone, FakeReply};
+use serde_json::json;
 
-#[test]
-fn a_change_says_what_it_did_and_a_refusal_keeps_the_services_words() {
-    let change = |set, was_set| {
-        outcome(Ok(Change {
-            name: "GITHUB_TOKEN".into(),
-            set,
-            was_set,
-        }))
-    };
-    assert_eq!(change(true, false), "GITHUB_TOKEN was added.");
-    assert_eq!(change(true, true), "GITHUB_TOKEN was replaced.");
-    assert_eq!(change(false, true), "GITHUB_TOKEN was removed.");
-    let message = "the value of GITHUB_TOKEN has a control character";
-    assert_eq!(outcome(Err(AddError::Refused(message.into()))), message);
-    assert_eq!(
-        outcome(Err(AddError::Connection(Error::Refused(403)))),
-        "The service refused it (403)."
-    );
-}
-
-#[test]
-fn githubs_token_comes_first_set_or_not() {
-    let secret = |name: &str, set| Secret {
-        name: name.into(),
-        set,
-        problem: None,
-    };
-    let names = |shown: Vec<Secret>| -> Vec<(String, bool)> {
-        shown.into_iter().map(|s| (s.name, s.set)).collect()
-    };
-    assert_eq!(
-        names(ordered(&[secret("TELEGRAM_TOKEN", false)])),
-        [
-            ("GITHUB_TOKEN".into(), false),
-            ("TELEGRAM_TOKEN".into(), false)
+fn initial_secrets() -> serde_json::Value {
+    json!({
+        "secrets": [
+            {"name": "GITHUB_TOKEN", "set": true},
+            {"name": "TELEGRAM_TOKEN", "set": false}
         ]
-    );
-    assert_eq!(
-        names(ordered(&[secret("A", true), secret("GITHUB_TOKEN", true)])),
-        [("GITHUB_TOKEN".into(), true), ("A".into(), true)]
-    );
-}
-
-#[test]
-fn each_system_names_only_the_restart_commands_that_apply_there() {
-    let (macos, macos_commands) = MACOS_RESTART;
-    assert_eq!(
-        macos_commands,
-        [
-            "backbone service restart",
-            "backbone down",
-            "backbone up --detach"
-        ]
-    );
-    let (other, other_commands) = OTHER_RESTART;
-    assert_eq!(other_commands, ["backbone down", "backbone up --detach"]);
-    for (paragraph, commands) in [MACOS_RESTART, OTHER_RESTART] {
-        let lower = paragraph.to_lowercase();
-        assert!(
-            lower.contains("takes effect") && lower.contains("next start"),
-            "{paragraph}"
-        );
-        for command in commands {
-            assert!(paragraph.contains(&format!("\"{command}\"")), "{command}");
-        }
-    }
-    let macos_login = macos
-        .split('.')
-        .find(|sentence| sentence.contains("login service"))
-        .expect("macOS login-service sentence");
-    assert!(macos_login.contains("\"backbone service restart\""));
-    assert!(!other.contains("service restart"));
-    let other_login = other
-        .split('.')
-        .find(|sentence| sentence.contains("login service"))
-        .expect("non-macOS login-service sentence");
-    assert!(other_login.contains("do not apply"));
-    assert!(other_login.contains("stop"));
-    let chosen = if cfg!(target_os = "macos") {
-        MACOS_RESTART
-    } else {
-        OTHER_RESTART
-    };
-    assert_eq!(RESTART, chosen);
-}
-
-fn secret(name: &str, set: bool) -> Secret {
-    Secret {
-        name: name.into(),
-        set,
-        problem: None,
-    }
-}
-
-#[test]
-fn a_list_refusal_shows_the_services_words_and_a_lost_connection_a_sentence_of_ours() {
-    let message = "only the operator may manage secrets";
-    assert_eq!(
-        listed(Err(AddError::Refused(message.into()))),
-        List::Unavailable(message.into())
-    );
-    assert_eq!(
-        listed(Err(AddError::Connection(Error::Unavailable))),
-        List::Unavailable("Couldn't read the profile's secrets.".into())
-    );
-}
-
-#[test]
-fn a_change_keeps_its_own_result_when_the_list_cant_be_read_again() {
-    let shown = || List::Shown(vec![secret("GITHUB_TOKEN", false), secret("A", true)]);
-    let lost = || Err(AddError::Connection(Error::Unavailable));
-    let set = Ok(Change {
-        name: "GITHUB_TOKEN".into(),
-        set: true,
-        was_set: false,
-    });
-    assert_eq!(
-        completed(shown(), &set, lost()),
-        (
-            List::Shown(vec![secret("GITHUB_TOKEN", true), secret("A", true)]),
-            Some("Couldn't read the profile's secrets.".into())
-        )
-    );
-    // The change's own note stands too, and the rows stay shown, so the
-    // restart notice is drawn under them.
-    assert_eq!(outcome(set.clone()), "GITHUB_TOKEN was added.");
-    let removed = Ok(Change {
-        name: "A".into(),
-        set: false,
-        was_set: true,
-    });
-    let refused = Err(AddError::Refused(
-        "only the operator may manage secrets".into(),
-    ));
-    assert_eq!(
-        completed(shown(), &removed, refused).0,
-        List::Shown(vec![secret("GITHUB_TOKEN", false), secret("A", false)])
-    );
-    let added = Ok(Change {
-        name: "B".into(),
-        set: true,
-        was_set: false,
-    });
-    let (List::Shown(rows), _) = completed(shown(), &added, lost()) else {
-        panic!("the rows stay shown");
-    };
-    assert_eq!(rows.last(), Some(&secret("B", true)));
-    // A refused change leaves every row as it was, and its message stands.
-    let message = "the value of A has a control character";
-    let refusal = Err(AddError::Refused(message.into()));
-    assert_eq!(completed(shown(), &refusal, lost()).0, shown());
-    assert_eq!(outcome(refusal), message);
-    // A list that reads again replaces the rows.
-    assert_eq!(
-        completed(shown(), &set, Ok(vec![secret("C", true)])),
-        (List::Shown(vec![secret("C", true)]), None)
-    );
+    })
 }
 
 #[test]
@@ -174,19 +26,323 @@ fn a_refusal_because_the_service_changed_says_so_on_both_paths() {
     );
 }
 
-#[test]
-fn a_profile_that_serves_another_now_isnt_told_to_start() {
-    for error in [
-        Error::BindingRequired,
-        Error::BindingMismatch,
-        Error::Unsupported,
-    ] {
-        assert_eq!(super::super::unconnected(error, UNREACHABLE), CHANGED);
-    }
-    for error in [Error::Unavailable, Error::NotReady, Error::Invalid] {
+#[gpui::test]
+fn submitting_empty_secret_value_is_refused_locally_without_http_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeBackbone::start("secrets-empty");
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    section.read_with(cx, |view, _| {
+        assert_eq!(view.note.as_deref(), Some("A value is one line of text."));
+        assert!(view.edit.is_some());
+        assert!(!view.busy);
+    });
+    assert_eq!(server.request_cursor(), cursor);
+}
+
+#[gpui::test]
+fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
+    let both_set = json!({
+        "secrets": [
+            {"name": "GITHUB_TOKEN", "set": true},
+            {"name": "TELEGRAM_TOKEN", "set": true}
+        ]
+    });
+    let server = FakeBackbone::start("secrets-add");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.route("GET", "/api/secrets", FakeReply::ok(both_set));
+    server.enqueue(
+        "PUT",
+        "/api/secrets/TELEGRAM_TOKEN",
+        FakeReply::ok(json!({"name": "TELEGRAM_TOKEN", "set": true, "was_set": false})),
+    );
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    cx.simulate_input("tg-token-123");
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let put = server.wait_for_request(cursor, "PUT", "/api/secrets/TELEGRAM_TOKEN");
+    assert_eq!(
+        put.header("X-Backbone-Profile-ID"),
+        Some(server.profile_id())
+    );
+    assert_eq!(put.json(), json!({"value": "tg-token-123"}));
+    assert_eq!(put.header("X-Backbone-Request-ID").map(str::len), Some(32));
+
+    section.read_with(cx, |view, _| {
+        assert!(view.edit.is_none());
+        assert!(!view.busy);
+        assert!(view.applied);
+        assert_eq!(view.note.as_deref(), Some("TELEGRAM_TOKEN was added."));
         assert_eq!(
-            super::super::unconnected(error, UNREACHABLE),
-            "The profile can't be reached, so its secrets can't be shown."
+            view.list,
+            List::Shown(vec![
+                Secret {
+                    name: "GITHUB_TOKEN".into(),
+                    set: true,
+                    problem: None,
+                },
+                Secret {
+                    name: "TELEGRAM_TOKEN".into(),
+                    set: true,
+                    problem: None,
+                },
+            ])
         );
-    }
+    });
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        (requests[0].method.as_str(), requests[0].path.as_str()),
+        ("GET", "/api/secrets")
+    );
+    assert_eq!(
+        (requests[2].method.as_str(), requests[2].path.as_str()),
+        ("GET", "/api/secrets")
+    );
+}
+
+#[gpui::test]
+fn refused_secret_update_surfaces_backbone_reason(cx: &mut gpui::TestAppContext) {
+    let server = FakeBackbone::start("secrets-refused");
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.enqueue(
+        "PUT",
+        "/api/secrets/GITHUB_TOKEN",
+        FakeReply::refused(422, "secret_rejected", "Token format was rejected."),
+    );
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(Some("GITHUB_TOKEN".into()), window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    cx.simulate_input("bad-token");
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let put = server.wait_for_request(cursor, "PUT", "/api/secrets/GITHUB_TOKEN");
+    assert_eq!(put.json(), json!({"value": "bad-token"}));
+
+    section.read_with(cx, |view, _| {
+        assert!(!view.busy);
+        assert!(!view.applied);
+        assert_eq!(view.note.as_deref(), Some("Token format was rejected."));
+    });
+}
+
+#[gpui::test]
+fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppContext) {
+    let both_set = json!({
+        "secrets": [
+            {"name": "GITHUB_TOKEN", "set": true},
+            {"name": "TELEGRAM_TOKEN", "set": true}
+        ]
+    });
+    let server = FakeBackbone::start("secrets-remove");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(both_set));
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.enqueue(
+        "DELETE",
+        "/api/secrets/TELEGRAM_TOKEN",
+        FakeReply::ok(json!({"name": "TELEGRAM_TOKEN", "set": false, "was_set": true})),
+    );
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    section.update_in(cx, |view, _, cx| {
+        view.send("TELEGRAM_TOKEN".into(), None, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let delete = server.wait_for_request(cursor, "DELETE", "/api/secrets/TELEGRAM_TOKEN");
+    assert!(delete.body.is_empty());
+    assert_eq!(
+        delete.header("X-Backbone-Request-ID").map(str::len),
+        Some(32)
+    );
+
+    section.read_with(cx, |view, _| {
+        assert!(!view.busy);
+        assert!(view.applied);
+        assert_eq!(view.note.as_deref(), Some("TELEGRAM_TOKEN was removed."));
+        assert_eq!(
+            view.list,
+            List::Shown(vec![
+                Secret {
+                    name: "GITHUB_TOKEN".into(),
+                    set: true,
+                    problem: None,
+                },
+                Secret {
+                    name: "TELEGRAM_TOKEN".into(),
+                    set: false,
+                    problem: None,
+                },
+            ])
+        );
+    });
+}
+
+#[gpui::test]
+fn adding_a_new_named_secret_rejects_invalid_names_locally(cx: &mut gpui::TestAppContext) {
+    let server = FakeBackbone::start("secrets-new");
+    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(None, window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let cursor = server.request_cursor();
+    // NameField is focused first; typing a lowercase name and pressing Enter is refused locally.
+    cx.simulate_input("bad_name");
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    section.read_with(cx, |view, _| {
+        assert!(
+            view.note
+                .as_deref()
+                .is_some_and(|note| note.contains("capital letters"))
+        );
+        assert!(view.edit.is_some());
+    });
+    assert_eq!(server.request_cursor(), cursor);
+}
+
+#[gpui::test]
+fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
+    cx: &mut gpui::TestAppContext,
+) {
+    let refreshed = json!({
+        "secrets": [
+            {
+                "name": "GITHUB_TOKEN",
+                "set": true,
+                "problem": {"code": "token_rejected", "message": "GitHub refused the token."}
+            }
+        ]
+    });
+    let server = FakeBackbone::start("secrets-refresh");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.route("GET", "/api/secrets", FakeReply::ok(refreshed));
+
+    // Queue refresh() while Section is still in List::Loading before pumping the executor.
+    let window = cx.add_window(|_, cx| {
+        let mut section = Section::new(server.profile(), cx);
+        section.refresh(cx);
+        section
+    });
+    let section = window.root(cx).unwrap();
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.read_with(cx, |view, _| {
+        assert!(!view.again);
+        assert_eq!(
+            view.list,
+            List::Shown(vec![Secret {
+                name: "GITHUB_TOKEN".into(),
+                set: true,
+                problem: Some(service::Problem {
+                    code: "token_rejected".into(),
+                    message: "GitHub refused the token.".into(),
+                }),
+            }])
+        );
+    });
+
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[gpui::test]
+fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui::TestAppContext) {
+    let server = FakeBackbone::start("secrets-raw-error");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.enqueue(
+        "PUT",
+        "/api/secrets/TELEGRAM_TOKEN",
+        FakeReply::raw(502, "bad gateway"),
+    );
+    server.route("GET", "/api/secrets", FakeReply::raw(503, "unavailable"));
+
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update_in(cx, |view, window, cx| {
+        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    cx.simulate_input("tg-token");
+    cx.simulate_keystrokes("enter");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.read_with(cx, |view, _| {
+        assert!(!view.applied);
+        assert!(view.refresh.is_some());
+        assert_eq!(
+            view.list,
+            List::Shown(vec![
+                Secret {
+                    name: "GITHUB_TOKEN".into(),
+                    set: true,
+                    problem: None,
+                },
+                Secret {
+                    name: "TELEGRAM_TOKEN".into(),
+                    set: false,
+                    problem: None,
+                },
+            ])
+        );
+    });
 }

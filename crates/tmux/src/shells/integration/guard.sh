@@ -1,6 +1,7 @@
-# Agent Interface defines claude, codex and agy in a terminal it starts, after
-# the person's own start-up files. Typed by hand at a terminal, each one asks
-# whether to start an Agent Backbone agent instead. Read by bash and zsh.
+# Agent Interface defines claude, codex, opencode and agy in a terminal it
+# starts, after the person's own start-up files. Typed by hand at a terminal,
+# each one asks whether to start an Agent Backbone agent instead. Read by bash
+# and zsh.
 # `${1+"$@"}` because bash before 4.4 calls an empty "$@" unbound under `set -u`.
 
 function __agent_interface_guard {
@@ -41,6 +42,9 @@ if ! typeset -f claude >/dev/null 2>&1; then
 fi
 if ! typeset -f codex >/dev/null 2>&1; then
   function codex { __agent_interface_guard codex codex Codex ${1+"$@"}; }
+fi
+if ! typeset -f opencode >/dev/null 2>&1; then
+  function opencode { __agent_interface_guard opencode opencode OpenCode ${1+"$@"}; }
 fi
 if ! typeset -f agy >/dev/null 2>&1; then
   function agy { __agent_interface_guard agy antigravity Antigravity ${1+"$@"}; }

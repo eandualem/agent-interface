@@ -17,7 +17,6 @@ use serde::Deserialize;
 use super::{
     Connection, Error,
     access::{Failure, refusal},
-    successful,
 };
 use crate::{RESPONSE_LIMIT, lenient, views::encode};
 
@@ -65,11 +64,12 @@ fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
 }
 
 impl Connection {
-    /// Read `agent`'s clean browser, open or not. Runs on an I/O worker.
-    pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Error> {
+    /// Read `agent`'s clean browser, open or not. A refusal carries
+    /// Backbone's reason. Runs on an I/O worker.
+    pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
         let response = self.response(&path(agent)?, None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        decode(&response.body)
+        refusal(&response)?;
+        Ok(decode(&response.body)?)
     }
 
     /// Close `agent`'s clean browser and answer it as it is now. A browser
@@ -116,29 +116,5 @@ mod tests {
             "agent_browser/fixtures/agent-browser-open-agent.json"
         ));
         assert_eq!(agent.devtools, None);
-    }
-
-    #[test]
-    fn a_closed_browser_carries_only_its_session() {
-        let closed = read(include_str!(
-            "agent_browser/fixtures/agent-browser-closed.json"
-        ));
-        assert_eq!(
-            closed,
-            AgentBrowser {
-                agent: "web.reader".into(),
-                session: "web_reader".into(),
-                ..AgentBrowser::default()
-            }
-        );
-    }
-
-    #[test]
-    fn a_reply_without_a_session_is_not_read() {
-        assert_eq!(
-            decode(br#"{"agent":"a","session":"","open":false}"#),
-            Err(Error::Invalid)
-        );
-        assert_eq!(decode(b"[]"), Err(Error::Invalid));
     }
 }

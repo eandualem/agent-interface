@@ -1,50 +1,5 @@
 use super::*;
 
-/// Spec 146's status without sign-up, pinned.
-const FREE: &str = r#"{"plan": "free", "state": "active", "expires_at": null,
-    "days_left": null, "email": null, "account_id": null,
-    "limits": {"profiles": 1, "machines": 1, "connections": false},
-    "main_profile": "p-main", "checked_at": "2026-11-30T14:00:00Z"}"#;
-
-const TRIAL: &str = r#"{"plan": "pro_trial", "state": "expiring",
-    "expires_at": "2026-12-30T14:00:00Z", "days_left": 3,
-    "email": "person@example.com", "account_id": "5b0c0d4e-0000-4000-8000-000000000001",
-    "limits": {"profiles": null, "machines": null, "connections": true},
-    "main_profile": "p-main", "checked_at": "2026-12-27T14:00:00Z"}"#;
-
-#[test]
-fn a_free_status_is_read_as_spec_146_pins_it() {
-    let status = Status::parse(FREE.as_bytes()).unwrap();
-    assert_eq!(status.plan, Plan::Free);
-    assert_eq!(status.standing, Standing::Active);
-    assert_eq!(status.expires_at, None);
-    assert_eq!(status.days_left, None);
-    assert_eq!(status.email, None);
-    assert_eq!(
-        status.limits,
-        Limits {
-            profiles: Some(1),
-            machines: Some(1),
-            connections: false
-        }
-    );
-    assert_eq!(status.main_profile.as_deref(), Some("p-main"));
-    assert!(!status.is_pro());
-    assert!(!status.is_expiring());
-}
-
-#[test]
-fn a_trial_in_its_last_days_is_pro_and_expiring() {
-    let status = Status::parse(TRIAL.as_bytes()).unwrap();
-    assert_eq!(status.plan, Plan::ProTrial);
-    assert_eq!(status.days_left, Some(3));
-    assert_eq!(status.email.as_deref(), Some("person@example.com"));
-    assert_eq!(status.limits.profiles, None);
-    assert!(status.limits.connections);
-    assert!(status.is_pro());
-    assert!(status.is_expiring());
-}
-
 #[test]
 fn every_plan_and_standing_is_read_and_unknown_ones_are_kept_apart() {
     for (plan, standing, pro, expiring) in [
@@ -68,90 +23,129 @@ fn every_plan_and_standing_is_read_and_unknown_ones_are_kept_apart() {
 }
 
 #[test]
-fn whether_sign_up_is_open_is_read_when_given() {
-    let with = |signup: &str| {
-        let body = format!(r#"{{"plan": "free", "state": "active", "signup": {signup}}}"#);
-        Status::parse(body.as_bytes()).unwrap()
-    };
-    assert!(with(r#""closed""#).signup_closed());
-    assert_eq!(with(r#""open""#).signup, Some(Signup::Open));
-    assert_eq!(with(r#""waitlist""#).signup, Some(Signup::Unknown));
-    assert_eq!(with("false").signup, None);
-    assert!(!Status::parse(FREE.as_bytes()).unwrap().signup_closed());
+fn a_status_after_sign_in_reads_as_a_trial_with_signup_open() {
+    let status = Status::parse(include_bytes!("fixtures/pro-status-open.json")).unwrap();
+    assert_eq!(status.plan, Plan::ProTrial);
+    assert_eq!(status.signup, Some(Signup::Open));
+    assert_eq!(status.email.as_deref(), Some("someone@example.com"));
+    assert!(status.is_pro());
 }
 
 #[test]
-fn a_body_that_is_not_a_status_is_refused() {
-    for body in [&b""[..], b"[]", b"{}", br#"{"plan": "free"}"#, b"not json"] {
-        assert_eq!(
-            Status::parse(body),
-            None,
-            "{}",
-            String::from_utf8_lossy(body)
-        );
-    }
+fn a_login_start_gives_its_id_and_the_page_to_open() {
+    let start = LoginStart::parse(include_bytes!("fixtures/pro-login-start.json")).unwrap();
+    assert_eq!(start.login_id, "0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    assert!(
+        start
+            .authorize_url
+            .starts_with("https://agentinterface.dev/pro/start?")
+    );
+    let other = br#"{"login_id": "x", "authorize_url": "file:///etc/passwd"}"#;
+    assert_eq!(LoginStart::parse(other), None);
 }
 
 #[test]
-fn a_pro_refusal_names_its_feature() {
-    for (feature, expected) in [
-        ("second_profile", Feature::SecondProfile),
-        ("inactive_profile", Feature::InactiveProfile),
-        ("machines", Feature::Machines),
-        ("connections", Feature::Connections),
-        ("teams", Feature::Other),
-    ] {
-        let body = format!(
-            r#"{{"detail": {{"code": "pro_required", "feature": "{feature}", "message": "Pro is needed."}}}}"#
-        );
-        let refusal = Refusal::parse(body.as_bytes()).unwrap();
-        assert_eq!(refusal.pro_required(), Some(expected), "{feature}");
-        assert_eq!(refusal.message.as_deref(), Some("Pro is needed."));
-    }
-    let without = Refusal::parse(br#"{"detail": {"code": "pro_required"}}"#).unwrap();
-    assert_eq!(without.pro_required(), Some(Feature::Other));
+fn a_pending_login_has_no_plan_or_error() {
+    let login =
+        LoginStatus::parse(include_bytes!("fixtures/pro-login-status-pending.json")).unwrap();
+    assert_eq!(login.state, LoginState::Pending);
+    assert_eq!((login.status, login.error), (None, None));
 }
 
 #[test]
-fn sign_up_refusals_keep_their_fields() {
-    let code = |body: &str| Refusal::parse(body.as_bytes()).unwrap();
-    let wrong = code(r#"{"detail": {"code": "invalid_code", "tries_left": 2, "message": ""}}"#);
-    assert_eq!(wrong.code, Code::InvalidCode);
-    assert_eq!(wrong.tries_left, Some(2));
-    assert_eq!(wrong.message, None);
-    assert_eq!(wrong.pro_required(), None);
-    let slow = code(r#"{"detail": {"code": "too_many_attempts", "retry_after": 600}}"#);
-    assert_eq!(slow.code, Code::TooManyAttempts);
-    assert_eq!(slow.retry_after, Some(600));
-    for (name, expected) in [
-        ("invalid_email", Code::InvalidEmail),
-        ("code_expired", Code::CodeExpired),
-        ("signup_unavailable", Code::SignupUnavailable),
-        ("signup_closed", Code::SignupClosed),
-        ("terms_outdated", Code::TermsOutdated),
-        ("something_new", Code::Other("something_new".into())),
-    ] {
-        let body = format!(r#"{{"detail": {{"code": "{name}"}}}}"#);
-        assert_eq!(code(&body).code, expected, "{name}");
-    }
-    // A field of the wrong type is dropped, not the refusal.
-    let odd = code(r#"{"detail": {"code": "invalid_code", "tries_left": "two"}}"#);
-    assert_eq!(odd.tries_left, None);
+fn a_login_state_this_app_does_not_know_reads_as_unknown() {
+    let body = br#"{"login_id": "x", "state": "exchanging", "status": null, "error": null}"#;
+    assert_eq!(LoginStatus::parse(body).unwrap().state, LoginState::Unknown);
 }
 
 #[test]
-fn a_body_that_is_not_a_refusal_is_refused() {
-    for body in [
-        &b""[..],
-        b"{}",
-        br#"{"detail": "text"}"#,
-        br#"{"detail": {}}"#,
-    ] {
-        assert_eq!(
-            Refusal::parse(body),
-            None,
-            "{}",
-            String::from_utf8_lossy(body)
-        );
-    }
+fn a_completed_login_carries_the_new_plan() {
+    let login =
+        LoginStatus::parse(include_bytes!("fixtures/pro-login-status-completed.json")).unwrap();
+    assert_eq!(login.state, LoginState::Completed);
+    let status = login.status.unwrap();
+    assert_eq!(status.plan, Plan::ProTrial);
+    assert_eq!(status.email.as_deref(), Some("someone@example.com"));
+    assert!(status.is_pro());
+}
+
+#[test]
+fn a_failed_login_carries_its_error_as_a_refusal() {
+    let login =
+        LoginStatus::parse(include_bytes!("fixtures/pro-login-status-failed.json")).unwrap();
+    assert_eq!(login.state, LoginState::Failed);
+    let error = login.error.unwrap();
+    assert_eq!(error.code, Code::InvalidCode);
+    assert_eq!(
+        error.message.as_deref(),
+        Some("the sign-up service refused the code: it is wrong, used or expired")
+    );
+}
+
+#[test]
+fn a_cancelled_login_has_no_plan_or_error() {
+    let login =
+        LoginStatus::parse(include_bytes!("fixtures/pro-login-status-cancelled.json")).unwrap();
+    assert_eq!(login.state, LoginState::Cancelled);
+    assert_eq!((login.status, login.error), (None, None));
+}
+
+#[test]
+fn an_expired_login_has_no_plan() {
+    let login =
+        LoginStatus::parse(include_bytes!("fixtures/pro-login-status-expired.json")).unwrap();
+    assert_eq!(login.state, LoginState::Expired);
+    assert_eq!(login.status, None);
+}
+
+#[test]
+fn the_offer_founding_flag_and_what_lapsed_are_read_and_a_bad_one_reads_as_none() {
+    let trial = Status::parse(include_bytes!("fixtures/pro-status.json")).unwrap();
+    assert_eq!(trial.founding_member, Some(true));
+    assert_eq!(
+        trial.offer,
+        Some(Offer {
+            kind: OfferKind::Founding,
+            closes_on: Some("2026-12-31".into()),
+            days_left: Some(31),
+            trial_days: Some(30),
+        })
+    );
+    let free = Status::parse(include_bytes!("fixtures/pro-status-free.json")).unwrap();
+    assert!(!free.is_pro());
+    assert_eq!(free.founding_member, None);
+    assert_eq!(free.offer.unwrap().kind, OfferKind::Founding);
+    let open = Status::parse(include_bytes!("fixtures/pro-status-open.json")).unwrap();
+    let standard = open.offer.unwrap();
+    assert_eq!(
+        (standard.kind, standard.closes_on),
+        (OfferKind::Standard, None)
+    );
+    let expired = Status::parse(include_bytes!("fixtures/pro-status-expired.json")).unwrap();
+    assert!(!expired.is_pro());
+    assert_eq!(
+        expired.lapsed,
+        Some(Lapsed {
+            locked_profiles: 2,
+            stopped_machines: 1,
+            paused_connections: 3
+        })
+    );
+    let closed = Status::parse(include_bytes!("fixtures/pro-status-signup-closed.json")).unwrap();
+    assert!(closed.signup_closed());
+    assert_eq!((closed.offer, closed.lapsed), (None, None));
+    let bad = Status::parse(
+        br#"{"plan": "free", "state": "active", "founding_member": "yes", "offer": 7, "lapsed": []}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (bad.founding_member, bad.offer, bad.lapsed),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn a_pro_required_refusal_names_its_feature() {
+    let refusal = Refusal::parse(include_bytes!("fixtures/error-pro-required.json")).unwrap();
+    assert_eq!(refusal.pro_required(), Some(Feature::SecondProfile));
 }

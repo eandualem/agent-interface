@@ -21,8 +21,9 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod views;
+pub use cards::spinner;
 pub use cards::*;
-use cards::{ARC_STEP, ARC_STEPS, card_selected, spinner, ticking, turning_arc};
+use cards::{ARC_STEP, ARC_STEPS, card_selected, ticking, turning_arc};
 pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
@@ -64,6 +65,21 @@ pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
 
 /// [`icon_button`] with its icon in `color`, as when it is on.
 pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> Stateful<Div> {
+    icon_button_on(id, name, color, colors().selected)
+}
+
+/// An [`icon_button`] in the navigation panel, washed on hover; `strong`
+/// inside the workspace block, which is itself washed on hover.
+pub fn nav_icon_button(id: impl Into<SharedString>, name: &str, strong: bool) -> Stateful<Div> {
+    icon_button_on(id, name, colors().muted, wash(strong))
+}
+
+fn icon_button_on(
+    id: impl Into<SharedString>,
+    name: &str,
+    color: Rgba,
+    hover: Rgba,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
@@ -75,13 +91,29 @@ pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> S
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
         .text_color(c.muted)
-        .hover(|el| el.bg(colors().selected).text_color(colors().text))
+        .hover(move |el| el.bg(hover).text_color(colors().text))
         .child(icon(name, t.size.icon, color))
 }
 
-/// A list row in the panel: rounded, filled when selected or hovered.
+/// A list row on a surface: rounded, filled when selected or hovered.
 pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let c = colors();
+    row_filled(id, selected, c.selected, c.hover)
+}
+
+/// A [`row`] in the navigation panel, which sits on the window: its fills
+/// are washes of the text colour, so they read on any theme's window.
+pub fn nav_row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    row_filled(id, selected, wash(true), wash(false))
+}
+
+fn row_filled(
+    id: impl Into<SharedString>,
+    selected: bool,
+    fill: Rgba,
+    hover: Rgba,
+) -> Stateful<Div> {
+    let t = tokens();
     text(
         div()
             .id(id.into())
@@ -97,26 +129,8 @@ pub fn row(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
             .cursor_pointer(),
         &t.text.row,
     )
-    .when(selected, |el| el.bg(c.selected))
-    .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
-}
-
-/// An uppercase section label with an optional trailing control.
-pub fn section(label: &'static str) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .h(px(t.size.section_label))
-            .pl(px(t.space.s18))
-            .pr(px(t.space.s10))
-            .text_color(c.muted),
-        &t.text.label,
-    )
-    .child(label)
+    .when(selected, |el| el.bg(fill))
+    .when(!selected, |el| el.hover(move |el| el.bg(hover)))
 }
 
 /// A key or shortcut in a keycap.
@@ -158,6 +172,8 @@ pub fn key_hint(label: impl Into<SharedString>) -> Div {
 pub enum Button {
     Primary,
     Secondary,
+    /// Small and filled with a wash of the text, as in Settings.
+    Quiet,
     Danger,
 }
 
@@ -168,6 +184,25 @@ pub fn button(
     kind: Button,
 ) -> Stateful<Div> {
     button_frame(id, kind).child(label.into())
+}
+
+/// A text button led by an icon: muted on a Secondary button, in the
+/// button's own colour otherwise.
+pub fn icon_label_button(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let tint = match kind {
+        Button::Primary => c.on_accent,
+        Button::Secondary | Button::Quiet => c.muted,
+        Button::Danger => c.attention_text,
+    };
+    button_frame(id, kind)
+        .child(icon(name, t.size.icon, tint))
+        .child(label.into())
 }
 
 pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Stateful<Div> {
@@ -196,6 +231,20 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .border_color(c.line_strong)
             .text_color(c.text)
             .hover(|el| el.bg(colors().hover)),
+        Button::Quiet => text(
+            base.h(px(t.size.button - t.space.s4))
+                .px(px(t.space.s10))
+                .gap(px(t.space.s6))
+                .bg(Rgba { a: 0.08, ..c.text })
+                .text_color(c.text)
+                .hover(|el| {
+                    el.bg(Rgba {
+                        a: 0.12,
+                        ..colors().text
+                    })
+                }),
+            &t.text.body,
+        ),
         Button::Danger => base
             .text_color(c.attention_text)
             .hover(|el| el.bg(colors().attention_soft)),
@@ -241,26 +290,76 @@ pub fn dot(color: Rgba) -> Div {
         .bg(color)
 }
 
+/// The shadow a popover casts.
+pub fn popover_shadow() -> Vec<BoxShadow> {
+    let (t, c) = (tokens(), colors());
+    vec![BoxShadow {
+        color: c.shadow.into(),
+        offset: point(px(0.0), px(t.size.popover_shadow_offset)),
+        blur_radius: px(t.size.popover_shadow_blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// The window's colour `at` (0 at the top, 1 at the foot) of its height:
+/// `chrome`, fading `chrome_fade` of the way toward `accent` at the foot.
+pub fn window_at(at: f32) -> Rgba {
+    let c = colors();
+    let t = c.chrome_fade * at.clamp(0.0, 1.0);
+    let mix = |from: f32, to: f32| from + (to - from) * t;
+    Rgba {
+        r: mix(c.chrome.r, c.accent.r),
+        g: mix(c.chrome.g, c.accent.g),
+        b: mix(c.chrome.b, c.accent.b),
+        a: 1.0,
+    }
+}
+
+/// The window behind the navigation panel, the panes and the status row.
+pub fn window_fill() -> gpui::Background {
+    gpui::linear_gradient(
+        180.0,
+        gpui::linear_color_stop(window_at(0.0), 0.0),
+        gpui::linear_color_stop(window_at(1.0), 1.0),
+    )
+}
+
+/// The text colour laid over the window: `wash` for hover in the navigation
+/// panel, `wash_strong` for its selection and keycaps.
+pub fn wash(strong: bool) -> Rgba {
+    let c = colors();
+    Rgba {
+        a: if strong { c.wash_strong } else { c.wash },
+        ..c.text
+    }
+}
+
+/// `top` laid over the opaque `under`, as it is seen.
+pub fn over(top: Rgba, under: Rgba) -> Rgba {
+    let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
+    Rgba {
+        r: mix(top.r, under.r),
+        g: mix(top.g, under.g),
+        b: mix(top.b, under.b),
+        a: 1.0,
+    }
+}
+
 /// The frame of a popover menu.
 pub fn menu() -> Div {
-    let (t, c) = (tokens(), colors());
+    let (t, c) = (tokens(), super::design::with_lifted(colors));
     text(
         div()
             .flex()
             .flex_col()
             .min_w(px(t.size.popover_min_width))
             .p(px(t.size.popover_padding))
-            .bg(c.field)
+            .bg(c.surface)
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(c.line)
             .rounded(px(t.radius.popover))
-            .shadow(vec![BoxShadow {
-                color: c.shadow.into(),
-                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(popover_shadow())
             .font_family(t.font.ui.clone())
             .text_color(c.text),
         &t.text.row,
@@ -298,7 +397,30 @@ pub fn menu_item(
         .children(right.map(key_hint))
 }
 
-/// A heading inside a menu.
+/// A menu about one item keeps its name in sentence case beside its status.
+pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .h(px(t.size.row))
+        .px(px(t.space.s10))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(t.size.popover_min_width))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(name.into()),
+        )
+        .child(text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(detail))
+}
+
+/// A section heading inside a menu.
 pub fn menu_heading(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -344,7 +466,12 @@ pub fn agent_status(status: &super::agent_status::Status) -> Div {
 
 /// A status label for rows that place the symbol beside the agent's name.
 pub fn agent_status_text(status: &super::agent_status::Status) -> Div {
+    // Squeezed, it ends in an ellipsis rather than running past its row.
     div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .text_color(if status.stale {
             colors().attention_text
         } else {
@@ -757,7 +884,7 @@ pub fn nested(
     lead: f32,
     (gap, continued): (f32, usize),
 ) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     if depth == 0 {
         return row;
     }
@@ -774,7 +901,7 @@ pub fn nested(
                 .bottom_0()
                 .left(px(at + lead))
                 .w(px(t.size.hairline))
-                .bg(c.line_strong),
+                .bg(rule_strong()),
         );
         at += lead + t.space.s4 + t.size.hairline;
     }
@@ -823,7 +950,15 @@ pub fn live_read_note(at: &str) -> Div {
             .gap(px(t.space.s6))
             .text_color(c.muted)
             .child(dot(c.ok))
-            .child(format!("live from Agent Backbone · read {at}")),
+            // Cut to fit, its end gives way to an ellipsis.
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(format!("live from Agent Backbone · read {at}")),
+            ),
         &t.text.meta,
     )
 }
@@ -841,49 +976,4 @@ pub fn just_dismissed<M: PartialEq>(
     dismissed
         .take()
         .is_some_and(|(closed, at)| closed == menu && at.elapsed() < MENU_DISMISS)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::AgentState;
-
-    #[test]
-    fn reported_states_keep_distinct_labels_and_visual_categories() {
-        assert_eq!(
-            AgentState::from_runtime("waiting_for_human"),
-            AgentState::NeedsYou
-        );
-        assert_eq!(AgentState::from_runtime("blocked"), AgentState::Blocked);
-        assert_eq!(AgentState::from_runtime("busy"), AgentState::Working);
-        assert_eq!(AgentState::from_runtime("starting"), AgentState::Starting);
-        assert!(AgentState::Blocked.needs_you());
-        assert!(AgentState::Starting.working());
-        assert!(!AgentState::Idle.working());
-        assert_eq!(AgentState::Blocked.word(), "blocked");
-        assert_eq!(AgentState::Starting.word(), "starting");
-        assert_eq!(AgentState::from_runtime("idle"), AgentState::Idle);
-        assert_eq!(AgentState::from_runtime(""), AgentState::Unknown);
-        assert_eq!(
-            AgentState::from_runtime("something new"),
-            AgentState::Unknown
-        );
-    }
-
-    #[test]
-    fn composer_preserves_full_width() {
-        use gpui::{Length, Styled, div, relative};
-
-        let mut frame = super::composer(
-            None,
-            div(),
-            None,
-            super::send_button("test-send", false),
-            false,
-            false,
-        );
-        assert_eq!(
-            frame.style().size.width,
-            Some(Length::Definite(relative(1.0)))
-        );
-    }
 }

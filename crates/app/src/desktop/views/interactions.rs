@@ -69,7 +69,7 @@ impl Source {
         id: u64,
     ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
         use agent_interface_roster::views::{self, content};
-        content::read(self.connection(), &content::Request::Response(id), &|| true)
+        content::read(self.connection(), &views::Request::Response(id), &|| true)
             .result
             .and_then(|data| match data {
                 content::Data::Reports(page) => Ok(page),
@@ -203,6 +203,11 @@ fn counterparty<'a>(item: &'a Interaction, agent: &str) -> &'a Actor {
 }
 
 impl Interactions {
+    /// Whether its menu is open, drawn.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.shown && (self.custom || self.peer_menu)
+    }
+
     pub fn new(
         source: Source,
         visible: Rc<Cell<bool>>,
@@ -323,6 +328,8 @@ impl Interactions {
         if !shown {
             // Left another way, it no longer goes back by itself.
             self.return_on_back = false;
+            self.custom = false;
+            self.peer_menu = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
         }
@@ -685,7 +692,7 @@ impl Interactions {
         use crate::desktop::{components as ui, design::tokens};
         let t = tokens();
         let open = self.discussion_open(cx);
-        // A closed discussion is a pill in the reader's toolbar and takes no width.
+        // A closed discussion is only its Chat word in the reader's toolbar and takes no width.
         let discussion = if open {
             ui::conversation_panel_width(self.width.get())
         } else {
@@ -765,6 +772,45 @@ impl Interactions {
                 .then(a.cmp(b))
         });
         indexes
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary_ready(&self) -> bool {
+        !self.reading && self.snapshot.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_history(&self) -> bool {
+        !self.reading
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.history.as_ref())
+                .is_some_and(|h| !h.items.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_for_test(&mut self, id: String, cx: &mut Context<Self>) {
+        self.choose(id, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_place(&self) -> (Option<String>, Option<String>) {
+        if self.detail_reading {
+            return (self.agent.clone(), None);
+        }
+        (
+            self.agent.clone(),
+            self.selected.as_ref().map(|item| item.id.clone()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_detail_body(&self) -> Option<String> {
+        if self.detail_reading || self.detail_error.is_some() {
+            return None;
+        }
+        self.selected.as_ref()?.body.text.clone()
     }
 
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
@@ -852,28 +898,20 @@ impl Interactions {
         cx: &mut Context<Self>,
     ) {
         let key = format!("{}\n{}\n{}", self.source.key(), kind.name(), id);
-        let conversation = if let Some(c) = self.conversations.get(&key) {
-            c.clone()
-        } else {
-            let target = super::conversation::ReferenceTarget {
-                kind,
-                id,
-                connection: self.source.connection().clone(),
-            };
-            let c = cx
-                .new(|cx| Conversation::about_reference(target, self.visible.clone(), window, cx));
-            self.subscriptions
-                .push(cx.observe(&c, |_, _, cx| cx.notify()));
-            self.conversations.insert(key, c.clone());
-            c
-        };
-        self.close_conversation(cx);
-        conversation.update(cx, |c, cx| {
-            c.set_active(true, cx);
-            c.open_panel(window, cx);
-        });
-        self.conversation = Some(conversation);
-        cx.notify();
+        let visible = self.visible.clone();
+        self.open_conversation(
+            key,
+            move |connection, window, cx| {
+                let target = super::conversation::ReferenceTarget {
+                    kind,
+                    id,
+                    connection: connection.clone(),
+                };
+                Conversation::about_reference(target, visible, window, cx)
+            },
+            window,
+            cx,
+        );
     }
 
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -891,12 +929,29 @@ impl Interactions {
         };
         let visible = self.visible.clone();
         let focus = self.agent.clone().unwrap_or_default();
+        self.open_conversation(
+            key,
+            move |_, window, cx| {
+                Conversation::about_interaction(&item, &focus, target, visible, window, cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Open the conversation kept under `key`, made by `build` from the
+    /// source's connection the first time.
+    fn open_conversation(
+        &mut self,
+        key: String,
+        build: impl FnOnce(&Connection, &mut Window, &mut Context<Conversation>) -> Conversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let conversation = if let Some(c) = self.conversations.get(&key) {
             c.clone()
         } else {
-            let c = cx.new(|cx| {
-                Conversation::about_interaction(&item, &focus, target, visible, window, cx)
-            });
+            let c = cx.new(|cx| build(self.source.connection(), window, cx));
             self.subscriptions
                 .push(cx.observe(&c, |_, _, cx| cx.notify()));
             self.conversations.insert(key, c.clone());
@@ -1022,4 +1077,266 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Section,
+        test_backbone::{BoundViewHarness, FakeBackbone, FakeReply},
+    };
+    use agent_interface_roster::views::epoch_seconds;
+    use serde_json::Value;
+
+    fn query_span_seconds(path: &str) -> f64 {
+        let query = path.split_once('?').expect("query string").1;
+        let mut since = None;
+        let mut until = None;
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = v
+                    .replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%2B", "+")
+                    .replace("%2b", "+");
+                match k {
+                    "since" => since = Some(epoch_seconds(&decoded).expect("valid since")),
+                    "until" => until = Some(epoch_seconds(&decoded).expect("valid until")),
+                    _ => {}
+                }
+            }
+        }
+        until.expect("until param") - since.expect("since param")
+    }
+
+    fn summary_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/summary.json"
+        ))
+        .expect("interactions summary fixture")
+    }
+
+    fn history_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/history.json"
+        ))
+        .expect("interactions history fixture")
+    }
+
+    fn detail_fixture() -> Value {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/detail.json"
+        ))
+        .expect("interactions detail fixture");
+        detail["body"]["text"] =
+            Value::String("Detail-only full body from /api/interactions/{id}.".into());
+        detail
+    }
+
+    fn state_spans_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/interactions/state-spans.json"
+        ))
+        .expect("interactions state-spans fixture")
+    }
+
+    fn open_interactions(
+        label: &str,
+        setup: impl FnOnce(&FakeBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open_section(
+            label,
+            Section::Interactions,
+            move |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/summary?",
+                    FakeReply::ok(summary_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions?",
+                    FakeReply::ok(history_fixture()),
+                );
+                backbone.route_prefix(
+                    "GET",
+                    "/api/interactions/state-spans?",
+                    FakeReply::ok(state_spans_fixture()),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/interactions/11111111111111111111111111111111",
+                    FakeReply::ok(detail_fixture()),
+                );
+                setup(backbone);
+            },
+            cx,
+        );
+        let summary_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert!(
+            summary_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(summary_req.path.contains("&until="));
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading && (v.snapshot.is_some() || v.error.is_some())
+            })
+        });
+        harness.draw();
+        harness
+    }
+
+    #[gpui::test]
+    fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
+        let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let req = harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        assert!(req.path.starts_with("/api/interactions?since="));
+        assert!(req.path.contains("&until="));
+        assert!(
+            req.path
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert!(req.path.contains("&direction=both&limit=200"));
+        assert!(
+            req.path.contains(&format!("&snapshot={expected_snapshot}")),
+            "expected summary snapshot in ledger query: {}",
+            req.path
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.reading
+                    && v.snapshot
+                        .as_ref()
+                        .and_then(|s| s.history.as_ref())
+                        .is_some_and(|h| !h.items.is_empty())
+            })
+        });
+        harness.draw();
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn selecting_interaction_fetches_detail_into_reader(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-select-detail", |_| {}, cx);
+        let agent_since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let ledger_req =
+            harness.drive_until_request_prefix(agent_since, "GET", "/api/interactions?");
+        assert!(ledger_req.path.starts_with("/api/interactions?since="));
+        assert!(
+            ledger_req
+                .path
+                .contains("&agent_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                v.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+            })
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.detail_reading && v.selected.is_some()
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.interactions
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .text
+                    .clone()
+            }),
+            Some("Detail-only full body from /api/interactions/{id}.".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
+        let initial_req =
+            harness.drive_until_request_prefix(0, "GET", "/api/interactions/summary?");
+        assert_eq!(query_span_seconds(&initial_req.path), 25_200.0);
+        let initial_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.change_window(Preset::Day, cx));
+        });
+        let wider_req =
+            harness.drive_until_request_prefix(since, "GET", "/api/interactions/summary?");
+        assert!(
+            wider_req
+                .path
+                .starts_with("/api/interactions/summary?since=")
+        );
+        assert!(wider_req.path.contains("&until="));
+        assert_ne!(wider_req.path, initial_req.path);
+        assert_eq!(query_span_seconds(&wider_req.path), 86_400.0);
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.reading && v.snapshot.is_some()
+        });
+        harness.draw();
+        let wider_start =
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+        assert!(wider_start < initial_start);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn interactions_forbidden_response_surfaces_error_state(cx: &mut gpui::TestAppContext) {
+        let harness = open_interactions(
+            "inter-forbidden",
+            |backbone| {
+                backbone.route_prefix("GET", "/api/interactions/summary?", FakeReply::raw(403, ""));
+            },
+            cx,
+        );
+        assert_eq!(
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).error),
+            Some(Error::Forbidden)
+        );
+        harness.finish();
+    }
+}

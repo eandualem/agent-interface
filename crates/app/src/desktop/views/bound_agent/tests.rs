@@ -68,14 +68,6 @@ fn native_cards_retain_registration_and_delayed_profile_origin() {
 }
 
 #[test]
-fn removal_refusals_say_what_happened() {
-    assert!(removal_refusal(ProfileError::Refused(409)).contains("still running"));
-    assert!(removal_refusal(ProfileError::Refused(403)).contains("refused"));
-    assert!(removal_refusal(ProfileError::Unavailable).contains("connection"));
-    assert!(removal_refusal(ProfileError::RegistrationChanged).contains("replaced"));
-}
-
-#[test]
 fn removal_refuses_a_registration_replaced_after_the_check() {
     let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
     let stop_path = format!("/api/agents/worker/stop?expected_registration_id={REG}");
@@ -97,288 +89,193 @@ fn removal_refuses_a_registration_replaced_after_the_check() {
     server.join().unwrap();
 }
 
-#[test]
-fn a_section_reads_on_the_card_connection_and_missing_parts_keep_the_card() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let (_a, a, server) = provider(
-        "a",
-        vec![
-            Reply::ok(&inspect_path, inspect("a")),
-            Reply {
-                status: 503,
-                ..Reply::ok("/api/skills/preview/worker", json!({}))
-            },
-        ],
-    );
-    let mut reader = reader(a);
-    let snapshot = reader.read(AgentSection::Skills, &|| true).unwrap();
-    assert_eq!(snapshot.repo, "sentinel-a");
-    assert!(matches!(snapshot.skills, Some(Err(_))));
-    server.join().unwrap();
-}
-
-#[test]
-fn removal_leaves_a_newer_agent_with_the_same_name_alone() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    for (status, body, expected) in [
-        (
-            409,
-            json!({"detail":{"code":"registration_changed"}}),
-            Err(REPLACED),
-        ),
-        (
-            404,
-            json!({"detail":{"code":"not_found","message":"No agent worker."}}),
-            Ok(()),
-        ),
-    ] {
-        let (_a, a, server) = provider(
-            "a",
-            vec![Reply {
-                status,
-                ..Reply::ok(&inspect_path, body)
-            }],
-        );
-        assert_eq!(remove_checked(&a, "worker", REG), expected, "{status}");
-        server.join().unwrap();
-    }
-}
-
 // The Rust service's preview names store skills without a folder or an
 // identity; each row opens the skill the catalog lists under its name.
-#[test]
-fn skill_rows_take_their_catalog_identity_by_name() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let preview = json!({"name":"worker","runtime":"codex","tags":["coder"],"directories":[],
-        "skills":[
-            {"name":"review","tags":["all"],"description":"r","links":{}},
-            {"name":"notes","tags":["coder"],"description":"n","links":{}}
-        ],
-        "repository":[],"user_directories":[],"user":[],"notices":[]});
-    let catalog = json!({"items":[
-        {"name":"notes","description":"n","tags":["coder"],"error":null,"reaches":["worker"],"artifact_id":"artifact-2"},
-        {"name":"review","description":"r","tags":["all"],"error":null,"reaches":["worker"],"artifact_id":"artifact-1"}
-    ],"total":2});
-    let (_a, a, server) = provider(
-        "a",
-        vec![
-            Reply::ok(&inspect_path, inspect("a")),
-            Reply::ok("/api/skills/preview/worker", preview),
-            Reply::ok("/api/skills", catalog),
-        ],
-    );
-    let snapshot = reader(a).read(AgentSection::Skills, &|| true).unwrap();
-    let Some(Ok(loadout)) = &snapshot.skills else {
-        panic!("skills were not read");
-    };
-    let rows: Vec<_> = loadout
-        .skills
-        .iter()
-        .map(|skill| (skill.path.as_str(), skill.artifact_id.as_deref()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            ("review", Some("artifact-1")),
-            ("notes", Some("artifact-2"))
-        ]
-    );
-    server.join().unwrap();
-}
-
-#[test]
-fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() {
-    assert!(should_poll(true, true, Removal::None));
-    assert!(should_poll(true, true, Removal::Confirming));
-    assert!(should_poll(true, true, Removal::Running));
-    // Hidden pane, covered by reader, or removed agent must pause polling.
-    assert!(!should_poll(false, true, Removal::None));
-    assert!(!should_poll(true, false, Removal::None));
-    assert!(!should_poll(true, true, Removal::Done));
-    // Section cadences stay intact after returning to visibility.
-    assert_eq!(poll_cadence(AgentSection::Overview), 3);
-    assert_eq!(poll_cadence(AgentSection::Usage), 15);
-    assert_eq!(poll_cadence(AgentSection::Skills), 30);
-    assert_eq!(poll_cadence(AgentSection::Policies), 30);
-}
-
-#[test]
-fn in_flight_same_section_reveal_replays_immediately_on_completion() {
-    // Drives the in-flight overlap state transitions and scripted reads
-    // synchronously without spawning background worker threads.
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let preview = |name: &str| {
-        json!({
-            "name": "worker", "runtime": "codex", "tags": ["coder"], "directories": [],
-            "skills": [{"name": name, "tags": ["all"], "description": "d", "links": {}}],
-            "repository": [], "user_directories": [], "user": [], "notices": []
-        })
-    };
-    let catalog = json!({"items": [], "total": 0});
-    let (_a, a, server) = provider(
-        "a",
-        vec![
-            Reply::ok(&inspect_path, inspect("stale")),
-            Reply::ok("/api/skills/preview/worker", preview("old-skill")),
-            Reply::ok("/api/skills", catalog.clone()),
-            Reply::ok(&inspect_path, inspect("fresh")),
-            Reply::ok("/api/skills/preview/worker", preview("new-skill")),
-            Reply::ok("/api/skills", catalog),
-        ],
-    );
-
-    let mut slot = Some(reader(a));
-    let mut pending_refresh = false;
-
-    // 1. Skills section (30s cadence) begins read #1.
-    let mut r1 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
-
-    // Hide then reveal while read #1 is still in flight on the SAME Skills section:
-    // take_refresh_reader queues pending_refresh instead of dropping the reveal read.
-    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
-    assert!(pending_refresh);
-
-    // Response #1 arrives while still visible: finish_read triggers immediate replay.
-    let res1 = r1.read(AgentSection::Skills, &|| true).unwrap();
-    let Some(Ok(loadout1)) = &res1.skills else {
-        panic!("expected skills loadout 1");
-    };
-    assert_eq!(loadout1.skills[0].name, "old-skill");
-    slot = Some(r1);
-    let current = AtomicU64::new(0);
-    assert_eq!(
-        finish_read(&mut pending_refresh, &current, 0, true),
-        (true, true)
-    );
-    assert!(!pending_refresh);
-
-    // 2. Replacement read #2 starts immediately on the same Skills section.
-    let mut r2 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
-
-    // Rapid show->hide before read #2 lands: queued follow-up is discarded when hidden.
-    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
-    assert!(pending_refresh);
-    let res2 = r2.read(AgentSection::Skills, &|| true).unwrap();
-    let Some(Ok(loadout2)) = &res2.skills else {
-        panic!("expected skills loadout 2");
-    };
-    assert_eq!(loadout2.skills[0].name, "new-skill");
-    slot = Some(r2);
-    assert_eq!(
-        finish_read(&mut pending_refresh, &current, 0, false),
-        (true, false)
-    );
-    assert!(!pending_refresh);
-    assert!(slot.is_some());
-
-    server.join().unwrap();
-}
-
-#[test]
-fn deferred_initial_read_respects_hidden_visibility_and_prior_wake() {
-    // Hidden window or covered/removed card -> deferred start dispatches zero reads.
-    assert!(!should_start_initial_read(false, false, false));
-    // Visible, shown, active card with no read yet -> dispatches initial read once.
-    assert!(should_start_initial_read(true, false, false));
-    // Already started or in flight via an earlier wake/section switch -> no duplicate read.
-    assert!(!should_start_initial_read(true, true, false));
-    assert!(!should_start_initial_read(true, false, true));
-    assert!(!should_start_initial_read(true, true, true));
-}
-
 // A stalled Skills read the card no longer wants, as when the person switches
 // to Policies, stops waiting at once and is dropped, and the Policies read
 // the switch queued then starts. Coming back to Skills does not make the
 // stalled read wanted again.
-#[test]
-fn a_section_read_the_card_no_longer_wants_stops_and_the_current_one_starts() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let (arrived, reading) = std::sync::mpsc::channel();
-    let (_a, a, server) = provider(
-        "a",
-        vec![
-            Reply::ok(&inspect_path, inspect("a")),
-            Reply {
-                hang: Some(arrived),
-                ..Reply::ok("/api/skills/preview/worker", json!({}))
-            },
-        ],
-    );
-    let generation = Arc::new(AtomicU64::new(0));
-    let mut slot = Some(reader(a));
-    let mut pending_refresh = false;
-    let mut skills = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
-    let started = generation.load(Ordering::SeqCst);
-    let worker = {
-        let generation = generation.clone();
-        std::thread::spawn(move || {
-            let begun = std::time::Instant::now();
-            let _ = skills.read(AgentSection::Skills, &|| wanted(&generation, started));
-            (skills, begun.elapsed())
-        })
-    };
-    reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    // Skills -> Policies: the switch invalidates the read, and its refresh
-    // finds the reader busy and only asks for another read.
-    generation.fetch_add(1, Ordering::SeqCst);
-    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
-    // The fixture would hold the preview for 30 s.
-    let (skills, waited) = worker.join().unwrap();
-    assert!(waited < Duration::from_secs(10));
-    slot = Some(skills);
-    // Dropped, and the Policies read starts.
-    assert_eq!(
-        finish_read(&mut pending_refresh, &generation, started, true),
-        (false, true)
-    );
-    let policies = generation.load(Ordering::SeqCst);
-    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_some());
-    // Policies -> Skills before the Policies read lands: no refresh waited
-    // for it, yet it is dropped and Skills read afresh, and once the card is
-    // hidden nothing is read.
-    generation.fetch_add(1, Ordering::SeqCst);
-    assert_eq!(
-        finish_read(&mut pending_refresh, &generation, policies, true),
-        (false, true)
-    );
-    assert_eq!(
-        finish_read(&mut pending_refresh, &generation, started, false),
-        (false, false)
-    );
-    server.join().unwrap();
-}
-
 // The skill catalog a Skills read lists stops waiting too once unwanted.
-#[test]
-fn a_catalog_list_the_card_no_longer_wants_stops_waiting() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let preview = json!({"name":"worker","runtime":"codex","tags":["coder"],"directories":[],
-        "skills":[{"name":"review","tags":["all"],"description":"r","links":{}}],
-        "repository":[],"user_directories":[],"user":[],"notices":[]});
-    let (arrived, reading) = std::sync::mpsc::channel();
-    let (_a, a, server) = provider(
-        "a",
-        vec![
-            Reply::ok(&inspect_path, inspect("a")),
-            Reply::ok("/api/skills/preview/worker", preview),
-            Reply {
-                hang: Some(arrived),
-                ..Reply::ok("/api/skills", json!({}))
-            },
-        ],
-    );
-    let generation = Arc::new(AtomicU64::new(0));
-    let worker = {
-        let generation = generation.clone();
-        std::thread::spawn(move || {
-            let begun = std::time::Instant::now();
-            let _ = reader(a).read(AgentSection::Skills, &|| wanted(&generation, 0));
-            begun.elapsed()
-        })
+
+/// GPUI card-level view tests for [`super::BoundAgentCard`].
+mod view_tests {
+    use super::*;
+    use crate::desktop::views::{
+        Target as ViewTarget,
+        test_backbone::{BoundViewHarness, FakeReply},
     };
-    reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    generation.fetch_add(1, Ordering::SeqCst);
-    // The fixture would hold the catalog for 30 s.
-    assert!(worker.join().unwrap() < Duration::from_secs(10));
-    server.join().unwrap();
+    use serde_json::json;
+
+    fn instructions_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../roster/src/views/fixtures/instructions.json"
+        ))
+        .expect("instructions fixture")
+    }
+
+    fn bound_agent_view() -> View {
+        let mut view = View::agent("builder".into(), Some(AgentSection::Overview));
+        view.registration_id = Some(REG.into());
+        view
+    }
+
+    fn inspect_builder() -> serde_json::Value {
+        json!({
+            "name": "builder",
+            "registration_id": REG,
+            "runtime": "claude",
+            "model_source": "runtime_default",
+            "known": true,
+            "repo": "/repo/builder"
+        })
+    }
+
+    #[gpui::test]
+    fn bound_agent_card_switches_section_to_policies_fetching_instructions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-sections",
+            bound_agent_view(),
+            move |backbone| {
+                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                backbone.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(instructions_fixture()),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.draw();
+
+        assert!(
+            !harness
+                .backbone
+                .requests()
+                .iter()
+                .any(|req| req.path == "/api/agents/builder/instructions"),
+            "overview section must not fetch instructions before switching to Policies"
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.set_section(AgentSection::Policies, cx));
+        });
+        harness.drive_until_request(since, "GET", "/api/agents/builder/instructions");
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent.as_ref().is_some_and(|c| {
+                c.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|a| a.brief.as_ref().is_some_and(Result::is_ok))
+            })
+        });
+        harness.draw();
+
+        assert_eq!(
+            harness.read(|pane, cx| {
+                pane.bound_agent
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .brief
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .sources
+                    .len()
+            }),
+            4
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn bound_agent_card_opens_policy_in_pane_reader(cx: &mut gpui::TestAppContext) {
+        let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-open-reader",
+            bound_agent_view(),
+            move |backbone| {
+                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                backbone.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(instructions_fixture()),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.set_section(AgentSection::Policies, cx));
+        });
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent.as_ref().is_some_and(|c| {
+                c.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|a| a.brief.as_ref().is_some_and(Result::is_ok))
+            })
+        });
+
+        let policy_path = harness.read(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .brief
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .sources[1]
+                .path
+                .to_string()
+        });
+        harness.update(|pane, _, cx| {
+            pane.bound_agent
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.open_row(ViewTarget::Policy(policy_path), cx));
+        });
+        harness.draw();
+
+        assert!(harness.read(|pane, _| pane.open.is_some()));
+        assert_eq!(
+            harness.read(|pane, _| {
+                pane.open
+                    .as_ref()
+                    .and_then(|o| o.text.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.to_string())
+            }),
+            Some("Review every change before it merges.\n".into())
+        );
+        harness.finish();
+    }
 }

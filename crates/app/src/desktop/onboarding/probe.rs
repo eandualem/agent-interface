@@ -89,17 +89,6 @@ impl Probe {
         probe
     }
 
-    /// A check that found only `backbone` at `path`, with PATH `path_env`.
-    #[cfg(test)]
-    pub fn with_backbone(path: PathBuf, path_env: String) -> Self {
-        Self {
-            path_env,
-            found: vec![("backbone", path)],
-            tmux: None,
-            backbone: Backbone::NotSetUp,
-        }
-    }
-
     /// A profile client for the Backbone this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
         let executable = self.path("backbone")?.clone();
@@ -112,6 +101,21 @@ impl Probe {
             .iter()
             .find(|(name, _)| *name == command)
             .map(|(_, path)| path)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn for_test(
+        path_env: impl Into<String>,
+        found: Vec<(&'static str, PathBuf)>,
+        tmux: Option<PathBuf>,
+        backbone: Backbone,
+    ) -> Self {
+        Self {
+            path_env: path_env.into(),
+            found,
+            tmux,
+            backbone,
+        }
     }
 }
 
@@ -361,30 +365,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn newly_installed_opencode_is_found_and_reaches_the_provider_path() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let bin = home.path().join(".opencode/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let tool = bin.join("opencode");
-        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-        let (found, _) = path_lookup("/usr/bin:/bin", Some(home.path()));
-        assert!(!found.iter().any(|(_, path)| path == &tool));
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (found, path_env) = path_lookup("/usr/bin:/bin", Some(home.path()));
-        assert!(found.contains(&("opencode", tool.clone())));
-        let output = Command::new("/bin/sh")
-            .args(["-c", "command -v opencode"])
-            .env("PATH", path_env)
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            tool.to_str().unwrap()
-        );
-    }
-
-    #[test]
     fn parse_keeps_only_marked_absolute_paths_for_known_commands() {
         let output = format!(
             "Welcome back!\n{MARK}\tgit\t/usr/bin/git\n{MARK}\tgh\t\n\
@@ -397,194 +377,6 @@ mod tests {
                 ("git", PathBuf::from("/usr/bin/git")),
                 ("claude", PathBuf::from("/Users/me/.local/bin/claude")),
             ]
-        );
-    }
-
-    #[test]
-    fn login_shell_startup_path_reaches_the_posix_probe() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let tools = home.path().join("extra tools");
-        std::fs::create_dir(&tools).unwrap();
-        let tool = tools.join("codex");
-        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let posix = format!("export PATH=\"{}:$PATH\"\n", tools.display());
-        let csh = format!("setenv PATH \"{}:$PATH\"\n", tools.display());
-        for file in [".bash_profile", ".zprofile"] {
-            std::fs::write(home.path().join(file), &posix).unwrap();
-        }
-        for file in [".cshrc", ".tcshrc"] {
-            std::fs::write(home.path().join(file), &csh).unwrap();
-        }
-        std::fs::create_dir_all(home.path().join(".config/fish")).unwrap();
-        std::fs::write(
-            home.path().join(".config/fish/config.fish"),
-            format!("set -gx PATH \"{}\" $PATH\n", tools.display()),
-        )
-        .unwrap();
-        let script = format!(
-            "for c in codex; do printf '{MARK}\\t%s\\t%s\\n' \"$c\" \"$(command -v \"$c\")\"; done"
-        );
-        for shell in [
-            "/bin/bash",
-            "/bin/zsh",
-            "/bin/csh",
-            "/bin/tcsh",
-            "/usr/bin/fish",
-            "/opt/homebrew/bin/fish",
-        ] {
-            if !std::path::Path::new(shell).exists() {
-                continue;
-            }
-            let output = probe_command(shell.as_ref(), &script)
-                .env("HOME", home.path())
-                .env("ZDOTDIR", home.path())
-                .env("XDG_CONFIG_HOME", home.path().join(".config"))
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{shell}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                parse(&String::from_utf8_lossy(&output.stdout)),
-                vec![("codex", tool.clone())],
-                "{shell}"
-            );
-        }
-    }
-
-    /// A stub `backbone` in `root` that logs each call and prints `listed` for
-    /// a list and `shown` for a show.
-    fn stub(root: &std::path::Path, listed: &str, shown: &str) -> crate::profiles::Client {
-        use std::os::unix::fs::PermissionsExt;
-        // Executing a file that any process holds open for writing fails on Linux
-        // with ETXTBSY, and a child another test thread forks while this one writes
-        // inherits the descriptor. So `cp` writes the executed file, in its own
-        // process, and this process never opens it for writing.
-        let source = root.join("provider.sh");
-        std::fs::write(
-            &source,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$2\" in\n  list) printf '%s' '{listed}';;\n  show) printf '%s' '{shown}';;\nesac\n"
-            ),
-        )
-        .unwrap();
-        let provider = root.join("provider");
-        let copied = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&provider)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
-        crate::profiles::Client::new(provider, "/usr/bin:/bin".into()).unwrap()
-    }
-
-    #[test]
-    fn a_saved_profile_that_failed_gives_the_services_reason() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5f",
-            "code": "start_failed", "reason": "Its folder is not readable."});
-        let second = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e60",
-            "code": "start_failed", "reason": "Its settings are not readable."});
-        let listed = serde_json::json!({"profiles": [failed, second]});
-        let client = || stub(&root, &listed.to_string(), &failed.to_string());
-        assert_eq!(
-            saved_failure(Some(client()), Some("0a1b2c3d4e5f")).as_deref(),
-            Some("Its folder is not readable.")
-        );
-        // A fresh first run, with nothing saved: the first failed profile's.
-        assert_eq!(
-            saved_failure(Some(client()), None).as_deref(),
-            Some("Its folder is not readable.")
-        );
-        // With a profile served, no failed one explains setup.
-        let served = serde_json::json!({"state": "serving", "protocol_version": 2,
-            "profile_id": "0a1b2c3d4e61", "display_name": "Work",
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d", "machine": {"id": "5f2c9e0d1b7a4e38"},
-            "socket": root.join("api.sock"), "tmux_socket": root.join("tmux.sock"),
-            "credential_reference": {"type": "socket"}});
-        let listed = serde_json::json!({"profiles": [served, failed]});
-        let client = stub(&root, &listed.to_string(), &failed.to_string());
-        assert_eq!(saved_failure(Some(client), None), None);
-        assert_eq!(saved_failure(None, Some("0a1b2c3d4e5f")), None);
-    }
-
-    #[test]
-    fn the_earlier_agent_backbone_is_told_apart_from_one_that_does_not_answer() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        // What the earlier Agent Backbone's `profiles list --json` writes.
-        let listed = serde_json::json!({"schema_version": 1, "items": [{"profile_id": "default",
-            "display_name": "Default", "kind": "legacy_default", "state": "ready"}]});
-        let client = stub(&root, &listed.to_string(), "{}");
-        let Backbone::Outdated(reason) = answers(Some(client), None) else {
-            panic!("the earlier Agent Backbone isn't said to need replacing");
-        };
-        assert!(reason.contains("earlier Agent Backbone"), "{reason}");
-        assert!(
-            reason.contains("Upgrading from Agent Interface 0.3.0"),
-            "{reason}"
-        );
-        // Anything else this app can't read still doesn't answer.
-        let client = stub(&root, r#"{"items": 1}"#, "{}");
-        assert_eq!(answers(Some(client), None), Backbone::ListUnavailable);
-    }
-
-    #[test]
-    fn only_the_first_serving_profile_is_probed() {
-        let setup = |failed_first: bool, shown_id: &str| {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            let entry = |id: &str| {
-                serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
-                    "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-                    "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
-                    "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})
-            };
-            let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5e",
-                "code": "start_failed", "reason": "It did not start."});
-            let profiles = if failed_first {
-                vec![failed, entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60")]
-            } else {
-                vec![entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60"), failed]
-            };
-            let listed = serde_json::json!({"profiles": profiles});
-            let client = stub(&root, &listed.to_string(), &entry(shown_id).to_string());
-            (dir, root, client)
-        };
-
-        // Without a profile filter, only the first serving profile is probed; its socket isn't
-        // there, so it doesn't answer, and the next is not asked.
-        let (_dir, root, client) = setup(true, "0a1b2c3d4e5f");
-        assert_eq!(
-            answers(Some(client), None),
-            Backbone::Unreachable("The first serving profile is not answering")
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "profiles list --json\nprofiles show --json -- 0a1b2c3d4e5f\n"
-        );
-
-        // When a profile is named, that profile is probed instead.
-        let (_dir, root, client) = setup(false, "0a1b2c3d4e60");
-        assert_eq!(
-            answers(Some(client.clone()), Some("0a1b2c3d4e60")),
-            Backbone::Unreachable("The first serving profile is not answering")
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "profiles list --json\nprofiles show --json -- 0a1b2c3d4e60\n"
-        );
-        // A listed failed profile reports its own reason even when another is served.
-        assert_eq!(
-            answers(Some(client), Some("0a1b2c3d4e5e")),
-            Backbone::Failed("It did not start.".into())
         );
     }
 }

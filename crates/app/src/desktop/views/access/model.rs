@@ -1,14 +1,17 @@
 //! What the Access pane shows, worked out from what Backbone served: agents
-//! grouped by role and swarm, each row's words, the filters' counts, the
-//! chain of agents above one, and the requests split by who they wait on.
-//! Replies to changes are applied here as Backbone returned them.
-use agent_interface_roster::profiles::{
-    access::{
-        Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request, RequestState,
-        Role, Source,
+//! grouped by role and swarm, each row's words, the filters' counts and the
+//! chain of agents above one. Replies to changes are applied here as
+//! Backbone returned them.
+use agent_interface_roster::{
+    Machine,
+    profiles::{
+        access::{
+            Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
+            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+        },
+        browsers::{Browser, Browsers, Session},
+        github_identity::AgentGitHub,
     },
-    browsers::{Browser, Browsers, Session},
-    github_identity::AgentGitHub,
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -16,10 +19,9 @@ use chrono::{DateTime, FixedOffset};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Model {
     pub overview: Overview,
-    /// Every waiting request, the newest first.
-    pub pending: Vec<Request>,
-    /// Decided requests read so far, the newest first; none until read.
-    pub decided: Option<Vec<Request>>,
+    /// Whether `overview` came from the latest read rather than cached rows
+    /// kept after a failed read.
+    pub overview_fresh: bool,
     /// The named browsers, as last read or changed.
     pub browsers: Browsers,
     /// Whether they have been read once, so an empty list means none.
@@ -35,6 +37,7 @@ pub(super) struct Groups<'a> {
     pub orchestrators: Vec<&'a Agent>,
     pub coordinators: Vec<&'a Agent>,
     pub main: Vec<&'a Agent>,
+    pub reviewers: Vec<&'a Agent>,
     pub swarms: Vec<SwarmGroup<'a>>,
 }
 
@@ -79,7 +82,7 @@ impl Filter {
             Self::All => true,
             Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
             Self::Browser => browsers(agent) > 0,
-            Self::Unsandboxed => agent.mode == Mode::Unsandboxed,
+            Self::Unsandboxed => agent.access.mode == Mode::Unsandboxed,
         }
     }
 
@@ -102,16 +105,12 @@ fn swarm_of<'a>(
         .or_else(|| member_to_swarm.get(agent.name.as_str()).copied())
 }
 
-/// Group the agents `filter` keeps, by role; swarm agents by their swarm, in
-/// the order each swarm is first met. A swarm agent whose swarm is not known,
-/// or an agent of a role this version does not know, is listed with the main
-/// agents, so no agent is hidden.
-pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
-    matching(overview, filter, "")
-}
-
-/// As [`groups`], keeping only agents whose name holds `query`, ignoring
-/// case.
+/// Group the agents `filter` keeps, by role; reviewers get their own group,
+/// and swarm agents are grouped by their swarm in the order each swarm is
+/// first met. A swarm agent whose swarm is not known, a role-less agent, or an
+/// agent with a role this version does not know is listed with the main
+/// agents, so no agent is hidden. Only agents whose name holds `query`,
+/// ignoring case, are kept.
 pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) -> Groups<'a> {
     let query = query.trim().to_lowercase();
     let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
@@ -137,6 +136,7 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
         match agent.role {
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
             Some(Role::Coordinator) => groups.coordinators.push(agent),
+            Some(Role::Reviewer) => groups.reviewers.push(agent),
             Some(Role::SwarmCoordinator | Role::SwarmMember) => {
                 match swarm_of(agent, &member_to_swarm) {
                     Some(name) => {
@@ -161,49 +161,125 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
     groups
 }
 
-/// Who a row says the agent answers to.
-pub(super) fn answers_to(agent: &Agent) -> String {
-    match &agent.superior {
-        None => "answers to you".into(),
-        Some(superior) => format!("under {superior}"),
+/// Put `record` in place of `shown` unless `shown` has a newer revision. The
+/// list leaves out the sentences only an agent's own read carries, so a
+/// record of the same revision without them keeps those shown.
+fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
+    // An incomplete record's revision may not be read, so it always shows,
+    // read-only, until a good read replaces it; it keeps the revision seen,
+    // so an older reply arriving late is still older.
+    if !record.complete() {
+        record.revision = record.revision.max(shown.revision);
+    } else if record.revision < shown.revision {
+        return;
     }
+    if record.revision == shown.revision && record.consequences.is_empty() {
+        record.consequences = std::mem::take(&mut shown.consequences);
+        record.warning = record.warning.or_else(|| shown.warning.take());
+    }
+    *shown = record;
 }
 
-/// How many repositories a row says the agent reaches.
-pub(super) fn reach_label(reach: &Reach) -> String {
-    let items = match reach {
-        Reach::Profile { .. } => return "every repository".into(),
-        Reach::Repositories { items } => items.len(),
-        Reach::Unknown => return "repositories not known".into(),
-    };
-    match items {
-        0 => "no repository".into(),
-        1 => "1 repository".into(),
-        n => format!("{n} repositories"),
-    }
+/// Whether a refusal leaves unknown whether the change was made: Backbone
+/// timed out after committing it, or failed inside.
+pub(super) fn outcome_unknown(refusal: &Refusal) -> bool {
+    matches!(refusal.code.as_str(), "outcome_unknown" | "internal")
+}
+
+/// The grants the agent holds.
+pub(super) fn grants(agent: &Agent) -> &[GrantEntry] {
+    &agent.access.execution_access.grants
 }
 
 /// How many browser grants the agent holds.
 pub(super) fn browsers(agent: &Agent) -> usize {
-    agent
-        .grants
+    grants(agent)
         .iter()
-        .filter(|grant| matches!(grant, Grant::Browser { .. }))
+        .filter(|entry| matches!(entry.grant, Grant::Browser { .. }))
         .count()
 }
 
 /// How many secrets, variables and files, the agent holds.
 pub(super) fn secrets(agent: &Agent) -> usize {
-    agent
-        .grants
+    grants(agent)
         .iter()
-        .filter(|grant| {
+        .filter(|entry| {
             matches!(
-                grant,
+                entry.grant,
                 Grant::SecretVariable { .. } | Grant::SecretFile { .. }
             )
         })
         .count()
+}
+
+/// The secrets, variables and files, that other agents hold on a known
+/// machine and `agent` does not, each once and by name: each a grant that
+/// gives `agent` the same secret.
+pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
+    let held = |grant: &Grant| {
+        grants(agent)
+            .iter()
+            .any(|entry| same_secret(&entry.grant, grant))
+    };
+    let mut found: Vec<Grant> = Vec::new();
+    for entry in agents
+        .iter()
+        .filter(|other| other.name != agent.name)
+        .flat_map(grants)
+    {
+        let known = match &entry.grant {
+            Grant::SecretVariable { machine, .. } | Grant::SecretFile { machine, .. } => {
+                non_empty(machine.as_deref()).is_some()
+            }
+            _ => false,
+        };
+        if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
+            found.push(entry.grant.clone());
+        }
+    }
+    found.sort_by_key(|grant| secret_label(grant).to_owned());
+    found
+}
+
+/// A secret grant's variable name or file path.
+pub(super) fn secret_label(grant: &Grant) -> &str {
+    match grant {
+        Grant::SecretVariable { name, .. } => name,
+        Grant::SecretFile { path, .. } => path,
+        _ => "",
+    }
+}
+
+/// Whether two grants give the same secret: of one kind, on one machine,
+/// by one name or path.
+fn same_secret(a: &Grant, b: &Grant) -> bool {
+    match (a, b) {
+        (
+            Grant::SecretVariable {
+                machine: m1,
+                name: n1,
+                ..
+            },
+            Grant::SecretVariable {
+                machine: m2,
+                name: n2,
+                ..
+            },
+        )
+        | (
+            Grant::SecretFile {
+                machine: m1,
+                path: n1,
+                ..
+            },
+            Grant::SecretFile {
+                machine: m2,
+                path: n2,
+                ..
+            },
+        ) => m1 == m2 && n1 == n2,
+        _ => false,
+    }
 }
 
 /// What an agent's GitHub line says beside its choice: whom it acts as,
@@ -234,6 +310,111 @@ pub(super) fn role_label(role: Role) -> &'static str {
     }
 }
 
+/// The capability Backbone names by `key`.
+pub(super) fn capability(key: &str) -> Option<Capability> {
+    Capability::ALL
+        .into_iter()
+        .find(|capability| capability.key() == key)
+}
+
+pub(super) fn capability_label(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Folders => "Folders",
+        Capability::Repos => "Repositories",
+        Capability::Agents => "Agents",
+        Capability::Revoke => "Revoke",
+        Capability::ProfileSettings => "Profile settings",
+        Capability::Secrets => "Secrets",
+        Capability::NamedBrowsers => "Named browsers",
+        Capability::Docker => "Docker",
+        Capability::UnsandboxSubordinates => "Unsandbox agents",
+        Capability::UnsandboxedPrompts => "Unsandboxed prompts",
+        Capability::Machines => "Machines",
+    }
+}
+
+pub(super) fn scope_label(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::None => "None",
+        ScopeKind::Team => "Team",
+        ScopeKind::Profile => "Profile",
+        ScopeKind::Unknown => "Unknown",
+    }
+}
+
+/// The agents a scope of `kind` reaches, in words.
+pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::None => "no other agent",
+        ScopeKind::Team => "the agents of its team",
+        ScopeKind::Profile => "every agent in the profile",
+        ScopeKind::Unknown => "a scope this version doesn't know",
+    }
+}
+
+/// A grant's status as its badge says it.
+pub(super) fn status_label(status: GrantStatus) -> &'static str {
+    match status {
+        GrantStatus::ActiveInLaunch => "Active in launch",
+        GrantStatus::Configured => "Configured (next launch)",
+        GrantStatus::PathMissing => "Path missing",
+        GrantStatus::RevocationPending => "Revocation pending",
+        GrantStatus::RecordedOnly => "Recorded only (unsandboxed)",
+        GrantStatus::Unknown => "Status unknown",
+    }
+}
+
+/// Whether the grant `entry` of `agent` can be changed or taken away from
+/// here: the record is one this version writes, the entry has an ID, and
+/// its grant and status are known. One whose revocation is pending is
+/// already on its way out.
+pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
+    agent.access.writable() && entry.grant.readable() && !unsettled(entry)
+}
+
+/// Whether a grant's row is read-only for what it is now: its outcome is
+/// not known or its revocation is still under way.
+fn unsettled(entry: &GrantEntry) -> bool {
+    unsettled_why(entry).is_some()
+}
+
+/// Why a change to the grant `entry` is held while its row is read-only:
+/// this version can't tell its ID or status, or its revocation is still
+/// under way.
+pub(super) fn unsettled_why(entry: &GrantEntry) -> Option<&'static str> {
+    if entry.id.is_empty() || entry.status == GrantStatus::Unknown {
+        Some("This version can't change this.")
+    } else if entry.status == GrantStatus::RevocationPending {
+        Some("Waiting for its revocation to finish.")
+    } else {
+        None
+    }
+}
+
+/// What differs between two records of one agent, in words.
+pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'static str> {
+    [
+        (old.mode != new.mode, "its mode"),
+        (
+            old.unsandboxed_skip_prompts != new.unsandboxed_skip_prompts,
+            "whether it skips prompts",
+        ),
+        (
+            old.execution_access.grants != new.execution_access.grants,
+            "its grants",
+        ),
+        (
+            old.execution_access.reach != new.execution_access.reach,
+            "its repositories",
+        ),
+        (old.target_scope != new.target_scope, "its scope"),
+        (old.capabilities != new.capabilities, "its capabilities"),
+    ]
+    .into_iter()
+    .filter_map(|(changed, part)| changed.then_some(part))
+    .collect()
+}
+
 /// The agents above `name`, nearest first, up to the one directly under the
 /// owner. It stops before an agent met twice, so a cycle in the records
 /// ends, and at a superior that is not listed, which it still names.
@@ -250,86 +431,18 @@ pub(super) fn chain(agents: &[Agent], name: &str) -> Vec<String> {
     chain
 }
 
-/// Count waiting requests per agent in one pass.
-pub(super) fn asks_by_agent(pending: &[Request]) -> std::collections::HashMap<&str, usize> {
-    let mut counts = std::collections::HashMap::with_capacity(pending.len());
-    for request in pending {
-        *counts.entry(request.agent.as_str()).or_insert(0) += 1;
-    }
-    counts
-}
-
-/// `agents` in the order the list shows them: those with a waiting request
-/// first, then those `running`, then the rest, each part in the served
-/// order; with how many come before the rest, which the list never hides.
+/// `agents` in the order the list shows them: those `running` first, then
+/// the rest, each part in the served order; with how many run, which the
+/// list never hides.
 pub(super) fn by_attention<'a>(
     agents: &[&'a Agent],
-    pending: &[Request],
     running: impl Fn(&str) -> bool,
 ) -> (Vec<&'a Agent>, usize) {
-    let asking: std::collections::HashSet<&str> = pending
-        .iter()
-        .filter(|r| r.state == RequestState::Pending)
-        .map(|r| r.agent.as_str())
-        .collect();
-    // Each rank is worked out once, so the sort sees one order.
-    let mut ranked: Vec<(u8, &'a Agent)> = agents
-        .iter()
-        .map(|agent| {
-            let rank = match (asking.contains(agent.name.as_str()), running(&agent.name)) {
-                (true, _) => 0,
-                (false, true) => 1,
-                (false, false) => 2,
-            };
-            (rank, *agent)
-        })
-        .collect();
-    ranked.sort_by_key(|(rank, _)| *rank);
-    let first = ranked.iter().filter(|(rank, _)| *rank < 2).count();
-    (ranked.into_iter().map(|(_, agent)| agent).collect(), first)
-}
-
-/// The waiting requests `name` made for a browser, in the served order.
-pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Request> {
-    pending
-        .iter()
-        .filter(|request| {
-            request.agent == name
-                && request.state == RequestState::Pending
-                && matches!(request.grant, Grant::Browser { .. })
-        })
-        .collect()
-}
-
-/// Waiting requests split into those on the owner and those on an agent,
-/// each in the served order.
-pub(super) fn waiting(pending: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
-    pending
-        .iter()
-        .filter(|request| request.state == RequestState::Pending)
-        .partition(|request| request.waits_on.is_none())
-}
-
-/// Borrowed counterpart of [`waiting`] avoiding intermediate `Request` clones.
-pub(super) fn waiting_refs<'a>(pending: &[&'a Request]) -> (Vec<&'a Request>, Vec<&'a Request>) {
-    pending
-        .iter()
-        .copied()
-        .filter(|request| request.state == RequestState::Pending)
-        .partition(|request| request.waits_on.is_none())
-}
-
-/// "N requests from M agents".
-pub(super) fn from_agents(requests: &[&Request]) -> String {
-    let mut agents: Vec<&str> = requests.iter().map(|r| r.agent.as_str()).collect();
-    agents.sort_unstable();
-    agents.dedup();
-    let (n, m) = (requests.len(), agents.len());
-    format!(
-        "{n} request{} from {m} agent{}",
-        if n == 1 { "" } else { "s" },
-        if m == 1 { "" } else { "s" }
-    )
+    let (mut first, rest): (Vec<&'a Agent>, Vec<&'a Agent>) =
+        agents.iter().partition(|agent| running(&agent.name));
+    let running = first.len();
+    first.extend(rest);
+    (first, running)
 }
 
 pub(super) fn time(at: &str, now: &DateTime<FixedOffset>) -> Option<DateTime<FixedOffset>> {
@@ -338,316 +451,166 @@ pub(super) fn time(at: &str, now: &DateTime<FixedOffset>) -> Option<DateTime<Fix
         .map(|at| at.with_timezone(&now.timezone()))
 }
 
-/// A wait, in its largest whole unit.
-pub(super) fn age(at: &DateTime<FixedOffset>, now: &DateTime<FixedOffset>) -> String {
-    let minutes = (*now - *at).num_minutes().max(0);
-    let (n, unit) = match minutes {
-        0..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
-/// "The oldest has waited 8 days.", from the oldest waiting request; none
-/// when nothing waits or no time can be read.
-pub(super) fn oldest_wait(pending: &[Request], now: &DateTime<FixedOffset>) -> Option<String> {
-    let oldest = pending
-        .iter()
-        .filter(|request| request.state == RequestState::Pending)
-        .filter_map(|request| time(&request.requested_at, now))
-        .min()?;
-    Some(format!("The oldest has waited {}.", age(&oldest, now)))
+/// The machine label Backbone reported for `agent`: its trimmed non-empty
+/// name, else its trimmed non-empty ID, else none.
+pub(super) fn agent_machine_label(agent: &Agent) -> Option<String> {
+    let machine = agent.machine.as_ref()?;
+    non_empty(Some(&machine.name)).or_else(|| non_empty(Some(&machine.id)))
 }
 
-/// When a request was made: "asked 12 minutes ago" within a day, then
-/// "asked 18 Nov, 8 days ago"; with `date_only`, "asked 25 Nov".
-pub(super) fn asked(request: &Request, now: &DateTime<FixedOffset>, date_only: bool) -> String {
-    let Some(at) = time(&request.requested_at, now) else {
-        return "asked at a time not known".into();
-    };
-    let date = at.format("%-d %b");
-    if date_only {
-        return format!("asked {date}");
-    }
-    if *now - at < chrono::Duration::days(1) {
-        format!("asked {} ago", age(&at, now))
-    } else {
-        format!("asked {date}, {} ago", age(&at, now))
-    }
-}
-
-/// How a decided request ended and who decided it: "approved by you",
-/// "refused by planner".
-pub(super) fn decided_label(request: &Request) -> String {
-    let state = match request.state {
-        RequestState::Approved => "approved",
-        RequestState::Refused => "refused",
-        RequestState::Pending => "waiting",
-        RequestState::Unknown => "decided",
-    };
-    match (&request.decided_by, request.state) {
-        (_, RequestState::Pending) => state.into(),
-        (None, _) => format!("{state} by you"),
-        (Some(by), _) => format!("{state} by {by}"),
-    }
-}
-
-/// When a decided request was decided: "21 Nov 16:02".
-pub(super) fn decided_at(request: &Request, now: &DateTime<FixedOffset>) -> Option<String> {
-    let at = time(request.decided_at.as_deref()?, now)?;
-    Some(at.format("%-d %b %H:%M").to_string())
-}
-
-/// What makes requests alike: their kind, access and machine, and for a
-/// browser which one.
-type Kind<'a> = (
-    std::mem::Discriminant<Grant>,
-    Option<Access>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-/// The kind of thing a grant is, with the access it asks for, the machine it
-/// is on and the browser it names, so one card holds an agent's requests of
-/// one kind and one access on one machine.
-fn kind(grant: &Grant) -> Kind<'_> {
-    let (access, browser) = match grant {
-        Grant::Repository { access, .. } | Grant::Folder { access, .. } => (Some(*access), None),
-        Grant::Browser { browser, .. } => (None, browser.as_deref()),
-        _ => (None, None),
-    };
-    (
-        std::mem::discriminant(grant),
-        access,
-        machine_id(grant),
-        browser,
-    )
-}
-
-/// What a grant's machine chip says: `this` for this app's own machine
-/// (`local`, or none named), the name Backbone serves for another, or
-/// "another machine" once Backbone names it no longer. Machine IDs are
-/// never shown.
+/// What a machine chip says from Backbone's fields: trimmed non-empty `name`;
+/// else if `id` is non-empty, `fallback`'s non-empty name when `fallback.id`
+/// matches `id`, else `id`; else `fallback`'s non-empty name or ID.
 pub(super) fn machine_label(
-    this: &str,
-    local: &str,
     id: Option<&str>,
     name: Option<&str>,
-) -> String {
-    match (id, name) {
-        (Some(id), _) if id == local => this.into(),
-        (None, None) => this.into(),
-        (_, Some(name)) => name.into(),
-        (Some(_), None) => "another machine".into(),
+    fallback: Option<&Machine>,
+) -> Option<String> {
+    if let Some(name) = non_empty(name) {
+        return Some(name);
     }
+    if let Some(id) = non_empty(id) {
+        if let Some(fallback) = fallback
+            && fallback.id.trim() == id
+            && let Some(fallback_name) = non_empty(Some(&fallback.name))
+        {
+            return Some(fallback_name);
+        }
+        return Some(id);
+    }
+    fallback.and_then(|m| non_empty(Some(&m.name)).or_else(|| non_empty(Some(&m.id))))
 }
 
-/// The machine a grant is on, by ID and by the name the reply gives it,
-/// when either is named; none for a repository, which is on no machine.
-pub(super) fn machine(grant: &Grant) -> Option<(Option<&str>, Option<&str>)> {
-    match grant {
-        Grant::Folder {
-            machine,
-            machine_name,
-            ..
-        }
-        | Grant::SecretFile {
-            machine,
-            machine_name,
-            ..
-        }
-        | Grant::SecretVariable {
-            machine,
-            machine_name,
-            ..
-        }
-        | Grant::Browser {
-            machine,
-            machine_name,
-            ..
-        }
-        | Grant::Docker {
-            machine,
-            machine_name,
-        } => Some((machine.as_deref(), machine_name.as_deref())),
-        Grant::Repository { .. } | Grant::Unknown => None,
+/// Whether a grant's reported machine differs from `agent_machine`, or the
+/// agent has no machine reported while the grant names one.
+pub(super) fn differs_from_agent_machine(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent_machine: Option<&Machine>,
+) -> bool {
+    if let Some(id) = non_empty(grant_id) {
+        return agent_machine.is_none_or(|m| m.id.trim() != id);
     }
+    if let Some(name) = non_empty(grant_name) {
+        return agent_machine.is_none_or(|m| m.name.trim() != name);
+    }
+    false
 }
 
-/// The machine a grant is on, by ID; none for a repository.
-pub(super) fn machine_id(grant: &Grant) -> Option<&str> {
-    machine(grant).and_then(|(id, _)| id)
-}
-
-/// Waiting requests as the board draws them: one card for an agent's
-/// requests of the same kind and access that wait on the same decider, in
-/// the order the first of them is met.
-pub(super) fn cards<'a>(requests: &[&'a Request]) -> Vec<Vec<&'a Request>> {
-    type CardKey<'a> = (&'a str, Option<&'a str>, Kind<'a>);
-    let mut cards: Vec<Vec<&'a Request>> = Vec::new();
-    let mut index: std::collections::HashMap<CardKey<'a>, usize> =
-        std::collections::HashMap::with_capacity(requests.len());
-    for &request in requests {
-        if request.grant == Grant::Unknown {
-            cards.push(vec![request]);
-            continue;
-        }
-        let key: CardKey<'a> = (
-            request.agent.as_str(),
-            request.waits_on.as_deref(),
-            kind(&request.grant),
-        );
-        if let Some(&at) = index.get(&key) {
-            cards[at].push(request);
-        } else {
-            index.insert(key, cards.len());
-            cards.push(vec![request]);
-        }
-    }
-    cards
-}
-
-/// What a grant names: a repository, a path, a variable; none for the
-/// browser, Docker or a kind this version does not know.
-pub(super) fn thing(grant: &Grant) -> Option<String> {
-    match grant {
-        Grant::Repository { repo, .. } => Some(repo.clone()),
-        Grant::Folder { path, .. } | Grant::SecretFile { path, .. } => Some(path.clone()),
-        Grant::SecretVariable { name, .. } => Some(name.clone()),
-        Grant::Browser { browser, .. } => browser.clone(),
-        Grant::Docker { .. } | Grant::Unknown => None,
-    }
-}
-
-/// What a card says the agent asks, and the thing it asks for when the card
-/// holds one request: "asks to read" `example/app`, "asks to read 2
-/// repositories", "asks to use" `browser`.
-pub(super) fn phrase(card: &[&Request]) -> (String, Option<String>) {
-    let Some(first) = card.first() else {
-        return (String::new(), None);
-    };
-    let n = card.len();
-    let plural = |one: &str, many: &str| {
-        if n == 1 {
-            one.to_owned()
-        } else {
-            format!("{n} {many}")
-        }
-    };
-    let reads = |access: &Access| match access {
-        Access::Read => "asks to read",
-        Access::Write => "asks to write",
-    };
-    let (verb, many) = match &first.grant {
-        Grant::Repository { access, .. } => (reads(access), plural("", "repositories")),
-        Grant::Folder { access, .. } => (reads(access), plural("", "folders")),
-        Grant::SecretVariable { .. } => ("asks for the secret", plural("", "secrets")),
-        Grant::SecretFile { .. } => ("asks for the secret file", plural("", "secret files")),
-        Grant::Browser { browser, .. } => {
-            let named = browser.clone().unwrap_or_else(|| "browser".into());
-            return ("asks to use".into(), Some(named));
-        }
-        Grant::Docker { .. } => return ("asks to use".into(), Some("Docker".into())),
-        Grant::Unknown => return ("asks for access this version cannot show".into(), None),
-    };
-    if n == 1 {
-        (verb.into(), thing(&first.grant))
-    } else {
-        // "asks for the secret" reads "asks for 2 secrets" when there are more.
-        let verb = verb
-            .trim_end_matches(" the secret file")
-            .trim_end_matches(" the secret");
-        (format!("{verb} {many}"), None)
-    }
-}
-
-/// Why approving a card changes nothing, when Backbone's records say so:
-/// the agent reads every repository, or already reaches what it asks for.
-pub(super) fn not_needed(agent: &Agent, card: &[&Request]) -> Option<String> {
-    let mut asked = Vec::new();
-    for request in card {
-        let Grant::Repository { repo, access } = &request.grant else {
-            return None;
-        };
-        asked.push((repo, *access));
-    }
-    let reaches = |repo: &str, access: Access| -> bool {
-        let items = match &agent.reach {
-            Reach::Profile { .. } if access == Access::Read => return true,
-            Reach::Profile { items } | Reach::Repositories { items } => items,
-            Reach::Unknown => return false,
-        };
-        items.iter().any(|item| {
-            // Backbone compares repository names without case.
-            item.repo.eq_ignore_ascii_case(repo)
-                && (item.access == Access::Write || access == Access::Read)
-        })
-    };
-    if !asked.iter().all(|(repo, access)| reaches(repo, *access)) {
+/// The machine chip label to show for a grant beside `agent`'s section:
+/// shown whenever the grant names a machine that differs from `agent.machine`,
+/// or when its resolved label differs from `agent_machine_label(agent)` (for
+/// instance, when the agent only reports an ID while the grant names it).
+pub(super) fn grant_machine_chip_label(
+    grant_id: Option<&str>,
+    grant_name: Option<&str>,
+    agent: &Agent,
+) -> Option<String> {
+    if non_empty(grant_id).is_none() && non_empty(grant_name).is_none() {
         return None;
     }
-    let name = &agent.name;
-    Some(match (&agent.reach, agent.role) {
-        (Reach::Profile { .. }, Some(Role::Orchestrator))
-            if asked.iter().all(|(_, access)| *access == Access::Read) =>
-        {
-            format!(
-                "{name} is an orchestrator now, and orchestrators read every repository. Approving changes nothing."
-            )
-        }
-        _ if asked.len() == 1 => {
-            format!("{name} already reaches this repository. Approving changes nothing.")
-        }
-        _ => format!("{name} already reaches these repositories. Approving changes nothing."),
-    })
+    let label = machine_label(grant_id, grant_name, agent.machine.as_ref())?;
+    let differs = differs_from_agent_machine(grant_id, grant_name, agent.machine.as_ref())
+        || agent_machine_label(agent).as_deref() != Some(label.as_str());
+    differs.then_some(label)
 }
 
 /// One line of an agent's GITHUB section.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GithubRow {
     pub repo: String,
-    pub access: Access,
+    /// What the agent reaches on it, and through what.
+    pub access: RepositoryAccess,
     pub source: Source,
-    /// The repository grant on it, which its remove mark takes away.
-    pub grant: Option<Grant>,
+    /// The repository grant on it, which its segments set and its remove
+    /// mark takes away.
+    pub grant: Option<GrantEntry>,
+    /// With a grant, what the agent reaches beyond the grant's own level,
+    /// and through what, in words.
+    pub beyond: Option<(RepositoryAccess, &'static str)>,
+}
+
+/// Where a repository access ranks, lowest first; none when unknown.
+fn rank(access: RepositoryAccess) -> Option<u8> {
+    match access {
+        RepositoryAccess::Read => Some(0),
+        RepositoryAccess::ReadIssues => Some(1),
+        RepositoryAccess::Write => Some(2),
+        RepositoryAccess::Unknown => None,
+    }
+}
+
+/// The highest of what the grant `granted` gives, what the reach item gives
+/// through `source`, and, under profile-wide reach, reading and writing
+/// issues, when it is above the grant's own level.
+fn beyond(
+    granted: RepositoryAccess,
+    reached: Option<(RepositoryAccess, Source)>,
+    profile: bool,
+) -> Option<(RepositoryAccess, &'static str)> {
+    let mut best = (granted, "");
+    let through = [
+        reached.and_then(|(access, source)| match source {
+            Source::OwnRepository => Some((access, "as its own repository")),
+            Source::Role => Some((access, "through its role")),
+            Source::Grant | Source::Unknown => None,
+        }),
+        profile.then_some((
+            RepositoryAccess::ReadIssues,
+            "through the profile-wide reach",
+        )),
+    ];
+    for (access, words) in through.into_iter().flatten() {
+        if rank(access)? > rank(best.0)? {
+            best = (access, words);
+        }
+    }
+    (best.0 != granted).then_some(best)
 }
 
 /// The agent's GITHUB lines: what it reaches, each with the repository grant
-/// on it when it holds one, then the grants its reach leaves out, such as a
-/// top-level orchestrator's reads. Backbone folds grants into reach and
-/// compares names without case, so every grant appears once and can be
-/// taken away.
+/// on it when it holds one, then the grants its reach leaves out, such as
+/// profile-wide read reach. Backbone folds grants into reach and compares
+/// names without case, so every grant appears once and can be taken away.
 pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
-    let items = match &agent.reach {
+    let reach = &agent.access.execution_access.reach;
+    let items = match reach {
         Reach::Profile { items } | Reach::Repositories { items } => &items[..],
         Reach::Unknown => &[],
     };
-    let grants: Vec<(&String, Access)> = agent
-        .grants
+    let profile = matches!(reach, Reach::Profile { .. });
+    let grants: Vec<(&String, RepositoryAccess, &GrantEntry)> = grants(agent)
         .iter()
-        .filter_map(|grant| match grant {
-            Grant::Repository { repo, access } => Some((repo, *access)),
+        .filter_map(|entry| match &entry.grant {
+            Grant::Repository { repo, access } => Some((repo, *access, entry)),
             _ => None,
         })
         .collect();
-    let grant = |repo: &String, access: Access| Grant::Repository {
-        repo: repo.clone(),
-        access,
-    };
     let mut rows: Vec<GithubRow> = items
         .iter()
-        .map(|item| GithubRow {
-            repo: item.repo.clone(),
-            access: item.access,
-            source: item.source,
-            grant: grants
+        .map(|item| {
+            let grant = grants
                 .iter()
-                .find(|(repo, _)| repo.eq_ignore_ascii_case(&item.repo))
-                .map(|(repo, access)| grant(repo, *access)),
+                .find(|(repo, _, _)| repo.eq_ignore_ascii_case(&item.repo));
+            GithubRow {
+                repo: item.repo.clone(),
+                access: item.access,
+                source: item.source,
+                beyond: grant.and_then(|(_, granted, _)| {
+                    beyond(*granted, Some((item.access, item.source)), profile)
+                }),
+                grant: grant.map(|(_, _, entry)| (*entry).clone()),
+            }
         })
         .collect();
-    for (repo, access) in &grants {
+    for (repo, access, entry) in &grants {
         if !items
             .iter()
             .any(|item| item.repo.eq_ignore_ascii_case(repo))
@@ -656,44 +619,99 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
                 repo: (*repo).clone(),
                 access: *access,
                 source: Source::Grant,
-                grant: Some(grant(repo, *access)),
+                grant: Some((*entry).clone()),
+                beyond: beyond(*access, None, profile),
             });
         }
     }
     rows
 }
 
-/// A card's key: its oldest request's ID. Requests come newest first, so a
-/// newer request joining the card never changes it, and the card keeps its
-/// open note and the keys' place.
-pub(super) fn card_key(ids: &[i64]) -> i64 {
-    ids.last().copied().unwrap_or_default()
-}
-
-/// The waiting cards the requests view draws for the requests `agent`
-/// asked, or everyone's, in its order: those on the owner, then those on an
-/// agent; each by its requests' IDs.
-pub(super) fn card_order(pending: &[Request], agent: Option<&str>) -> Vec<Vec<i64>> {
-    let listed: Vec<&Request> = pending
-        .iter()
-        .filter(|r| agent.is_none_or(|agent| r.agent == agent))
-        .collect();
-    let (on_you, on_agent) = waiting_refs(&listed);
-    cards(&on_you)
-        .into_iter()
-        .chain(cards(&on_agent))
-        .map(|card| card.iter().map(|r| r.id).collect())
-        .collect()
-}
-
 impl Model {
+    /// Why adding or revoking the repository, or else the folder, `value`
+    /// for `agent` is held: it holds one there already at a level this
+    /// version can't read, so the change would act on what it can't show,
+    /// or, for a repository, what it reaches is not known. None when it may
+    /// be sent.
+    pub fn held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
+        let grants = grants(agent);
+        if repository && agent.access.execution_access.reach == Reach::Unknown {
+            return Some("This version can't change this.");
+        }
+        if repository {
+            let readonly = grants.iter().any(|entry| {
+                matches!(
+                    &entry.grant,
+                    Grant::Repository {
+                        repo,
+                        access: RepositoryAccess::Unknown,
+                    } if repo.eq_ignore_ascii_case(value)
+                )
+            }) || github_rows(agent).iter().any(|row| {
+                row.repo.eq_ignore_ascii_case(value)
+                    && (row.access == RepositoryAccess::Unknown || row.source == Source::Unknown)
+            });
+            if readonly {
+                return Some("This version can't change this.");
+            }
+            return grants.iter().find_map(|entry| {
+                matches!(&entry.grant, Grant::Repository { repo, .. } if repo.eq_ignore_ascii_case(value))
+                    .then(|| unsettled_why(entry))
+                    .flatten()
+            });
+        }
+        let agent_id = agent
+            .machine
+            .as_ref()
+            .map(|m| m.id.trim())
+            .filter(|s| !s.is_empty());
+        let mut has_matching_unknown = false;
+        let mut has_unproven_different = false;
+        let mut unsettled = None;
+        for entry in grants {
+            let Grant::Folder {
+                path,
+                machine,
+                access,
+                ..
+            } = &entry.grant
+            else {
+                continue;
+            };
+            if path != value {
+                continue;
+            }
+            let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let proven_different_machine =
+                self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+            if *access != Access::Unknown {
+                if !proven_different_machine {
+                    unsettled = unsettled.or(unsettled_why(entry));
+                }
+                continue;
+            }
+            has_matching_unknown = true;
+            if !proven_different_machine {
+                has_unproven_different = true;
+            }
+        }
+        if has_matching_unknown && !self.overview_fresh {
+            Some("Waiting for a fresh read.")
+        } else if has_unproven_different {
+            Some("This version can't change this.")
+        } else {
+            unsettled
+        }
+    }
+
     /// The agent named `name`.
     pub fn agent(&self, name: &str) -> Option<&Agent> {
         self.overview.agents.iter().find(|agent| agent.name == name)
     }
 
-    /// Apply a change's reply: the agent's record as Backbone holds it now.
-    /// False, changing nothing, when no listed agent has its name.
+    /// Apply an agent's record as Backbone holds it now, unless the one
+    /// shown is newer. False, changing nothing, when no listed agent has its
+    /// name.
     pub fn apply_access(&mut self, reply: AgentAccess) -> bool {
         let Some(agent) = self
             .overview
@@ -703,20 +721,76 @@ impl Model {
         else {
             return false;
         };
-        agent.mode = reply.mode;
-        agent.grants = reply.grants;
-        agent.ceiling = reply.ceiling;
-        agent.reach = reply.reach;
+        merge(&mut agent.access, reply);
         true
+    }
+
+    /// Apply `record`, a reply for the agent `target`. With no record, or
+    /// one under another name, the reply could not be read, so the record
+    /// shown for `target` stays shown and is no longer written. False when
+    /// no listed agent has its name.
+    pub fn apply_for(&mut self, target: &str, record: Option<AgentAccess>) -> bool {
+        match record {
+            Some(record) if record.name == target => self.apply_access(record),
+            _ => {
+                let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == target) else {
+                    return false;
+                };
+                agent.access.mark_incomplete();
+                true
+            }
+        }
+    }
+
+    /// Apply each agent's record from a bulk edit's results. A row that
+    /// was refused changed nothing; any other without a readable record of
+    /// its own agent, or one whose outcome is not known, leaves that agent
+    /// shown and no longer written.
+    pub fn apply_bulk(&mut self, results: &[BulkResult]) {
+        for result in results {
+            let unknown = result.error.as_ref().is_some_and(outcome_unknown);
+            let refused = result.error.is_some() && !unknown;
+            // An outcome not known outweighs any record it carries.
+            let record = result.access.clone().filter(|_| !unknown);
+            if record.is_some() || !refused {
+                self.apply_for(&result.agent, record);
+            }
+        }
+    }
+
+    /// Take a read of the agents list, keeping each record shown that is
+    /// newer than the list's. A name now registered anew takes the list's
+    /// record whole, as its revisions start again. Says whether anything
+    /// changed, and which names are registered anew or no longer listed:
+    /// a name dropped now may come back as another registration.
+    pub fn read_overview(&mut self, mut overview: Overview) -> (bool, Vec<String>) {
+        let mut anew: Vec<String> = self
+            .overview
+            .agents
+            .iter()
+            .filter(|shown| !overview.agents.iter().any(|a| a.name == shown.name))
+            .map(|shown| shown.name.clone())
+            .collect();
+        for agent in &mut overview.agents {
+            let Some(shown) = self.agent(&agent.name) else {
+                continue;
+            };
+            if shown.registration_id != agent.registration_id {
+                anew.push(agent.name.clone());
+                continue;
+            }
+            let mut access = shown.access.clone();
+            merge(&mut access, std::mem::take(&mut agent.access));
+            agent.access = access;
+        }
+        let changed = self.overview != overview;
+        self.overview = overview;
+        (changed, anew)
     }
 
     /// Show a browser as Backbone returned it, in its place or after the
     /// others.
     pub fn apply_browser(&mut self, browser: Browser) {
-        // A browser made for agents that asked for it is no longer wanted.
-        self.browsers
-            .wanted
-            .retain(|wanted| wanted.browser != browser.id);
         let items = &mut self.browsers.items;
         match items.iter_mut().find(|b| b.id == browser.id) {
             Some(listed) => *listed = browser,
@@ -753,632 +827,569 @@ impl Model {
         agent.superior = reply.superior;
         true
     }
-
-    /// Apply a decision's reply: the request leaves the waiting ones and,
-    /// once decided requests are read, leads them.
-    pub fn apply_decided(&mut self, reply: Request) {
-        self.pending.retain(|request| request.id != reply.id);
-        if reply.state == RequestState::Pending {
-            self.pending.insert(0, reply);
-            return;
-        }
-        if let Some(decided) = &mut self.decided {
-            decided.retain(|request| request.id != reply.id);
-            decided.insert(0, reply);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_roster::{Swarm, profiles::access::Reached};
+    use agent_interface_roster::{
+        Swarm,
+        profiles::access::{ExecutionAccess, Reached},
+    };
+    use serde_json::json;
 
-    fn overview() -> Overview {
-        let agents: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../roster/src/profiles/access/fixtures/agents.json"
-        ))
-        .unwrap();
-        let agents = agents["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|item| item["role"].is_string())
-            .map(|item| serde_json::from_value(item.clone()).unwrap())
-            .collect();
-        let swarms = vec![Swarm {
-            name: "app-squad".into(),
-            initiator: "builder".into(),
-            members: vec![
-                "app-squad-coordinator".into(),
-                "app-squad-coder".into(),
-                "app-squad-reviewer".into(),
-            ],
-            ..Default::default()
-        }];
-        Overview { agents, swarms }
-    }
-
-    fn requests(name: &str) -> Vec<Request> {
-        let text = match name {
-            "pending" => {
-                include_str!(
-                    "../../../../../roster/src/profiles/access/fixtures/requests-pending.json"
-                )
-            }
-            _ => {
-                include_str!("../../../../../roster/src/profiles/access/fixtures/requests-all.json")
-            }
+    fn complete_access(name: &str, revision: u64, mode: Mode) -> AgentAccess {
+        let mode_str = match mode {
+            Mode::Sandboxed => "sandboxed",
+            Mode::Unsandboxed => "unsandboxed",
+            Mode::Unknown => "mystery",
         };
-        let page: serde_json::Value = serde_json::from_str(text).unwrap();
-        serde_json::from_value(page["items"].clone()).unwrap()
+        let mut caps = serde_json::Map::new();
+        for cap in Capability::ALL {
+            caps.insert(cap.key().into(), json!(false));
+        }
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "name": name,
+            "revision": revision,
+            "mode": mode_str,
+            "unsandboxed_skip_prompts": false,
+            "execution_access": {
+                "grants": [],
+                "reach": { "kind": "repositories", "items": [] }
+            },
+            "target_scope": { "kind": "none", "agents": [] },
+            "capabilities": caps
+        }))
+        .expect("complete access")
     }
 
-    fn now() -> DateTime<FixedOffset> {
-        DateTime::parse_from_rfc3339("2026-11-26T10:31:00+00:00").unwrap()
+    fn agent(name: &str, role: Option<Role>, superior: Option<&str>, mode: Mode) -> Agent {
+        Agent {
+            name: name.into(),
+            registration_id: Some(format!("reg-{name}")),
+            role,
+            superior: superior.map(str::to_owned),
+            access: complete_access(name, 1, mode),
+            ..Agent::default()
+        }
     }
 
-    fn names(agents: &[&Agent]) -> Vec<String> {
-        agents.iter().map(|agent| agent.name.clone()).collect()
+    fn grant_entry(id: &str, grant: Grant, status: GrantStatus) -> GrantEntry {
+        GrantEntry {
+            id: id.into(),
+            grant,
+            status,
+            ..GrantEntry::default()
+        }
+    }
+
+    fn swarm(name: &str, initiator: &str, members: &[&str]) -> Swarm {
+        Swarm {
+            name: name.into(),
+            initiator: initiator.into(),
+            members: members.iter().map(|m| (*m).into()).collect(),
+            integration: None,
+        }
     }
 
     #[test]
-    fn agents_group_by_role_and_swarm_in_the_served_order() {
-        let overview = overview();
-        let groups = groups(&overview, Filter::All);
-        assert_eq!(names(&groups.orchestrators), ["lead", "overseer"]);
-        assert_eq!(names(&groups.coordinators), ["planner", "outreach"]);
-        assert_eq!(names(&groups.main), ["builder", "docs-site", "tester"]);
-        assert_eq!(groups.swarms.len(), 1);
-        let swarm = &groups.swarms[0];
-        assert_eq!(swarm.name, "app-squad");
-        assert_eq!(swarm.initiator.as_deref(), Some("builder"));
+    fn matching_groups_swarms_filters_and_walks_chains_without_looping() {
+        let mut orch = agent("chief", Some(Role::Orchestrator), None, Mode::Sandboxed);
+        orch.access.execution_access.grants.push(grant_entry(
+            "g-browser",
+            Grant::Browser {
+                machine: None,
+                machine_name: None,
+                browser: "br-1".into(),
+            },
+            GrantStatus::ActiveInLaunch,
+        ));
+        let coord = agent(
+            "coord",
+            Some(Role::Coordinator),
+            Some("chief"),
+            Mode::Unsandboxed,
+        );
+        let reviewer = agent("rev", Some(Role::Reviewer), Some("coord"), Mode::Sandboxed);
+
+        // Swarm tag overrides membership list; member without tag uses membership list;
+        // swarm member in no known swarm falls back to main so no agent is hidden.
+        let mut tagged = agent(
+            "s-tag",
+            Some(Role::SwarmCoordinator),
+            Some("coord"),
+            Mode::Sandboxed,
+        );
+        tagged.tags = vec!["swarm:alpha".into()];
+        let listed = agent(
+            "s-list",
+            Some(Role::SwarmMember),
+            Some("s-tag"),
+            Mode::Sandboxed,
+        );
+        let orphan = agent(
+            "s-orphan",
+            Some(Role::SwarmMember),
+            Some("unlisted-lead"),
+            Mode::Sandboxed,
+        );
+        let roleless = agent("plain", None, None, Mode::Sandboxed);
+
+        let overview = Overview {
+            agents: vec![orch, coord, reviewer, tagged, listed, orphan, roleless],
+            swarms: vec![
+                swarm("alpha", "chief", &["s-list"]),
+                swarm("beta", "coord", &["s-tag"]),
+            ],
+        };
+
+        let all = matching(&overview, Filter::All, "");
+        assert_eq!(all.orchestrators.len(), 1);
+        assert_eq!(all.coordinators.len(), 1);
+        assert_eq!(all.reviewers.len(), 1);
         assert_eq!(
-            names(&swarm.members),
-            [
-                "app-squad-coordinator",
-                "app-squad-coder",
-                "app-squad-reviewer"
+            all.main.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["s-orphan", "plain"]
+        );
+        assert_eq!(all.swarms.len(), 1);
+        assert_eq!(all.swarms[0].name, "alpha");
+        assert_eq!(all.swarms[0].initiator.as_deref(), Some("chief"));
+        assert_eq!(
+            all.swarms[0]
+                .members
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s-tag", "s-list"]
+        );
+        assert_eq!(all.swarm_agents(), 2);
+
+        // Filters and case-insensitive query.
+        assert_eq!(Filter::AboveOthers.count(&overview.agents), 2);
+        assert_eq!(Filter::Browser.count(&overview.agents), 1);
+        assert_eq!(Filter::Unsandboxed.count(&overview.agents), 1);
+        let filtered = matching(&overview, Filter::AboveOthers, "  COOR ");
+        assert!(filtered.orchestrators.is_empty());
+        assert_eq!(filtered.coordinators.len(), 1);
+        assert_eq!(filtered.coordinators[0].name, "coord");
+
+        // Reporting chain walks through unlisted superiors and stops on cycles.
+        assert_eq!(
+            chain(&overview.agents, "s-list"),
+            vec!["s-tag", "coord", "chief"]
+        );
+        assert_eq!(chain(&overview.agents, "s-orphan"), vec!["unlisted-lead"]);
+
+        let cyclic = vec![
+            agent("a", Some(Role::Main), Some("b"), Mode::Sandboxed),
+            agent("b", Some(Role::Main), Some("a"), Mode::Sandboxed),
+        ];
+        assert_eq!(chain(&cyclic, "a"), vec!["b"]);
+
+        // by_attention keeps running agents first in served order, followed by the rest.
+        let refs: Vec<&Agent> = overview.agents.iter().collect();
+        let (ordered, running) = by_attention(&refs, |name| matches!(name, "rev" | "plain"));
+        assert_eq!(running, 2);
+        assert_eq!(
+            ordered.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec![
+                "rev", "plain", "chief", "coord", "s-tag", "s-list", "s-orphan"
             ]
         );
-        assert_eq!(groups.swarm_agents(), 3);
     }
 
     #[test]
-    fn agents_asking_come_first_then_those_running_then_the_rest() {
-        let overview = overview();
-        let groups = groups(&overview, Filter::All);
-        let pending = requests("pending");
-        // tester asks; docs-site runs; builder does neither.
-        let (ordered, first) = by_attention(&groups.main, &pending, |name| name == "docs-site");
-        assert_eq!(names(&ordered), ["tester", "docs-site", "builder"]);
-        assert_eq!(first, 2);
-        let (ordered, first) = by_attention(&groups.main, &[], |_| false);
-        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
-        assert_eq!(first, 0);
-        // A request decided since it was read no longer counts.
-        let mut decided = pending.clone();
-        decided[0].state = RequestState::Approved;
-        let (ordered, first) = by_attention(&groups.main, &decided, |_| false);
-        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
-        assert_eq!(first, 0);
-        assert_eq!(browser_asks(&pending, "tester").len(), 1);
-        assert!(browser_asks(&pending, "lead").is_empty());
-    }
+    fn model_merges_revisions_preserves_consequences_and_tracks_unknown_bulk_outcomes() {
+        let mut initial = agent("alpha", Some(Role::Main), None, Mode::Sandboxed);
+        initial.access.revision = 3;
+        initial
+            .access
+            .consequences
+            .insert("folders".into(), "Can grant folders.".into());
+        initial.access.warning = Some("Restart pending.".into());
+        let beta = agent("beta", Some(Role::Main), None, Mode::Sandboxed);
+        let gamma = agent("gamma", Some(Role::Main), None, Mode::Sandboxed);
 
-    #[test]
-    fn a_swarm_agent_is_found_by_the_swarms_list_or_kept_with_main_agents() {
-        let mut overview = overview();
-        // Without its tag, the swarms list still places it.
-        overview.agents[8].tags.clear();
-        // A swarm agent no swarm names, and a role this version does not know.
-        overview.agents[9].tags = vec!["swarm:".into()];
-        overview.swarms[0].members.pop();
-        overview.agents[6].role = Some(Role::Unknown);
-        let groups = groups(&overview, Filter::All);
-        assert_eq!(
-            names(&groups.swarms[0].members),
-            ["app-squad-coordinator", "app-squad-coder"]
-        );
-        assert_eq!(
-            names(&groups.main),
-            ["builder", "docs-site", "tester", "app-squad-reviewer"]
-        );
-        // A swarm the swarms read does not list has no initiator.
-        overview.swarms.clear();
-        let groups = super::groups(&overview, Filter::All);
-        assert_eq!(groups.swarms[0].initiator, None);
-    }
-
-    #[test]
-    fn filters_count_and_keep_their_agents() {
-        let overview = overview();
-        let agents = &overview.agents;
-        let counts: Vec<_> = Filter::ALL.iter().map(|f| f.count(agents)).collect();
-        assert_eq!(counts, [10, 4, 3, 1]);
-        let unsandboxed = groups(&overview, Filter::Unsandboxed);
-        assert_eq!(names(&unsandboxed.main), ["docs-site"]);
-        assert!(unsandboxed.orchestrators.is_empty() && unsandboxed.swarms.is_empty());
-        let browser = groups(&overview, Filter::Browser);
-        assert_eq!(names(&browser.orchestrators), ["lead"]);
-        assert_eq!(names(&browser.coordinators), ["outreach"]);
-        let named = matching(&overview, Filter::All, " SQUAD-C");
-        assert_eq!(
-            names(&named.swarms[0].members),
-            ["app-squad-coordinator", "app-squad-coder"]
-        );
-        assert!(named.main.is_empty() && named.orchestrators.is_empty());
-    }
-
-    #[test]
-    fn rows_say_who_the_agent_answers_to_and_what_it_reaches() {
-        let overview = overview();
-        let agent = |name: &str| overview.agents.iter().find(|a| a.name == name).unwrap();
-        assert_eq!(answers_to(agent("lead")), "answers to you");
-        assert_eq!(answers_to(agent("builder")), "under planner");
-        assert_eq!(reach_label(&agent("lead").reach), "every repository");
-        assert_eq!(reach_label(&agent("planner").reach), "3 repositories");
-        assert_eq!(reach_label(&agent("docs-site").reach), "1 repository");
-        assert_eq!(reach_label(&agent("tester").reach), "no repository");
-        assert_eq!(reach_label(&Reach::Unknown), "repositories not known");
-        assert_eq!(
-            (browsers(agent("docs-site")), secrets(agent("docs-site"))),
-            (1, 2)
-        );
-        assert_eq!(
-            role_label(agent("app-squad-coder").role.unwrap()),
-            "Swarm member"
-        );
-    }
-
-    #[test]
-    fn the_chain_above_an_agent_ends_at_the_owner_or_a_cycle() {
-        let mut overview = overview();
-        assert_eq!(
-            chain(&overview.agents, "app-squad-coder"),
-            ["app-squad-coordinator", "builder", "planner", "lead"]
-        );
-        assert!(chain(&overview.agents, "lead").is_empty());
-        assert!(chain(&overview.agents, "nobody").is_empty());
-        // A superior that is not listed is named, and the chain ends there.
-        overview.agents[6].superior = Some("gone".into());
-        assert_eq!(chain(&overview.agents, "tester"), ["gone"]);
-        // lead under planner under lead: each is named once.
-        overview.agents[0].superior = Some("planner".into());
-        assert_eq!(chain(&overview.agents, "builder"), ["planner", "lead"]);
-        assert_eq!(chain(&overview.agents, "lead"), ["planner"]);
-        overview.agents[6].superior = Some("tester".into());
-        assert!(chain(&overview.agents, "tester").is_empty());
-    }
-
-    #[test]
-    fn waiting_requests_split_by_who_decides_and_count_per_agent() {
-        let pending = requests("pending");
-        let (on_you, on_agent) = waiting(&pending);
-        let ids: Vec<_> = on_you.iter().map(|r| r.id).collect();
-        assert_eq!(ids, [21, 19]);
-        assert_eq!(on_agent[0].waits_on.as_deref(), Some("builder"));
-        assert_eq!(from_agents(&on_you), "2 requests from 2 agents");
-        assert_eq!(from_agents(&on_agent), "1 request from 1 agent");
-        let counts = asks_by_agent(&pending);
-        assert_eq!(counts.get("tester").copied().unwrap_or(0), 1);
-        assert_eq!(counts.get("builder").copied().unwrap_or(0), 0);
-        // Decided requests never count as waiting.
-        let all = requests("all");
-        let (on_you, on_agent) = waiting(&all);
-        assert_eq!(on_you.len() + on_agent.len(), 3);
-    }
-
-    #[test]
-    fn waits_and_decisions_read_in_words() {
-        let pending = requests("pending");
-        let now = now();
-        let has_duration = |text: &str, count: &str, unit: &str| {
-            let words: Vec<&str> = text
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect();
-            words.windows(2).any(|pair| pair == [count, unit])
-        };
-        let oldest_days = oldest_wait(&pending, &now).unwrap();
-        assert!(has_duration(&oldest_days, "8", "days"), "{oldest_days}");
-        assert_eq!(oldest_wait(&[], &now), None);
-        assert_eq!(asked(&pending[0], &now, false), "asked 12 minutes ago");
-        assert_eq!(asked(&pending[2], &now, false), "asked 18 Nov, 8 days ago");
-        assert_eq!(asked(&pending[1], &now, true), "asked 25 Nov");
-        let mut hours = pending[0].clone();
-        hours.requested_at = "2026-11-26T07:30:00Z".into();
-        assert_eq!(asked(&hours, &now, false), "asked 3 hours ago");
-        let oldest_hours = oldest_wait(&[hours], &now).unwrap();
-        assert!(has_duration(&oldest_hours, "3", "hours"), "{oldest_hours}");
-        let all = requests("all");
-        assert_eq!(decided_label(&all[3]), "approved by planner");
-        assert_eq!(decided_label(&all[4]), "refused by you");
-        assert_eq!(decided_label(&all[0]), "waiting");
-        assert_eq!(decided_at(&all[3], &now).as_deref(), Some("21 Nov 16:02"));
-        assert_eq!(decided_at(&all[0], &now), None);
-        // Dates are read in the viewer's offset.
-        let east = now.with_timezone(&FixedOffset::east_opt(10 * 3600).unwrap());
-        assert_eq!(decided_at(&all[4], &east).as_deref(), Some("17 Nov 15:30"));
-    }
-
-    #[test]
-    fn replies_replace_what_backbone_now_holds() {
         let mut model = Model {
-            overview: overview(),
-            pending: requests("pending"),
+            overview: Overview {
+                agents: vec![initial, beta, gamma],
+                swarms: Vec::new(),
+            },
+            overview_fresh: true,
             ..Model::default()
         };
-        let reply: AgentAccess = serde_json::from_str(include_str!(
-            "../../../../../roster/src/profiles/access/fixtures/agent-access.json"
-        ))
-        .unwrap();
-        assert!(model.apply_access(reply.clone()));
-        let tester = model.agent("tester").unwrap();
-        assert_eq!(tester.grants, reply.grants);
-        assert_eq!(browsers(tester), 1);
-        let unknown = AgentAccess {
-            name: "nobody".into(),
-            ..reply
-        };
-        let before = model.clone();
-        assert!(!model.apply_access(unknown));
-        assert_eq!(model, before);
 
-        let placed = Placed {
-            name: "tester".into(),
-            role: Role::Coordinator,
-            superior: Some("overseer".into()),
-        };
-        assert!(model.apply_placed(placed));
-        let tester = model.agent("tester").unwrap();
-        assert_eq!(tester.role, Some(Role::Coordinator));
+        // Older revision is ignored; same revision without consequences preserves shown sentences.
+        let older = complete_access("alpha", 2, Mode::Unsandboxed);
+        assert!(model.apply_access(older));
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 3);
+        assert_eq!(model.agent("alpha").unwrap().access.mode, Mode::Sandboxed);
+
+        let same_rev = complete_access("alpha", 3, Mode::Unsandboxed);
+        assert!(model.apply_access(same_rev));
+        let alpha_now = &model.agent("alpha").unwrap().access;
+        assert_eq!(alpha_now.mode, Mode::Unsandboxed);
         assert_eq!(
-            chain(&model.overview.agents, "tester"),
-            ["overseer", "lead"]
+            alpha_now.consequences.get("folders").map(String::as_str),
+            Some("Can grant folders.")
         );
-        assert!(!model.apply_placed(Placed {
-            name: "nobody".into(),
-            role: Role::Main,
-            superior: None,
-        }));
+        assert_eq!(alpha_now.warning.as_deref(), Some("Restart pending."));
 
-        // Who an agent acts as on GitHub, as Backbone's reply has it.
-        use agent_interface_roster::profiles::github_identity::{
-            Mode as GitHubMode, Source as From,
+        // apply_for with mismatched agent name or None marks record incomplete (read-only) without replacing it.
+        assert!(!model.apply_for("missing", None));
+        assert!(model.apply_for(
+            "beta",
+            Some(complete_access("wrong-name", 5, Mode::Unsandboxed))
+        ));
+        assert!(!model.agent("beta").unwrap().access.writable());
+
+        // Bulk results: succeeded updates, plain refusal leaves untouched, outcome_unknown marks read-only.
+        let refusal = |code: &str| Refusal {
+            code: code.into(),
+            message: "msg".into(),
+            reason: None,
+            capability: None,
+            reasons: Vec::new(),
         };
-        let personal = AgentGitHub {
-            mode: GitHubMode::Personal,
-            source: From::Override,
-        };
-        assert!(model.apply_github("tester", personal));
-        assert_eq!(model.agent("tester").unwrap().github, Some(personal));
-        assert!(!model.apply_github("nobody", personal));
-        assert_eq!(acts_as_label(personal), "As your account.");
+        assert!(outcome_unknown(&refusal("outcome_unknown")));
+        assert!(outcome_unknown(&refusal("internal")));
+        assert!(!outcome_unknown(&refusal("outside_authority")));
+
+        model.apply_bulk(&[
+            BulkResult {
+                agent: "alpha".into(),
+                ok: true,
+                access: Some(complete_access("alpha", 4, Mode::Sandboxed)),
+                revocation: None,
+                error: None,
+            },
+            BulkResult {
+                agent: "gamma".into(),
+                ok: false,
+                access: None,
+                revocation: None,
+                error: Some(refusal("outside_authority")),
+            },
+        ]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(model.agent("gamma").unwrap().access.writable());
+
+        model.apply_bulk(&[BulkResult {
+            agent: "gamma".into(),
+            ok: false,
+            access: None,
+            revocation: None,
+            error: Some(refusal("outcome_unknown")),
+        }]);
+        assert!(!model.agent("gamma").unwrap().access.writable());
+
+        // An outcome not known outweighs a record carried with it.
+        model.apply_bulk(&[BulkResult {
+            agent: "alpha".into(),
+            ok: false,
+            access: Some(complete_access("alpha", 9, Mode::Sandboxed)),
+            revocation: None,
+            error: Some(refusal("internal")),
+        }]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(!model.agent("alpha").unwrap().access.writable());
+
+        // read_overview keeps newer shown revisions for the same registration_id,
+        // but resets and reports `anew` when registration_id changes, and
+        // reports a name no longer listed (gamma), which may come back as
+        // another registration.
+        let mut stale_alpha = agent("alpha", Some(Role::Main), None, Mode::Unsandboxed);
+        stale_alpha.access.revision = 1;
+        let mut fresh_beta = agent("beta", Some(Role::Main), None, Mode::Sandboxed);
+        fresh_beta.registration_id = Some("reg-beta-2".into());
+        fresh_beta.access.revision = 1;
+
+        let (changed, anew) = model.read_overview(Overview {
+            agents: vec![stale_alpha, fresh_beta],
+            swarms: Vec::new(),
+        });
+        assert!(changed);
+        assert_eq!(anew, vec!["gamma", "beta"]);
+        assert_eq!(model.agent("alpha").unwrap().access.revision, 4);
+        assert!(model.agent("beta").unwrap().access.writable());
+
+        // Model::held checks unknown repository reach/access and unknown folder machine freshness.
+        let mut folder_agent = agent("delta", Some(Role::Main), None, Mode::Sandboxed);
+        folder_agent.machine = Some(Machine {
+            id: "m-local".into(),
+            name: "Local".into(),
+        });
+        folder_agent
+            .access
+            .execution_access
+            .grants
+            .push(grant_entry(
+                "g-unk",
+                Grant::Folder {
+                    machine: Some("m-remote".into()),
+                    machine_name: Some("Remote".into()),
+                    path: "/srv/data".into(),
+                    access: Access::Unknown,
+                    external_read_only: false,
+                },
+                GrantStatus::ActiveInLaunch,
+            ));
+        model.overview_fresh = false;
         assert_eq!(
-            acts_as_label(AgentGitHub {
-                mode: GitHubMode::Bot,
-                source: From::Default,
-            }),
-            "As the profile's GitHub App, the profile's default."
+            model.held(&folder_agent, false, "/srv/data"),
+            Some("Waiting for a fresh read.")
         );
-
-        let mut approved = model.pending[0].clone();
-        approved.state = RequestState::Approved;
-        model.apply_decided(approved.clone());
-        assert_eq!(model.pending.len(), 2);
-        assert_eq!(model.decided, None);
-        model.decided = Some(requests("all")[3..].to_vec());
-        let mut refused = model.pending[0].clone();
-        refused.state = RequestState::Refused;
-        model.apply_decided(refused.clone());
-        let decided = model.decided.as_ref().unwrap();
-        assert_eq!((decided[0].id, decided.len()), (refused.id, 3));
-        assert_eq!(model.pending.len(), 1);
-        // A reply still waiting stays with the waiting requests.
-        let mut still = model.pending[0].clone();
-        still.waits_on = None;
-        model.apply_decided(still);
-        assert_eq!(model.pending.len(), 1);
-        assert_eq!(model.pending[0].waits_on, None);
-
-        // A reach reply replaces the listed repositories.
-        let mut reply = AgentAccess {
-            name: "builder".into(),
-            ..AgentAccess::default()
-        };
-        reply.reach = Reach::Repositories {
-            items: vec![Reached {
-                repo: "example/app".into(),
-                access: Access::Write,
-                source: Source::OwnRepository,
-            }],
-        };
-        assert!(model.apply_access(reply));
+        model.overview_fresh = true;
+        // Proven on a different machine -> allowed when overview is fresh.
+        assert_eq!(model.held(&folder_agent, false, "/srv/data"), None);
+        // Same machine unknown folder -> held even when fresh.
+        folder_agent.machine = Some(Machine {
+            id: "m-remote".into(),
+            name: "Remote".into(),
+        });
         assert_eq!(
-            reach_label(&model.agent("builder").unwrap().reach),
-            "1 repository"
+            model.held(&folder_agent, false, "/srv/data"),
+            Some("This version can't change this.")
+        );
+        // Unknown reach holds any repository edit.
+        folder_agent.access.execution_access.reach = Reach::Unknown;
+        assert_eq!(
+            model.held(&folder_agent, true, "org/repo"),
+            Some("This version can't change this.")
+        );
+        // A read-only row of a known level holds the change too, saying why;
+        // a fresh read alone won't settle it.
+        folder_agent
+            .access
+            .execution_access
+            .grants
+            .push(grant_entry(
+                "g-pend",
+                Grant::Folder {
+                    machine: Some("m-remote".into()),
+                    machine_name: None,
+                    path: "/srv/old".into(),
+                    access: Access::Read,
+                    external_read_only: false,
+                },
+                GrantStatus::RevocationPending,
+            ));
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/old"),
+            Some("Waiting for its revocation to finish.")
+        );
+        let grants = &mut folder_agent.access.execution_access.grants;
+        grants.last_mut().unwrap().status = GrantStatus::Unknown;
+        assert_eq!(
+            model.held(&folder_agent, false, "/srv/old"),
+            Some("This version can't change this.")
         );
     }
 
     #[test]
-    fn requests_of_one_kind_from_one_agent_share_a_card() {
-        let mut pending = requests("pending");
-        let mut second = pending[2].clone();
-        second.id = 22;
-        second.grant = Grant::Repository {
-            repo: "example/site".into(),
-            access: Access::Read,
+    fn existing_secrets_deduplicates_peer_secrets_and_changeable_rejects_unwritable_records() {
+        // existing_secrets excludes target's own secrets, unknown-machine secrets,
+        // deduplicates across peers, and sorts by label.
+        let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
+        target.machine = Some(Machine {
+            id: "m1".into(),
+            name: "Box".into(),
+        });
+        let held_var = Grant::SecretVariable {
+            machine: Some("m1".into()),
+            machine_name: Some("Box".into()),
+            name: "ALREADY_HELD".into(),
         };
-        pending.push(second);
-        // Another kind from the same agent has its own card.
-        let mut docker = pending[2].clone();
-        docker.id = 23;
-        docker.grant = Grant::Docker {
-            machine: None,
-            machine_name: None,
-        };
-        pending.push(docker);
-        // So does a request for another browser.
-        let mut browser = pending[0].clone();
-        browser.id = 24;
-        browser.grant = Grant::Browser {
-            machine: Some("5f2c9e0d1b7a4e38".into()),
-            machine_name: None,
-            browser: Some("telegram".into()),
-        };
-        pending.push(browser);
-        let (on_you, _) = waiting(&pending);
-        let cards = cards(&on_you);
-        let ids: Vec<Vec<i64>> = cards
-            .iter()
-            .map(|card| card.iter().map(|r| r.id).collect())
-            .collect();
-        assert_eq!(ids, [vec![21], vec![19, 22], vec![23], vec![24]]);
-        assert_eq!(
-            phrase(&cards[1]),
-            ("asks to read 2 repositories".into(), None)
-        );
-        // A browser request names the browser.
-        assert_eq!(
-            phrase(&cards[0]),
-            ("asks to use".into(), Some("youtube".into()))
-        );
-        assert_eq!(
-            phrase(&[&pending[1]]),
-            ("asks to read".into(), Some("example/library".into()))
-        );
-        assert_eq!(
-            machine(&pending[0].grant).and_then(|(_, name)| name),
-            Some("laptop")
-        );
-        let mut secrets = pending[1].clone();
-        secrets.grant = Grant::SecretVariable {
-            machine: None,
-            machine_name: None,
-            name: "KEY".into(),
-        };
-        assert_eq!(
-            phrase(&[&secrets]),
-            ("asks for the secret".into(), Some("KEY".into()))
-        );
-        assert_eq!(phrase(&[&secrets, &secrets]).0, "asks for 2 secrets");
-    }
+        target.access.execution_access.grants.push(grant_entry(
+            "g1",
+            held_var.clone(),
+            GrantStatus::ActiveInLaunch,
+        ));
 
-    #[test]
-    fn approving_what_an_agent_already_reaches_is_said_to_change_nothing() {
-        let overview = overview();
-        let agent = |name: &str| overview.agents.iter().find(|a| a.name == name).unwrap();
-        let pending = requests("pending");
-        // lead reads every repository.
-        assert_eq!(
-            not_needed(agent("lead"), &[&pending[2]]).as_deref(),
-            Some(
-                "lead is an orchestrator now, and orchestrators read every repository. Approving changes nothing."
-            )
-        );
-        // builder already reads example/library through a grant.
-        let mut library = pending[1].clone();
-        library.agent = "builder".into();
-        assert_eq!(
-            not_needed(agent("builder"), &[&library]).as_deref(),
-            Some("builder already reaches this repository. Approving changes nothing.")
-        );
-        // Writing it is more than it has; the browser is not a repository.
-        library.grant = Grant::Repository {
-            repo: "example/library".into(),
-            access: Access::Write,
-        };
-        assert_eq!(not_needed(agent("builder"), &[&library]), None);
-        assert_eq!(not_needed(agent("tester"), &[&pending[0]]), None);
-        // An orchestrator's write is only needless where it already writes.
-        let mut write = pending[2].clone();
-        write.grant = Grant::Repository {
-            repo: "example/platform".into(),
-            access: Access::Write,
-        };
-        assert_eq!(
-            not_needed(agent("lead"), &[&write]).as_deref(),
-            Some("lead already reaches this repository. Approving changes nothing.")
-        );
-        write.grant = Grant::Repository {
-            repo: "example/app".into(),
-            access: Access::Write,
-        };
-        assert_eq!(not_needed(agent("lead"), &[&write]), None);
-    }
+        let mut peer_a = agent("peer-a", Some(Role::Main), None, Mode::Sandboxed);
+        peer_a.access.execution_access.grants = vec![
+            grant_entry("pa1", held_var, GrantStatus::ActiveInLaunch),
+            grant_entry(
+                "pa2",
+                Grant::SecretVariable {
+                    machine: Some("m1".into()),
+                    machine_name: None,
+                    name: "ZETA_TOKEN".into(),
+                },
+                GrantStatus::Configured,
+            ),
+            grant_entry(
+                "pa3",
+                Grant::SecretVariable {
+                    machine: Some("   ".into()),
+                    machine_name: None,
+                    name: "NO_MACHINE".into(),
+                },
+                GrantStatus::Configured,
+            ),
+            grant_entry(
+                "pa4",
+                Grant::SecretFile {
+                    machine: Some("m2".into()),
+                    machine_name: Some("Remote".into()),
+                    path: "/etc/key.pem".into(),
+                },
+                GrantStatus::ActiveInLaunch,
+            ),
+        ];
+        let mut peer_b = agent("peer-b", Some(Role::Main), None, Mode::Sandboxed);
+        peer_b.access.execution_access.grants.push(grant_entry(
+            "pb1",
+            Grant::SecretVariable {
+                machine: Some("m1".into()),
+                machine_name: Some("Box".into()),
+                name: "ZETA_TOKEN".into(),
+            },
+            GrantStatus::ActiveInLaunch,
+        ));
 
-    #[test]
-    fn reading_and_writing_are_asked_on_separate_cards() {
-        let pending = requests("pending");
-        let mut write = pending[2].clone();
-        write.id = 24;
-        write.grant = Grant::Repository {
-            repo: "example/b".into(),
-            access: Access::Write,
-        };
-        let refs = [&pending[2], &write];
-        let cards = cards(&refs);
-        assert_eq!(cards.len(), 2);
-        assert_eq!(phrase(&cards[1]).0, "asks to write");
-    }
-
-    #[test]
-    fn repository_names_match_without_case() {
-        let overview = overview();
-        let builder = overview
-            .agents
-            .iter()
-            .find(|a| a.name == "builder")
-            .unwrap();
-        let mut asked = requests("pending")[1].clone();
-        asked.grant = Grant::Repository {
-            repo: "Example/Library".into(),
-            access: Access::Read,
-        };
-        assert!(not_needed(builder, &[&asked]).is_some());
-    }
-
-    #[test]
-    fn the_keys_move_through_cards_in_the_drawn_order() {
-        let mut pending = requests("pending");
-        let mut second = pending[2].clone();
-        second.id = 22;
-        second.grant = Grant::Repository {
-            repo: "example/site".into(),
-            access: Access::Read,
-        };
-        pending.push(second);
-        // On the owner first, then on an agent; lead's two reads share one.
+        let offered = existing_secrets(&[target.clone(), peer_a, peer_b], &target);
         assert_eq!(
-            card_order(&pending, None),
-            [vec![21], vec![19, 22], vec![20]]
+            offered.iter().map(secret_label).collect::<Vec<_>>(),
+            vec!["/etc/key.pem", "ZETA_TOKEN"]
         );
-        assert_eq!(card_order(&pending, Some("lead")), [vec![19, 22]]);
-        assert!(card_order(&pending, Some("nobody")).is_empty());
-    }
 
-    #[test]
-    fn requests_on_different_machines_have_their_own_cards() {
-        let pending = requests("pending");
-        let docker = |id: i64, machine: &str| {
-            let mut request = pending[0].clone();
-            request.id = id;
-            request.grant = Grant::Docker {
-                machine: Some(machine.into()),
+        // changeable rejects empty IDs, unreadable grants, pending statuses, and unwritable records.
+        let ok_entry = grant_entry(
+            "g-ok",
+            Grant::Docker {
+                machine: None,
                 machine_name: None,
-            };
-            request
-        };
-        let (a, b, c) = (docker(30, "aa"), docker(31, "bb"), docker(32, "aa"));
-        let cards = cards(&[&a, &b, &c]);
-        let ids: Vec<Vec<i64>> = cards
-            .iter()
-            .map(|card| card.iter().map(|r| r.id).collect())
-            .collect();
-        assert_eq!(ids, [vec![30, 32], vec![31]]);
-    }
-
-    #[test]
-    fn every_repository_grant_has_a_github_line_to_take_it_away() {
-        let mut overview = overview();
-        let row = |rows: &[GithubRow], repo: &str| {
-            rows.iter().find(|row| row.repo == repo).cloned().unwrap()
-        };
-        // lead reads every repository, so its read grant is not in its reach.
-        let lead = &mut overview.agents[0];
-        lead.grants.push(Grant::Repository {
-            repo: "example/x".into(),
-            access: Access::Read,
-        });
-        let rows = github_rows(lead);
-        assert_eq!(rows.len(), 2);
-        let read = row(&rows, "example/x");
-        assert_eq!((read.source, read.access), (Source::Grant, Access::Read));
-        assert!(read.grant.is_some());
-        // A grant on its own repository, named in another case, shows on
-        // that line, which keeps its source.
-        let builder = &mut overview.agents[4];
-        builder.grants.push(Grant::Repository {
-            repo: "Example/App".into(),
-            access: Access::Read,
-        });
-        let rows = github_rows(builder);
-        assert_eq!(rows.len(), 2);
-        let own = row(&rows, "example/app");
-        assert_eq!(own.source, Source::OwnRepository);
-        assert_eq!(
-            own.grant,
-            Some(Grant::Repository {
-                repo: "Example/App".into(),
-                access: Access::Read,
-            })
+            },
+            GrantStatus::ActiveInLaunch,
         );
-        // A coordinator's read grant on a team repository stays a role line.
-        let planner = &mut overview.agents[2];
-        planner.grants.push(Grant::Repository {
-            repo: "example/site".into(),
-            access: Access::Read,
+        let pending_entry = grant_entry(
+            "g-pend",
+            ok_entry.grant.clone(),
+            GrantStatus::RevocationPending,
+        );
+        let empty_id = grant_entry("", ok_entry.grant.clone(), GrantStatus::ActiveInLaunch);
+        let unreadable = grant_entry("g-unk", Grant::Unknown, GrantStatus::ActiveInLaunch);
+        assert!(changeable(&target, &ok_entry));
+        assert!(!changeable(&target, &pending_entry));
+        assert!(!changeable(&target, &empty_id));
+        assert!(!changeable(&target, &unreadable));
+
+        target.access.mark_incomplete();
+        assert!(!changeable(&target, &ok_entry));
+    }
+
+    #[test]
+    fn github_rows_and_machine_chips_summarize_reach_beyond_grants() {
+        let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
+        target.machine = Some(Machine {
+            id: "m1".into(),
+            name: "Box".into(),
         });
-        let rows = github_rows(planner);
-        assert_eq!(rows.len(), 3);
-        let team = row(&rows, "example/site");
-        assert_eq!(team.source, Source::Role);
-        assert!(team.grant.is_some());
-        // A line its role gives without a grant has nothing to take away.
-        assert!(row(&rows, "example/app").grant.is_none());
-    }
 
-    #[test]
-    fn a_newer_request_joining_a_card_keeps_its_key() {
-        let mut pending = requests("pending");
-        let before = card_order(&pending, Some("lead"));
-        let mut newer = pending[2].clone();
-        newer.id = 40;
-        newer.grant = Grant::Repository {
-            repo: "example/site".into(),
-            access: Access::Read,
+        // grant_machine_chip_label hides matching machine and shows differing machine.
+        assert_eq!(grant_machine_chip_label(None, None, &target), None);
+        assert_eq!(
+            grant_machine_chip_label(Some("m1"), Some("Box"), &target),
+            None
+        );
+        assert_eq!(
+            grant_machine_chip_label(Some("m2"), Some("Remote"), &target).as_deref(),
+            Some("Remote")
+        );
+
+        // github_rows matches grants case-insensitively, reports `beyond` reach from own repo and profile reach,
+        // and appends grants omitted from reach items.
+        target.access.execution_access = ExecutionAccess {
+            grants: vec![
+                grant_entry(
+                    "gr1",
+                    Grant::Repository {
+                        repo: "Org/Alpha".into(),
+                        access: RepositoryAccess::Read,
+                    },
+                    GrantStatus::ActiveInLaunch,
+                ),
+                grant_entry(
+                    "gr2",
+                    Grant::Repository {
+                        repo: "org/beta".into(),
+                        access: RepositoryAccess::Read,
+                    },
+                    GrantStatus::ActiveInLaunch,
+                ),
+            ],
+            reach: Reach::Profile {
+                items: vec![Reached {
+                    repo: "org/alpha".into(),
+                    access: RepositoryAccess::Write,
+                    source: Source::OwnRepository,
+                }],
+            },
         };
-        // The newest request comes first.
-        pending.insert(0, newer);
-        let after = card_order(&pending, Some("lead"));
-        assert_eq!(after, [vec![40, 19]]);
-        assert_eq!(card_key(&after[0]), card_key(&before[0]));
+        let rows = github_rows(&target);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].repo, "org/alpha");
+        assert_eq!(
+            rows[0].beyond,
+            Some((RepositoryAccess::Write, "as its own repository"))
+        );
+        assert_eq!(rows[1].repo, "org/beta");
+        assert_eq!(
+            rows[1].beyond,
+            Some((
+                RepositoryAccess::ReadIssues,
+                "through the profile-wide reach"
+            ))
+        );
     }
 
     #[test]
-    fn a_machine_chip_never_shows_a_machine_id() {
-        let label = |id, name| machine_label("this Mac", "aa", id, name);
-        assert_eq!(label(Some("aa"), Some("laptop")), "this Mac");
-        assert_eq!(label(None, None), "this Mac");
-        assert_eq!(label(Some("bb"), Some("build-box")), "build-box");
-        assert_eq!(label(Some("0d9e8f7a6b5c4d3e"), None), "another machine");
-    }
-
-    #[test]
-    fn cards_keeps_unknown_grants_singleton_and_preserves_first_seen_order() {
-        let mut pending = requests("pending");
-        let mut u1 = pending[0].clone();
-        u1.id = 901;
-        u1.agent = "tester".into();
-        u1.state = RequestState::Pending;
-        u1.grant = Grant::Unknown;
-        let mut u2 = u1.clone();
-        u2.id = 902;
-        pending.push(u1);
-        pending.push(u2);
-        let refs: Vec<&Request> = pending
-            .iter()
-            .filter(|r| r.state == RequestState::Pending)
-            .collect();
-        let grouped = cards(&refs);
-        let unknown_cards: Vec<Vec<i64>> = grouped
-            .iter()
-            .filter(|c| matches!(c[0].grant, Grant::Unknown))
-            .map(|c| c.iter().map(|r| r.id).collect())
-            .collect();
-        assert_eq!(unknown_cards, [vec![901], vec![902]]);
-        let counts = asks_by_agent(&pending);
-        assert_eq!(counts.get("tester").copied().unwrap_or(0), 3);
+    fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
+        use super::super::agents::{Fold, fold_summary};
+        let folder = |path: &str, access| Grant::Folder {
+            machine: None,
+            machine_name: None,
+            path: path.into(),
+            access,
+            external_read_only: false,
+        };
+        let summary = |agent: &Agent| {
+            fold_summary(Fold::Folders, agent, &Model::default())
+                .unwrap()
+                .0
+        };
+        let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        assert_eq!(summary(&sandboxed), "Only its own folder");
+        let mut loose = agent("loose", None, None, Mode::Unsandboxed);
+        assert_eq!(summary(&loose), "No folder grants");
+        loose.access.execution_access.grants = vec![
+            grant_entry(
+                "g1",
+                folder("/srv/a", Access::Read),
+                GrantStatus::RecordedOnly,
+            ),
+            grant_entry(
+                "g2",
+                folder("/srv/b", Access::Write),
+                GrantStatus::ActiveInLaunch,
+            ),
+            grant_entry(
+                "g3",
+                folder("/srv/c", Access::Unknown),
+                GrantStatus::RevocationPending,
+            ),
+            grant_entry(
+                "g4",
+                folder("/srv/d", Access::Write),
+                GrantStatus::Configured,
+            ),
+        ];
+        assert_eq!(
+            summary(&loose),
+            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
+             /srv/d (write · next launch)"
+        );
     }
 }

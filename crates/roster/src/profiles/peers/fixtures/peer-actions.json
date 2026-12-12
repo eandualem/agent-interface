@@ -8,14 +8,100 @@
       "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
       "display_name": null,
       "direction": "outgoing",
+      "requested_at": "2026-11-21T13:00:00Z",
       "expires_at": "2026-11-28T12:00:00Z",
+      "answered_at": null,
       "state": "pending",
-      "generation": null
+      "generation": null,
+      "delivery": {
+        "state": "sending",
+        "code": null,
+        "retry_at": null
+      },
+      "local_name": null
     }
+  },
+  "requester_retrying_refused": {
+    "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+    "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "display_name": null,
+    "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
+    "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": null,
+    "state": "pending",
+    "generation": null,
+    "delivery": {
+      "state": "retrying",
+      "code": "unauthorized",
+      "retry_at": "2026-11-21T12:00:30Z"
+    },
+    "local_name": null
+  },
+  "requester_retrying_unreachable": {
+    "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+    "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "display_name": null,
+    "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
+    "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": null,
+    "state": "pending",
+    "generation": null,
+    "delivery": {
+      "state": "retrying",
+      "code": "unreachable",
+      "retry_at": "2026-11-21T12:00:30Z"
+    },
+    "local_name": null
+  },
+  "requester_sent": {
+    "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+    "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "display_name": null,
+    "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
+    "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": null,
+    "state": "pending",
+    "generation": null,
+    "delivery": {
+      "state": "sent",
+      "code": null,
+      "retry_at": null
+    },
+    "local_name": null
+  },
+  "withdraw": {
+    "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+    "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "display_name": null,
+    "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
+    "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": "2026-11-21T14:00:00Z",
+    "state": "withdrawn",
+    "generation": null,
+    "delivery": null,
+    "local_name": null
+  },
+  "recipient_after_withdraw": {
+    "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
+    "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+    "display_name": "Second peer",
+    "direction": "incoming",
+    "requested_at": "2026-11-21T13:00:04Z",
+    "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": "2026-11-21T14:00:02Z",
+    "state": "withdrawn",
+    "generation": null,
+    "delivery": null,
+    "local_name": null
   },
   "accept": {
     "request": {
-      "action": "accept"
+      "action": "accept",
+      "local_name": "Second peer (work)"
     },
     "response": {
       "invitation": {
@@ -23,9 +109,13 @@
         "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
         "display_name": "Second peer",
         "direction": "incoming",
+        "requested_at": "2026-11-21T13:00:04Z",
         "expires_at": "2026-11-28T12:00:00Z",
+        "answered_at": "2026-11-21T14:00:00Z",
         "state": "accepted",
-        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a"
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a",
+        "delivery": null,
+        "local_name": "Second peer (work)"
       },
       "connection": {
         "connection": {
@@ -37,7 +127,11 @@
         "gates": {
           "incoming": "review",
           "outgoing": "review"
-        }
+        },
+        "last_message_at": null,
+        "ended_at": null,
+        "ended_by": null,
+        "local_name": "Second peer (work)"
       }
     }
   },
@@ -51,9 +145,13 @@
         "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
         "display_name": "Second peer",
         "direction": "incoming",
+        "requested_at": "2026-11-21T13:00:04Z",
         "expires_at": "2026-11-28T12:00:00Z",
+        "answered_at": "2026-11-21T14:00:00Z",
         "state": "declined",
-        "generation": null
+        "generation": null,
+        "delivery": null,
+        "local_name": null
       },
       "connection": null
     }
@@ -63,18 +161,26 @@
     "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
     "display_name": null,
     "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
     "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": "2026-11-21T14:00:02Z",
     "state": "declined",
-    "generation": null
+    "generation": null,
+    "delivery": null,
+    "local_name": null
   },
   "requester_after_expiry": {
     "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
     "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
     "display_name": null,
     "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
     "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": null,
     "state": "expired",
-    "generation": null
+    "generation": null,
+    "delivery": null,
+    "local_name": null
   },
   "gate": {
     "request": {
@@ -91,7 +197,11 @@
       "gates": {
         "incoming": "auto",
         "outgoing": "review"
-      }
+      },
+      "last_message_at": "2026-11-21T12:03:00Z",
+      "ended_at": null,
+      "ended_by": null,
+      "local_name": null
     }
   },
   "pass_message": {
@@ -172,7 +282,11 @@
     "gates": {
       "incoming": "auto",
       "outgoing": "review"
-    }
+    },
+    "last_message_at": "2026-11-21T12:03:00Z",
+    "ended_at": "2026-11-21T12:30:00Z",
+    "ended_by": "local",
+    "local_name": null
   },
   "disconnect_confirmed": {
     "connection": {
@@ -184,16 +298,24 @@
     "gates": {
       "incoming": "auto",
       "outgoing": "review"
-    }
+    },
+    "last_message_at": "2026-11-21T12:03:00Z",
+    "ended_at": "2026-11-21T12:30:00Z",
+    "ended_by": "local",
+    "local_name": null
   },
   "requester_after_accept": {
     "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5e",
     "peer_id": "v1:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
     "display_name": null,
     "direction": "outgoing",
+    "requested_at": "2026-11-21T13:00:00Z",
     "expires_at": "2026-11-28T12:00:00Z",
+    "answered_at": "2026-11-21T14:00:02Z",
     "state": "accepted",
-    "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a"
+    "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c6a",
+    "delivery": null,
+    "local_name": null
   },
   "pass_outgoing": {
     "request": {
@@ -239,6 +361,47 @@
       "revision": 1,
       "local_agent": "main",
       "decided_at": "2026-11-21T12:05:00Z"
+    }
+  },
+  "rename": {
+    "request": {
+      "local_name": "Second peer (work)"
+    },
+    "response": {
+      "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+      "local_name": "Second peer (work)"
+    }
+  },
+  "rename_cleared": {
+    "request": {
+      "local_name": null
+    },
+    "response": {
+      "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+      "local_name": null
+    }
+  },
+  "remove_refusals": {
+    "pending": {
+      "detail": {
+        "code": "conflict",
+        "message": "this request still waits for its answer: decline or withdraw it first",
+        "reason": "pending"
+      }
+    },
+    "accepted": {
+      "detail": {
+        "code": "conflict",
+        "message": "this request was accepted: it is removed with its connection",
+        "reason": "accepted"
+      }
+    },
+    "not_disconnected": {
+      "detail": {
+        "code": "conflict",
+        "message": "only a disconnected connection is removed: this one is connected, or its disconnect is not settled yet",
+        "reason": "not_disconnected"
+      }
     }
   }
 }

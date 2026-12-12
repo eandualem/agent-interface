@@ -39,7 +39,7 @@ pub struct Workspace {
     /// Optional named native icon, which takes precedence over `icon`.
     pub symbol: Option<String>,
     /// Optional stable provider profile ID. None is a workspace without a profile:
-    /// terminals and any existing Artifacts panes, no Agent Backbone.
+    /// terminals only, no Agent Backbone.
     /// This is a lookup key, never an authenticated connection or credential.
     pub profile_id: Option<String>,
     /// Tabs in saved order.
@@ -147,6 +147,9 @@ pub struct View {
     pub section: Option<AgentSection>,
     /// Durable registration captured for a profile-bound agent view.
     pub registration_id: Option<String>,
+    /// The feed a Workspace view was left on; none for every other kind, and
+    /// none means Waiting on You.
+    pub feed: Option<Feed>,
 }
 
 impl View {
@@ -157,6 +160,7 @@ impl View {
             agent: None,
             section: None,
             registration_id: None,
+            feed: None,
         }
     }
 
@@ -167,15 +171,35 @@ impl View {
             agent: Some(name),
             section,
             registration_id: None,
+            feed: None,
+        }
+    }
+
+    /// Whether `other` is this view, whichever feed it shows.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.agent == other.agent
+            && self.section == other.section
+            && self.registration_id == other.registration_id
+    }
+
+    /// Whether two panes hold the same view, or both none, whichever feed
+    /// each shows.
+    pub fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.is_same(b),
+            (a, b) => a.is_none() && b.is_none(),
         }
     }
 
     /// Whether the agent and section fit the kind: only an agent view names an
-    /// agent, and it alone may open on a section.
+    /// agent, and it alone may open on a section; only a Workspace view has a
+    /// feed.
     pub fn is_valid(&self) -> bool {
         let agent = self.kind == ViewKind::Agent;
         agent == self.agent.is_some()
             && (agent || self.section.is_none())
+            && (self.kind == ViewKind::Reports || self.feed.is_none())
             && self.registration_id.as_ref().is_none_or(|id| {
                 agent
                     && id.len() == 32
@@ -189,7 +213,7 @@ impl View {
 /// The views a pane can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
-    /// Agents by repository, with their states.
+    /// Agents by folder, tag, swarm or machine, with their states.
     Team,
     /// Token usage by agent.
     Usage,
@@ -197,25 +221,24 @@ pub enum ViewKind {
     Activity,
     /// Every skill an agent can load, by where it lives, team-wide.
     Skills,
-    /// One agent: its state, rules, connections, skills, policies and usage.
+    /// One agent: its state, connections, skills, policies and usage.
     Agent,
     /// The layers a brief is built from, team-wide.
     Policies,
     /// What each tag gives the agents that carry it.
     Tags,
-    /// Authored progress updates and retained answers.
+    /// The Workspace pane: Waiting on You, Responses, Plans, Documents,
+    /// Sheets and Interactions.
     Reports,
     /// Conversations with other Backbone profiles.
     Connections,
-    /// Locally published HTML documents.
-    Artifacts,
-    /// What each agent may reach, and the requests for more.
+    /// What each agent and browser may reach.
     Access,
 }
 
 impl ViewKind {
-    /// Every kind, in the order the new-pane chooser lists them.
-    pub const ALL: [Self; 11] = [
+    /// Every kind, for reading a saved name.
+    pub const ALL: [Self; 10] = [
         Self::Skills,
         Self::Policies,
         Self::Tags,
@@ -225,7 +248,6 @@ impl ViewKind {
         Self::Agent,
         Self::Reports,
         Self::Connections,
-        Self::Artifacts,
         Self::Access,
     ];
 
@@ -241,7 +263,6 @@ impl ViewKind {
             Self::Tags => "tags",
             Self::Reports => "reports",
             Self::Connections => "connections",
-            Self::Artifacts => "artifacts",
             Self::Access => "access",
         }
     }
@@ -252,14 +273,59 @@ impl ViewKind {
     }
 }
 
+/// The feeds of the Workspace view: its bar's five in order, then
+/// Interactions, which the bar does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// Decisions waiting for the person's answer.
+    Waiting,
+    /// Answers to questions asked of an agent.
+    Responses,
+    /// Where each agent is heading.
+    Plans,
+    /// Authored documents.
+    Documents,
+    /// Tables agents keep up to date.
+    Sheets,
+    /// Conversations with each agent.
+    Interactions,
+}
+
+impl Feed {
+    /// Every feed, in order.
+    pub const ALL: [Self; 6] = [
+        Self::Waiting,
+        Self::Responses,
+        Self::Plans,
+        Self::Documents,
+        Self::Sheets,
+        Self::Interactions,
+    ];
+
+    /// The saved name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Responses => "responses",
+            Self::Plans => "plans",
+            Self::Documents => "documents",
+            Self::Sheets => "sheets",
+            Self::Interactions => "interactions",
+        }
+    }
+
+    /// The feed with this saved name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feed| feed.as_str() == name)
+    }
+}
+
 /// The sections of one agent's view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentSection {
     /// Its state, work and held messages.
     #[default]
     Overview,
-    /// What its CLI lets it do without asking.
-    Permissions,
     /// GitHub, sources and other connections.
     Connections,
     /// The skills it loads, and why each reaches it.
@@ -272,9 +338,8 @@ pub enum AgentSection {
 
 impl AgentSection {
     /// Every section, in tab order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Overview,
-        Self::Permissions,
         Self::Connections,
         Self::Skills,
         Self::Policies,
@@ -285,7 +350,6 @@ impl AgentSection {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Overview => "overview",
-            Self::Permissions => "permissions",
             Self::Connections => "connections",
             Self::Skills => "skills",
             Self::Policies => "policies",

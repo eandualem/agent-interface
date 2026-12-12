@@ -1,6 +1,6 @@
 //! The conversation beside an authored record. Every reader shows this one
-//! component: a pill while closed, a card with a thread and a message box
-//! while open.
+//! component: a "Chat" button in its reader's toolbar that opens and closes a
+//! card with a thread and a message box.
 //!
 //! When Agent Backbone keeps the record's conversation, the thread is the
 //! stored one: the owner's and agents' messages and the record's own events,
@@ -38,12 +38,14 @@ use crate::desktop::name::{NameEvent, NameField, PastedImages};
 mod attachments;
 mod history;
 mod images;
+/// Image reading shared with Notes.
+pub(in crate::desktop) use images::{
+    Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
+    sources as image_sources, still as image_still,
+};
 mod render;
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-use attachments::{images_busy, kept_images};
 
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +179,7 @@ pub(super) struct Conversation {
     wanted_images: HashSet<String>,
     /// The image shown at full size over the window, which opening counts,
     /// and its focus.
-    viewing: Option<images::Viewing>,
+    viewing: Option<images::Shown>,
     viewing_generation: u64,
     /// Whether the full view is being read, and the image chosen since,
     /// read next: one read at a time, only the latest choice waiting.
@@ -222,6 +224,64 @@ impl ImageCover {
     pub fn covers(window: gpui::WindowId, cx: &App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|cover| cover.0.contains(&window))
+    }
+}
+
+/// The windows a quick view or Settings covers in this frame, each with the
+/// visibility of the quick view's own pane when one covers it alone, and
+/// where it lies when only part of the window is covered. No thread behind
+/// the cover counts as read; one in that pane still does.
+#[derive(Default)]
+pub struct ReadCover(HashMap<gpui::WindowId, Cover>);
+
+/// Where a panel over part of a window lies as last measured, none until it
+/// is: asked when a read is decided, after the frame that measured it.
+pub type Lies = Rc<dyn Fn() -> Option<gpui::Bounds<gpui::Pixels>>>;
+
+/// A quick view or Settings over a window: the visibility of the quick
+/// view's own pane when it alone covers, and where it lies when it covers
+/// only part of the window.
+type Cover = (Option<Rc<Cell<bool>>>, Option<Lies>);
+
+impl gpui::Global for ReadCover {}
+
+impl ReadCover {
+    /// Note whether a quick view or Settings covers `window`, the
+    /// visibility of the quick view's pane when it alone covers, and the
+    /// part of the window it covers, none for all of it; a window that goes
+    /// passes `false`.
+    pub fn set(
+        window: gpui::WindowId,
+        covered: bool,
+        except: Option<Rc<Cell<bool>>>,
+        over: Option<Lies>,
+        cx: &mut App,
+    ) {
+        let covers = &mut cx.default_global::<Self>().0;
+        if covered {
+            covers.insert(window, (except, over));
+        } else {
+            covers.remove(&window);
+        }
+    }
+
+    /// Whether a conversation in `window`, in the pane whose visibility is
+    /// `visible`, whose thread was last drawn at `area`, is covered.
+    pub fn covers(
+        window: gpui::WindowId,
+        visible: &Rc<Cell<bool>>,
+        area: Option<gpui::Bounds<gpui::Pixels>>,
+        cx: &App,
+    ) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|cover| cover.0.get(&window))
+            .is_some_and(|(above, over)| {
+                !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible))
+                    && over
+                        .as_ref()
+                        .and_then(|over| over().zip(area))
+                        .is_none_or(|(over, area)| over.intersects(&area))
+            })
     }
 }
 
@@ -437,7 +497,7 @@ const OWN_LINES: usize = 6;
 const OWN_LINE_CHARS: usize = 32;
 
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for the pill's count.
+/// replies, and slowly while closed, for its button's count.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -501,7 +561,10 @@ impl Conversation {
         conversation.agents = agents;
         conversation.visible = visible;
         conversation.agent = item.author.clone();
-        conversation.anchor = Some(format!("#{}", item.id));
+        conversation.anchor = Some(match item.content {
+            ReportContent::Document(_) => format!("rev #{}", item.id),
+            _ => format!("#{}", item.id),
+        });
         let feedback =
             feedback::Client::new(connection.clone(), connection.identity(), item.clone())
                 .expect("original record binding");
@@ -879,6 +942,22 @@ impl Conversation {
         self.field.read(cx).value()
     }
 
+    #[cfg(test)]
+    pub(super) fn submit_draft(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text, cx);
+            cx.emit(NameEvent::Save);
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn not_sent_message(&self, index: usize) -> Option<&str> {
+        match &self.messages.get(index)?.delivery {
+            Delivery::NotSent(message) => Some(message.as_str()),
+            _ => None,
+        }
+    }
+
     /// The text of message `index`.
     pub fn text(&self, index: usize) -> &str {
         &self.messages[index].text
@@ -962,7 +1041,7 @@ impl Conversation {
         Some(sleep)
     }
 
-    /// The person can see this conversation's pill or panel.
+    /// The person can see this conversation's button or panel.
     fn shown(&self) -> bool {
         self.active && self.visible.get()
     }
@@ -1140,7 +1219,11 @@ impl Conversation {
 
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
-        let covered = self.viewing.is_some() || ImageCover::covers(self.window_id, cx);
+        // Where the thread was last painted, none before it is.
+        let area = Some(self.scroll.bounds()).filter(|area| area.size.height > px(0.));
+        let covered = self.viewing.is_some()
+            || ImageCover::covers(self.window_id, cx)
+            || ReadCover::covers(self.window_id, &self.visible, area, cx);
         if !(self.open && self.shown()) || covered {
             return;
         }
@@ -1474,11 +1557,15 @@ impl Conversation {
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
         }
+        // Closed from its reader's toolbar, the keys stay where they are.
+        let inside = self.has_focus(window, cx) || self.viewer_focus.is_focused(window);
         match self.return_focus.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => window.blur(cx),
+            Some(focus) if inside => window.focus(&focus, cx),
+            // Blurred, the window would take no shortcut until a click.
+            None if inside => window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx),
+            _ => {}
         }
-        if let Some(surface) = &self.surface {
+        if inside && let Some(surface) = &self.surface {
             surface.borrow().focus();
         }
         cx.notify();
@@ -1779,13 +1866,6 @@ fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) 
     height > px(0.) && offset + maximum <= px(1.)
 }
 
-/// Seconds since the epoch for an RFC 3339 time.
-fn epoch(text: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|time| time.timestamp_millis() as f64 / 1000.0)
-}
-
 /// What becomes of a message written before Backbone first answered.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
@@ -1825,7 +1905,3 @@ fn interaction_recipient(
         .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
         .cloned()
 }
-
-#[cfg(test)]
-#[path = "perf_r2_load3.rs"]
-mod perf_r2_load3;

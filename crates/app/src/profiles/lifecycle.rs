@@ -48,6 +48,7 @@ impl Operation {
     }
 
     /// Restore under the current caller, however the app was launched this time.
+    #[cfg(test)]
     pub fn restore(client: &Client, bytes: &[u8]) -> Result<Self, Error> {
         Self::restore_for_history(Some(client), bytes)
     }
@@ -64,11 +65,6 @@ impl Operation {
         })
     }
 
-    /// Original action for recovery presentation; never inferred from selection.
-    pub fn action(&self) -> profiles::operations::Action {
-        self.prepared.action()
-    }
-
     /// The name the owner entered in this create request.
     pub fn display_name(&self) -> Option<String> {
         self.prepared.display_name()
@@ -83,11 +79,6 @@ impl Operation {
     #[cfg(test)]
     pub(crate) fn request_bytes(&self) -> &[u8] {
         self.prepared.bytes()
-    }
-
-    /// Whether the original create request asks for this computer's Git identity.
-    pub fn copies_git_identity(&self) -> bool {
-        self.prepared.copies_git_identity()
     }
 
     /// A previously validated terminal result, retained through private recovery.

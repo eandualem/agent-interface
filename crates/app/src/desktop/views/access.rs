@@ -1,16 +1,21 @@
 //! The Access pane: what each agent may reach, who is above whom, and the
-//! requests for more. It reads Agent Backbone live and draws boards A (by
-//! agent) and E (requests); every change goes to Backbone, and the pane shows
-//! what Backbone returns, a refusal and its reason included.
+//! named browsers. It reads Agent Backbone live; every change goes to
+//! Backbone, and the pane shows what Backbone returns, a refusal and its
+//! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
-use agent_interface_roster::profiles::{
-    Connection, Error,
-    access::{
-        Access, AgentAccess, Failure, Grant, Mode, Overview, Placed, Request, RequestPage,
-        RequestState, Requests, Role,
+use crate::desktop::profile_management::secrets::field::{self as masked, Masked};
+use agent_interface_roster::{
+    ProfileMachine,
+    profiles::{
+        Connection, Error,
+        access::{
+            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
+            Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
+            RevocationStatus, Role, RoleDefaults, ScopeKind,
+        },
+        browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
+        github_identity::{AgentGitHub, Mode as GitHubMode},
     },
-    browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
-    github_identity::{AgentGitHub, Mode as GitHubMode},
 };
 use futures::StreamExt as _;
 use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
@@ -23,21 +28,23 @@ use std::{
 
 mod agents;
 mod browsers;
+mod bulk;
 mod model;
-mod requests;
+mod scope;
+#[cfg(test)]
+mod tests;
 
 /// How often the pane reads Backbone again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
 
-/// What one read of the pane returns: the agents, the waiting requests, the
-/// browsers and the shown browser's detail.
-type Read = (Overview, RequestPage, Option<Browsers>, Option<Detail>);
+/// What one read of the pane returns: the agents, the browsers and the
+/// shown browser's detail.
+type Read = (Result<Overview, Error>, Option<Browsers>, Option<Detail>);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
     Agents,
-    Requests,
     Browsers,
 }
 
@@ -46,36 +53,54 @@ enum Shown {
 enum Menu {
     Role,
     Superior,
-    AgentFilter,
-    /// A browser's More menu.
-    BrowserMore,
     /// The agents a browser can be given to.
     BrowserUser,
-    /// The orchestrators and coordinators that can be let give it out.
+    /// The agents that can be let give it out.
     BrowserGiver,
     /// The agents a new browser's sheet can offer besides its chips.
     BrowserAnother,
+    /// The machines a new secret can be stored on.
+    SecretMachine,
+    /// The secrets other agents hold, which can be granted to this one.
+    ExistingSecret,
+    /// The agents that can be added to a team scope.
+    ScopeAgent,
+    /// The capability a bulk edit sets.
+    BulkCapability,
 }
 
 /// A thing being added to the chosen agent, with the access chosen for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
-    Repository(Access),
+    Repository(RepositoryAccess),
     Folder(Access),
+    /// A folder outside the workspace root, which is read-only.
+    ExternalFolder,
 }
 
 /// A change sent to Backbone.
 #[derive(Clone, Debug)]
 enum Change {
     Grant(String, Grant),
-    Revoke(String, Grant),
+    /// Take a grant away from an agent, by the grant's ID.
+    Revoke(String, String),
+    /// Turn one of an agent's management capabilities on or off.
+    Capability(String, Capability, bool),
     Mode(String, Mode),
+    /// Whether an unsandboxed agent skips its CLI's permission prompts.
+    SkipPrompts(String, bool),
+    /// An agent's target scope kind.
+    Scope(String, ScopeKind),
+    /// Add an agent to a team scope, or take it out.
+    ScopeAgent(String, String, bool),
+    /// Store a secret variable on a machine and grant it.
+    Secret(String, NewSecret),
+    /// One edit made to several agents.
+    Bulk(BulkEdit),
     Place(String, Role, Option<String>),
     /// Set who an agent acts as on GitHub, or return it to the profile's
     /// default with none.
     GitHub(String, Option<GitHubMode>),
-    /// Approve or refuse these requests, with the decider's note.
-    Decide(Vec<i64>, bool, String),
     Browser(BrowserChange),
 }
 
@@ -86,21 +111,21 @@ enum BrowserChange {
     Show(String),
     Save(String, Save),
     Check(String),
-    Policies(String, Policies),
+    /// Its policies, as a change to the revision they were drawn from.
+    Policies(String, Policies, Option<u64>),
     TakeBack(String),
     Delete(String),
-    /// Set an agent's whole ceiling, with or without a browser.
-    Ceiling(String, Vec<Grant>),
 }
 
 /// What Backbone returned for a change.
 enum Applied {
-    Access(AgentAccess),
+    /// An agent's record now, with what the reply said of the change.
+    Access(AgentAccess, Option<String>),
     Placed(Placed),
     /// Who an agent acts as on GitHub now, by its name.
     GitHub(String, AgentGitHub),
-    /// The requests decided, and why one after them was not.
-    Decided(Vec<Request>, Option<Failure>),
+    /// How a bulk edit went for each agent.
+    Bulk(Vec<BulkResult>),
     /// A browser as Backbone returned it.
     Browser(Box<Detail>),
     /// A browser taken back or deleted, by its ID and whether it was
@@ -116,8 +141,64 @@ struct Notice {
     refused: bool,
 }
 
+/// A mode the person is weighing for an agent, with what switching to it
+/// would do once Backbone has said.
+pub(super) struct Switching {
+    pub agent: String,
+    pub mode: Mode,
+    pub preflight: Option<Result<Preflight, String>>,
+}
+
+/// A role the person is weighing for an agent, with its defaults once read.
+pub(super) struct Placing {
+    pub agent: String,
+    pub role: Role,
+    pub defaults: Option<Result<RoleDefaults, String>>,
+}
+
+/// The form that stores a secret variable for an agent. A failed add keeps
+/// its name and machine; the value leaves the field when it is sent.
+pub(super) struct SecretForm {
+    pub agent: String,
+    pub name: Entity<NameField>,
+    pub value: Entity<Masked>,
+    /// The machine, by ID; the agent's own until another is chosen.
+    pub machine: Option<String>,
+    /// Whether to overwrite a secret of the same name there.
+    pub replace: bool,
+    /// Whether Backbone said one already exists, which offers Replace.
+    pub exists: bool,
+    pub error: Option<String>,
+    /// Whether an add from this form is in flight, for the name and machine
+    /// it still shows: only then does its reply settle the form.
+    pub sent: bool,
+    _events: [Subscription; 2],
+}
+
+/// An in-flight add-repository/folder request, bound to the draft generation
+/// that submitted it and the raw text the user typed.
+struct AddPending {
+    agent: String,
+    adding: Adding,
+    sent_value: String,
+    raw_value: String,
+    submit_gen: u64,
+}
+
+/// A saved add-repository/folder draft, bound to the generation that created
+/// or submitted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AddDraft {
+    adding: Adding,
+    text: String,
+    error: Option<String>,
+    generation: u64,
+}
+
 pub(super) struct Pane {
     connection: Connection,
+    /// Shown as a quick view: its header has no way to the new-pane chooser.
+    pub(super) quick: bool,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
@@ -131,13 +212,13 @@ pub(super) struct Pane {
     /// Why the last read failed, shown over the records still drawn.
     error: Option<String>,
     reading: bool,
+    /// The agents whose own records are being read.
+    records_reading: HashSet<String>,
     /// A read asked for while one was under way, made when it ends.
     again: bool,
     /// How many change replies have been applied, so a read that started
     /// before one is not shown over it.
     writes: u64,
-    /// Whether a page of decided requests is being read.
-    reading_decided: bool,
     shown: Shown,
     filter: model::Filter,
     query: Entity<NameField>,
@@ -145,27 +226,43 @@ pub(super) struct Pane {
     selected: Option<String>,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
+    /// The width the agents and their detail were last drawn at.
+    width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
     all_main: bool,
+    /// The chosen agent's row opened in place, if any.
+    fold: Option<agents::Fold>,
     /// This profile's name, for the header.
     profile_name: Option<String>,
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
+    /// Inline refusal for the open add-repository/folder form.
+    add_error: Option<String>,
+    /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
+    add_drafts: HashMap<(String, bool), AddDraft>,
+    /// The in-flight add change.
+    add_pending: Option<AddPending>,
+    /// Monotonic counter distinguishing add submissions and explicit cancels.
+    add_generation: u64,
+    /// Generation of the currently open add-repository/folder draft (0 when closed).
+    pub(super) active_add_gen: u64,
+    /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
+    add_cancelled_gen: HashMap<(String, bool), u64>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
+    switching: Option<Switching>,
+    placing: Option<Placing>,
+    secret: Option<SecretForm>,
+    bulk: Option<bulk::Bulk>,
+    /// The profile's machines, for a new secret, once read; why not when
+    /// the read failed.
+    machines: Option<Result<Vec<ProfileMachine>, String>>,
     notice: Option<Notice>,
-    tab: requests::Tab,
-    /// The agent whose requests are listed; none for all agents.
-    agent_filter: Option<String>,
-    /// The `before` that reads older decided requests, when there are more.
-    decided_before: Option<i64>,
-    /// The request card the keys act on, by its first request's ID.
-    card: Option<i64>,
-    /// The request card whose note is open.
-    noting: Option<i64>,
-    note_field: Entity<NameField>,
-    /// What had focus before the add or note field took it, to give it back.
+    /// Counters suppressing async `NameEvent::Changed` from programmatic `set_value`.
+    suppress_add_changes: usize,
+    suppress_browser_changes: usize,
+    /// What had focus before a field took it, to give it back.
     return_focus: Option<gpui::FocusHandle>,
     /// The menu a press outside just closed, so the press on its own button
     /// does not open it again.
@@ -181,7 +278,7 @@ pub(super) struct Pane {
     opens_field: Entity<NameField>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
-    _fields: [Subscription; 5],
+    _fields: [Subscription; 4],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -197,6 +294,157 @@ impl Drop for BrowserStream {
 }
 
 impl Pane {
+    /// Whether one of its menus is open.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn agent_access(
+        &self,
+        name: &str,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.model
+            .as_ref()?
+            .agent(name)
+            .map(|agent| agent.access.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_agent_name(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preflight_result(
+        &self,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.switching.as_ref()?.preflight.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_form_open(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_draft_value(&self, cx: &gpui::App) -> String {
+        self.add_field.read(cx).value().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_error_text(&self) -> Option<&str> {
+        self.add_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn notice_text(&self) -> Option<(&str, bool)> {
+        self.notice
+            .as_ref()
+            .map(|notice| (notice.text.as_str(), notice.refused))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shows_skip_prompts(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(|agent| agents::offers_skip_prompts(agent.access.mode))
+    }
+
+    #[cfg(test)]
+    pub(super) fn other_access_grant_ids(&self, name: &str) -> Vec<String> {
+        let Some(model) = &self.model else {
+            return Vec::new();
+        };
+        let Some(agent) = model.agent(name) else {
+            return Vec::new();
+        };
+        agents::other_access_entries(agent, model)
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_grant_changeable(&self, name: &str, grant_id: &str) -> bool {
+        let Some(agent) = self.model.as_ref().and_then(|model| model.agent(name)) else {
+            return false;
+        };
+        model::grants(agent)
+            .iter()
+            .find(|entry| entry.id == grant_id)
+            .is_some_and(|entry| model::changeable(agent, entry))
+    }
+
+    #[cfg(test)]
+    pub(super) fn offers_add_repo(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(agents::offers_add_repo)
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_agent(name.to_owned(), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_add_repo_for_test(
+        &mut self,
+        access: RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_add(Adding::Repository(access), window, cx);
+        self.set_add_field(value, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn submit_add_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.submit_add(cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_switch(agent.to_owned(), mode, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn confirm_switch_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(switching) = &self.switching else {
+            return false;
+        };
+        if !matches!(&switching.preflight, Some(Ok(preflight)) if preflight.compatible) {
+            return false;
+        }
+        let (name, mode) = (switching.agent.clone(), switching.mode);
+        self.confirm_switch(name, mode, cx);
+        true
+    }
+
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
@@ -213,14 +461,18 @@ impl Pane {
         };
         let query = field(window, cx);
         let add_field = cx.new(|cx| NameField::bare("", window, cx));
-        let note_field = field(window, cx);
         let name_field = cx.new(|cx| NameField::bare("", window, cx));
         let opens_field = cx.new(|cx| NameField::bare("", window, cx));
-        let changed = cx.subscribe(&query, |_, _, event: &NameEvent, cx| {
-            if matches!(event, NameEvent::Changed(_)) {
-                cx.notify();
-            }
-        });
+        let changed =
+            cx.subscribe_in(
+                &query,
+                window,
+                |pane, _, event: &NameEvent, window, cx| match event {
+                    NameEvent::Changed(_) => cx.notify(),
+                    NameEvent::Cancel => pane.leave_field(window, cx),
+                    NameEvent::Save => {}
+                },
+            );
         // Leaving a field gives the keys back to the pane.
         let added = cx.subscribe_in(
             &add_field,
@@ -232,23 +484,18 @@ impl Pane {
                     }
                 }
                 NameEvent::Cancel => {
-                    pane.adding = None;
-                    pane.leave_field(window, cx);
+                    pane.cancel_add(window, cx);
                 }
-                NameEvent::Changed(_) => cx.notify(),
-            },
-        );
-        // Enter keeps the note for Approve or Refuse; Escape drops it.
-        let noted = cx.subscribe_in(
-            &note_field,
-            window,
-            |pane, _, event: &NameEvent, window, cx| match event {
-                NameEvent::Cancel => {
-                    pane.noting = None;
-                    pane.leave_field(window, cx);
+                NameEvent::Changed(_) => {
+                    if pane.suppress_add_changes > 0 {
+                        pane.suppress_add_changes -= 1;
+                        cx.notify();
+                        return;
+                    }
+                    pane.add_error = None;
+                    pane.save_add_draft(cx);
+                    cx.notify();
                 }
-                NameEvent::Save => pane.leave_field(window, cx),
-                NameEvent::Changed(_) => cx.notify(),
             },
         );
         // Enter in the new browser's fields opens it, or keeps a new name;
@@ -273,7 +520,17 @@ impl Pane {
                         pane.leave_field(window, cx);
                     }
                     NameEvent::Cancel => pane.escape_new(window, cx),
-                    NameEvent::Changed(_) => cx.notify(),
+                    NameEvent::Changed(_) => {
+                        if pane.suppress_browser_changes > 0 {
+                            pane.suppress_browser_changes -= 1;
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = None;
+                        }
+                        cx.notify();
+                    }
                 },
             )
         };
@@ -289,27 +546,37 @@ impl Pane {
             drawn_ages: None,
             error: None,
             reading: false,
+            records_reading: HashSet::new(),
             again: false,
             writes: 0,
-            reading_decided: false,
             shown: Shown::Agents,
             filter: model::Filter::All,
             query,
             selected: None,
             open_swarms: HashSet::new(),
+            width: Default::default(),
             all_main: false,
+            fold: None,
             profile_name: None,
+            quick: false,
             menu: None,
             adding: None,
             add_field,
+            add_error: None,
+            add_drafts: HashMap::new(),
+            add_pending: None,
+            add_generation: 0,
+            active_add_gen: 0,
+            add_cancelled_gen: HashMap::new(),
             sending: None,
+            switching: None,
+            placing: None,
+            secret: None,
+            bulk: None,
+            machines: None,
             notice: None,
-            tab: requests::Tab::Waiting,
-            agent_filter: None,
-            decided_before: None,
-            card: None,
-            noting: None,
-            note_field,
+            suppress_add_changes: 0,
+            suppress_browser_changes: 0,
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
@@ -319,7 +586,7 @@ impl Pane {
             opens_field,
             _poll: None,
             _stream: stream,
-            _fields: [changed, added, noted, named, opened],
+            _fields: [changed, added, named, opened],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -384,7 +651,7 @@ impl Pane {
         changed
     }
 
-    /// Read the agents and waiting requests, unless the pane is hidden. A
+    /// Read the agents and browsers, unless the pane is hidden. A
     /// read asked for while one is under way follows it, so a change's
     /// result is never left behind an older read.
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -399,19 +666,19 @@ impl Pane {
         let writes = self.writes;
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
+        let requested_detail = shown.is_some();
         let read = cx.background_executor().spawn(async move {
-            let overview = connection.access_overview()?;
-            let pending = connection.access_requests(Requests::Pending)?;
+            let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
             // The poll never checks a browser: a check closes a sign-in
             // window first, so only the person's Save or check does that.
             let detail = shown.and_then(|id| connection.browser(&id).ok());
-            Ok::<Read, Error>((overview, pending, browsers, detail))
+            (overview, browsers, detail)
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (overview, browsers, detail): Read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -427,27 +694,85 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                match result {
+                if pane.writes != writes {
                     // Read before a change's reply was applied: the read that
                     // follows the change shows the newer state.
-                    Ok(_) if pane.writes != writes => pane.again = true,
-                    Ok((overview, pending, browsers, detail)) => {
-                        changed |= pane.model.is_none();
-                        let model = pane.model.get_or_insert_with(Default::default);
-                        changed |= replace(&mut model.overview, overview);
-                        changed |= replace(&mut model.pending, pending.items);
-                        if let Some(browsers) = browsers {
-                            changed |= replace(&mut model.browsers, browsers);
-                            changed |= replace(&mut model.browsers_read, true);
+                    pane.again = true;
+                } else if pane.model.is_none() {
+                    match overview {
+                        Ok(overview) => {
+                            changed = true;
+                            let model = pane.model.get_or_insert_with(Default::default);
+                            let _ = model.read_overview(overview);
+                            model.overview_fresh = true;
+                            if let Some(browsers) = browsers {
+                                let complete = !browsers.incomplete;
+                                model.browsers = browsers;
+                                model.browsers_read = complete;
+                            } else {
+                                model.browsers_read = false;
+                            }
+                            if detail.is_some() {
+                                changed |= pane.browsing.read(detail);
+                            } else if requested_detail {
+                                changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            }
+                            pane.keep_new(cx);
+                            pane.keep_browser();
+                            pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                            pane.error = None;
+                            pane.keep_selection(cx);
+                            pane.read_unread_record(cx);
                         }
-                        changed |= pane.browsing.read(detail);
-                        pane.keep_new();
-                        pane.keep_browser();
-                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                        pane.error = None;
-                        pane.keep_selection();
+                        Err(error) => {
+                            changed |= replace(&mut pane.browsing.detail_fresh, false);
+                            pane.error = Some(failure(error));
+                        }
                     }
-                    Err(error) => pane.error = Some(failure(error)),
+                } else {
+                    let mut read_error: Option<Error> = None;
+                    let mut replaced = Vec::new();
+                    let overview_ok = overview.is_ok();
+                    if let Some(model) = pane.model.as_mut() {
+                        match overview {
+                            Ok(overview) => {
+                                let (read, anew) = model.read_overview(overview);
+                                changed |= read;
+                                changed |= replace(&mut model.overview_fresh, true);
+                                replaced = anew;
+                            }
+                            Err(error) => {
+                                changed |= replace(&mut model.overview_fresh, false);
+                                read_error = Some(error);
+                            }
+                        }
+                        if let Some(browsers) = browsers {
+                            let complete = !browsers.incomplete;
+                            changed |= replace(&mut model.browsers, browsers);
+                            changed |= replace(&mut model.browsers_read, complete);
+                        } else {
+                            changed |= replace(&mut model.browsers_read, false);
+                        }
+                    }
+                    for name in &replaced {
+                        pane.forget_forms(name);
+                        changed = true;
+                    }
+                    if detail.is_some() {
+                        changed |= pane.browsing.read(detail);
+                    } else if requested_detail || !overview_ok {
+                        changed |= replace(&mut pane.browsing.detail_fresh, false);
+                    }
+                    if overview_ok {
+                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                    }
+                    pane.error = read_error.map(failure);
+                    pane.keep_new(cx);
+                    pane.keep_browser();
+                    if overview_ok {
+                        pane.keep_selection(cx);
+                        pane.read_unread_record(cx);
+                    }
                 }
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
@@ -511,43 +836,47 @@ impl Pane {
         .detach();
     }
 
-    /// Read decided requests: the newest page, or the page older than
-    /// `before`, added below those already read.
-    fn read_decided(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
-        if self.reading_decided {
+    /// Read the agent `name`'s own record, which carries what the list
+    /// leaves out, and apply it unless the one shown is newer. A failed read
+    /// keeps what is shown; the next change or read tries again.
+    pub(super) fn read_record(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.records_reading.insert(name.clone()) {
             return;
         }
-        self.reading_decided = true;
         let connection = self.connection.clone();
+        let asked = name.clone();
+        let writes = self.writes;
+        let registration = |pane: &Self, name: &str| {
+            pane.model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .map(|agent| agent.registration_id.clone())
+        };
+        let registered = registration(self, &name);
         let read = cx
             .background_executor()
-            .spawn(async move { connection.access_requests(Requests::All { before }) });
+            .spawn(async move { connection.agent_access(&asked) });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let record = read.await;
             let _ = this.update(cx, |pane, cx| {
-                pane.reading_decided = false;
-                match result {
-                    Ok(page) => {
-                        let model = pane.model.get_or_insert_with(Default::default);
-                        let decided = page
-                            .items
-                            .into_iter()
-                            .filter(|r| r.state != RequestState::Pending);
-                        match (&mut model.decided, before) {
-                            // A request decided here may already lead the list.
-                            (Some(read), Some(_)) => {
-                                let older: Vec<Request> = decided
-                                    .filter(|r| read.iter().all(|shown| shown.id != r.id))
-                                    .collect();
-                                read.extend(older);
-                            }
-                            (read, _) => *read = Some(decided.collect()),
-                        }
-                        pane.decided_before = page.next_before_id.filter(|_| page.has_more);
+                pane.records_reading.remove(&name);
+                // Read before a change settled, or for a registration the
+                // name no longer has: read again, while the name is listed.
+                let current = registration(pane, &name);
+                if pane.writes != writes || current != registered {
+                    if current.is_some() {
+                        pane.read_record(name, cx);
                     }
-                    Err(error) => pane.error = Some(failure(error)),
+                    return;
                 }
-                if pane.visible.get() {
+                // A reply that can't be read leaves the agent shown and no
+                // longer written.
+                let applied = match (record, pane.model.as_mut()) {
+                    (Ok(record), Some(model)) => model.apply_for(&name, Some(record)),
+                    (Err(Error::Invalid), Some(model)) => model.apply_for(&name, None),
+                    _ => false,
+                };
+                if applied && pane.visible.get() {
                     cx.notify();
                 }
             });
@@ -555,9 +884,44 @@ impl Pane {
         .detach();
     }
 
+    /// Read the chosen agent's own record when the one shown came from the
+    /// list alone, without the sentences that say what each capability lets
+    /// it do.
+    fn read_unread_record(&mut self, cx: &mut Context<Self>) {
+        let unread = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.model.as_ref()?.agent(name))
+            .filter(|agent| agent.access.consequences.is_empty())
+            .map(|agent| agent.name.clone());
+        if let Some(name) = unread {
+            self.read_record(name, cx);
+        }
+    }
+
+    /// Drop every form and panel open for the agent `name`, which is now
+    /// another registration than the one they were opened for.
+    fn forget_forms(&mut self, name: &str) {
+        let other = |agent: &String| agent != name;
+        self.switching = self.switching.take().filter(|s| other(&s.agent));
+        self.placing = self.placing.take().filter(|p| other(&p.agent));
+        self.secret = self.secret.take().filter(|f| other(&f.agent));
+        self.add_drafts.retain(|(agent, _), _| other(agent));
+        // An add still in flight for it keeps no draft when it ends.
+        self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
+        if let Some(bulk) = &mut self.bulk {
+            bulk.agents.retain(other);
+        }
+        if self.selected.as_deref() == Some(name) {
+            self.adding = None;
+            self.active_add_gen = 0;
+            self.add_error = None;
+        }
+    }
+
     /// Keep the chosen agent while it is listed; otherwise choose the first
     /// one the list shows.
-    fn keep_selection(&mut self) {
+    fn keep_selection(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         if self
             .selected
@@ -566,20 +930,52 @@ impl Pane {
         {
             return;
         }
-        let groups = model::groups(&model.overview, model::Filter::All);
-        // Main agents in the list's own order, those asking first.
-        let (main, _) = model::by_attention(&groups.main, &model.pending, |name| {
-            self.agents.get(name).online
-        });
+        let groups = model::matching(&model.overview, model::Filter::All, "");
+        // Main agents in the list's own order, those running first.
+        let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
         self.newest_due = true;
         self.selected = groups
             .orchestrators
             .iter()
             .chain(&groups.coordinators)
             .chain(&main)
+            .chain(&groups.reviewers)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.menu = None;
+        self.adding = None;
+        self.active_add_gen = 0;
+        self.add_error = None;
+        if self.shown == Shown::Agents {
+            self.restore_add_draft_for_agent(cx);
+        }
+        self.fold = self.draft_fold();
+    }
+
+    /// The row of the chosen agent's kept form: an add draft, else a
+    /// secret being stored for it.
+    fn draft_fold(&self) -> Option<agents::Fold> {
+        self.adding.map(agents::Fold::of).or_else(|| {
+            self.secret
+                .as_ref()
+                .filter(|form| self.selected.as_deref() == Some(form.agent.as_str()))
+                .map(|_| agents::Fold::Secrets)
+        })
+    }
+
+    /// A refused form's message: shown in the form when it is `drawn` and
+    /// its `row` can open without closing another, else as a notice too.
+    fn refused_in(&mut self, row: agents::Fold, drawn: bool, message: String) {
+        if drawn && self.fold.is_none_or(|open| open == row) {
+            self.fold = Some(row);
+            self.notice = None;
+        } else {
+            self.notice = Some(Notice {
+                text: message,
+                refused: true,
+            });
+        }
     }
 
     /// Send `change` to Backbone from the control `key`, unless another
@@ -591,38 +987,89 @@ impl Pane {
         self.sending = Some(key);
         self.notice = None;
         self.menu = None;
+        // The agent a form or panel's change is for: its reply settles only
+        // that agent's form, should another be open by then.
+        let target = match &change {
+            Change::Mode(name, _) | Change::Secret(name, _) | Change::Place(name, ..) => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        // The agents the change acts on, whose records the reply carries:
+        // each ends with a readable record of its own, a refusal, or shown
+        // read-only.
+        let record_for: Vec<String> = match &change {
+            Change::Grant(name, _)
+            | Change::Revoke(name, _)
+            | Change::Capability(name, ..)
+            | Change::Mode(name, _)
+            | Change::SkipPrompts(name, _)
+            | Change::Scope(name, _)
+            | Change::ScopeAgent(name, ..)
+            | Change::Secret(name, _) => vec![name.clone()],
+            Change::Bulk(edit) => edit.agents.clone(),
+            _ => Vec::new(),
+        };
+        // The registration each is now: a reply for one forgotten and
+        // registered again under its name since is for another agent.
+        let registered = |pane: &Self, name: &str| {
+            pane.model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .map(|agent| agent.registration_id.clone())
+        };
+        // Those, and an agent placed or given a GitHub identity: each reply
+        // counts only for the registration it was sent to.
+        let bound: Vec<String> = match &change {
+            Change::Place(name, ..) | Change::GitHub(name, _) => vec![name.clone()],
+            _ => record_for.clone(),
+        };
+        let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
+        // The browser whose policies the change sets.
+        let policies_for = match &change {
+            Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
+            _ => None,
+        };
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
-                Change::Grant(name, grant) => connection.grant(&name, &grant).map(Applied::Access),
-                Change::Revoke(name, grant) => {
-                    connection.revoke(&name, &grant).map(Applied::Access)
+                Change::Grant(name, grant) => connection
+                    .grant(&name, &grant)
+                    .map(|access| Applied::Access(access, None)),
+                Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
+                    let note = unconfirmed(&revoked.revocation);
+                    Applied::Access(revoked.access, note)
+                }),
+                Change::Capability(name, capability, enabled) => connection
+                    .set_capability(&name, capability, enabled)
+                    .map(|access| Applied::Access(access, None)),
+                Change::Mode(name, mode) => connection
+                    .set_mode(&name, mode)
+                    .map(|changed| Applied::Access(changed.access, changed.session_reset_notice)),
+                Change::SkipPrompts(name, enabled) => connection
+                    .set_skip_prompts(&name, enabled)
+                    .map(|changed| Applied::Access(changed.access, changed.warning)),
+                Change::Scope(name, kind) => connection
+                    .set_scope_kind(&name, kind)
+                    .map(|access| Applied::Access(access, None)),
+                Change::ScopeAgent(name, agent, true) => connection
+                    .add_scope_agent(&name, &agent)
+                    .map(|access| Applied::Access(access, None)),
+                Change::ScopeAgent(name, agent, false) => connection
+                    .remove_scope_agent(&name, &agent)
+                    .map(|access| Applied::Access(access, None)),
+                Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
+                Change::Secret(name, secret) => {
+                    let added = connection.add_secret(&name, &secret);
+                    masked::wipe(secret.value);
+                    added.map(|access| Applied::Access(access, None))
                 }
-                Change::Mode(name, mode) => connection.set_mode(&name, mode).map(Applied::Access),
                 Change::Place(name, role, superior) => connection
                     .place(&name, role, superior.as_deref())
                     .map(Applied::Placed),
                 Change::GitHub(name, mode) => connection
                     .set_agent_github(&name, mode)
                     .map(|github| Applied::GitHub(name, github)),
-                Change::Decide(ids, approve, note) => {
-                    let mut decided = Vec::new();
-                    for id in ids {
-                        let reply = if approve {
-                            connection.approve(id, &note)
-                        } else {
-                            connection.refuse(id, &note)
-                        };
-                        // What was decided before a refusal stays decided;
-                        // the read that follows shows the rest still waiting.
-                        match reply {
-                            Ok(request) => decided.push(request),
-                            Err(failure) if decided.is_empty() => return Err(failure),
-                            Err(failure) => return Ok(Applied::Decided(decided, Some(failure))),
-                        }
-                    }
-                    Ok(Applied::Decided(decided, None))
-                }
                 Change::Browser(change) => match change {
                     BrowserChange::Create(create) => connection
                         .create_browser(&create)
@@ -636,8 +1083,8 @@ impl Pane {
                     BrowserChange::Check(id) => connection
                         .check_browser(&id)
                         .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Policies(id, policies) => connection
-                        .set_browser_policies(&id, &policies)
+                    BrowserChange::Policies(id, policies, revision) => connection
+                        .set_browser_policies(&id, &policies, revision)
                         .map(|detail| Applied::Browser(Box::new(detail))),
                     BrowserChange::TakeBack(id) => connection
                         .take_back_browser(&id)
@@ -645,9 +1092,6 @@ impl Pane {
                     BrowserChange::Delete(id) => connection
                         .delete_browser(&id)
                         .map(|()| Applied::Released(id, true)),
-                    BrowserChange::Ceiling(name, ceiling) => {
-                        connection.set_ceiling(&name, &ceiling).map(Applied::Access)
-                    }
                 },
             }
         });
@@ -655,31 +1099,443 @@ impl Pane {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
-                if matches!(result, Ok(Applied::Decided(..))) {
-                    pane.noting = None;
-                }
-                if result.is_ok() {
-                    pane.writes += 1;
-                }
+                let pending_draft = matches!(
+                    key.as_str(),
+                    "access-browser-create"
+                        | "access-browser-save"
+                        | "access-browser-cancel"
+                        | "access-browser-window"
+                )
+                .then(|| pane.browsing.pending_browser_draft.take())
+                .flatten();
                 // A browser cancelled that is gone already is as good as
                 // deleted.
                 let result = match result {
-                    Err(Failure::Refused { code, .. })
-                        if key == "access-browser-cancel" && code == "not_found" =>
+                    Err(Failure::Refused(refused))
+                        if key == "access-browser-cancel" && refused.code == "not_found" =>
                     {
-                        let gone = pane.browsing.new.as_ref().and_then(|new| new.id.clone());
+                        let gone = pane
+                            .browsing
+                            .new
+                            .as_ref()
+                            .filter(|new| Some(new.draft_id) == pending_draft)
+                            .and_then(|new| new.id.clone());
                         Ok(Applied::Released(gone.unwrap_or_default(), true))
                     }
                     other => other,
                 };
+                // Every change settled, made or not, outdates reads started
+                // before it.
+                pane.writes += 1;
+                let one = record_for.first().cloned();
+                // A reply's records count only for agents it was sent to that
+                // are still the registration they were: another registered
+                // under a name since is read again instead.
+                let moved: Vec<String> = bound
+                    .iter()
+                    .zip(&sent_to)
+                    // One no longer listed was removed, not registered again.
+                    .filter(|(name, sent)| {
+                        registered(pane, name).is_some_and(|now| Some(&now) != sent.as_ref())
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                let result = match result {
+                    Ok(Applied::Access(reply, _)) if moved.contains(&reply.name) => {
+                        Err(Failure::Refused(registered_again(&reply.name)))
+                    }
+                    Err(Failure::Stale(current)) if moved.contains(&current.name) => {
+                        Err(Failure::Refused(registered_again(&current.name)))
+                    }
+                    Ok(Applied::Placed(_) | Applied::GitHub(..)) if !moved.is_empty() => {
+                        Err(Failure::Refused(registered_again(&moved[0])))
+                    }
+                    // Only one row for each agent asked about counts; one
+                    // with none is shown read-only below until read again.
+                    Ok(Applied::Bulk(results)) => {
+                        let rows =
+                            |agent: &str| results.iter().filter(|r| r.agent == agent).count();
+                        let kept = results
+                            .iter()
+                            .filter(|result| {
+                                record_for.contains(&result.agent)
+                                    && !moved.contains(&result.agent)
+                                    && rows(&result.agent) == 1
+                            })
+                            .cloned()
+                            .collect();
+                        Ok(Applied::Bulk(kept))
+                    }
+                    other => other,
+                };
+                for name in &moved {
+                    pane.read_record(name.clone(), cx);
+                }
+                // A record changed underneath is shown as it is now, with
+                // what changed, or read-only when it can't be read as the
+                // agent's own; the draft that met it is kept.
+                let result = match (result, pane.model.as_mut()) {
+                    (Err(Failure::Stale(current)), Some(model)) => {
+                        let name = one.unwrap_or_else(|| current.name.clone());
+                        let own = current.complete() && current.name == name;
+                        let parts = model
+                            .agent(&name)
+                            .filter(|_| own)
+                            .map(|shown| model::changed_parts(&shown.access, &current))
+                            .unwrap_or_default();
+                        model.apply_for(&name, Some(*current));
+                        Err(Failure::Refused(stale(&name, own.then_some(&parts[..]))))
+                    }
+                    // A reply for one agent that can't be read, or names
+                    // another, leaves that agent shown and no longer written.
+                    (Ok(Applied::Access(reply, _)), Some(model))
+                        if one.as_ref().is_some_and(|name| *name != reply.name) =>
+                    {
+                        model.apply_for(one.as_deref().unwrap_or_default(), None);
+                        Err(Failure::Connection(Error::Invalid))
+                    }
+                    (Err(Failure::Connection(Error::Invalid)), Some(model)) => {
+                        for name in &record_for {
+                            model.apply_for(name, None);
+                        }
+                        Err(Failure::Connection(Error::Invalid))
+                    }
+                    // A change Backbone may have made is not known to have
+                    // failed: its agents are shown read-only until a read.
+                    (Err(Failure::Refused(refused)), Some(model))
+                        if model::outcome_unknown(&refused) =>
+                    {
+                        for name in &record_for {
+                            model.apply_for(name, None);
+                        }
+                        Err(Failure::Refused(refused))
+                    }
+                    // An agent the bulk edit was sent to without a row of
+                    // its own is shown read-only, and its result says why.
+                    (Ok(Applied::Bulk(mut results)), Some(model)) => {
+                        for name in &record_for {
+                            if !results.iter().any(|result| result.agent == *name) {
+                                model.apply_for(name, None);
+                                let error = if moved.contains(name) {
+                                    registered_again(name)
+                                } else {
+                                    unanswered(name)
+                                };
+                                results.push(BulkResult {
+                                    agent: name.clone(),
+                                    ok: false,
+                                    access: None,
+                                    revocation: None,
+                                    error: Some(error),
+                                });
+                            }
+                        }
+                        Ok(Applied::Bulk(results))
+                    }
+                    (result, _) => result,
+                };
+                let sent_for = |agent: &str| target.as_deref() == Some(agent);
+                let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
+                let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
+                let secret = key == "access-secret-add"
+                    && pane
+                        .secret
+                        .as_mut()
+                        .is_some_and(|f| std::mem::take(&mut f.sent) && sent_for(&f.agent));
+                match (key.as_str(), &result) {
+                    ("access-mode", Ok(_)) if switching => pane.switching = None,
+                    ("access-role", Ok(_)) if placing => pane.placing = None,
+                    ("access-secret-add", Ok(_)) if secret => pane.secret = None,
+                    ("access-secret-add", Err(Failure::Refused(refused))) if secret => {
+                        if let Some(form) = &mut pane.secret {
+                            form.exists = refused.code == "secret_exists";
+                        }
+                    }
+                    _ => {}
+                }
+                // Each agent's result shows in the form, which keeps what
+                // was typed either way.
+                // With the form closed, the reply is settled as any other.
+                if key == "access-bulk" && pane.bulk.is_some() {
+                    match (result, pane.bulk.as_mut()) {
+                        (Ok(Applied::Bulk(results)), Some(bulk)) => {
+                            if let Some(model) = pane.model.as_mut() {
+                                model.apply_bulk(&results);
+                            }
+                            bulk.results = results;
+                        }
+                        (Err(failure), Some(bulk)) => bulk.error = Some(refusal(failure)),
+                        _ => {}
+                    }
+                    cx.notify();
+                    return;
+                }
+                if key == "access-secret-add"
+                    && secret
+                    && let Err(failure) = &result
+                    && let Some(form) = &mut pane.secret
+                {
+                    let message = refusal(failure.clone());
+                    form.error = Some(message.clone());
+                    // An agent left read-only by the failure draws no form.
+                    let drawn = pane.shown == Shown::Agents
+                        && pane.bulk.is_none()
+                        && pane.selected.as_deref() == Some(form.agent.as_str())
+                        && pane
+                            .model
+                            .as_ref()
+                            .and_then(|model| model.agent(&form.agent))
+                            .is_some_and(|agent| agent.access.writable());
+                    pane.refused_in(agents::Fold::Secrets, drawn, message);
+                    // A failure can leave the agent read-only until read
+                    // again, and only then does the form show its refusal.
+                    pane.read(cx);
+                    cx.notify();
+                    return;
+                }
+                if key == "access-add" {
+                    let pending = pane.add_pending.take();
+                    match result {
+                        Ok(Applied::Access(reply, note)) => {
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                submit_gen,
+                                ..
+                            }) = pending
+                            {
+                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let cancelled = pane
+                                    .add_cancelled_gen
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                if !cancelled {
+                                    let active_matches = pane.selected.as_deref()
+                                        == Some(agent.as_str())
+                                        && pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
+                                        && pane.add_field.read(cx).value().trim() == sent_value;
+                                    if active_matches {
+                                        pane.adding = None;
+                                        pane.active_add_gen = 0;
+                                        pane.add_field.update(cx, |field, cx| field.clear(cx));
+                                        pane.add_error = None;
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    } else if pane
+                                        .add_drafts
+                                        .get(&(agent.clone(), is_repo))
+                                        .is_some_and(|draft| {
+                                            draft.generation == submit_gen
+                                                && draft.adding == sent_adding
+                                                && draft.text.trim() == sent_value
+                                        })
+                                    {
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    }
+                                }
+                            }
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
+                        }
+                        Err(failure) => {
+                            let message = refusal(failure);
+                            if let Some(AddPending {
+                                agent,
+                                adding: sent_adding,
+                                sent_value,
+                                raw_value,
+                                submit_gen,
+                            }) = pending
+                            {
+                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let cancelled = pane
+                                    .add_cancelled_gen
+                                    .get(&(agent.clone(), is_repo))
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                // Its form is drawn only for an agent still
+                                // written, which the failure may have changed.
+                                let offered = pane
+                                    .model
+                                    .as_ref()
+                                    .and_then(|model| model.agent(&agent))
+                                    .is_some_and(|agent| {
+                                        if is_repo {
+                                            agents::offers_add_repo(agent)
+                                        } else {
+                                            agent.access.writable()
+                                        }
+                                    });
+                                let active_same_slot = pane.shown == Shown::Agents
+                                    && pane.bulk.is_none()
+                                    && offered
+                                    && pane.selected.as_deref() == Some(agent.as_str())
+                                    && pane.adding.is_some_and(|a| {
+                                        matches!(a, Adding::Repository(_)) == is_repo
+                                    });
+                                if cancelled {
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                } else if active_same_slot {
+                                    let current_text = pane.add_field.read(cx).value().to_owned();
+                                    if pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
+                                        && current_text.trim() == sent_value
+                                    {
+                                        pane.add_error = Some(message.clone());
+                                        pane.add_drafts.insert(
+                                            (agent, is_repo),
+                                            AddDraft {
+                                                adding: sent_adding,
+                                                text: current_text,
+                                                error: Some(message.clone()),
+                                                generation: submit_gen,
+                                            },
+                                        );
+                                        pane.refused_in(
+                                            agents::Fold::of(sent_adding),
+                                            true,
+                                            message,
+                                        );
+                                    } else {
+                                        pane.notice = Some(Notice {
+                                            text: message,
+                                            refused: true,
+                                        });
+                                    }
+                                } else {
+                                    let preserved =
+                                        match pane.add_drafts.get(&(agent.clone(), is_repo)) {
+                                            None => Some(raw_value),
+                                            Some(draft)
+                                                if draft.generation == submit_gen
+                                                    && draft.adding == sent_adding
+                                                    && draft.text.trim() == sent_value =>
+                                            {
+                                                Some(draft.text.clone())
+                                            }
+                                            Some(_) => None,
+                                        };
+                                    if let Some(kept_raw) = preserved {
+                                        pane.add_drafts.insert(
+                                            (agent, is_repo),
+                                            AddDraft {
+                                                adding: sent_adding,
+                                                text: kept_raw,
+                                                error: Some(message.clone()),
+                                                generation: submit_gen,
+                                            },
+                                        );
+                                    }
+                                    pane.notice = Some(Notice {
+                                        text: message,
+                                        refused: true,
+                                    });
+                                }
+                            } else {
+                                pane.notice = Some(Notice {
+                                    text: message,
+                                    refused: true,
+                                });
+                            }
+                        }
+                        other => {
+                            pane.notice =
+                                pane.model.as_mut().and_then(|model| settle(model, other));
+                        }
+                    }
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(list) = browsers::AddTo::ALL
+                    .into_iter()
+                    .find(|list| key.starts_with(list.prefix()))
+                {
+                    settle_browser_add(pane, list, result);
+                    pane.read(cx);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                let mut stale_policies = None;
+                let deleted_id = (key == "access-browser-delete")
+                    .then(|| pane.browsing.pending_browser_delete.take())
+                    .flatten();
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
-                        pane.browsed(&key, *detail);
+                        pane.browsed(&key, *detail, pending_draft, cx);
                         None
                     }
                     Ok(Applied::Released(id, deleted)) => {
-                        pane.released(&id, deleted);
+                        pane.released(&id, deleted, pending_draft, cx);
+                        None
+                    }
+                    // Changed elsewhere since: shown as they are now, and
+                    // the person decides again.
+                    Err(Failure::StalePolicies(current)) => {
+                        let id = policies_for.clone().unwrap_or_default();
+                        let shown = pane.browsing.policies_now(&id, current.as_deref())
+                            && pane.shown == Shown::Browsers
+                            && pane.browsing.is_open(&id);
+                        // By its name, with its ID when another shares it.
+                        let items = pane.model.as_ref().map(|m| &m.browsers.items[..]);
+                        let name = match items.and_then(|items| items.iter().find(|b| b.id == id)) {
+                            Some(b)
+                                if items.is_some_and(|items| {
+                                    items.iter().any(|o| o.id != b.id && o.name == b.name)
+                                }) =>
+                            {
+                                format!("{} ({id})", b.name)
+                            }
+                            Some(b) => b.name.clone(),
+                            None => id,
+                        };
+                        stale_policies = Some(format!(
+                            "The limits of {name} changed elsewhere, so the switch was not made.{}",
+                            if shown {
+                                " They are shown as they are now."
+                            } else {
+                                ""
+                            }
+                        ));
+                        None
+                    }
+                    Err(failure) if key == "access-browser-delete" => {
+                        let message = refusal(failure.clone());
+                        if let Some(deleted_id) = deleted_id {
+                            if let Some(slot) = pane.browsing.deleting.get_mut(&deleted_id) {
+                                *slot = Some(message.clone());
+                            }
+                            let inline = pane.shown == Shown::Browsers
+                                && pane.browsing.is_open(&deleted_id)
+                                && pane.browsing.deleting.contains_key(&deleted_id);
+                            (!inline).then_some(Err(failure))
+                        } else {
+                            Some(Err(failure))
+                        }
+                    }
+                    Err(failure)
+                        if matches!(
+                            key.as_str(),
+                            "access-browser-create"
+                                | "access-browser-save"
+                                | "access-browser-cancel"
+                                | "access-browser-window"
+                        ) && pending_draft.is_some()
+                            && pane.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft =>
+                    {
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = Some(refusal(failure));
+                        }
                         None
                     }
                     other => Some(other),
@@ -687,7 +1543,11 @@ impl Pane {
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     (Some(result), Some(model)) => settle(model, result),
                     _ => None,
-                };
+                }
+                .or(stale_policies.map(|text| Notice {
+                    text,
+                    refused: true,
+                }));
                 pane.read(cx);
                 if pane.visible.get() {
                     cx.notify();
@@ -698,46 +1558,198 @@ impl Pane {
         cx.notify();
     }
 
+    /// Programmatically set `add_field` without letting its async `Changed`
+    /// event clear a restored inline error.
+    fn set_add_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_add_changes += 1;
+        self.add_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Programmatically set `name_field` without clearing sheet errors.
+    pub(super) fn set_browser_name_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_browser_changes += 1;
+        self.name_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Programmatically set `opens_field` without clearing sheet errors.
+    pub(super) fn set_browser_opens_field(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suppress_browser_changes += 1;
+        self.opens_field
+            .update(cx, |field, cx| field.set_value(text, cx));
+    }
+
+    /// Save the currently open add-repository/folder draft under `(agent, is_repo)`.
+    fn save_add_draft(&mut self, cx: &gpui::App) {
+        let (Some(adding), Some(agent)) = (self.adding, self.selected.clone()) else {
+            return;
+        };
+        let is_repo = matches!(adding, Adding::Repository(_));
+        let text = self.add_field.read(cx).value().to_owned();
+        if !text.is_empty() || self.add_error.is_some() {
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
+            self.add_drafts.insert(
+                (agent, is_repo),
+                AddDraft {
+                    adding,
+                    text,
+                    error: self.add_error.clone(),
+                    generation: self.active_add_gen,
+                },
+            );
+        } else {
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+    }
+
+    /// Restore any saved add-repository/folder draft for the selected agent,
+    /// preferring a draft with an inline error so failed submissions reappear
+    /// immediately on return.
+    fn restore_add_draft_for_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.selected.clone() else {
+            return;
+        };
+        let repo = self.add_drafts.get(&(agent.clone(), true)).cloned();
+        let folder = self.add_drafts.get(&(agent, false)).cloned();
+        let chosen = match (repo, folder) {
+            (Some(r), Some(f)) => {
+                if f.error.is_some() && r.error.is_none() {
+                    Some((false, f))
+                } else {
+                    Some((true, r))
+                }
+            }
+            (Some(r), None) => Some((true, r)),
+            (None, Some(f)) => Some((false, f)),
+            (None, None) => None,
+        };
+        if let Some((_, draft)) = chosen {
+            self.adding = Some(draft.adding);
+            self.active_add_gen = draft.generation;
+            self.set_add_field(&draft.text, cx);
+            self.add_error = draft.error;
+        }
+    }
+
+    fn next_add_generation(&mut self) -> u64 {
+        self.add_generation = self.add_generation.wrapping_add(1);
+        self.add_generation
+    }
+
+    /// Explicitly drop the currently open add-repository/folder draft.
+    fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
+            let is_repo = matches!(adding, Adding::Repository(_));
+            let cancel_gen = self.next_add_generation();
+            self.add_cancelled_gen
+                .insert((agent.clone(), is_repo), cancel_gen);
+            self.add_drafts.remove(&(agent, is_repo));
+        }
+        self.active_add_gen = 0;
+        self.add_error = None;
+        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.leave_field(window, cx);
+    }
+
     /// Add what the add field names to the chosen agent.
-    /// Says whether it was sent: an empty field, or one while another change
-    /// is under way, stays open with its text.
+    /// Says whether it was sent: an empty field, one targeting an existing
+    /// read-only grant, or one while another change is under way stays open
+    /// with its text.
     fn submit_add(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(adding), Some(name)) = (self.adding, self.selected.clone()) else {
             return false;
         };
-        let value = self.add_field.read(cx).value().trim().to_owned();
+        let raw_value = self.add_field.read(cx).value().to_owned();
+        let value = raw_value.trim().to_owned();
         if value.is_empty() || self.sending.is_some() {
             return false;
         }
+        if let Some((model, agent)) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
+        {
+            let local_error: Option<&'static str> = if !agent.access.writable() {
+                Some("This version can't change this.")
+            } else {
+                model.held(agent, matches!(adding, Adding::Repository(_)), &value)
+            };
+            if let Some(message) = local_error {
+                self.add_error = Some(message.into());
+                self.save_add_draft(cx);
+                cx.notify();
+                return false;
+            }
+        }
         let grant = match adding {
             Adding::Repository(access) => Grant::Repository {
-                repo: value,
+                repo: value.clone(),
                 access,
             },
             Adding::Folder(access) => Grant::Folder {
                 machine: None,
                 machine_name: None,
-                path: value,
+                path: value.clone(),
                 access,
+                external_read_only: false,
+            },
+            Adding::ExternalFolder => Grant::Folder {
+                machine: None,
+                machine_name: None,
+                path: value.clone(),
+                access: Access::Read,
+                external_read_only: true,
             },
         };
-        self.adding = None;
-        self.add_field.update(cx, |field, cx| field.clear(cx));
+        self.add_error = None;
+        let submit_gen = self.next_add_generation();
+        self.active_add_gen = submit_gen;
+        self.save_add_draft(cx);
+        self.add_pending = Some(AddPending {
+            agent: name.clone(),
+            adding,
+            sent_value: value,
+            raw_value,
+            submit_gen,
+        });
         self.send("access-add".into(), Change::Grant(name, grant), cx);
         true
     }
 
     /// Open the add field for `adding`, or change the access it will add.
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
-        let same_kind = matches!(
-            (self.adding, adding),
-            (Some(Adding::Repository(_)), Adding::Repository(_))
-                | (Some(Adding::Folder(_)), Adding::Folder(_))
-        );
-        if !same_kind {
-            self.add_field.update(cx, |field, cx| field.clear(cx));
+        // The form is drawn in its row, open while it is.
+        self.fold = Some(agents::Fold::of(adding));
+        let is_repo = matches!(adding, Adding::Repository(_));
+        let same_kind = self
+            .adding
+            .is_some_and(|open| matches!(open, Adding::Repository(_)) == is_repo);
+        if same_kind {
+            self.add_error = None;
+            self.adding = Some(adding);
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
+            self.save_add_draft(cx);
+        } else {
+            self.save_add_draft(cx);
+            if let Some(agent) = self.selected.clone()
+                && let Some(draft) = self.add_drafts.get(&(agent, is_repo)).cloned()
+            {
+                self.adding = Some(draft.adding);
+                self.active_add_gen = draft.generation;
+                self.set_add_field(&draft.text, cx);
+                self.add_error = draft.error;
+            } else {
+                self.adding = Some(adding);
+                self.active_add_gen = self.next_add_generation();
+                self.add_field.update(cx, |field, cx| field.clear(cx));
+                self.add_error = None;
+            }
         }
-        self.adding = Some(adding);
         let field = self.add_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
     }
@@ -759,44 +1771,57 @@ impl Pane {
 
     /// Whether one of the pane's own fields has keyboard focus.
     fn in_field(&self, window: &Window, cx: &gpui::App) -> bool {
+        let secret = self.secret.as_ref();
         [
+            &self.query,
             &self.add_field,
-            &self.note_field,
             &self.name_field,
             &self.opens_field,
         ]
-        .iter()
+        .into_iter()
+        .chain(secret.map(|form| &form.name))
+        .chain(self.bulk.as_ref().map(|bulk| &bulk.target))
         .any(|field| field.read(cx).focus.is_focused(window))
+            || secret.is_some_and(|form| form.value.read(cx).focus.is_focused(window))
     }
 
     /// Give focus back to what had it before a field took it. It is kept,
-    /// as a kept note can be clicked into again without passing through
+    /// as a kept draft can be clicked into again without passing through
     /// [`Self::enter_field`].
     fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_field(window, cx)
-            && let Some(focus) = self.return_focus.clone()
-        {
-            window.focus(&focus, cx);
+        if self.in_field(window, cx) {
+            match self.return_focus.clone() {
+                Some(focus) => window.focus(&focus, cx),
+                // A field clicked into first: the pane takes the keys.
+                None => cx.emit(super::KeysBack),
+            }
         }
         cx.notify();
     }
 
-    /// Show one of the pane's views, closing what was open in it or the
-    /// last; the view already shown is drawn again with what changed.
+    /// Show one of the pane's views, saving any open drafts before switching;
+    /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_add_draft(cx);
         self.shown = shown;
-        self.browsing.deleting = None;
         self.menu = None;
-        self.noting = None;
         self.adding = None;
+        self.active_add_gen = 0;
+        self.add_error = None;
+        if shown == Shown::Agents {
+            self.restore_add_draft_for_agent(cx);
+            // A kept form is drawn in its row.
+            if let Some(fold) = self.draft_fold() {
+                self.fold = Some(fold);
+            }
+        }
         self.leave_field(window, cx);
         self.read(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
-    /// from the requests to the agents; in the requests, ↑↓ move between
-    /// cards and a, r and n approve, refuse and open a note. Returns whether
-    /// the key was one of them.
+    /// from the browsers to the agents. Returns whether the key was one of
+    /// them.
     pub(super) fn key(
         &mut self,
         key: &gpui::Keystroke,
@@ -811,117 +1836,34 @@ impl Pane {
             && self.shown == Shown::Browsers
             && self.browsing.confirming()
         {
-            self.browsing.deleting = None;
+            if let Some(id) = self.browsing.chosen.clone() {
+                self.browsing.deleting.remove(&id);
+            }
             cx.notify();
             return true;
         }
         if key.key == "escape" {
-            let closed = self.menu.take().is_some()
-                || self.adding.take().is_some()
-                || self.noting.take().is_some();
-            if !closed {
-                match self.shown {
-                    Shown::Agents => return false,
-                    Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                    Shown::Requests | Shown::Browsers => self.shown = Shown::Agents,
-                }
+            if self.menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            // Only a form that is drawn: one in a closed row stays kept.
+            if self
+                .adding
+                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            {
+                self.cancel_add(window, cx);
+                return true;
+            }
+            match self.shown {
+                Shown::Agents => return false,
+                Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
+                Shown::Browsers => self.show(Shown::Agents, window, cx),
             }
             cx.notify();
             return true;
         }
-        let typing = [&self.query, &self.add_field, &self.note_field]
-            .iter()
-            .any(|field| field.read(cx).focus.is_focused(window));
-        if typing || self.shown != Shown::Requests || self.tab != requests::Tab::Waiting {
-            return false;
-        }
-        let cards = self.card_order();
-        let at = self
-            .card
-            .and_then(|card| cards.iter().position(|ids| model::card_key(ids) == card));
-        match key.key.as_str() {
-            "down" | "up" => {
-                let next = match (at, key.key.as_str()) {
-                    (None, _) => 0,
-                    (Some(at), "down") => (at + 1).min(cards.len().saturating_sub(1)),
-                    (Some(at), _) => at.saturating_sub(1),
-                };
-                self.card = cards.get(next).map(|ids| model::card_key(ids));
-            }
-            "a" | "r" => {
-                let Some(ids) = at.and_then(|at| cards.get(at)).cloned() else {
-                    return false;
-                };
-                self.decide(ids, key.key == "a", window, cx);
-            }
-            "n" => {
-                let Some(first) = at
-                    .and_then(|at| cards.get(at))
-                    .map(|ids| model::card_key(ids))
-                else {
-                    return false;
-                };
-                self.open_note(first, window, cx);
-            }
-            _ => return false,
-        }
-        cx.notify();
-        true
-    }
-
-    /// The waiting requests the requests view lists, for its agent filter.
-    fn listed_pending(&self) -> Vec<&Request> {
-        self.model
-            .iter()
-            .flat_map(|model| &model.pending)
-            .filter(|r| self.agent_filter.as_ref().is_none_or(|a| &r.agent == a))
-            .collect()
-    }
-
-    /// The waiting cards in the order they are drawn, each by its requests'
-    /// IDs.
-    fn card_order(&self) -> Vec<Vec<i64>> {
-        let pending = self.model.as_ref().map(|m| &m.pending[..]).unwrap_or(&[]);
-        model::card_order(pending, self.agent_filter.as_deref())
-    }
-
-    /// Approve or refuse a card's requests, with its note when one is open.
-    fn decide(
-        &mut self,
-        ids: Vec<i64>,
-        approve: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.leave_field(window, cx);
-        let first = model::card_key(&ids);
-        let note = if self.noting == Some(first) {
-            self.note_field.read(cx).value().trim().to_owned()
-        } else {
-            String::new()
-        };
-        self.decide_with(ids, approve, note, cx);
-    }
-
-    fn decide_with(&mut self, ids: Vec<i64>, approve: bool, note: String, cx: &mut Context<Self>) {
-        let first = model::card_key(&ids);
-        self.card = Some(first);
-        self.send(
-            format!("access-decide-{first}"),
-            Change::Decide(ids, approve, note),
-            cx,
-        );
-    }
-
-    /// Open the note under the card whose first request is `first`.
-    fn open_note(&mut self, first: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.noting != Some(first) {
-            self.note_field.update(cx, |field, cx| field.clear(cx));
-        }
-        self.noting = Some(first);
-        self.card = Some(first);
-        let field = self.note_field.read(cx).focus.clone();
-        self.enter_field(field, window, cx);
+        false
     }
 
     /// "live from Agent Backbone · read 10:31", once something was read.
@@ -983,10 +1925,9 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
     changed
 }
 
-/// A digest of the labels the pane draws from the time now: a request's
-/// "asked 12 minutes ago" and the oldest wait, a browser's last use and
-/// what asks for it, and a session's "today" or "yesterday". A poll that
-/// changes no record still draws when one of them changed.
+/// A digest of the labels the pane draws from the time now: a browser's
+/// last use and a session's "today" or "yesterday". A poll that changes no
+/// record still draws when one of them changed.
 fn age_digest(
     model: Option<&model::Model>,
     browsing: &browsers::Browsing,
@@ -995,25 +1936,58 @@ fn age_digest(
     use std::hash::{Hash, Hasher};
     let mut digest = std::hash::DefaultHasher::new();
     if let Some(model) = model {
-        for request in &model.pending {
-            model::asked(request, now, false).hash(&mut digest);
-        }
-        model::oldest_wait(&model.pending, now).hash(&mut digest);
         for session in model.newest.values() {
             browsers::last_used(session, now).hash(&mut digest);
         }
     }
     if let Some(detail) = &browsing.detail {
-        for ask in &detail.requests {
-            model::time(&ask.requested_at, now)
-                .map(|at| model::age(&at, now))
-                .hash(&mut digest);
-        }
         for session in detail.recent.iter().chain(&browsing.older) {
             browsers::when(&session.started_at, now).hash(&mut digest);
         }
     }
     digest.finish()
+}
+
+/// Settle adding an agent to a browser's `list`. A refusal stays with that
+/// browser, in place while the browser is open, else as the notice too.
+fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<Applied, Failure>) {
+    let pending = pane.browsing.pending_add(list).take();
+    match result {
+        Ok(Applied::Access(reply, note)) => {
+            if let Some((browser_id, _)) = pending {
+                pane.browsing.add_errors(list).remove(&browser_id);
+            }
+            pane.notice = pane
+                .model
+                .as_mut()
+                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
+        }
+        Err(failure) => {
+            let message = refusal(failure);
+            if let Some((browser_id, agent_name)) = pending {
+                let inline = pane.shown == Shown::Browsers && pane.browsing.is_open(&browser_id);
+                pane.browsing
+                    .add_errors(list)
+                    .insert(browser_id, (agent_name, message.clone()));
+                if inline {
+                    pane.notice = None;
+                } else {
+                    pane.notice = Some(Notice {
+                        text: message,
+                        refused: true,
+                    });
+                }
+            } else {
+                pane.notice = Some(Notice {
+                    text: message,
+                    refused: true,
+                });
+            }
+        }
+        other => {
+            pane.notice = pane.model.as_mut().and_then(|model| settle(model, other));
+        }
+    }
 }
 
 /// Apply a change's result to `model` as Backbone returned it, and say what
@@ -1026,10 +2000,9 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
     };
     let warning = match result {
         Err(failure) => return Some(refused(failure)),
-        Ok(Applied::Access(reply)) => {
-            let warning = reply.warning.clone();
+        Ok(Applied::Access(reply, note)) => {
             model.apply_access(reply);
-            warning
+            note
         }
         Ok(Applied::Placed(reply)) => {
             model.apply_placed(reply);
@@ -1039,17 +2012,45 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
             model.apply_github(&name, reply);
             None
         }
-        Ok(Applied::Browser(_) | Applied::Released(..)) => None,
-        Ok(Applied::Decided(replies, failure)) => {
-            let warning = replies.iter().find_map(|r| r.warning.clone());
-            for reply in replies {
-                model.apply_decided(reply);
+        // The bulk form was closed: the agents it was not done for, or may
+        // have been, are said here instead.
+        Ok(Applied::Bulk(results)) => {
+            model.apply_bulk(&results);
+            let (unknown, refused): (Vec<_>, Vec<_>) = results
+                .iter()
+                .filter(|result| !result.ok || result.error.is_some())
+                .partition(|result| {
+                    result.error.as_ref().is_some_and(|error| {
+                        model::outcome_unknown(error) || error.code == "registered_again"
+                    })
+                });
+            let names = |results: Vec<&BulkResult>| {
+                let names: Vec<&str> = results.iter().map(|r| r.agent.as_str()).collect();
+                names.join(", ")
+            };
+            let mut said = Vec::new();
+            if !refused.is_empty() {
+                said.push(format!(
+                    "The bulk edit was not done for {}.",
+                    names(refused)
+                ));
             }
-            if let Some(failure) = failure {
-                return Some(refused(failure));
+            if !unknown.is_empty() {
+                said.push(format!(
+                    "Whether the bulk edit was made for {} is not known; their access is shown \
+                     read-only until it is read again.",
+                    names(unknown)
+                ));
             }
-            warning
+            if !said.is_empty() {
+                return Some(Notice {
+                    text: said.join(" "),
+                    refused: true,
+                });
+            }
+            None
         }
+        Ok(Applied::Browser(_) | Applied::Released(..)) => None,
     };
     warning.map(|text| Notice {
         text,
@@ -1070,9 +2071,13 @@ fn failure(error: Error) -> String {
 
 /// What the pane says for a change Backbone did not make: its own message,
 /// or what is known when it gave none.
-fn refusal(failure: Failure) -> String {
+pub(super) fn refusal(failure: Failure) -> String {
     match failure {
-        Failure::Refused { message, .. } => message,
+        Failure::Refused(refused) => refused_words(refused),
+        Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
+        Failure::StalePolicies(_) => {
+            "A browser's limits changed elsewhere, so the switch was not made.".into()
+        }
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Backbone did not make the change (HTTP {status}).")
         }
@@ -1085,6 +2090,136 @@ fn refusal(failure: Failure) -> String {
         Failure::Connection(error) => {
             format!("Agent Backbone did not make the change ({error:?}).")
         }
+    }
+}
+
+/// What the person reads of a revocation Backbone did not say is done:
+/// pending, with why, or not confirmed yet. None once it is done.
+fn unconfirmed(revocation: &Revocation) -> Option<String> {
+    let reason = revocation.reason.as_deref();
+    match (revocation.status, reason) {
+        (RevocationStatus::Done, _) => None,
+        (RevocationStatus::Pending, Some(reason)) => Some(format!("Revocation pending: {reason}")),
+        (RevocationStatus::Pending, None) => Some("Revocation pending.".to_owned()),
+        (RevocationStatus::Unknown, Some(reason)) => {
+            Some(format!("Revocation not confirmed yet: {reason}"))
+        }
+        (RevocationStatus::Unknown, None) => Some("Revocation not confirmed yet.".to_owned()),
+    }
+}
+
+/// A refusal in plain words: what this version knows of its code, else
+/// Backbone's own message.
+fn refused_words(refused: Refusal) -> String {
+    let Refusal {
+        code,
+        message,
+        reason,
+        capability,
+        reasons,
+    } = refused;
+    match (code.as_str(), reason) {
+        ("outside_authority", Some(AuthorityReason::MissingCapability)) => {
+            match capability.as_deref().and_then(model::capability) {
+                Some(capability) => format!(
+                    "Not allowed without the {} capability.",
+                    model::capability_label(capability)
+                ),
+                None => "Not allowed without a capability this needs.".into(),
+            }
+        }
+        ("outside_authority", Some(AuthorityReason::OutsideTargetScope)) => {
+            "Not allowed: that agent is outside the scope this change is made in.".into()
+        }
+        ("outside_authority", Some(AuthorityReason::SelfModification)) => {
+            "Not allowed: an agent can't change its own access, grants or mode.".into()
+        }
+        ("outside_authority", Some(AuthorityReason::PeerOrHigherRole)) => {
+            "Not allowed: an agent can't appoint or manage an agent of its own role or above."
+                .into()
+        }
+        ("outside_authority", Some(AuthorityReason::RootOwnerOnly)) => {
+            "Only the profile's owner can change this.".into()
+        }
+        ("outside_workspace_root", _) => {
+            "That folder is outside the profile's Dedicated Workspace Root, so it can't be \
+             granted."
+                .into()
+        }
+        ("invalid_request", _) => format!(
+            "Agent Backbone can't take this change: {}.",
+            message.trim_end_matches('.')
+        ),
+        ("secret_exists", _) => {
+            "A secret of this name already exists on that machine. Choose Replace to \
+             overwrite it, typing the value again."
+                .into()
+        }
+        ("machine_not_found", _) => "That machine is no longer in this profile.".into(),
+        ("machine_unreachable", _) => {
+            "That machine can't be reached now, so nothing was changed. Try again when it is \
+             online."
+                .into()
+        }
+        ("mode_incompatible", _) if !reasons.is_empty() => {
+            format!("This mode can't be used: {}", reasons.join(" "))
+        }
+        _ => message,
+    }
+}
+
+/// The refusal a change meets when the agent's record changed first:
+/// what changed in `parts`, and that the record now shows it.
+fn stale(agent: &str, parts: Option<&[&str]>) -> Refusal {
+    let what = match parts {
+        None | Some([]) => String::new(),
+        Some([one]) => format!(" ({one})"),
+        Some([rest @ .., last]) => format!(" ({} and {last})", rest.join(", ")),
+    };
+    // Without its own readable record, it can only be shown read-only.
+    let shown = match parts {
+        Some(_) => "It shows the record as it is now",
+        None => "It is read-only here until a fresh read",
+    };
+    Refusal {
+        code: "stale_revision".into(),
+        message: format!(
+            "{agent}'s access changed before this change was made{what}. {shown}, and nothing \
+             typed was lost."
+        ),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
+    }
+}
+
+/// A bulk reply with no single row for `agent`: whether its edit was made
+/// is not known.
+fn unanswered(agent: &str) -> Refusal {
+    Refusal {
+        code: "outcome_unknown".into(),
+        message: format!(
+            "Agent Backbone's reply did not say how the edit went for {agent}, so it may have \
+             been made. Its access is shown read-only until it is read again."
+        ),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
+    }
+}
+
+/// Why a change's reply is not shown: the agent it was made for was
+/// forgotten, and another registered under its name, while it was sent.
+fn registered_again(agent: &str) -> Refusal {
+    Refusal {
+        code: "registered_again".into(),
+        message: format!(
+            "{agent} was registered again while this change was sent, so it may not apply to \
+             the agent shown now. Its access is read again."
+        ),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
     }
 }
 
@@ -1107,11 +2242,13 @@ fn band(message: String) -> Div {
 
 impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
 impl gpui::EventEmitter<super::Leave> for Pane {}
+impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
-    /// Follow `browser.changed` on an I/O worker of its own while the pane
-    /// lives: a change replaces its browser in the list, or drops a deleted
-    /// one, and the pane reads again, which reads the shown browser anew.
+    /// Follow `browser.changed` and `agent.access` on an I/O worker of its
+    /// own while the pane lives: a browser's change replaces it in the list,
+    /// or drops a deleted one, and the pane reads again, which reads the
+    /// shown browser anew; an agent's newer record is read and applied.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let live = agent_interface_roster::StreamCancel::new();
         let (sender, mut changes) = futures::channel::mpsc::unbounded();
@@ -1120,7 +2257,7 @@ impl BrowserStream {
             .name("access browsers stream".into())
             .spawn(move || {
                 while following.is_live() {
-                    let ended = connection.watch_browsers_with_cancel(&following, &mut |change| {
+                    let ended = connection.watch_access_with_cancel(&following, &mut |change| {
                         let _ = sender.unbounded_send(change);
                     });
                     if ended == Err(Error::Unsupported) {
@@ -1137,16 +2274,38 @@ impl BrowserStream {
         let task = cx.spawn(async move |this, cx| {
             while let Some(change) = changes.next().await {
                 let applied = this.update(cx, |pane, cx| {
-                    if let (served::Change::Changed { id, browser, .. }, Some(model)) =
-                        (change, pane.model.as_mut())
-                    {
-                        match browser {
-                            Some(browser) => model.apply_browser(*browser),
-                            None => model.remove_browser(&id),
+                    match change {
+                        served::Change::Changed { id, browser, .. } => {
+                            if let Some(model) = pane.model.as_mut() {
+                                match browser {
+                                    Some(browser) => model.apply_browser(*browser),
+                                    None => model.remove_browser(&id),
+                                }
+                            }
+                        }
+                        // Only a newer record is read; the poll keeps the
+                        // rest of the list.
+                        served::Change::Access { agent, revision } => {
+                            if pane
+                                .model
+                                .as_ref()
+                                .and_then(|model| model.agent(&agent))
+                                .is_some_and(|shown| shown.access.revision < revision)
+                            {
+                                pane.read_record(agent, cx);
+                            }
+                            return;
+                        }
+                        // Events may have been missed: the chosen agent's
+                        // record is read again with the list.
+                        served::Change::Read => {
+                            if let Some(name) = pane.selected.clone() {
+                                pane.read_record(name, cx);
+                            }
                         }
                     }
                     pane.newest_due = true;
-                    pane.keep_new();
+                    pane.keep_new(cx);
                     pane.read(cx);
                     // Kept while hidden and drawn on show.
                     if pane.visible.get() {
@@ -1176,14 +2335,18 @@ impl Render for Pane {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(ui::view_header_led(
-                    Some(
-                        ui::icon_button("access-leave", "layout-grid")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
-                    ),
-                    "shield",
-                    "Access",
-                ))
+                .child(if self.quick {
+                    ui::quick_header("Access")
+                } else {
+                    ui::view_header_led(
+                        Some(
+                            ui::icon_button("access-leave", "layout-grid")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                        ),
+                        "shield",
+                        "Access",
+                    )
+                })
                 .child(match &self.error {
                     Some(error) => ui::empty_state(
                         ui::empty_tile("shield", c.selected, c.muted),
@@ -1193,7 +2356,6 @@ impl Render for Pane {
                     None => div().flex_1(),
                 }),
             (Some(_), Shown::Agents) => self.agents_view(cx),
-            (Some(_), Shown::Requests) => self.requests_view(cx),
             (Some(_), Shown::Browsers) => self.browsers_view(cx),
         };
         div()
@@ -1233,6 +2395,25 @@ fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
         .child(card)
 }
 
+/// The lines an agent's row shows when it opens in place: flat, each
+/// separated from the one above by a hairline.
+fn fold_card() -> Div {
+    div().flex().flex_shrink_0().flex_col()
+}
+
+/// A muted sentence under an opened row's lines.
+fn fold_note(note: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .pt(px(t.space.s6))
+            .pl(px(t.space.s12))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(note)
+}
+
 /// One line on a section's card, separated from the line above by a hairline.
 fn line(first: bool) -> Div {
     let (t, c) = (tokens(), colors());
@@ -1254,222 +2435,21 @@ fn line(first: bool) -> Div {
     )
 }
 
+/// An inline refusal message inside a form or card.
+pub(super) fn inline_error(message: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s6))
+            .text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .child(ui::icon("triangle-alert", t.size.icon - 2.0, c.attention_text).mt(px(t.space.s2)))
+    .child(div().flex_1().min_w_0().child(message))
+}
+
 fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
     visible && !reading && !has_result
-}
-
-#[cfg(test)]
-pub(crate) fn bench_access_grouping_timed(
-    overview: &agent_interface_roster::profiles::access::Overview,
-) -> (usize, usize, usize, usize, usize) {
-    let grouped = std::hint::black_box(model::groups(overview, model::Filter::All));
-    (
-        grouped.orchestrators.len(),
-        grouped.coordinators.len(),
-        grouped.main.len(),
-        grouped.swarms.len(),
-        grouped.swarm_agents(),
-    )
-}
-
-#[cfg(test)]
-pub(crate) struct BenchAccessGroups {
-    pub orchestrators: Vec<String>,
-    pub coordinators: Vec<String>,
-    pub main: Vec<String>,
-    pub swarms: Vec<(String, Option<String>, Vec<String>)>,
-}
-
-#[cfg(test)]
-pub(crate) fn bench_access_grouping(
-    overview: &agent_interface_roster::profiles::access::Overview,
-) -> BenchAccessGroups {
-    let grouped = model::groups(overview, model::Filter::All);
-    BenchAccessGroups {
-        orchestrators: grouped
-            .orchestrators
-            .iter()
-            .map(|a| a.name.clone())
-            .collect(),
-        coordinators: grouped
-            .coordinators
-            .iter()
-            .map(|a| a.name.clone())
-            .collect(),
-        main: grouped.main.iter().map(|a| a.name.clone()).collect(),
-        swarms: grouped
-            .swarms
-            .iter()
-            .map(|s| {
-                (
-                    s.name.clone(),
-                    s.initiator.clone(),
-                    s.members.iter().map(|m| m.name.clone()).collect(),
-                )
-            })
-            .collect(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_interface_roster::profiles::access::Agent;
-
-    fn model() -> model::Model {
-        let tester = Agent {
-            name: "tester".into(),
-            role: Some(Role::Main),
-            ..Agent::default()
-        };
-        model::Model {
-            overview: Overview {
-                agents: vec![tester],
-                swarms: Vec::new(),
-            },
-            ..model::Model::default()
-        }
-    }
-
-    #[test]
-    fn only_a_read_that_changes_what_is_drawn_draws_again() {
-        let text = include_str!("../../../../roster/src/profiles/browsers/fixtures/browser.json");
-        let detail: Detail = serde_json::from_str(text).unwrap();
-        let mut browsing = browsers::Browsing {
-            chosen: Some(detail.browser.id.clone()),
-            ..browsers::Browsing::default()
-        };
-        assert!(browsing.read(Some(detail.clone())));
-        // The poll's next read, the same records.
-        assert!(!browsing.read(Some(detail.clone())));
-        assert!(!browsing.read(None));
-        let mut renamed = detail.clone();
-        renamed.browser.name.push_str(" (work)");
-        assert!(browsing.read(Some(renamed)));
-        let mut model = model();
-        assert!(!replace(&mut model.pending, Vec::new()));
-        assert!(replace(&mut model.overview, Overview::default()));
-    }
-
-    #[test]
-    fn an_age_that_grows_draws_again_though_no_record_changed() {
-        let mut model = model();
-        model.pending = vec![Request {
-            id: 1,
-            agent: "tester".into(),
-            grant: Grant::Unknown,
-            reason: String::new(),
-            requested_at: "2026-11-27T10:30:24+00:00".into(),
-            state: RequestState::Pending,
-            waits_on: None,
-            decided_at: None,
-            decided_by: None,
-            note: String::new(),
-            warning: None,
-        }];
-        let browsing = browsers::Browsing::default();
-        let at = |time: &str| {
-            let now = chrono::DateTime::parse_from_rfc3339(time).unwrap();
-            age_digest(Some(&model), &browsing, &now)
-        };
-        // "asked 0 minutes ago" until 10:31:24, though the clock's minute
-        // changed at 10:31:00.
-        assert_eq!(
-            at("2026-11-27T10:30:30+00:00"),
-            at("2026-11-27T10:31:20+00:00")
-        );
-        assert_ne!(
-            at("2026-11-27T10:31:20+00:00"),
-            at("2026-11-27T10:31:25+00:00")
-        );
-    }
-
-    #[test]
-    fn a_reply_is_applied_with_its_warning_and_a_refusal_changes_nothing() {
-        let mut model = model();
-        let reply = AgentAccess {
-            name: "tester".into(),
-            mode: Mode::Unsandboxed,
-            warning: Some("Unsandboxed, 'tester' runs with no agent sandbox.".into()),
-            ..AgentAccess::default()
-        };
-        assert_eq!(
-            settle(&mut model, Ok(Applied::Access(reply))),
-            Some(Notice {
-                text: "Unsandboxed, 'tester' runs with no agent sandbox.".into(),
-                refused: false,
-            })
-        );
-        assert_eq!(model.agent("tester").unwrap().mode, Mode::Unsandboxed);
-        let held = model.clone();
-        let refused = Failure::Refused {
-            code: "outside_authority".into(),
-            message: "Only the owner may set how an agent is confined.".into(),
-        };
-        assert_eq!(
-            settle(&mut model, Err(refused)),
-            Some(Notice {
-                text: "Only the owner may set how an agent is confined.".into(),
-                refused: true,
-            })
-        );
-        assert_eq!(model, held);
-        // A reply without a warning leaves no notice.
-        let placed = Placed {
-            name: "tester".into(),
-            role: Role::Coordinator,
-            superior: None,
-        };
-        assert_eq!(settle(&mut model, Ok(Applied::Placed(placed))), None);
-        assert_eq!(model.agent("tester").unwrap().role, Some(Role::Coordinator));
-    }
-
-    #[test]
-    fn a_refused_change_shows_backbones_reason() {
-        let refused = Failure::Refused {
-            code: "outside_authority".into(),
-            message: "Only the owner may set how an agent is confined.".into(),
-        };
-        assert_eq!(
-            refusal(refused),
-            "Only the owner may set how an agent is confined."
-        );
-        assert_eq!(
-            refusal(Failure::Connection(Error::Refused(500))),
-            "Agent Backbone did not make the change (HTTP 500)."
-        );
-        assert!(
-            refusal(Failure::Connection(Error::Unavailable)).contains("may not have been made")
-        );
-    }
-
-    #[test]
-    fn unchanged_newest_sessions_do_not_report_a_change() {
-        let mut model = model::Model::default();
-        let session: Session = serde_json::from_value(serde_json::json!({
-            "id": 1,
-            "agent": "builder",
-            "started_at": "2026-11-21T16:00:00Z",
-            "tabs": 2
-        }))
-        .unwrap();
-        let mut first = HashMap::new();
-        first.insert("b1".to_owned(), session.clone());
-        assert!(replace(&mut model.newest, first.clone()));
-        assert!(!replace(&mut model.newest, first));
-        let mut updated = HashMap::new();
-        updated.insert("b1".to_owned(), Session { tabs: 3, ..session });
-        assert!(replace(&mut model.newest, updated));
-    }
-
-    #[test]
-    fn deferred_initial_read_skips_hidden_window_and_duplicate_wake() {
-        // Hidden window: provisional visible=true cleared before deferred task runs -> 0 reads.
-        assert!(!should_start_initial_read(false, false, false));
-        // Visible window with no prior read -> starts initial read once.
-        assert!(should_start_initial_read(true, false, false));
-        // Already awakened before deferred task ran (in-flight or completed) -> no duplicate read.
-        assert!(!should_start_initial_read(true, true, false));
-        assert!(!should_start_initial_read(true, false, true));
-    }
 }

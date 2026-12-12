@@ -9,7 +9,7 @@ use ffi::CookieManageExt;
 #[cfg(feature = "x11")]
 use gdkx11::{
   X11Display,
-  ffi::{GdkX11Display, gdk_x11_window_foreign_new_for_display},
+  ffi::{GdkX11Display, gdk_x11_window_foreign_new_for_display, gdk_x11_window_set_frame_sync_enabled},
 };
 #[cfg(feature = "x11")]
 use gtk::glib::translate::FromGlibPtrFull;
@@ -265,6 +265,10 @@ impl InnerWebView {
     window.set_focus_on_map(false);
     window.realize();
     if let Some(owned_window) = window.window() {
+      // A compositing window manager no longer manages the window once it is
+      // a child: GTK must not wait for frame-drawn messages that never come,
+      // or the view keeps its first frame.
+      unsafe { gdk_x11_window_set_frame_sync_enabled(owned_window.as_ptr() as _, 0) };
       owned_window.reparent(&gdk_window, 0, 0);
     }
 
@@ -1085,6 +1089,59 @@ impl InnerWebView {
     #[cfg(feature = "x11")]
     self.set_visible_gtk(visible);
 
+    Ok(())
+  }
+
+  /// Cut `hole` out of a child view: shaping its X11 container clips the
+  /// page and its pointer input there.
+  pub fn set_hole(&self, hole: Option<Rect>) -> Result<()> {
+    #[cfg(feature = "x11")]
+    if let Some(x11) = self.x11.as_ref().filter(|x11| x11.is_child) {
+      // x11-dl names libXfixes' function table `Xlib`.
+      use x11_dl::xfixes::{Xlib as XFixes, XserverRegion};
+      // From the X Shape extension: the drawn shape and the input shape.
+      const SHAPE_BOUNDING: i32 = 0;
+      const SHAPE_INPUT: i32 = 2;
+      thread_local! {
+        // Loaded once: a panel moved over a page cuts it every frame.
+        static XFIXES: std::result::Result<&'static XFixes, x11_dl::error::OpenError> =
+          XFixes::open().map(|xfixes| &*Box::leak(Box::new(xfixes)));
+      }
+      let xfixes = XFIXES.with(Clone::clone)?;
+      let display = x11.x11_display as *mut Display;
+      let region: XserverRegion = match hole {
+        None => 0,
+        Some(hole) => {
+          let scale = self.webview.scale_factor() as f64;
+          let (x, y): (f64, f64) = hole.position.to_physical::<f64>(scale).into();
+          let (width, height): (f64, f64) = hole.size.to_physical::<f64>(scale).into();
+          // The kept parts reach past any window size, so they need no
+          // new cut when the window is sized again; X clips them to it.
+          let most = f64::from(i16::MAX);
+          let mut kept: Vec<XRectangle> = crate::around((most, most), (x, y, width, height))
+              .into_iter()
+              .map(|(x, y, width, height)| XRectangle {
+                x: x.round() as i16,
+                y: y.round() as i16,
+                width: width.round() as u16,
+                height: height.round() as u16,
+              })
+              .collect();
+          unsafe { (xfixes.XFixesCreateRegion)(display, kept.as_mut_ptr(), kept.len() as i32) }
+        }
+      };
+      unsafe {
+        for kind in [SHAPE_BOUNDING, SHAPE_INPUT] {
+          (xfixes.XFixesSetWindowShapeRegion)(display, x11.x11_window, kind, 0, 0, region);
+        }
+        if region != 0 {
+          (xfixes.XFixesDestroyRegion)(display, region);
+        }
+        (x11.xlib.XFlush)(display);
+      }
+    }
+    #[cfg(not(feature = "x11"))]
+    let _ = hole;
     Ok(())
   }
 

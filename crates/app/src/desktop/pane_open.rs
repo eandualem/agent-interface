@@ -193,12 +193,7 @@ impl Browser {
         let Some(owner) = self.pane_owner(pane) else {
             return;
         };
-        if self.open_view(
-            pane,
-            View::of(agent_interface_core::ViewKind::Reports),
-            window,
-            cx,
-        ) {
+        if self.open_view(pane, workspace_view(&opening), window, cx) {
             self.openings.insert(
                 pane.to_owned(),
                 Owed {
@@ -268,16 +263,13 @@ impl Browser {
                 else {
                     return;
                 };
+                let view = workspace_view(&opening);
                 owed = Some(Owed {
                     workspace,
                     owner,
                     opening,
                 });
-                proposed.show_view(
-                    &tab,
-                    &added,
-                    View::of(agent_interface_core::ViewKind::Reports),
-                )
+                proposed.show_view(&tab, &added, view)
             }
         };
         if !shown {
@@ -435,7 +427,7 @@ impl Browser {
                     model.choose_pane(&pane);
                     match self.terminals.get(&pane) {
                         Some(terminal) => {
-                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
                         }
                         None => self.terminal_to_focus = Some(pane),
                     }
@@ -454,7 +446,8 @@ impl Browser {
     }
 
     pub(super) fn open_attach(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        // A draft is what is selected: its finder offers what to attach.
+        if self.saving || self.save_failed || self.draft.is_some() {
             return;
         }
         let origin = self.pane_navigation_origin(pane);
@@ -612,7 +605,8 @@ impl Browser {
     }
 
     pub(super) fn pick_library(&mut self, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        // Settings over the window keeps the library it was opened for.
+        if self.saving || self.save_failed || self.settings.is_some() {
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -646,7 +640,8 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving || self.save_failed {
+        // A draft's panes are drawn, not the tab's: no edit while it shows.
+        if self.saving || self.save_failed || self.draft.is_some() {
             return;
         }
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
@@ -685,20 +680,7 @@ impl Browser {
             cx.refresh_windows();
             return;
         }
-        let (done, saved) = futures::channel::oneshot::channel();
-        settings::save_in_background(settings::Settings::current(), move |result| {
-            let _ = done.send(result);
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(error)) = saved.await {
-                let _ = this.update(cx, |browser, cx| {
-                    browser.save_notice = Some(format!("Panel width not saved: {error}"));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        cx.refresh_windows();
+        self.save_panel_settings("Panel width not saved", cx);
     }
 
     pub(super) fn resize_motion(
@@ -791,7 +773,9 @@ impl Browser {
                 .then(|| drag.proposal(layout))
                 .flatten()
         });
-        if let Some(proposal) = proposal {
+        // A save under way or failed keeps its own proposal: this one is
+        // dropped, as a drag begun then would have been.
+        if let Some(proposal) = proposal.filter(|_| !self.saving && !self.save_failed) {
             self.pending_save = Some(proposal);
             self.save(cx);
         } else {
@@ -932,4 +916,227 @@ pub(super) fn setup_agent_layout(
             source_socket: None,
         }));
     added.then_some((base, proposed))
+}
+
+/// The workspace view a pane opening on `opening` saves: on the feed a
+/// section names, so it reopens there.
+fn workspace_view(opening: &views::Opening) -> View {
+    let mut view = View::of(agent_interface_core::ViewKind::Reports);
+    if let views::Opening::Section(section) = opening {
+        view.feed = Some(*section).filter(|feed| *feed != views::Section::Waiting);
+    }
+    view
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_interface_core::{Direction, View, ViewKind};
+    use agent_interface_roster::Snapshot;
+    use gpui::TestAppContext;
+
+    use crate::desktop::tests::BrowserHarness;
+
+    #[gpui::test]
+    fn open_terminal_in_empty_saves_shell_into_empty_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                assert!(leaf.empty);
+                leaf.id.clone()
+            })
+            .unwrap();
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_terminal_in_empty(&pane_id, window, cx);
+                assert!(browser.saving);
+            })
+            .unwrap();
+        harness.wait_for_save(&mut vcx);
+
+        let notice = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.save_notice.clone())
+            .unwrap();
+        assert_eq!(notice, None);
+
+        let saved = harness.reload_model();
+        let leaf = saved.pane().unwrap();
+        assert_eq!(leaf.id, pane_id);
+        assert!(!leaf.empty);
+        assert!(leaf.runs_terminal());
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_terminal_in_empty_refuses_non_empty_pane_with_notice(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = BrowserHarness::start(None, false, Snapshot::default(), cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                assert!(!leaf.empty);
+                leaf.id.clone()
+            })
+            .unwrap();
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_terminal_in_empty(&pane_id, window, cx);
+                assert!(!browser.saving);
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("The pane changed"))
+                );
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_saves_view_into_empty_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx) =
+            BrowserHarness::start(Some("po-view"), true, Snapshot::default(), cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .unwrap();
+
+        let started = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(started);
+        harness.wait_for_save(&mut vcx);
+
+        let saved = harness.reload_model();
+        let leaf = saved.pane().unwrap();
+        assert_eq!(leaf.id, pane_id);
+        assert!(!leaf.empty);
+        assert_eq!(leaf.view, Some(View::of(ViewKind::Policies)));
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_refuses_non_empty_pane_with_notice(cx: &mut TestAppContext) {
+        let (harness, mut vcx) =
+            BrowserHarness::start(Some("po-nonempty"), false, Snapshot::default(), cx);
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .unwrap();
+
+        let started = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(!started);
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(!browser.saving);
+                assert!(
+                    browser
+                        .save_notice
+                        .as_deref()
+                        .is_some_and(|m| m.contains("The pane changed"))
+                );
+            })
+            .unwrap();
+        assert_eq!(harness.reload_model().pane().unwrap().view, None);
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn open_view_refuses_unfocused_pane_while_in_focus_mode(cx: &mut TestAppContext) {
+        let (harness, mut vcx) =
+            BrowserHarness::start(Some("po-focus"), true, Snapshot::default(), cx);
+        let (first_pane, unfocused_pane) = harness
+            .window
+            .update(&mut vcx, |browser, _, _| {
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let first = model.pane().unwrap().id.clone();
+                assert!(model.split(Direction::Right, "/".into(), true));
+                let second = model.pane().unwrap().id.clone();
+                assert!(model.choose_pane(&first));
+                model.set_focus_mode(true);
+                (first, second)
+            })
+            .unwrap();
+
+        let refused = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_view(&unfocused_pane, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(!refused);
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(!browser.saving);
+                assert_eq!(
+                    browser.layout.as_ref().unwrap().model().pane().unwrap().id,
+                    first_pane
+                );
+            })
+            .unwrap();
+
+        // With focus mode off, the same unfocused empty pane accepts the view.
+        let accepted = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .model_mut()
+                    .set_focus_mode(false);
+                browser.open_view(&unfocused_pane, View::of(ViewKind::Policies), window, cx)
+            })
+            .unwrap();
+        assert!(accepted);
+        harness.wait_for_save(&mut vcx);
+        let saved = harness.reload_model();
+        let target = saved
+            .tab()
+            .unwrap()
+            .tree
+            .leaves()
+            .into_iter()
+            .find(|leaf| leaf.id == unfocused_pane)
+            .unwrap();
+        assert_eq!(target.view, Some(View::of(ViewKind::Policies)));
+        harness.close(&mut vcx);
+    }
 }

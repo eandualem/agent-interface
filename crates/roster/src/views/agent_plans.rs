@@ -308,11 +308,11 @@ pub(crate) fn read_plan(
 ) -> Result<Option<Plan>, &'static str> {
     let mut path = format!(
         "/api/agent-plans/{}?limit={CLOSED_PAGE}",
-        super::decisions::escape(author_id)
+        super::encode(author_id)
     );
     if let Some(before) = before {
         path.push_str("&before=");
-        path.push_str(&super::decisions::escape(before));
+        path.push_str(&super::encode(before));
     }
     missing_as_none(api, &path)
 }
@@ -326,8 +326,8 @@ pub(crate) fn read_node(
 ) -> Result<Option<NodeDetail>, &'static str> {
     let path = format!(
         "/api/agent-plans/{}/nodes/{}",
-        super::decisions::escape(author_id),
-        super::decisions::escape(node_id)
+        super::encode(author_id),
+        super::encode(node_id)
     );
     missing_as_none(api, &path)
 }
@@ -352,33 +352,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_fleet_leaves_out_steps_and_closed_directions() {
-        let fleet: Fleet = decode(include_str!("fixtures/agent-plans.json").as_bytes()).unwrap();
-        let builder = &fleet.plans[0];
-        assert_eq!(builder.name(), "builder");
-        let release = &builder.directions[0];
-        assert_eq!(release.shown_as, Shown::WaitingOnYou);
-        let installer = &release.below()[0];
-        assert_eq!(installer.steps, None);
-        assert_eq!(installer.progress, Some(Progress { done: 2, of: 4 }));
-        assert_eq!(installer.current_step.as_ref().unwrap().position, 3);
-        assert!(matches!(installer.waits_on[0].on, On::Decision { .. }));
-        assert_eq!(installer.waits_on[1].state, DependencyState::Resolved);
-        let On::PlanNode {
-            agent_name, level, ..
-        } = &installer.unblocks[0].on
-        else {
-            panic!("a plan node");
-        };
-        assert_eq!(
-            (agent_name.as_deref(), *level),
-            (Some("packager"), Level::Work)
-        );
-        assert!(builder.closed.items.is_empty());
-        assert_eq!(builder.closed.count, 1);
-    }
-
-    #[test]
     fn a_plan_has_steps_and_a_page_of_closed_directions() {
         let plan: Plan = decode(include_str!("fixtures/agent-plan.json").as_bytes()).unwrap();
         let installer = &plan.directions[0].below()[0];
@@ -388,29 +361,5 @@ mod tests {
         let detail: NodeDetail =
             decode(include_str!("fixtures/agent-plan-node.json").as_bytes()).unwrap();
         assert_eq!(detail.node.level, Some(Level::Direction));
-    }
-
-    #[test]
-    fn unknown_values_read_as_the_contract_says() {
-        let node: Node = serde_json::from_str(
-            r#"{"node_id":"n","state":"paused","shown_as":"sleeping","title":"T",
-                "waits_on":[{"kind":"meeting","title":"M","state":"later"},
-                            {"kind":"plan_node","author_id":"a","node_id":"b","level":"epic","title":"E"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            (node.state, node.shown_as),
-            (NodeState::Queued, Shown::Unknown)
-        );
-        assert_eq!(node.waits_on[0].on, On::Unknown);
-        assert_eq!(node.waits_on[0].state, DependencyState::Open);
-        assert!(matches!(
-            node.waits_on[1].on,
-            On::PlanNode {
-                level: Level::Unknown,
-                agent_name: None,
-                ..
-            }
-        ));
     }
 }

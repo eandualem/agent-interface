@@ -15,7 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const REPAINT_TIMEOUT: Duration = Duration::from_secs(15);
+// Tests that let the repaint run out wait less: the time is not the claim.
+const REPAINT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) const PANE: PaneId = PaneId(0);
@@ -51,6 +52,8 @@ pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
 
 pub(crate) struct Remote {
+    /// What the grant lets this terminal do: one to watch takes no input.
+    access: Access,
     state: Arc<Mutex<State>>,
     work: SyncSender<Work>,
     close: Arc<Close>,
@@ -98,7 +101,12 @@ impl Remote {
                     }
                 }
             })?;
-        Ok(Self { state, work, close })
+        Ok(Self {
+            access,
+            state,
+            work,
+            close,
+        })
     }
 
     fn viewport(&self, paused: Option<bool>, size: Option<(u16, u16)>) -> io::Result<()> {
@@ -306,6 +314,8 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if let Some(why) = crate::panes::place_refused(&input, &terminal) {
+                    Err(io::Error::other(why))
                 } else {
                     // Key and paste inputs scroll the viewport back to the bottom before
                     // encoding; mark dirty on entry so even an encoder error cannot strand
@@ -337,6 +347,9 @@ fn run(
 }
 
 impl Backend for Remote {
+    fn read_only(&self) -> bool {
+        self.access == Access::Watch
+    }
     fn set_visible(&self, visible: bool) {
         let _ = self.viewport(Some(!visible), None);
     }

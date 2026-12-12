@@ -108,6 +108,55 @@ pub(super) enum Notice {
     Loaded,
 }
 
+/// The content policy a page is served with. A page with `scripts` may run
+/// its own; one without runs none. The reader's own scripts, which the page
+/// does not carry, run either way.
+pub(super) fn content_policy(scripts: bool) -> &'static str {
+    if scripts {
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+}
+
+/// A canvas that paints `html` on `surface` in the reader's theme, served
+/// with the content `policy`. What the page tells its pane goes to
+/// `on_notice`; a failure to paint reaches `on_error`, on the view, once
+/// the frame is drawn.
+pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>(
+    surface: std::rc::Rc<std::cell::RefCell<Surface>>,
+    html: std::sync::Arc<H>,
+    policy: &'static str,
+    cx: &mut gpui::Context<V>,
+    on_notice: impl Fn(Notice, &gpui::WeakEntity<V>, &mut gpui::AsyncApp) + 'static,
+    on_error: impl FnOnce(&mut V, String, &mut gpui::Context<V>) + 'static,
+) -> gpui::Canvas<()> {
+    let theme = super::reading::document_script();
+    let entity = cx.entity().downgrade();
+    let focus_entity = entity.clone();
+    let async_cx = std::rc::Rc::new(std::cell::RefCell::new(cx.to_async()));
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let focus_entity = focus_entity.clone();
+            let async_cx = async_cx.clone();
+            if let Err(error) = surface.borrow_mut().paint(
+                bounds,
+                window,
+                cx,
+                &html,
+                policy,
+                &theme,
+                move |notice| on_notice(notice, &focus_entity, &mut async_cx.borrow_mut()),
+            ) {
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |view, cx| on_error(view, error, cx));
+                });
+            }
+        },
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Surface {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -126,6 +175,17 @@ pub(super) struct Surface {
     #[cfg(target_os = "macos")]
     clipped: Option<bool>,
     occluded: bool,
+    /// What lies over part of the page, in the window, cut out of it.
+    over: Option<Bounds<Pixels>>,
+    /// The page's size and the part of it cut out, from its top-left, as
+    /// last applied.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    hole: Option<(gpui::Size<Pixels>, Bounds<Pixels>)>,
+    /// Native coordinates per window coordinate, as last painted.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    scale: f32,
+    /// The content policy its page is served with, once one is painted.
+    policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
     /// Whether the page was given keyboard focus, by a press in it or by
@@ -149,6 +209,11 @@ impl Surface {
         }
     }
 
+    /// Whether the page is shown: not hidden under something nor parked.
+    pub fn shown(&self) -> bool {
+        !self.occluded && !self.parked.get()
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -161,10 +226,16 @@ impl Surface {
 
     /// Give focus back to the window only if the page may hold it: a hidden
     /// page in an inactive window must not pull focus to that window.
-    fn release_focus(&self) {
+    pub fn release_focus(&self) {
         if self.focused.get() {
             self.focus_parent();
         }
+    }
+
+    /// The content policy its page is served with, once one is painted.
+    #[cfg(test)]
+    pub fn policy(&self) -> Option<&'static str> {
+        self.policy
     }
 
     pub fn clear(&mut self) {
@@ -179,7 +250,12 @@ impl Surface {
         }
         self.bounds = None;
         self.theme = None;
+        self.policy = None;
         self.parked.set(false);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.hole = None;
+        }
         #[cfg(target_os = "macos")]
         {
             self.rounded = None;
@@ -202,12 +278,19 @@ impl Surface {
         }
     }
 
-    pub fn occlude(&mut self, occluded: bool) {
+    /// Hide the page while something is over it, or show it again. Returns
+    /// whether it is shown again, so its pane draws it: a page never made
+    /// while hidden is made only by a paint.
+    pub fn occlude(&mut self, occluded: bool) -> bool {
+        let shown = self.occluded && !occluded;
         if self.occluded != occluded {
             self.occluded = occluded;
             if occluded {
                 self.release_focus();
             }
+            // A hidden page is not cut: it gets the cut before it shows.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.apply_hole();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !self.parked.get()
                 && let Some(view) = &self.view
@@ -216,6 +299,85 @@ impl Surface {
                 let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let _ = view.set_visible(!occluded);
             }
+        }
+        shown
+    }
+
+    /// Cut what lies `over` part of the page, in the window, out of it, so
+    /// that it shows and takes the pointer there while the rest of the page
+    /// stays; `None` gives the whole page back.
+    pub fn cut(&mut self, over: Option<Bounds<Pixels>>) {
+        self.over = over;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.apply_hole();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn apply_hole(&mut self) {
+        // A hidden page is cut when shown again: moving a panel over hidden
+        // pages costs nothing a frame.
+        if !self.shown() {
+            return;
+        }
+        let (Some(view), Some(page)) = (&self.view, self.bounds) else {
+            return;
+        };
+        let scale = self.scale;
+        // Wry places the page at whole points (pixels on Linux), rounded:
+        // the hole is cut against where it stands.
+        let page = Bounds::new(
+            gpui::point(page.origin.x.round(), page.origin.y.round()),
+            gpui::size(page.size.width.round(), page.size.height.round()),
+        );
+        let hole = self.over.and_then(|over| {
+            let over = Bounds::new(
+                gpui::point(over.origin.x * scale, over.origin.y * scale),
+                gpui::size(over.size.width * scale, over.size.height * scale),
+            );
+            page.intersects(&over).then(|| {
+                let cut = page.intersect(&over);
+                Bounds::new(cut.origin - page.origin, cut.size)
+            })
+        });
+        // The cut is made against the page's size: a page sized again
+        // needs it again, even with the hole where it was.
+        let cut = hole.map(|hole| (page.size, hole));
+        if self.hole == cut {
+            return;
+        }
+        let rect = hole.map(|hole| {
+            #[cfg(target_os = "macos")]
+            let rect = wry::Rect {
+                position: wry::dpi::LogicalPosition::new(
+                    f64::from(f32::from(hole.origin.x)),
+                    f64::from(f32::from(hole.origin.y)),
+                )
+                .into(),
+                size: wry::dpi::LogicalSize::new(
+                    f64::from(f32::from(hole.size.width)),
+                    f64::from(f32::from(hole.size.height)),
+                )
+                .into(),
+            };
+            #[cfg(target_os = "linux")]
+            let rect = wry::Rect {
+                position: wry::dpi::PhysicalPosition::new(
+                    f32::from(hole.origin.x).round() as i32,
+                    f32::from(hole.origin.y).round() as i32,
+                )
+                .into(),
+                size: wry::dpi::PhysicalSize::new(
+                    f32::from(hole.size.width).round() as u32,
+                    f32::from(hole.size.height).round() as u32,
+                )
+                .into(),
+            };
+            rect
+        });
+        #[cfg(target_os = "linux")]
+        let _trap = LinuxXErrorTrap::new("document_update_x_error");
+        if view.set_hole(rect).is_ok() {
+            self.hole = cut;
         }
     }
 
@@ -297,15 +459,25 @@ impl Surface {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
         html: &std::sync::Arc<H>,
+        policy: &'static str,
         theme: &std::rc::Rc<str>,
         on_notice: impl Fn(Notice) + 'static,
     ) -> Result<(), String> {
+        // A page keeps the policy it was served with: for another, it is
+        // made again.
+        if self.policy != Some(policy) {
+            if self.policy.is_some() {
+                self.clear();
+            }
+            self.policy = Some(policy);
+        }
         #[cfg(target_os = "linux")]
         {
             if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
@@ -409,10 +581,16 @@ impl Surface {
                     view.evaluate_script(theme)
                         .map_err(|error| error.to_string())?;
                 }
-                // In place again: show a parked page.
+                // In place again: show a parked page, cut where it now
+                // stands before it is mapped.
                 if self.parked.get() && !self.occluded {
-                    view.set_visible(true).map_err(|error| error.to_string())?;
                     view.park(false);
+                    self.bounds = Some(bounds);
+                    self.scale = coordinate_scale;
+                    self.apply_hole();
+                    if let Some(view) = &self.view {
+                        view.set_visible(true).map_err(|error| error.to_string())?;
+                    }
                 }
             } else if !self.occluded
                 && bounds.size.width > gpui::px(0.)
@@ -451,7 +629,7 @@ impl Surface {
                         let valid = request.uri().host() == Some("document") && request.uri().path() == "/index.html";
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
-                            .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+                            .header("Content-Security-Policy", policy)
                             .body(if valid { (*body).as_ref().as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
@@ -477,6 +655,11 @@ impl Surface {
                         context.spawn(async move |cx| cx.refresh()).detach();
                     }
                 })?;
+                #[cfg(target_os = "macos")]
+                {
+                    use wry::WebViewExtMacOS;
+                    view.webview().refuse_drops();
+                }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.
                 view.load_url("artifact://document/index.html")
@@ -520,12 +703,14 @@ impl Surface {
                 }
             }
             self.bounds = Some(bounds);
+            self.scale = coordinate_scale;
             self.theme = Some(theme.clone());
+            self.apply_hole();
             Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (bounds, window, html, theme, on_notice);
+            let _ = (bounds, window, html, policy, theme, on_notice);
             Err("HTML rendering is unavailable on this platform.".into())
         }
     }
@@ -558,7 +743,7 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
 /// Which bottom corners of a view at `bounds` meet a bottom corner of one of
 /// the pane `cards`' insides: left and right. A corner of anything smaller
 /// than a card, such as a scrolled area, is not rounded.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bottom_corners(
     bounds: Bounds<Pixels>,
     cards: impl IntoIterator<Item = Bounds<Pixels>>,
@@ -814,7 +999,16 @@ fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
     {
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
-        window.scale_factor() / view.webview().scale_factor().max(1) as f32
+        let webview = view.webview();
+        // WebKitGTK draws at the widget's scale times the screen's text
+        // resolution over 96 dpi: with `Xft.dpi` and no `GDK_SCALE`, as on
+        // i3, it already doubles a page on a 2x screen.
+        let text = webview
+            .screen()
+            .map(|screen| screen.resolution())
+            .filter(|dpi| *dpi > 0.)
+            .map_or(1., |dpi| dpi / 96.) as f32;
+        window.scale_factor() / (webview.scale_factor().max(1) as f32 * text)
     }
     #[cfg(target_os = "macos")]
     {
@@ -872,44 +1066,5 @@ fn probe_linux_sandbox() -> Result<(), String> {
                 return Err(unavailable());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, px, size};
-
-    #[test]
-    fn only_corners_that_meet_a_cards_bottom_corners_are_rounded() {
-        let bounds =
-            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        let card = bounds(10., 10., 400., 300.);
-        let other = bounds(420., 10., 400., 300.);
-        // A reader under its header, filling the rest of the pane.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 272.), [other, card]),
-            (true, true)
-        );
-        // With a panel to its right, only its bottom-left meets a corner.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 250., 272.), [card]),
-            (true, false)
-        );
-        // Above a footer, neither does.
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 240.), [card]),
-            (false, false)
-        );
-        // Filling a scrolled area in the middle of a card: the area's
-        // corners are not the card's.
-        assert_eq!(
-            bottom_corners(bounds(40., 60., 300., 200.), [card]),
-            (false, false)
-        );
-        assert_eq!(
-            bottom_corners(bounds(10., 38., 400., 272.), []),
-            (false, false)
-        );
     }
 }

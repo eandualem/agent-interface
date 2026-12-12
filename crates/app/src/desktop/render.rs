@@ -6,9 +6,9 @@ use agent_interface_core::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
-    Beside, Browser, Copy, Create, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
+    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
     SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
-    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro_banner, recent_agents,
+    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
     settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
 };
 
@@ -18,7 +18,9 @@ impl Render for Browser {
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
+        let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
@@ -51,6 +53,7 @@ impl Render for Browser {
                 cx.on_release(move |_, cx| {
                     agent_status::window_shown(id, None, cx);
                     views::ImageCover::set(id, false, cx);
+                    views::ReadCover::set(id, false, None, None, cx);
                 }),
             ));
         }
@@ -80,7 +83,13 @@ impl Render for Browser {
                 self.pane_drag = None;
             }
         }
+        let arriving_card = self.onboarding.as_ref().and_then(|(view, _)| {
+            let pane = self.layout.as_ref()?.model().pane()?;
+            let bounds = *self.pane_bounds.borrow().get(&pane.id)?;
+            view.read(cx).arriving_card(bounds, cx)
+        });
         self.pane_bounds.borrow_mut().clear();
+        self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
@@ -99,24 +108,13 @@ impl Render for Browser {
             self.chooser = None;
             self.reset_focus = true;
         }
+        // Before anything drawn below asks whether a quick view is open or
+        // what the status row counts.
+        self.sync_quick(cx);
+        // Before the keys are given back: a dropped draft may have had them.
+        self.sync_draft(window, cx);
         if std::mem::take(&mut self.reset_focus) {
-            if let Some((picker, _)) = &self.profile_picker {
-                let focus = picker.read(cx).focus_handle(cx);
-                // Preserve a focused input inside the active overlay while
-                // restoring only a missing/outside focus after layout updates.
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-            } else if self
-                .onboarding
-                .as_ref()
-                .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
-            {
-                // First run covers the window and keeps the focus it placed,
-                // until it starts to fade.
-            } else if let Some(focus) = &self.navigation {
-                window.focus(focus, cx);
-            }
+            self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
@@ -177,7 +175,7 @@ impl Render for Browser {
                     let pane = pane.read(cx);
                     shown
                         .iter()
-                        .any(|(leaf, view)| leaf == id && &pane.view == view)
+                        .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
                         // A hidden saved pane keeps where it was, such as an open
                         // document, its scroll and its chat. Access is read afresh:
                         // a hidden one would keep its browser stream open.
@@ -253,7 +251,7 @@ impl Render for Browser {
                         pane.view.kind != agent_interface_core::ViewKind::Access
                             || shown
                                 .iter()
-                                .any(|(leaf, view)| leaf == id && &pane.view == view)
+                                .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
                     });
                     self.reconcile.selection_key = Some((selection_rev, drag_visitor));
                 }
@@ -330,15 +328,13 @@ impl Render for Browser {
             .as_ref()
             .and_then(|layout| layout.model().workspace())
             .map(|space| (space.id.clone(), self.workspace_owner(space)));
-        let active_profile_info = self.layout.as_ref().and_then(|layout| {
+        let active_profile_name = self.layout.as_ref().and_then(|layout| {
             let space = layout.model().workspace()?;
-            Some((
-                space.profile_id.clone(),
-                space.id.clone(),
+            Some(
                 self.workspace_profiles
                     .profile_name(space)
                     .map(str::to_owned),
-            ))
+            )
         });
         for leaf in &leaves {
             let Ok(connection) = active_connection.clone().unwrap_or(Err(())) else {
@@ -432,13 +428,14 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        if browser.terminal_to_focus.as_ref() == Some(&id) {
+                        // Under Settings or a quick view with the keys it
+                        // waits: closing either focuses it.
+                        if browser.terminal_to_focus.as_ref() == Some(&id)
+                            && browser.settings.is_none()
+                            && !browser.quick.keyed()
+                        {
                             browser.terminal_to_focus = None;
-                            let shown = browser
-                                .layout
-                                .as_ref()
-                                .and_then(|layout| layout.model().pane())
-                                .is_some_and(|leaf| leaf.id == id);
+                            let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             if shown && browser.profile_picker.is_none() {
                                 terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
@@ -456,9 +453,10 @@ impl Render for Browser {
                     },
                 )
                 .detach();
-                cx.subscribe(
+                cx.subscribe_in(
                     &terminal,
-                    |browser, terminal, _: &crate::view::Focus, cx| {
+                    window,
+                    |browser, terminal, _: &crate::view::Focus, window, cx| {
                         let target = &terminal.read(cx).target;
                         let expected = target
                             .connection
@@ -468,19 +466,30 @@ impl Render for Browser {
                         if browser.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
                             return;
                         }
-                        if let Some(layout) = &mut browser.layout
-                            && layout.model().tab().is_some_and(|tab| {
+                        let in_tab = browser.layout.as_ref().is_some_and(|layout| {
+                            layout.model().tab().is_some_and(|tab| {
                                 tab.tree
                                     .leaves()
                                     .iter()
                                     .any(|leaf| target.matches_leaf(leaf))
                             })
-                        {
+                        });
+                        if in_tab {
+                            // A terminal that took the keys, as by a right
+                            // click or a file dropped on it, is chosen over
+                            // a draft beside it.
+                            browser.leave_draft();
+                        }
+                        if in_tab && let Some(layout) = &mut browser.layout {
                             layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
                             for (view, _) in browser.views.values() {
-                                view.read(cx).focus_native(cx);
+                                view.read(cx).focus_native();
                             }
                             cx.notify();
+                        }
+                        // It has the keys now, not a quick view open beside it.
+                        if in_tab {
+                            browser.quick_lets_go(window, cx);
                         }
                     },
                 )
@@ -548,8 +557,8 @@ impl Render for Browser {
                     continue;
                 };
                 let agents = active_roster.clone().unwrap_or_default();
-                let directory = self.directory.clone();
                 let reports = view.kind == agent_interface_core::ViewKind::Reports;
+                let feed = view.feed;
                 let browser = cx.entity().downgrade();
                 let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
                     browser
@@ -558,21 +567,35 @@ impl Render for Browser {
                         .unwrap_or_default()
                 });
                 let pane = cx.new(|cx| match connection {
-                    Some(connection) => views::ViewPane::new_bound(
-                        view, connection, directory, agents, folders, window, cx,
-                    ),
-                    None => views::ViewPane::new(view, directory, folders, window, cx),
+                    Some(connection) => {
+                        views::ViewPane::new_bound(view, connection, agents, folders, window, cx)
+                    }
+                    None => views::ViewPane::new(view, folders, window, cx),
                 });
                 // Before the section it opens on reads: a hidden window's pane reads nothing.
                 if self.window_hidden {
                     pane.read(cx).set_visible(false, false, cx);
                 }
-                if let Some(owed) = self.openings.remove(&id)
-                    && active_place
-                        .as_ref()
-                        .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
-                {
-                    pane.update(cx, |pane, cx| pane.open_on(owed.opening, window, cx));
+                // A pane just chosen opens on what was chosen; a saved one on
+                // the feed it was left on.
+                let opening = self
+                    .openings
+                    .remove(&id)
+                    .filter(|owed| {
+                        active_place
+                            .as_ref()
+                            .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
+                    })
+                    .map(|owed| owed.opening)
+                    .or_else(|| feed.map(views::Opening::Section));
+                if let Some(opening) = opening {
+                    pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
+                    // A link can open another feed before the pane's events
+                    // are heard, so that one is saved from here.
+                    if pane.read(cx).view.feed != feed {
+                        self.unsaved_feeds.insert(id.clone());
+                        cx.defer_in(window, |browser, _, cx| browser.save_feeds(cx));
+                    }
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
@@ -582,16 +605,10 @@ impl Render for Browser {
             // pane exists still reaches it.
             if (connections || access)
                 && let Some((pane, _)) = self.views.get(&id)
-                && let Some((profile_id, space_id, name)) = &active_profile_info
+                && let Some(name) = &active_profile_name
             {
                 pane.update(cx, |pane, cx| {
-                    pane.place_connections(
-                        profile_id.as_deref(),
-                        space_id,
-                        name.as_deref(),
-                        window,
-                        cx,
-                    )
+                    pane.place_connections(name.as_deref(), window, cx)
                 });
             }
         }
@@ -611,6 +628,9 @@ impl Render for Browser {
                 match opening {
                     peer_inbox::Opening::Peer(selection) => {
                         view.update(cx, |v, cx| v.pick_peer(selection, cx))
+                    }
+                    peer_inbox::Opening::Disconnect(peer) => {
+                        view.update(cx, |v, cx| v.ask_disconnect(peer, window, cx))
                     }
                     peer_inbox::Opening::Connect => {
                         view.update(cx, |v, cx| v.open_connect(window, cx))
@@ -712,31 +732,83 @@ impl Render for Browser {
                                     )
                                 }
                                 views::ViewEvent::WatchBrowser(watch) => {
-                                    browser.watch_browser(watch, window, cx)
+                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
+                                    else {
+                                        return;
+                                    };
+                                    let profile = connection.identity().profile_id.clone();
+                                    browser.watch_browser(&profile, watch, window, cx)
                                 }
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)
                                 }
+                                views::ViewEvent::Feed => {
+                                    browser.unsaved_feeds.insert(leaf.clone());
+                                    browser.save_feeds(cx);
+                                }
+                                views::ViewEvent::Connect => browser.connect_from_view(window, cx),
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
-                                    // Only a pane drawn now: not one an expanded
-                                    // pane hides, nor in a hidden window.
-                                    if !browser.web_content_occluded()
+                                    // Only a page shown now: not one hidden under
+                                    // something, nor one an expanded pane hides, nor
+                                    // in a hidden window. (Not the active window
+                                    // alone: on X11 the page pressed takes the X
+                                    // focus, and GPUI takes its window for inactive.)
+                                    let drawn = sender.read(cx).page_shown()
+                                        && !browser.web_content_occluded()
                                         && !views::ImageCover::covers(
                                             window.window_handle().window_id(),
                                             cx,
                                         )
                                         && !browser.window_hidden
-                                        && let Some(layout) = &mut browser.layout
-                                        && (!layout.model().focus_mode()
-                                            || layout
-                                                .model()
-                                                .tab()
-                                                .is_some_and(|tab| tab.focus == leaf))
+                                        && browser.layout.as_ref().is_some_and(|layout| {
+                                            layout.model().tab().is_some_and(|tab| {
+                                                tab.tree.leaves().iter().any(|pane| pane.id == leaf)
+                                                    // A draft shows the panes beside it.
+                                                    && (!layout.model().focus_mode()
+                                                        || browser.draft.is_some()
+                                                        || tab.focus == leaf)
+                                            })
+                                        });
+                                    if !drawn {
+                                        return;
+                                    }
+                                    // A press on a page beside Settings is a
+                                    // press beside it: it closes Settings, or,
+                                    // kept open, Settings keeps the keyboard.
+                                    let had_settings = browser.settings.is_some();
+                                    browser.dismiss_settings_for_page(cx);
+                                    // Kept open, it takes the native keyboard back,
+                                    // unless the window is not in use: a report from
+                                    // a page there must not take another window's
+                                    // keyboard. (On X11 a press on the page leaves
+                                    // GPUI's window inactive: the page keeps the keys.)
+                                    if browser.settings.is_some() {
+                                        if window.is_window_active() {
+                                            for (view, _) in browser.views.values() {
+                                                view.read(cx).focus_native();
+                                            }
+                                        }
+                                        return;
+                                    }
+                                    if had_settings {
+                                        // The page pressed has the keys: what had
+                                        // them before Settings does not get them back.
+                                        browser.focus_before_overlay = None;
+                                        browser.reset_focus = false;
+                                        if let Some(focus) = &browser.navigation {
+                                            window.focus(focus, cx);
+                                        }
+                                    }
+                                    // As a press beside a quick view does, it
+                                    // takes the keys from the view.
+                                    browser.quick_lets_go(window, cx);
+                                    if let Some(layout) = &mut browser.layout
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
+                                        browser.leave_draft();
                                         // GPUI also handles key equivalents forwarded by
                                         // child webviews. Leave any terminal's dispatch
                                         // path without changing AppKit's first responder.
@@ -754,13 +826,18 @@ impl Render for Browser {
             }
             self.reconcile.view_origins_key = origin_key;
         }
-        let focused = self.layout.as_ref().and_then(|layout| {
-            let model = layout.model();
-            model
-                .focus_mode()
-                .then(|| model.tab().map(|tab| tab.focus.clone()))
-                .flatten()
-        });
+        // A draft is drawn with the panes it stands among, expanded or not.
+        let focused = self
+            .layout
+            .as_ref()
+            .filter(|_| self.draft.is_none())
+            .and_then(|layout| {
+                let model = layout.model();
+                model
+                    .focus_mode()
+                    .then(|| model.tab().map(|tab| tab.focus.clone()))
+                    .flatten()
+            });
         // A workspace whose profile is unavailable shows no pane: its
         // browsers stop being watched.
         let shown_browsers = if self.profile_content_unavailable() {
@@ -782,7 +859,7 @@ impl Render for Browser {
             }
         }
         for (id, (view, _)) in &self.views {
-            // A pane the layout hides goes with its native page; one hidden
+            // A pane the layout hides hides its document page; one hidden
             // only with the window pauses.
             let in_layout = !self.profile_content_unavailable()
                 && shown_ids.contains(id.as_str())
@@ -807,21 +884,64 @@ impl Render for Browser {
         }
         // Only a pane drawn now can show an image over the window, judged
         // once each pane knows whether it shows in this frame.
+        // A view in the quick view covers the window as one in a pane does.
         let covered = !self.window_hidden
             && !self.profile_content_unavailable()
-            && self.views.iter().any(|(id, (view, _))| {
+            && (self.views.iter().any(|(id, (view, _))| {
                 shown_ids.contains(id.as_str())
                     && expanded.is_none_or(|focused| focused == id)
                     && view.read(cx).covers_window(cx)
-            });
-        // No conversation behind it counts as read while an image covers it.
-        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
+            }) || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).covers_window(cx)));
+        // No conversation behind it counts as read while an image, a quick
+        // view or Settings covers it; one in the quick view itself does.
+        // A quick view worked beside covers only where it lies.
+        let id = window.window_handle().window_id();
+        views::ImageCover::set(id, covered, cx);
+        let except = self
+            .settings
+            .is_none()
+            .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
+            .flatten();
+        let whole = self.quick.keyed() || self.settings.is_some();
+        let beside = (!whole).then(|| self.quick_panel_lies()).flatten();
+        views::ReadCover::set(id, whole || beside.is_some(), except, beside, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
         // needs that space or its pointer input.
-        let occluded = self.web_content_occluded() || covered;
+        // A quick view's menu can reach past the panel cut out of the pages.
+        // A note held is drawn over everything it passes, as a pane moved is.
+        let occluded = self.web_content_occluded()
+            || covered
+            || self.note_dragging(cx)
+            || self
+                .quick
+                .shown()
+                .is_some_and(|quick| quick.read(cx).menu_open(cx));
+        // A quick view and Settings are cut out of the pages they lie over,
+        // which stay shown around them; both open, the space they span is.
+        let settings = self
+            .settings
+            .as_ref()
+            .and_then(|(settings, _)| settings.read(cx).drawn());
+        let lifted = match (self.quick_panel_bounds(), settings) {
+            (Some(quick), Some(settings)) => Some(quick.union(&settings)),
+            (quick, settings) => quick.or(settings),
+        };
+        let mut shown = Vec::new();
         for (view, _) in self.views.values() {
-            view.read(cx).occlude_web(occluded, cx);
+            let pane = view.read(cx);
+            pane.cut_web(lifted);
+            if pane.occlude_web(occluded, cx) {
+                shown.push(view.clone());
+            }
+        }
+        // A pane drawn while its page was hidden keeps that drawing until
+        // told; told now, it draws the page this frame.
+        for pane in shown {
+            pane.update(cx, |_, cx| cx.notify());
         }
         let empty: Vec<String> = drawn
             .iter()
@@ -846,7 +966,7 @@ impl Render for Browser {
                 let agents = self
                     .layout
                     .as_ref()
-                    .and_then(|layout| layout.model().workspace_for_pane(&id))
+                    .and(self.pane_workspace(&id))
                     .and_then(|space| self.workspace_agents(space))
                     .cloned()
                     .unwrap_or_default();
@@ -892,7 +1012,11 @@ impl Render for Browser {
                             .map_or(workspace_profiles::Owner::Standalone, |c| {
                                 workspace_profiles::Owner::Bound(c.connection_key())
                             });
-                        if browser.pane_owner(&pane) != Some(expected) {
+                        if browser.pane_owner(&pane).as_ref() != Some(&expected) {
+                            return;
+                        }
+                        if browser.draft_pane(&pane).is_some() {
+                            browser.choose_in_draft(event, went, expected, window, cx);
                             return;
                         }
                         // What opens outside the pane's own place, such as a
@@ -905,108 +1029,7 @@ impl Render for Browser {
                                     .and_then(|layout| layout.model().tab())
                                     .is_some_and(|selected| &selected.id == tab)
                         });
-                        match event {
-                            new_pane::NewPaneEvent::OpenTerminal => {
-                                browser.open_terminal_in_empty(&pane, window, cx)
-                            }
-                            new_pane::NewPaneEvent::Remote(name, remote) => {
-                                if browser.attach_into(
-                                    &pane,
-                                    name,
-                                    Some(remote.clone()),
-                                    window,
-                                    cx,
-                                ) && let Some((profile, agent)) = went.as_ref()
-                                {
-                                    recent_agents::went_to(profile, agent);
-                                }
-                            }
-                            new_pane::NewPaneEvent::Attach(name) => {
-                                if browser.attach_into(&pane, name, None, window, cx)
-                                    && let Some((profile, agent)) = went.as_ref()
-                                {
-                                    recent_agents::went_to(profile, agent);
-                                }
-                            }
-                            // Routed by the shown workspace's roster, so
-                            // only while the pane's workspace is shown.
-                            new_pane::NewPaneEvent::Browser(_) if !placed => {}
-                            new_pane::NewPaneEvent::Browser(agent) => {
-                                match browser.browser_route(agent) {
-                                    Some(browser_view::BrowserRoute::Clean) => {
-                                        browser.open_clean_browser(agent, Some(&pane), window, cx)
-                                    }
-                                    Some(browser_view::BrowserRoute::Session) => {
-                                        browser.show_agent_browser_in(&pane, agent, cx)
-                                    }
-                                    // A profile's roster not read yet: no
-                                    // session file stands in for its record.
-                                    None => {}
-                                }
-                            }
-                            new_pane::NewPaneEvent::Swarm {
-                                initiator,
-                                name,
-                                members,
-                            } => {
-                                if !placed {
-                                    return;
-                                }
-                                let target = browser.creation_target();
-                                browser.open_swarm_tab(
-                                    (initiator.as_str(), name.as_str(), members.as_slice()),
-                                    target.as_ref(),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            new_pane::NewPaneEvent::Connections(selection) => {
-                                if !placed {
-                                    return;
-                                }
-                                // Once the pane shows Connections, select the row's peer,
-                                // only if it took the request.
-                                let peer = selection.clone().and_then(|selection| {
-                                    let space = browser.connections_workspace()?;
-                                    let (key, _, _) = browser.peer_inboxes.get(&space.id)?;
-                                    Some((
-                                        space.id.clone(),
-                                        key.clone(),
-                                        peer_inbox::Opening::Peer(selection),
-                                    ))
-                                });
-                                let target = browser.creation_target();
-                                if browser.open_connections(
-                                    target.as_ref(),
-                                    Some(&pane),
-                                    false,
-                                    window,
-                                    cx,
-                                ) && peer.is_some()
-                                {
-                                    browser.peer_to_open = peer;
-                                }
-                            }
-                            new_pane::NewPaneEvent::OpenView(view) => {
-                                browser.open_view(&pane, view.clone(), window, cx);
-                            }
-                            new_pane::NewPaneEvent::OpenSection(section) => browser
-                                .open_workspace_on(
-                                    &pane,
-                                    views::Opening::Section(*section),
-                                    window,
-                                    cx,
-                                ),
-                            new_pane::NewPaneEvent::OpenLink(link) => browser.open_workspace_on(
-                                &pane,
-                                views::Opening::Link(link.clone()),
-                                window,
-                                cx,
-                            ),
-                            new_pane::NewPaneEvent::Settings => {
-                                window.dispatch_action(Box::new(OpenSettings), cx);
-                            }
-                        }
+                        browser.new_pane_choice(&pane, event, went, placed, window, cx);
                     });
                 self.new_panes.insert(id, (chooser, events));
             }
@@ -1020,9 +1043,7 @@ impl Render for Browser {
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.model().workspace_for_pane(id))
+                .pane_workspace(id)
                 .and_then(|space| self.peer_inboxes.get(&space.id))
                 .and_then(|(_, inbox, _)| {
                     inbox
@@ -1032,7 +1053,19 @@ impl Render for Browser {
                         .map(views::peer_rows::entries)
                 })
                 .unwrap_or_default();
+            let purpose = match self.draft_pane(id) {
+                Some(draft) if draft.split.is_some() => new_pane::Purpose::NewPane,
+                Some(_) if self.first_tab() => new_pane::Purpose::FirstTab(
+                    self.layout
+                        .as_ref()
+                        .and_then(|layout| layout.model().workspace())
+                        .map_or_else(Default::default, |space| space.name.clone().into()),
+                ),
+                Some(_) => new_pane::Purpose::NewTab,
+                None => new_pane::Purpose::Pane,
+            };
             chooser.update(cx, |chooser, cx| {
+                chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
                     !self.window_hidden && expanded.is_none_or(|focused| focused == id),
                     cx,
@@ -1041,6 +1074,7 @@ impl Render for Browser {
                 chooser.set_connections(connections, cx);
             });
         }
+        self.open_draft_choice(window, cx);
         if let Some(request) = self.shell_to_open.take()
             && matches!(self.pane_connection(&request.id), Ok(None))
             && let Some(layout) = &self.layout
@@ -1086,6 +1120,7 @@ impl Render for Browser {
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(window, cx);
+        let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1116,7 +1151,6 @@ impl Render for Browser {
                 .absolute()
                 .size_full(),
             )
-            .bg(design::colors().ground)
             .text_color(design::colors().text)
             .font_family(t.font.ui.clone())
             .text_size(t.text.row.size())
@@ -1127,18 +1161,33 @@ impl Render for Browser {
             .on_action(cx.listener(|browser, _: &SelectAll, window, cx| {
                 browser.reader_edit("a", window, cx)
             }))
+            .on_action(cx.listener(|browser, _: &GiveKeysBack, window, cx| {
+                if let Some(focus) = &browser.navigation {
+                    window.focus(focus, cx);
+                }
+            }))
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
+                browser.peer_click = None;
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
                 for (view, _) in browser.views.values() {
-                    view.read(cx).focus_native(cx);
+                    view.read(cx).focus_native();
                 }
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
-                    if browser.profile_picker.is_some() {
+                    browser.peer_click = None;
+                    if browser
+                        .peer_edit
+                        .as_ref()
+                        .is_some_and(|e| e.field.read(cx).focus.is_focused(window))
+                    {
+                        return;
+                    }
+                    // Settings and the profile picker have the keyboard.
+                    if browser.profile_picker.is_some() || browser.settings.is_some() {
                         return;
                     }
                     // First run has the keyboard until it fades.
@@ -1228,6 +1277,7 @@ impl Render for Browser {
                     }
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
+                        || browser.peer_menu.is_some()
                         || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
@@ -1238,10 +1288,65 @@ impl Render for Browser {
                         cx.notify();
                         return;
                     }
+                    // A quick view with the keys has them before the panes
+                    // under it; Escape closes it once it has none of its
+                    // own to close.
+                    if browser.quick.keyed() {
+                        // Nothing focused, as when a field closes under
+                        // the keys, counts as the view's own, as does the
+                        // panel's own handle.
+                        let navigating = window.focused(cx).is_none_or(|focused| {
+                            browser.quick.is_panel(&focused)
+                                || browser.navigation.as_ref() == Some(&focused)
+                        });
+                        let escape = key.key == "escape" && !key.modifiers.modified();
+                        if !navigating && !browser.quick.has_keys(window, cx) {
+                            // Something under or beside the view took the
+                            // keys, as a terminal opened from the sidebar:
+                            // it keeps them, and the view stays open.
+                            browser.quick_lets_go(window, cx);
+                        } else {
+                            if navigating
+                                && shortcuts::command_for(key).is_none()
+                                && !(event.is_held && escape)
+                                && browser.quick.shown().is_some_and(|quick| {
+                                    quick.update(cx, |view, cx| view.key(key, window, cx))
+                                })
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // A field in the view takes its own Escape; a
+                            // held Escape's repeats never close the view.
+                            if escape && navigating {
+                                if !event.is_held {
+                                    browser.close_quick(cx);
+                                }
+                                cx.stop_propagation();
+                                return;
+                            }
+                            // Close closes the view alone; another command
+                            // acts on the panes, the view staying open
+                            // without the keys; any other key stays with
+                            // the view, never reaching the panes under it.
+                            let command = shortcuts::command_for(key);
+                            if command == Some(shortcuts::Command::ClosePane) {
+                                browser.close_quick(cx);
+                                cx.stop_propagation();
+                                return;
+                            } else if command.is_some() || shortcuts::numbered(key).is_some() {
+                                browser.quick_keys_for_command(window, cx);
+                            } else {
+                                return;
+                            }
+                        }
+                    }
                     // Escape restores the pane layout before the reader or terminal
                     // handles it. Open dialogs and menus retain their own Escape above.
+                    // A draft's finder has its own Escape.
                     if key.key == "escape"
                         && !key.modifiers.modified()
+                        && browser.draft.is_none()
                         && (browser
                             .navigation
                             .as_ref()
@@ -1282,15 +1387,28 @@ impl Render for Browser {
                             true
                         }
                         Some(shortcuts::Command::NewTab) => {
-                            browser.create(Create::Tab, window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(None, target.as_ref(), window, cx);
                             true
                         }
                         Some(shortcuts::Command::SplitRight) => {
-                            browser.create(Create::Split(Direction::Right), window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(
+                                Some(Direction::Right),
+                                target.as_ref(),
+                                window,
+                                cx,
+                            );
                             true
                         }
                         Some(shortcuts::Command::SplitBelow) => {
-                            browser.create(Create::Split(Direction::Below), window, cx);
+                            let target = browser.creation_target();
+                            browser.begin_draft(
+                                Some(Direction::Below),
+                                target.as_ref(),
+                                window,
+                                cx,
+                            );
                             true
                         }
                         Some(shortcuts::Command::Attach) => {
@@ -1326,7 +1444,7 @@ impl Render for Browser {
                     };
                     if handled {
                         for (view, _) in browser.views.values() {
-                            view.read(cx).focus_native(cx);
+                            view.read(cx).focus_native();
                         }
                         cx.stop_propagation();
                         return;
@@ -1335,6 +1453,7 @@ impl Render for Browser {
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
+                        && browser.peer_menu.is_none()
                         && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
@@ -1342,12 +1461,15 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
+                        && !browser.profile_flow_here(cx)
                         && let Some(pane) = browser
                             .keyboard_pane()
                             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
                             .map(|leaf| leaf.id.clone())
                         && let Some((chooser, _)) = browser.new_panes.get(&pane)
-                        && chooser.update(cx, |chooser, cx| chooser.key(key, cx))
+                        && chooser.update(cx, |chooser, cx| {
+                            chooser.key(key, cx) || chooser.type_into(key, window, cx)
+                        })
                     {
                         cx.stop_propagation();
                         return;
@@ -1357,6 +1479,7 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
+                        && !browser.profile_flow_here(cx)
                         && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
                         && let Some((view, _)) = browser.views.get(&pane)
                         // A held Escape's repeats never step out of a view
@@ -1372,11 +1495,14 @@ impl Render for Browser {
                         .layout
                         .as_mut()
                         .is_some_and(|layout| layout.navigate_mut(|m| navigate_key(m, key)));
+                    if navigated {
+                        browser.leave_draft();
+                    }
                     if sidebar || navigated {
                         // Keyboard navigation needs the same native responder
                         // handoff as a click outside the HTML document.
                         for (view, _) in browser.views.values() {
-                            view.read(cx).focus_native(cx);
+                            view.read(cx).focus_native();
                         }
                         if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
@@ -1407,21 +1533,40 @@ impl Render for Browser {
                     }
                 }),
             )
-            .children(pro_banner::band(cx))
+            .children(band)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(sidebar)
-                    .child(content),
+                    // The status row sits under the panes, beside the panel.
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(content)
+                            .child(status)
+                            .children(quick),
+                    ),
             )
-            .child(status)
             .children(overlay)
             .children(
                 self.onboarding
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
+            )
+            .children(arriving_card)
+            .children(
+                // Deferred above the panes' own popovers and the image
+                // viewer, which a shortcut opening Settings leaves open.
+                self.settings.as_ref().map(|(view, _)| {
+                    gpui::deferred(settings_window::layer(view.clone(), window, cx))
+                        .with_priority(3)
+                }),
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.
@@ -1441,7 +1586,9 @@ impl Render for Browser {
                 .absolute()
                 .size_full(),
             );
-        window_controls::frame(body, "Agent Interface", window, cx)
+        // The window, caption included, so a pane's corners find its colour
+        // where they stand.
+        window_controls::frame(body, "Agent Interface", window, cx).bg(components::window_fill())
     }
 }
 
@@ -1487,4 +1634,156 @@ pub(super) fn navigate_key(
         _ => return false,
     }
     true
+}
+
+impl Browser {
+    /// Open what was chosen in the empty pane `pane`. `placed`: its
+    /// workspace and tab are still shown, as what opens outside the pane's
+    /// own place, such as a tab, needs.
+    pub(super) fn new_pane_choice(
+        &mut self,
+        pane: &str,
+        event: &new_pane::NewPaneEvent,
+        went: Option<(String, String)>,
+        placed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let browser = self;
+        let pane = pane.to_owned();
+        match event {
+            new_pane::NewPaneEvent::OpenTerminal => {
+                browser.open_terminal_in_empty(&pane, window, cx)
+            }
+            new_pane::NewPaneEvent::Remote(name, remote) => {
+                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
+                    && let Some((profile, agent)) = went.as_ref()
+                {
+                    recent_agents::went_to(profile, agent);
+                }
+            }
+            new_pane::NewPaneEvent::Attach(name) => {
+                if browser.attach_into(&pane, name, None, window, cx)
+                    && let Some((profile, agent)) = went.as_ref()
+                {
+                    recent_agents::went_to(profile, agent);
+                }
+            }
+            // Routed by the shown workspace's roster, so
+            // only while the pane's workspace is shown.
+            new_pane::NewPaneEvent::Browser(_) if !placed => {}
+            new_pane::NewPaneEvent::Browser(agent) => {
+                match browser.browser_route(agent) {
+                    Some(browser_view::BrowserRoute::Clean) => {
+                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                    }
+                    Some(browser_view::BrowserRoute::Session) => {
+                        browser.show_agent_browser_in(&pane, agent, cx)
+                    }
+                    // A profile's roster not read yet: no
+                    // session file stands in for its record.
+                    None => {}
+                }
+            }
+            new_pane::NewPaneEvent::Swarm {
+                initiator,
+                name,
+                members,
+            } => {
+                if !placed {
+                    return;
+                }
+                let target = browser.creation_target();
+                browser.open_swarm_tab(
+                    (initiator.as_str(), name.as_str(), members.as_slice()),
+                    target.as_ref(),
+                    window,
+                    cx,
+                );
+            }
+            new_pane::NewPaneEvent::Connections(selection) => {
+                if placed {
+                    browser.open_connections_choice(selection, Some(&pane), window, cx);
+                }
+            }
+            new_pane::NewPaneEvent::OpenView(view) => {
+                browser.open_view(&pane, view.clone(), window, cx);
+            }
+            new_pane::NewPaneEvent::OpenSection(section) => {
+                browser.open_workspace_on(&pane, views::Opening::Section(*section), window, cx)
+            }
+            new_pane::NewPaneEvent::OpenLink(link) => {
+                browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
+            }
+            new_pane::NewPaneEvent::Settings => {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            }
+            // A saved empty pane is closed as any pane is.
+            new_pane::NewPaneEvent::Dismiss => {}
+        }
+    }
+    /// Put the keyboard where it belongs once something moved it: in an
+    /// open overlay; after Settings or a quick view closed, back with what
+    /// had it before (or a terminal that connected under it) while that
+    /// pane is still selected and it is still drawn; else the panel.
+    pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_pane_id();
+        let closed = (self.settings.is_none() && !self.quick.keyed())
+            .then(|| self.focus_before_overlay.take())
+            .flatten();
+        let waiting = closed
+            .as_ref()
+            .and(self.terminal_to_focus.as_ref())
+            .filter(|id| selected.as_ref() == Some(*id))
+            .and_then(|id| self.terminals.get(id))
+            .cloned();
+        let previous = closed
+            .filter(|(_, pane)| waiting.is_none() && *pane == selected)
+            .and_then(|(focus, _)| focus.upgrade());
+        if let Some((settings, _)) = &self.settings {
+            let focus = settings.read(cx).focus_handle();
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if let Some((picker, _)) = &self.profile_picker {
+            let focus = picker.read(cx).focus_handle(cx);
+            // Preserve a focused input inside the active overlay while
+            // restoring only a missing/outside focus after layout updates.
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        } else if self
+            .onboarding
+            .as_ref()
+            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+        {
+            // First run covers the window and keeps the focus it placed,
+            // until it starts to fade.
+        } else if let Some(terminal) = waiting {
+            // The panel holds the keyboard until the terminal can.
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            if terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx)) {
+                self.terminal_to_focus = None;
+            }
+        } else if self.quick.has_keys(window, cx) {
+            // A field typed into in a quick view keeps the keys.
+        } else if let Some(focus) = self.quick.notes_focus(cx) {
+            // The notes pad takes no keys through the panel: its text does,
+            // as when Settings over it closes.
+            window.focus(&focus, cx);
+        } else {
+            // What had the keys may have gone since it was saved.
+            let restored = previous.is_some_and(|focus| {
+                window.focus(&focus, cx);
+                self.navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.contains_focused(window, cx))
+            });
+            if !restored && let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+        }
+    }
 }

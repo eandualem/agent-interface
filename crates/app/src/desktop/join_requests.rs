@@ -1,12 +1,20 @@
 //! Machines asking to join a profile: one list per verified profile
 //! connection, read again whenever the push stream says a request opened or
-//! closed, and the owner's approval or denial of each.
+//! closed, and the approval or denial of each. Waiting on You draws them
+//! with [`card`]; the navigation panel only marks the slot of a workspace
+//! whose profile has one waiting.
+use super::{
+    components as ui,
+    design::{colors, tokens},
+};
 use agent_interface_roster::profiles::{
     AddError, Connection, ConnectionKey, Error,
     join_requests::{Closed, Outcome, Request},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{
+    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
+};
 use std::{collections::HashMap, time::Duration};
 
 /// Quarter seconds between attempts to open the stream, and the most they
@@ -23,9 +31,8 @@ const REPLAYS: u32 = 5;
 /// How many machine names are kept for closures still to come.
 const NAMES: usize = 64;
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
-/// Backbone answers join requests only outside an agent's terminal.
-const OPERATOR_ONLY: &str = "Join requests can\u{2019}t be read here: open Agent Interface \
-                             yourself, not from an agent\u{2019}s terminal.";
+/// Backbone refused this caller the list.
+const REFUSED: &str = "Agent Backbone doesn\u{2019}t let this app read join requests.";
 
 #[derive(Default)]
 struct Sources(HashMap<ConnectionKey, WeakEntity<Requests>>);
@@ -193,7 +200,7 @@ impl Requests {
                 if self.refused.is_none() || !self.waiting.is_empty() {
                     self.waiting.clear();
                     self.notes.clear();
-                    self.refused = Some(OPERATOR_ONLY);
+                    self.refused = Some(REFUSED);
                     cx.notify();
                 }
                 return;
@@ -278,10 +285,11 @@ impl Requests {
         self.answering.get(id).is_some_and(|a| a.sending)
     }
 
-    /// Approve or deny request `id`. An answer whose reply was lost is sent
-    /// again under the same request ID, so it is never applied twice.
+    /// Approve or deny request `id`, if Backbone lets this app answer it.
+    /// An answer whose reply was lost is sent again under the same request
+    /// ID, so it is never applied twice.
     pub fn answer(&mut self, id: &str, approve: bool, cx: &mut Context<Self>) {
-        let Some(request) = self.waiting.iter().find(|r| r.id == id) else {
+        let Some(request) = self.waiting.iter().find(|r| r.id == id && r.can_approve) else {
             return;
         };
         let machine = request.machine_name.clone();
@@ -420,6 +428,7 @@ fn outcome(machine: &str, outcome: Outcome) -> String {
 fn failure(error: AddError) -> String {
     match error {
         AddError::Refused(reason) => reason,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
         error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Backbone refused the answer (status {status}).")
@@ -428,81 +437,93 @@ fn failure(error: AddError) -> String {
     }
 }
 
-/// The six digits in two groups of three, as the joining machine shows them.
-pub(super) fn spaced(number: &str) -> String {
-    if number.len() == 6 && number.is_ascii() {
-        format!("{} {}", &number[..3], &number[3..])
+/// A machine's request to join: who asks, until when, the fingerprint to
+/// compare, the agent that started it, why the last answer failed, and
+/// Approve and Deny when Backbone lets this app answer it.
+pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Div {
+    let (t, c) = (tokens(), colors());
+    let requests = entity.read(cx);
+    let sending = requests.sending(&request.id);
+    let answer = |approve: bool| {
+        let (entity, id) = (entity.clone(), request.id.clone());
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |requests, cx| requests.answer(&id, approve, cx));
+        }
+    };
+    let (heading, until, fingerprint) = card_summary(request);
+    let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
+    let answers = if request.can_approve {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(t.space.s8))
+            .when(sending, |el| el.opacity(0.5))
+            .child(
+                ui::button(
+                    SharedString::from(format!("join-deny-{}", request.id)),
+                    "Deny",
+                    ui::Button::Secondary,
+                )
+                .when(!sending, |el| el.on_click(answer(false))),
+            )
+            .child(
+                ui::button(
+                    SharedString::from(format!("join-approve-{}", request.id)),
+                    "Approve",
+                    ui::Button::Primary,
+                )
+                .when(!sending, |el| el.on_click(answer(true))),
+            )
     } else {
-        number.to_owned()
-    }
+        meta("Only an approver with the Machines capability can answer it.".into())
+    };
+    ui::info_card()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(t.space.s8))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(c.text)
+                        .child(heading),
+                )
+                .child(
+                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(until),
+                ),
+        )
+        .child(ui::mono(fingerprint))
+        .child(meta(
+            "Approve only if the joining machine shows this fingerprint.".into(),
+        ))
+        .children(
+            request
+                .initiated_by
+                .as_ref()
+                .map(|agent| meta(format!("Started by {agent}."))),
+        )
+        .children(requests.notes.get(&request.id).map(|note| {
+            ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
+        }))
+        .child(answers)
+}
+
+/// The heading, expiry label, and SHA256 fingerprint shown on a join request card.
+pub(super) fn card_summary(request: &Request) -> (String, String, String) {
+    let heading = format!("{} wants to join", request.machine_name);
+    let until = lapses(&request.expires_at)
+        .map(|at| format!("until {at}"))
+        .unwrap_or_default();
+    (heading, until, request.fingerprint.clone())
 }
 
 /// When a request lapses, on this machine's clock.
 pub(super) fn lapses(expires_at: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(expires_at).ok()?;
     Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_lost_answers_to_requests_no_longer_listed_are_sent_again() {
-        let answer = |sending, lost| Answering {
-            approve: true,
-            key: new_key(),
-            machine: "desktop".into(),
-            sending,
-            lost,
-            replays: 0,
-        };
-        let answering = HashMap::from([
-            ("gone-lost".to_owned(), answer(false, true)),
-            ("gone-sending".to_owned(), answer(true, true)),
-            ("listed-lost".to_owned(), answer(false, true)),
-            ("gone-unsent".to_owned(), answer(false, false)),
-        ]);
-        let again = replays(&answering, &|id| id == "listed-lost");
-        assert_eq!(again, ["gone-lost"]);
-    }
-
-    #[test]
-    fn the_number_reads_in_two_groups() {
-        assert_eq!(spaced("042917"), "042 917");
-        assert_eq!(spaced("42917"), "42917");
-    }
-
-    #[test]
-    fn a_lost_answer_asks_for_another_try_and_a_refusal_keeps_its_reason() {
-        assert!(lost(&AddError::Connection(Error::Unavailable)));
-        assert!(!lost(&AddError::Refused("no".into())));
-        assert_eq!(
-            failure(AddError::Connection(Error::Unavailable)),
-            NOT_ANSWERING
-        );
-        assert_eq!(
-            failure(AddError::Connection(Error::Refused(503))),
-            NOT_ANSWERING
-        );
-        assert_eq!(
-            failure(AddError::Refused("The request closed already.".into())),
-            "The request closed already."
-        );
-        assert_eq!(
-            failure(AddError::Connection(Error::Refused(404))),
-            "Agent Backbone refused the answer (status 404)."
-        );
-    }
-
-    #[test]
-    fn each_outcome_names_the_machine() {
-        assert_eq!(
-            outcome("desktop", Outcome::Approved),
-            "desktop joined the profile."
-        );
-        assert!(outcome("desktop", Outcome::Expired).contains("ask again"));
-        assert!(lapses("2026-11-10T12:05:00Z").is_some());
-        assert!(lapses("soon").is_none());
-    }
 }

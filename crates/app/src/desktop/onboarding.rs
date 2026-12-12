@@ -103,7 +103,7 @@ fn wsl_named(name: &str) -> bool {
 
 /// Windows' Linux, whose windows reach the screen through a remote
 /// display, so each frame costs far more than on a computer's own screen.
-fn under_wsl() -> bool {
+pub(in crate::desktop) fn under_wsl() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
             || std::fs::read_to_string("/proc/sys/kernel/osrelease")
@@ -171,7 +171,7 @@ pub(in crate::desktop) struct FirstBind {
     pub client: Client,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// The opening scene, over whichever screen comes next.
     Scene,
@@ -181,8 +181,49 @@ enum Stage {
     Profile,
 }
 
+/// Which stage first run opens on: the opening scene only on a fresh first
+/// run without reduced motion.
+fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -> Stage {
+    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion() {
+        Stage::Scene
+    } else {
+        Stage::Needs
+    }
+}
+
+/// Which needs screen first run offers and whether terminal-only fallback is available.
+#[derive(Clone)]
+enum NeedsScreen {
+    OpenFailed {
+        open: Open,
+        reason: &'static str,
+    },
+    Missing {
+        names: Vec<&'static str>,
+        allows_terminals: bool,
+    },
+    BackboneMissing,
+    ServiceFailed {
+        reason: String,
+        outdated: Option<String>,
+    },
+}
+
+/// An interactive choice offered on a needs screen.
+#[derive(Clone)]
+enum NeedsChoice {
+    RetryOpen(Open),
+    OpenFailedTerminals,
+    InstallMissing,
+    CheckMissingAgain,
+    ContinueWithTerminals,
+    CheckBackboneAgain,
+    RetryService,
+    ToggleDetails,
+}
+
 /// The agent service, as first run sees it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
     Checking,
     /// The app is starting it, for a first run that closed partway.
@@ -193,7 +234,7 @@ enum Service {
 }
 
 /// An install the person asked for.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Installing {
     Running,
     /// The system's own installer is open; first run checks until it is done.
@@ -222,8 +263,6 @@ pub(in crate::desktop) struct Onboarding {
     leaving: Option<Instant>,
     /// A first profile made before the app last closed, to carry on with.
     resume: Option<String>,
-    /// The request making it, when the app closed before it was made.
-    resume_request: Option<(String, Option<(String, String)>)>,
     /// The Git name and email typed for the profile made before.
     resume_identity: Option<(String, String)>,
     /// The service was started once for a first run carried on with; only
@@ -239,28 +278,16 @@ pub(in crate::desktop) struct Onboarding {
 impl EventEmitter<Event> for Onboarding {}
 
 impl Onboarding {
-    pub fn new(directory: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let preferences = Settings::current();
+    fn build(
+        preferences: &Settings,
+        stage: Stage,
+        directory: Option<PathBuf>,
+        focus: FocusHandle,
+    ) -> Self {
         let resume = preferences.setup_profile.clone();
-        let resume_request = preferences
-            .setup_request
-            .clone()
-            .map(|key| (key, preferences.setup_identity.clone()));
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
-        // A profile made before is carried on with straight away, no scene.
-        let intro = !preferences.intro_seen
-            && resume.is_none()
-            && resume_request.is_none()
-            && !reduce_motion();
-        if !intro {
-            // Record now that first run began, so an interrupted one resumes
-            // without the scene after other settings create the file.
-            remember(|settings| settings.intro_seen = true);
-        }
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let mut view = Self {
-            stage: if intro { Stage::Scene } else { Stage::Needs },
+        Self {
+            stage,
             probe: None,
             checking: false,
             recheck: false,
@@ -274,16 +301,78 @@ impl Onboarding {
             details: false,
             leaving: None,
             resume,
-            resume_request,
             resume_identity,
             repaired: false,
             setup_request: None,
             opening: None,
             directory,
-        };
+        }
+    }
+
+    pub fn new(directory: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let preferences = Settings::current();
+        // A profile made before is carried on with straight away, no scene.
+        let stage = opening_stage(&preferences, reduce_motion);
+        if stage != Stage::Scene {
+            // Record now that first run began, so an interrupted one resumes
+            // without the scene after other settings create the file.
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
         // The scene covers the check, so what follows it is known.
         view.check(cx);
         view
+    }
+
+    #[cfg(test)]
+    fn for_test(preferences: &Settings, reduce_motion: bool, cx: &mut Context<Self>) -> Self {
+        let stage = opening_stage(preferences, || reduce_motion);
+        Self::build(preferences, stage, None, cx.focus_handle())
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_probe(
+        directory: Option<PathBuf>,
+        probe: Probe,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let preferences = Settings::current();
+        let stage = opening_stage(&preferences, || reduce_motion);
+        if stage != Stage::Scene {
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
+        view.apply_probe(probe, cx);
+        view
+    }
+
+    #[cfg(test)]
+    pub(super) fn shows_backbone_missing(&self) -> bool {
+        matches!(self.needs_screen(), Some(NeedsScreen::BackboneMissing))
+    }
+
+    #[cfg(test)]
+    pub(super) fn continue_with_terminals(&mut self, cx: &mut Context<Self>) {
+        assert!(
+            matches!(
+                self.needs_screen(),
+                Some(
+                    NeedsScreen::BackboneMissing
+                        | NeedsScreen::Missing {
+                            allows_terminals: true,
+                            ..
+                        }
+                )
+            ),
+            "Continue with terminals is not offered on the current onboarding screen"
+        );
+        self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
     }
 
     /// How far the layer has faded, while it is leaving.
@@ -291,6 +380,40 @@ impl Onboarding {
         self.leaving.map(|since| {
             (since.elapsed().as_secs_f32() * 1000.0 / tokens().motion.reveal_ms).clamp(0.0, 1.0)
         })
+    }
+
+    /// Expand the last setup card into the actual focused pane. Both bounds
+    /// are in window coordinates, including any scroll offset or caption.
+    pub(super) fn arriving_card(
+        &self,
+        target: gpui::Bounds<gpui::Pixels>,
+        cx: &gpui::App,
+    ) -> Option<gpui::Div> {
+        let progress = self.reveal().filter(|p| *p < 1.)?;
+        let start = self.flow.as_ref()?.0.read(cx).card.get()?;
+        let t = gpui::ease_in_out(progress);
+        let mix = |a: gpui::Pixels, b: gpui::Pixels| a + (b - a) * t;
+        let page = super::design::with_lifted(|| colors().surface);
+        let pane = colors().surface;
+        let blend = |a: f32, b: f32| a + (b - a) * t;
+        let color = gpui::Rgba {
+            r: blend(page.r, pane.r),
+            g: blend(page.g, pane.g),
+            b: blend(page.b, pane.b),
+            a: 1.,
+        };
+        // Cover the fading form, then uncover the running pane.
+        Some(
+            div()
+                .absolute()
+                .left(mix(start.left(), target.left()))
+                .top(mix(start.top(), target.top()))
+                .w(mix(start.size.width, target.size.width))
+                .h(mix(start.size.height, target.size.height))
+                .bg(color)
+                .rounded(px(tokens().radius.pane))
+                .opacity((progress * 4.).min(1.).min((1. - progress) * 2.)),
+        )
     }
 
     /// First run is over: save that, and fade away.
@@ -301,7 +424,6 @@ impl Onboarding {
         remember(|settings| {
             settings.setup_done = true;
             settings.setup_profile = None;
-            settings.setup_request = None;
             settings.setup_identity = None;
         });
         let now = Instant::now();
@@ -349,24 +471,97 @@ impl Onboarding {
         self.checking = true;
         cx.spawn(async |view, cx| {
             let probe = cx.background_executor().spawn(async { Probe::run() }).await;
-            let _ = view.update(cx, |view, cx| {
-                if view.installing != Some(Installing::Running) && missing(&probe).is_empty() {
-                    view.installing = None;
-                }
-                let start = matches!(view.service, Service::Checking | Service::Ready);
-                view.probe = Some(probe);
-                view.checking = false;
-                if start {
-                    view.start_service(cx);
-                }
-                if std::mem::take(&mut view.recheck) {
-                    view.check(cx);
-                }
-                cx.notify();
-            });
+            let _ = view.update(cx, |view, cx| view.apply_probe(probe, cx));
         })
         .detach();
         cx.notify();
+    }
+
+    fn apply_probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
+            self.installing = None;
+        }
+        let start = matches!(self.service, Service::Checking | Service::Ready);
+        self.probe = Some(probe);
+        self.checking = false;
+        if start {
+            self.start_service(cx);
+        }
+        if std::mem::take(&mut self.recheck) {
+            self.check(cx);
+        }
+        cx.notify();
+    }
+
+    fn needs_screen(&self) -> Option<NeedsScreen> {
+        if let Some((open, Some(reason))) = &self.opening {
+            return Some(NeedsScreen::OpenFailed {
+                open: open.clone(),
+                reason,
+            });
+        }
+        let probe = self.probe.as_ref()?;
+        let names = missing(probe);
+        if !names.is_empty() {
+            // Terminals need only tmux: without Git, they can still go on.
+            let allows_terminals = !names.contains(&"tmux");
+            return Some(NeedsScreen::Missing {
+                names,
+                allows_terminals,
+            });
+        }
+        let Service::Failed(reason) = &self.service else {
+            return None;
+        };
+        // Nothing failed without Agent Backbone: terminals are the way on,
+        // and checking again finds it once it is installed.
+        if probe.path("backbone").is_none() {
+            return Some(NeedsScreen::BackboneMissing);
+        }
+        let outdated = match &probe.backbone {
+            Backbone::Outdated(note) => Some(note.clone()),
+            _ => None,
+        };
+        Some(NeedsScreen::ServiceFailed {
+            reason: reason.clone(),
+            outdated,
+        })
+    }
+
+    fn apply_choice(&mut self, choice: NeedsChoice, cx: &mut Context<Self>) {
+        match choice {
+            NeedsChoice::RetryOpen(open) => {
+                self.opening = Some((open.clone(), None));
+                cx.emit(Event::Open(open));
+                cx.notify();
+            }
+            NeedsChoice::OpenFailedTerminals => {
+                self.opening = None;
+                cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::InstallMissing => self.install(cx),
+            NeedsChoice::CheckMissingAgain => self.check(cx),
+            NeedsChoice::ContinueWithTerminals => {
+                cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::CheckBackboneAgain => {
+                self.service = Service::Checking;
+                self.repaired = false;
+                self.check(cx);
+            }
+            NeedsChoice::RetryService => {
+                self.service = Service::Checking;
+                self.repaired = false;
+                self.details = false;
+                self.check(cx);
+            }
+            NeedsChoice::ToggleDetails => {
+                self.details = !self.details;
+                cx.notify();
+            }
+        }
     }
 
     /// Go on to the first profile once Agent Backbone is here and nothing is
@@ -388,9 +583,12 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
-        let resuming = self.resume.is_some() || self.resume_request.is_some();
         // Once the profile carried on with answers, it is ready.
-        if !resuming || self.service == Service::Ready {
+        let Some(saved) = self
+            .resume
+            .clone()
+            .filter(|_| self.service != Service::Ready)
+        else {
             self.service = Service::Ready;
             // The flow takes the computer as it is once nothing is missing.
             if self.flow.is_none() && missing(&probe).is_empty() {
@@ -398,7 +596,7 @@ impl Onboarding {
             }
             cx.notify();
             return;
-        }
+        };
         // Repair runs once; if the service still doesn't answer, say so.
         if self.repaired {
             self.service = Service::Failed(match &probe.backbone {
@@ -412,16 +610,8 @@ impl Onboarding {
         self.repaired = true;
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
-        let saved = self.resume.clone();
         let work = cx.background_executor().spawn(async move {
-            let result = match saved {
-                Some(id) => resume_profile(&probe, &mut request, &id),
-                // An earlier version saved a create request rather than a profile.
-                None if probe.backbone == Backbone::Running => Ok(Resume::Ready),
-                None => set_up(&probe, &mut request, None, flow::FIRST_NAME)
-                    .and_then(|first| ready(&probe, None, &first.id))
-                    .map(|()| Resume::Ready),
-            };
+            let result = resume_profile(&probe, &mut request, &saved);
             (result, request)
         });
         cx.spawn(async move |view, cx| {
@@ -492,7 +682,6 @@ impl Onboarding {
                 let (id, typed) = (id.clone(), typed.clone());
                 remember(|settings| {
                     settings.setup_profile = Some(id);
-                    settings.setup_request = None;
                     settings.setup_identity = typed;
                 });
             }
@@ -500,7 +689,6 @@ impl Onboarding {
                 let id = selected.item().profile_id.clone();
                 remember(|settings| {
                     settings.setup_profile = Some(id);
-                    settings.setup_request = None;
                     settings.setup_identity = None;
                 });
                 cx.emit(Event::Bind(Box::new(FirstBind {
@@ -517,17 +705,6 @@ impl Onboarding {
                 cx.emit(Event::Terminal);
                 view.leave(cx);
             }
-            flow::Event::Creating(key, typed) => {
-                let (key, typed) = (key.clone(), typed.clone());
-                remember(|settings| {
-                    // A new request replaces a saved profile that is gone.
-                    settings.setup_profile = None;
-                    settings.setup_request = Some(key);
-                    settings.setup_identity = typed;
-                });
-            }
-            // Nothing brings the forgotten request back after a restart.
-            flow::Event::Forgotten => remember(forget_request),
             // A restart doesn't carry on with a profile that is gone.
             flow::Event::Gone(id) => {
                 let id = id.clone();
@@ -541,8 +718,6 @@ impl Onboarding {
                 flow.carry_identity(typed, cx);
                 flow.resume_saved(id, cx)
             });
-        } else if let Some((key, typed)) = self.resume_request.take() {
-            flow.update(cx, |flow, cx| flow.resume_request(key, typed, cx));
         }
         self.flow = Some((flow, events));
     }
@@ -639,173 +814,198 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
-        if let Some((open, Some(reason))) = &self.opening {
-            let open = open.clone();
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
+        let note = |text: SharedString, attention: bool| {
+            div().pt(px(t.space.s10)).child(
+                ui::text(
+                    div().w_full().text_center().text_color(if attention {
+                        c.attention_text
+                    } else {
+                        c.muted
+                    }),
+                    &t.text.meta,
+                )
+                .child(text),
+            )
+        };
+        match self.needs_screen()? {
+            NeedsScreen::OpenFailed { open, reason } => {
+                let body = ui::setup_card(div().w_full().flex().flex_col().child(
                     ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
                         move |view, _, _, cx| {
-                            view.opening = Some((open.clone(), None));
-                            cx.emit(Event::Open(open.clone()));
-                            cx.notify();
+                            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
                         },
                     )),
-                )
-                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                ))
+                .child(ui::setup_actions().justify_end().child(
                     ui::text_action("terminals-only", "Use a terminal instead").on_click(
                         cx.listener(|view, _, _, cx| {
-                            view.opening = None;
-                            cx.emit(Event::Terminal);
-                            view.leave(cx);
+                            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
                         }),
                     ),
                 ))
                 .into_any_element();
-            return Some((
-                "Your orchestrator couldn\u{2019}t open".into(),
-                (*reason).into(),
-                body,
-            ));
-        }
-        let probe = self.probe.as_ref()?;
-        let names = missing(probe);
-        let note = |text: SharedString, attention: bool| {
-            div()
-                .pt(px(t.space.s10))
-                .flex()
-                .justify_center()
-                .text_center()
-                .child(
-                    ui::text(
-                        div().text_color(if attention { c.attention_text } else { c.muted }),
-                        &t.text.meta,
-                    )
-                    .child(text),
+                Some((
+                    "Your orchestrator couldn\u{2019}t open".into(),
+                    reason.into(),
+                    body,
+                ))
+            }
+            NeedsScreen::Missing {
+                names,
+                allows_terminals,
+            } => {
+                let what = names
+                    .iter()
+                    .map(|name| if *name == "git" { "Git" } else { name })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                let line = match names.as_slice() {
+                    ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
+                    ["git"] => "Your agents use Git for their work.",
+                    _ => {
+                        "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
+                    }
+                };
+                let busy = self.installing == Some(Installing::Running);
+                let label = if busy {
+                    format!("Installing {what}\u{2026}")
+                } else if matches!(self.installing, Some(Installing::Failed(_))) {
+                    "Try again".to_owned()
+                } else {
+                    format!("Install {what}")
+                };
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            ui::setup_button("install-missing", label, true, busy).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::InstallMissing, cx)
+                                }),
+                            ),
+                        )
+                        .children(match &self.installing {
+                            Some(Installing::Opened) => Some(note(
+                                "Finish the installer that opened. This screen moves on by itself."
+                                    .into(),
+                                false,
+                            )),
+                            Some(Installing::Failed(reason)) => {
+                                Some(note(reason.clone().into(), true))
+                            }
+                            None => Some(note(
+                                "If you’ve already installed it, choose Check again.".into(),
+                                false,
+                            )),
+                            _ => None,
+                        }),
                 )
-        };
-        if !names.is_empty() {
-            let what = names
-                .iter()
-                .map(|name| if *name == "git" { "Git" } else { name })
-                .collect::<Vec<_>>()
-                .join(" and ");
-            let line = match names.as_slice() {
-                ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
-                ["git"] => "Your agents use Git for their work.",
-                _ => {
-                    "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
-                }
-            };
-            // Terminals need only tmux: without Git, they can still go on.
-            let terminals = !names.contains(&"tmux");
-            let busy = self.installing == Some(Installing::Running);
-            let label = if busy {
-                format!("Installing {what}\u{2026}")
-            } else if matches!(self.installing, Some(Installing::Failed(_))) {
-                "Try again".to_owned()
-            } else {
-                format!("Install {what}")
-            };
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
                 .child(
-                    ui::setup_button("install-missing", label, true, busy)
-                        .on_click(cx.listener(|view, _, _, cx| view.install(cx))),
+                    ui::setup_actions()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(px(t.space.s16))
+                        // Installed from a terminal meanwhile: found
+                        // without running the installer again.
+                        .when(!busy, |row| {
+                            row.child(ui::text_action("missing-again", "Check again").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                }),
+                            ))
+                        })
+                        .when(allows_terminals, |row| {
+                            row.child(
+                                ui::text_action("terminals-only", "Continue with terminals")
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                    })),
+                            )
+                        }),
                 )
-                .children(match &self.installing {
-                    Some(Installing::Opened) => Some(note(
-                        "Finish the installer that opened. This screen moves on by itself.".into(),
-                        false,
-                    )),
-                    Some(Installing::Failed(reason)) => Some(note(reason.clone().into(), true)),
-                    _ => None,
-                })
-                .when(terminals, |body| {
-                    body.child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                cx.emit(Event::Terminal);
-                                view.leave(cx);
-                            }),
-                        ),
-                    ))
-                })
                 .into_any_element();
-            return Some((
-                format!("Install {what} to continue").into(),
-                line.into(),
-                body,
-            ));
-        }
-        let Service::Failed(reason) = &self.service else {
-            return None;
-        };
-        let reason = reason.clone();
-        // Nothing failed without Agent Backbone: terminals are the way on,
-        // and checking again finds it once it is installed.
-        if probe.path("backbone").is_none() {
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::setup_button("terminals-only", "Continue with terminals", true, false)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            cx.emit(Event::Terminal);
-                            view.leave(cx);
-                        })),
+                Some((
+                    format!("Install {what} to continue").into(),
+                    line.into(),
+                    body,
+                ))
+            }
+            NeedsScreen::BackboneMissing => {
+                let body = ui::setup_card(
+                    div().w_full().flex().flex_col().child(
+                        ui::setup_button("terminals-only", "Continue with terminals", true, false)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                            })),
+                    ),
                 )
-                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                .child(ui::setup_actions().justify_end().child(
                     ui::text_action("service-again", "Check again").on_click(cx.listener(
-                        |view, _, _, cx| {
-                            view.service = Service::Checking;
-                            view.repaired = false;
-                            view.check(cx);
-                        },
+                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckBackboneAgain, cx),
                     )),
                 ))
                 .into_any_element();
-            return Some((
-                "Agent Backbone isn\u{2019}t installed".into(),
-                "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
-                body,
-            ));
-        }
-        let body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
-                ui::setup_button("service-again", "Try again", true, false).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.service = Service::Checking;
-                        view.repaired = false;
-                        view.details = false;
-                        view.check(cx);
-                    },
-                )),
-            )
-            .child(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .justify_center()
-                    .gap(px(t.space.s20))
-                    .child(
-                        ui::text_action("terminals-only", "Continue with terminals").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                cx.emit(Event::Terminal);
-                                view.leave(cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        ui::text_action("service-details", "Details")
+                Some((
+                    "Agent Backbone isn\u{2019}t installed".into(),
+                    "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
+                    body,
+                ))
+            }
+            NeedsScreen::ServiceFailed { reason, outdated } => {
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            ui::setup_button("service-again", "Try again", true, false).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::RetryService, cx)
+                                }),
+                            ),
+                        )
+                        .when(self.details, |body| {
+                            body.child(
+                                div().pt(px(t.space.s10)).child(
+                                    ui::text(
+                                        div()
+                                            .px(px(t.space.s10))
+                                            .py(px(t.space.s8))
+                                            .rounded(px(t.radius.row))
+                                            .bg(c.field)
+                                            .border(px(t.size.hairline))
+                                            .border_color(c.line)
+                                            .text_color(c.muted)
+                                            .font_family(t.font.mono.clone()),
+                                        &t.text.meta,
+                                    )
+                                    .child(reason),
+                                ),
+                            )
+                        }),
+                )
+                .child(
+                    ui::setup_actions()
+                        .justify_between()
+                        .gap(px(t.space.s20))
+                        .child(
+                            ui::text_action("terminals-only", "Continue with terminals").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            ui::text_action(
+                                "service-details",
+                                if self.details {
+                                    "Hide details"
+                                } else {
+                                    "Details"
+                                },
+                            )
                             .child(ui::icon(
                                 if self.details {
                                     "chevron-down"
@@ -816,96 +1016,32 @@ impl Onboarding {
                                 c.muted,
                             ))
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.details = !view.details;
-                                cx.notify();
+                                view.apply_choice(NeedsChoice::ToggleDetails, cx)
                             })),
-                    ),
-            )
-            .when(self.details, |body| {
-                body.child(
-                    div().pt(px(t.space.s10)).child(
-                        ui::text(
-                            div()
-                                .px(px(t.space.s10))
-                                .py(px(t.space.s8))
-                                .rounded(px(t.radius.row))
-                                .bg(c.field)
-                                .border(px(t.size.hairline))
-                                .border_color(c.line)
-                                .text_color(c.muted)
-                                .font_family(t.font.mono.clone()),
-                            &t.text.meta,
-                        )
-                        .child(reason),
-                    ),
+                        ),
                 )
-            })
-            .into_any_element();
-        // An older Backbone is not a failure to start: say what to do.
-        let line = match &probe.backbone {
-            Backbone::Outdated(reason) => reason.clone().into(),
-            _ => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
-        };
-        Some(("Agents can\u{2019}t start yet".into(), line, body))
-    }
-
-    /// Skip, during the scene, and the interface size, throughout.
-    fn corners(&self, scene: Option<&scene::Scene>, cx: &mut Context<Self>) -> [AnyElement; 2] {
-        let t = tokens();
-        let percent = Settings::current().interface_size;
-        let sizes = super::zoom::SIZES;
-        let at = sizes.iter().position(|size| *size == percent).unwrap_or(1);
-        let step = |id: &'static str, label: &'static str, next: Option<u32>| {
-            ui::text_action(id, label)
-                .border(px(t.size.hairline))
-                .border_color(colors().line_strong)
-                .opacity(if next.is_some() { 1.0 } else { 0.4 })
-                .when_some(next, |el, next| {
-                    el.on_click(cx.listener(move |_, _, _, cx| {
-                        remember(|settings| settings.interface_size = next);
-                        cx.refresh_windows();
-                    }))
-                })
-        };
-        let corner = |left: bool| {
-            ui::text(
-                div()
-                    .absolute()
-                    .bottom(px(t.space.s14))
-                    .when(left, |el| el.left(px(t.space.s18)))
-                    .when(!left, |el| el.right(px(t.space.s18)))
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .text_color(colors().muted),
-                &t.text.meta,
-            )
-        };
-        let skip = corner(true)
-            .when_some(scene.copied(), |el, scene| {
-                el.opacity(scene.controls).child(
-                    ui::text_action("skip-scene", "Skip")
-                        .child(ui::keycap("esc"))
-                        .on_click(cx.listener(|view, _, _, cx| view.skip(cx))),
-                )
-            })
-            .into_any_element();
-        let size = corner(false)
-            .child("Interface size")
-            .child(step(
-                "setup-smaller",
-                "\u{2212}",
-                at.checked_sub(1).map(|at| sizes[at]),
-            ))
-            .child(format!("{percent}%"))
-            .child(step("setup-larger", "+", sizes.get(at + 1).copied()))
-            .into_any_element();
-        [skip, size]
+                .into_any_element();
+                // An older Backbone is not a failure to start: say what to do.
+                let line = match outdated {
+                    Some(reason) => reason.into(),
+                    None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
+                };
+                Some(("Agents can\u{2019}t start yet".into(), line, body))
+            }
+        }
     }
 }
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::design::with_lifted(|| {
+            super::design::Lifted(self.screen(window, cx).into_any_element())
+        })
+    }
+}
+
+impl Onboarding {
+    fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
@@ -945,17 +1081,8 @@ impl Render for Onboarding {
             }
         }
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
-        // Without the scene, an unknown next screen waits on the settled face.
-        let getting_ready = waiting || (scene.is_none() && next.is_none());
         let height = f32::from(window.viewport_size().height);
         let setup_top = ui::setup_top(height);
-        // The scene's face and words, centred.
-        let scene_block = t.size.scene_mark
-            + t.space.s16
-            + t.space.s6
-            + f32::from(t.text.scene_title.size()) * 1.3
-            + f32::from(t.text.scene_line.size()) * 1.6;
-        let scene_top = ((height - scene_block) / 2.0).max(setup_top);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
         let content: AnyElement = match (&scene, next, flow) {
@@ -974,90 +1101,16 @@ impl Render for Onboarding {
                     }),
                     _ => None,
                 };
-                let shown = scene.map_or(1.0, |scene| scene.into);
-                let form = scene.map_or(1.0, |scene| scene.form);
-                let (title, line, body) = match parts {
-                    Some((title, line, body)) => (
-                        ui::setup_title(title).opacity(shown).into_any_element(),
-                        ui::setup_line(line).opacity(shown).into_any_element(),
-                        div()
-                            .relative()
-                            .top(px(scene::WORDS_PX * (1.0 - form)))
-                            .opacity(form)
-                            .child(body)
-                            .into_any_element(),
-                    ),
-                    None => (
-                        div().into_any_element(),
-                        div().into_any_element(),
-                        div().into_any_element(),
-                    ),
-                };
-                // The app's name and tagline sit where the screen's words will.
-                let (name, tagline, mark, top) = match scene {
-                    Some(scene) => (
-                        scene.name,
-                        scene.line,
-                        scene::mark(scene.mark_size(), scene.face, scene.tile),
-                        scene.top(scene_top, setup_top),
-                    ),
-                    // Without the scene, the name stays while things get ready.
-                    None => (
-                        if getting_ready { 1.0 } else { 0.0 },
-                        0.0,
-                        settled(),
-                        setup_top,
-                    ),
-                };
-                let (tagline, tagline_shown): (AnyElement, f32) = if getting_ready {
-                    (
-                        div()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .child(ui::sending_spinner("onboarding-ready"))
-                            .child(
-                                ui::text(div().text_color(c.muted), &t.text.scene_line)
-                                    .child("Getting things ready\u{2026}"),
-                            )
-                            .into_any_element(),
-                        1.0,
-                    )
-                } else {
-                    (ui::setup_line(TAGLINE).into_any_element(), tagline)
-                };
-                let swap = |under: AnyElement, over: AnyElement, shown: f32| {
-                    div().relative().w_full().child(under).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .opacity(shown)
-                            .child(over),
-                    )
-                };
-                ui::setup_stage(
-                    "first-run",
-                    top,
-                    mark,
-                    swap(
-                        title,
-                        ui::setup_title("Agent Interface").into_any_element(),
-                        name,
-                    ),
-                    swap(line, tagline, tagline_shown),
-                    div().when(form < 1.0, |el| el.occlude()).child(body),
-                )
-                .into_any_element()
+                opening_content("first-run", height, *scene, parts, waiting)
             }
         };
-        let [skip, size] = self.corners(scene.as_ref(), cx);
+        let skip = scene.map(|s| {
+            skip_control(s.controls).on_click(cx.listener(|view, _, _, cx| view.skip(cx)))
+        });
         div()
             .absolute()
             .inset_0()
-            .bg(c.ground)
+            .bg(ui::window_fill())
             .text_color(c.text)
             .font_family(t.font.ui.clone())
             .occlude()
@@ -1071,23 +1124,191 @@ impl Render for Onboarding {
                             cx.stop_propagation();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, _, cx| view.skip(cx)),
-                    )
                     .child(scene::ticker(self.clock.clone()))
             })
             .child(content)
-            .child(skip)
-            .child(size)
+            .when(scene.is_some(), |root| {
+                root.child(div().absolute().inset_0().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| view.skip(cx)),
+                ))
+            })
+            .children(skip)
+            .child(interface_size())
     }
 }
 
-/// Clear the first profile's saved request and the Git name and email typed
-/// for it.
-fn forget_request(settings: &mut Settings) {
-    settings.setup_request = None;
-    settings.setup_identity = None;
+/// The opening can settle on Terms or on a setup screen for a returning user.
+pub(super) fn opening_content(
+    id: &'static str,
+    height: f32,
+    scene: Option<scene::Scene>,
+    parts: Option<(SharedString, SharedString, AnyElement)>,
+    waiting: bool,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let setup_top = ui::setup_top(height);
+    let scene_top = (height * (150. / 720.)).max(setup_top);
+    let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
+    let getting_ready = waiting || (scene.is_none() && parts.is_none());
+    let shown = scene.map_or(1.0, |scene| scene.into);
+    let form = scene.map_or(1.0, |scene| scene.form);
+    let (title, line, body) = match parts {
+        Some((title, line, body)) => (
+            ui::setup_title(title).opacity(shown).into_any_element(),
+            ui::setup_line(line).opacity(shown).into_any_element(),
+            div()
+                .relative()
+                .top(px(scene::WORDS_PX * (1.0 - form)))
+                .opacity(form)
+                .child(body)
+                .into_any_element(),
+        ),
+        None => (
+            div().h(px(t.space.s28)).into_any_element(),
+            div().into_any_element(),
+            div().into_any_element(),
+        ),
+    };
+    // The app's name and tagline sit where the screen's words will.
+    let (name, tagline, mark, top) = match scene {
+        Some(scene) => (
+            scene.name,
+            scene.line,
+            scene::mark(scene.mark_size(), scene.face, scene.tile),
+            scene.top(scene_top, setup_top),
+        ),
+        // Without the scene, the name stays while things get ready.
+        None => (
+            if getting_ready { 1.0 } else { 0.0 },
+            0.0,
+            settled(),
+            setup_top,
+        ),
+    };
+    let (tagline, tagline_shown): (AnyElement, f32) = if getting_ready {
+        (
+            div()
+                .flex()
+                .justify_center()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(ui::sending_spinner("onboarding-ready"))
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.scene_line)
+                        .child("Getting things ready\u{2026}"),
+                )
+                .into_any_element(),
+            1.0,
+        )
+    } else {
+        (ui::setup_line(TAGLINE).into_any_element(), tagline)
+    };
+    let swap = |under: AnyElement, over: AnyElement, shown: f32| {
+        div().relative().w_full().child(under).child(
+            div()
+                .absolute()
+                .top(px(scene.map_or(0., |s| {
+                    (1. - s.settle) * t.space.s10 + scene::WORDS_PX * (1. - shown)
+                })))
+                .left_0()
+                .w_full()
+                .opacity(shown)
+                .child(over),
+        )
+    };
+    ui::setup_stage(
+        id,
+        top,
+        mark,
+        swap(
+            title,
+            ui::text(
+                div().w_full().text_center().text_color(c.text),
+                &t.text.scene_title,
+            )
+            .child("Agent Interface")
+            .into_any_element(),
+            name,
+        ),
+        swap(line, tagline, tagline_shown),
+        div().child(body),
+    )
+    .into_any_element()
+}
+
+pub(super) fn corner(left: bool) -> gpui::Div {
+    let t = tokens();
+    ui::text(
+        div()
+            .absolute()
+            .bottom(px(t.space.s16))
+            .when(left, |el| el.left(px(t.space.s20)))
+            .when(!left, |el| el.right(px(t.space.s20)))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .text_color(colors().muted),
+        &t.text.status,
+    )
+}
+
+pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
+    corner(true)
+        .id("skip-scene")
+        .opacity(shown)
+        .cursor_pointer()
+        .child("Skip")
+        .child(ui::keycap("esc"))
+}
+
+pub(super) fn interface_size() -> gpui::Div {
+    let t = tokens();
+    let percent = super::zoom::percent();
+    let sizes = super::zoom::SIZES;
+    let at = sizes.iter().position(|v| *v == percent).unwrap_or(1);
+    let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
+        div()
+            .id(id)
+            .size(px(t.size.revision_step))
+            .rounded(px(t.radius.icon_button))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::icon(icon, t.size.icon, colors().muted))
+            .opacity(if next.is_some() { 1. } else { 0.4 })
+            .when_some(next, |el, next| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(ui::wash(true)))
+                    .on_click(move |_, _, cx| {
+                        if super::terms::pending() {
+                            // Persist together with acceptance, never before a folder choice.
+                            super::zoom::set(next);
+                        } else {
+                            remember(|s| s.interface_size = next);
+                        }
+                        super::zoom::relayout(cx);
+                    })
+            })
+    };
+    corner(false).occlude().child("Interface size").child(
+        div()
+            .flex()
+            .items_center()
+            .bg(ui::wash(false))
+            .rounded(px(t.radius.icon_button))
+            .child(step(
+                "setup-smaller",
+                "minus",
+                at.checked_sub(1).map(|i| sizes[i]),
+            ))
+            .child(
+                ui::mono(format!("{percent}%"))
+                    .w(px(t.space.s24 * 2.))
+                    .text_center(),
+            )
+            .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
+    )
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one
@@ -1206,7 +1427,11 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     if probe.tmux.is_none() {
         names.push("tmux");
     }
-    if probe.path("git").is_none() {
+    // Apple's /usr/bin/git without the developer tools only offers them.
+    if !probe
+        .path("git")
+        .is_some_and(|git| crate::code_figures::git::is_git(git))
+    {
         names.push("git");
     }
     names
@@ -1215,220 +1440,7 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn renderers_named_as_software_turn_motion_off() {
-        for name in [
-            "llvmpipe (LLVM 17.0.6, 256 bits) llvmpipe",
-            "D3D12 (Microsoft Basic Render Driver) Mesa",
-        ] {
-            assert!(software_named(name), "{name}");
-        }
-        for name in [
-            "Apple M2 Pro Metal",
-            "NVIDIA GeForce RTX 3060 NVIDIA",
-            "D3D12 (Intel(R) UHD Graphics 620) Mesa",
-        ] {
-            assert!(!software_named(name), "{name}");
-        }
-        assert_eq!(
-            wsl_named("Microsoft Direct3D12 (NVIDIA GeForce RTX 3060) Dozen"),
-            cfg!(target_os = "linux")
-        );
-        assert!(!wsl_named("NVIDIA GeForce RTX 3060 NVIDIA"));
-    }
-
-    fn fake_backbone(root: &std::path::Path, script: &str) -> Probe {
-        use std::os::unix::fs::PermissionsExt;
-        // Executing a file that any process holds open for writing fails on Linux
-        // with ETXTBSY, and a child another test thread forks while this one writes
-        // inherits the descriptor. So `cp` writes the executed file, in its own
-        // process, and this process never opens it for writing.
-        let source = root.join("backbone.sh");
-        std::fs::write(&source, script).unwrap();
-        let backbone = root.join("backbone");
-        let copied = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&backbone)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
-        Probe::with_backbone(backbone, "/usr/bin:/bin".into())
-    }
-
-    #[test]
-    fn a_failed_setup_shows_the_failed_profiles_reason() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5f",
-            "code": "start_failed", "reason": "Its folder is not readable."});
-        let probe = fake_backbone(
-            &root,
-            &format!(
-                "#!/bin/sh\ncase \"$1 $2\" in\n  'profiles show') printf '%s' '{failed}';;\n  *) exit 1;;\nesac\n"
-            ),
-        );
-        assert_eq!(
-            set_up(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default").map(|_| ()),
-            Err("Its folder is not readable.".into())
-        );
-    }
-
-    /// Starts stopped. Only a discovery request may make the local list readable.
-    /// The first list after startup can still fail while the service comes up.
-    fn stopped_backbone(root: &std::path::Path) -> Probe {
-        fake_backbone(
-            root,
-            r#"#!/bin/sh
-cd "$(dirname "$0")" || exit 1
-case "$1 $2" in
-  'profiles list')
-    test -f started || exit 3
-    if test -f delay; then rm delay; exit 3; fi
-    cat local-list
-    ;;
-  'setup --file')
-    cat "$3" >> requests
-    echo >> requests
-    id=$(sed 's/.*"request_id":"\([^"]*\)".*/\1/' "$3")
-    if grep -q '"action":"discover_profiles"' "$3"; then
-      touch started
-      sed "s/REQUEST_ID/$id/g" discovery
-      exit "$(cat exit-code)"
-    fi
-    printf '{"schema_version":3,"request_id":"%s","seq":1,"type":"result","action":"initialize","status":"completed","code":"initialized","retry":"none","message":"","completed_steps":["profile"],"data":{"profile":{"profile_id":"0583415dee05"}}}\n' "$id"
-    ;;
-  *) exit 1 ;;
-esac
-"#,
-        )
-    }
-
-    fn discovery(
-        root: &std::path::Path,
-        status: &str,
-        code: &str,
-        retry: &str,
-        message: &str,
-        exit: i32,
-    ) {
-        let result = serde_json::json!({
-            "schema_version": 3, "request_id": "REQUEST_ID", "seq": 1, "type": "result",
-            "action": "discover_profiles", "status": status, "code": code, "retry": retry,
-            "message": message, "completed_steps": [], "data": {"profiles":[]}
-        });
-        std::fs::write(root.join("discovery"), result.to_string()).unwrap();
-        std::fs::write(root.join("exit-code"), exit.to_string()).unwrap();
-    }
-
-    #[test]
-    fn resuming_a_removed_profile_creates_only_with_the_chosen_name() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let probe = stopped_backbone(&root);
-        discovery(&root, "completed", "discovered", "same_request", "", 0);
-        std::fs::write(root.join("local-list"), r#"{"profiles":[]}"#).unwrap();
-        assert_eq!(
-            resume_profile(&probe, &mut None, "0a1b2c3d4e5f"),
-            Ok(Resume::Gone)
-        );
-        let sent = || {
-            std::fs::read_to_string(root.join("requests"))
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .collect::<Vec<_>>()
-        };
-        let before = sent();
-        assert_eq!(before.len(), 1);
-        assert_eq!(before[0]["action"], "discover_profiles");
-        assert_eq!(before[0]["service"], "user");
-        let first = set_up(&probe, &mut None, None, "Workshop").unwrap();
-        assert!(!first.kept);
-        let after = sent();
-        assert_eq!(after.len(), 2);
-        assert_eq!(after[1]["action"], "initialize");
-        assert_eq!(after[1]["profile_name"], "Workshop");
-    }
-
-    #[test]
-    fn saved_profile_removal_ends_the_wait_when_the_local_list_appears() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let probe = stopped_backbone(&root);
-        discovery(
-            &root,
-            "failed",
-            "discovery_unavailable",
-            "new_request",
-            "Local network discovery is unavailable.",
-            1,
-        );
-        std::fs::write(root.join("delay"), "").unwrap();
-        std::fs::write(
-            root.join("local-list"),
-            r#"{"profiles":[{"profile_id":"0583415dee05","state":"failed"}]}"#,
-        )
-        .unwrap();
-        let start = Instant::now();
-        assert_eq!(
-            resume_profile(&probe, &mut None, "0a1b2c3d4e5f"),
-            Ok(Resume::Gone)
-        );
-        assert!(!root.join("delay").exists());
-        assert!(start.elapsed() < SERVICE_WAIT);
-    }
-
-    #[test]
-    fn resuming_a_listed_profile_returns_its_own_failure_after_discovery() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let probe = stopped_backbone(&root);
-        discovery(&root, "completed", "discovered", "same_request", "", 0);
-        let saved = "0a1b2c3d4e5f";
-        let reason = "Its settings are not readable.";
-        let listed = serde_json::json!({"profiles": [
-            {"profile_id": "0583415dee05", "state": "failed", "reason": "Another failure."},
-            {"profile_id": saved, "state": "failed", "reason": reason}
-        ]});
-        std::fs::write(root.join("local-list"), listed.to_string()).unwrap();
-        assert_eq!(resume_profile(&probe, &mut None, saved), Err(reason.into()));
-    }
-
-    #[test]
-    fn service_start_failure_keeps_the_reason_and_retry_id() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let probe = stopped_backbone(&root);
-        discovery(
-            &root,
-            "action_required",
-            "service_unavailable",
-            "same_request",
-            "The service could not start.",
-            3,
-        );
-        let mut request = Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72".to_string());
-        let id = request.clone();
-        assert_eq!(
-            resume_profile(&probe, &mut request, "0a1b2c3d4e5f"),
-            Err("Agent Backbone's setup stopped: The service could not start.".into())
-        );
-        assert_eq!(request, id);
-    }
-
-    #[test]
-    fn forgetting_a_request_clears_it_and_its_git_identity() {
-        let mut settings = Settings {
-            setup_request: Some("not-a-journal-key".into()),
-            setup_identity: Some(("Sam".into(), "sam@example.com".into())),
-            ..Settings::default()
-        };
-        forget_request(&mut settings);
-        assert_eq!(settings.setup_request, None);
-        assert_eq!(settings.setup_identity, None);
-    }
+    use std::{cell::RefCell, rc::Rc};
 
     #[test]
     fn only_completed_setup_skips_onboarding() {
@@ -1440,25 +1452,423 @@ esac
         assert!(!first_run(&preferences));
     }
 
-    #[test]
-    fn reduce_motion_honors_software_renderer_precedence_before_system_query() {
-        // Software-renderer / WSL motion-off must short-circuit without calling the OS query.
-        assert!(reduce_motion_with(true, || {
-            panic!("system reduce-motion query must not run when software/WSL motion-off is set")
-        }));
-        assert!(reduce_motion_with(false, || true));
-        assert!(!reduce_motion_with(false, || false));
+    #[gpui::test]
+    fn opening_stage_short_circuits_reduce_motion_and_skip_jumps_scene_to_handoff(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut fresh = Settings::default();
+        assert_eq!(opening_stage(&fresh, || false), Stage::Scene);
+        assert_eq!(opening_stage(&fresh, || true), Stage::Needs);
+
+        // Seen intro or resumed profile skips Stage::Scene without querying reduce_motion.
+        fresh.intro_seen = true;
+        assert_eq!(
+            opening_stage(&fresh, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
+        let resumed = Settings {
+            setup_profile: Some("profile-a".into()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            opening_stage(&resumed, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
+
+        // Skipping during Stage::Scene jumps to handoff, never rewinds, and is a no-op outside Scene.
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), false, cx));
+        let handoff = tokens().motion.scene_handoff_ms;
+        onboarding.update(cx, |view, cx| {
+            view.skip(cx);
+            assert!(view.clock.ms() >= handoff);
+
+            let past = handoff + 500.0;
+            view.clock.set(past);
+            view.skip(cx);
+            assert!(view.clock.ms() >= past);
+
+            view.stage = Stage::Needs;
+            view.clock.set(10.0);
+            let before = view.clock.origin();
+            view.skip(cx);
+            assert_eq!(view.clock.origin(), before);
+        });
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "manual parity check against live macOS defaults database"]
-    fn macos_reduce_motion_native_query_matches_defaults() {
-        let native = query_system_reduce_motion();
-        let defaults = std::process::Command::new("/usr/bin/defaults")
-            .args(["read", "com.apple.universalaccess", "reduceMotion"])
-            .output()
-            .is_ok_and(|output| output.stdout.trim_ascii() == b"1");
-        assert_eq!(native, defaults);
+    #[gpui::test]
+    fn missing_tools_backbone_retries_and_healthy_probe_drive_first_run_transitions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let backbone_bin = crate::desktop::tests::write_test_script(
+            root.path(),
+            "backbone",
+            "#!/bin/sh\nexit 0\n",
+        );
+
+        let initial = Settings {
+            setup_done: false,
+            setup_profile: None,
+            setup_identity: None,
+            ..Settings::default()
+        };
+        initial.apply();
+
+        let window = cx.add_window(|_, cx| Onboarding::for_test(&initial, true, cx));
+        let onboarding = window.root(cx).unwrap();
+        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&onboarding, move |_, event, _| {
+                let kind = match event {
+                    Event::Bind(_) => "bind",
+                    Event::Open(_) => "open",
+                    Event::Terminal => "terminal",
+                    Event::Done => "done",
+                };
+                recorded.borrow_mut().push(kind);
+            })
+        });
+
+        // Missing both tmux and git blocks terminal-only fallback.
+        let both_missing = Probe::for_test("/usr/bin", vec![], None, Backbone::NotSetUp);
+        window
+            .update(cx, |view, _, cx| {
+                view.apply_probe(both_missing, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: false,
+                    }) if names == vec!["tmux", "git"]
+                ));
+            })
+            .unwrap();
+
+        // Missing tmux alone still blocks terminal-only fallback.
+        let missing_tmux = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            None,
+            Backbone::NotSetUp,
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(missing_tmux, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: false,
+                    }) if names == vec!["tmux"]
+                ));
+            })
+            .unwrap();
+
+        // Missing git alone still allows continuing with terminals.
+        let missing_git = Probe::for_test(
+            "/usr/bin",
+            vec![],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(missing_git, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: true,
+                    }) if names == vec!["git"]
+                ));
+            })
+            .unwrap();
+
+        // Missing backbone (tmux + git present) offers Continue with terminals + Check again;
+        // "Check again" resets service to Checking, clears repaired, and queues a recheck.
+        let missing_backbone = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.installing = Some(Installing::Opened);
+                view.service = Service::Checking;
+                view.apply_probe(missing_backbone, cx);
+                assert_eq!(view.installing, None);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::BackboneMissing)
+                ));
+
+                view.repaired = true;
+                // Mark checking=true so CheckBackboneAgain records recheck without spawning Probe::run().
+                view.checking = true;
+                view.apply_choice(NeedsChoice::CheckBackboneAgain, cx);
+                assert_eq!(view.service, Service::Checking);
+                assert!(!view.repaired);
+                assert!(view.recheck);
+                view.checking = false;
+                view.recheck = false;
+            })
+            .unwrap();
+
+        // Outdated backbone stays on Needs and "Try again" resets service to Checking and queues a recheck.
+        let outdated = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin.clone()),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Outdated("Upgrade Agent Backbone to continue.".into()),
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(outdated, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::ServiceFailed {
+                        outdated: Some(note),
+                        ..
+                    }) if note == "Upgrade Agent Backbone to continue."
+                ));
+
+                view.repaired = true;
+                view.checking = true;
+                view.apply_choice(NeedsChoice::RetryService, cx);
+                assert_eq!(view.service, Service::Checking);
+                assert!(!view.repaired);
+                assert!(view.recheck);
+                view.checking = false;
+                view.recheck = false;
+            })
+            .unwrap();
+
+        // A resumed profile whose repair already ran and still doesn't answer stays on Needs.
+        let unreachable = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin.clone()),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Unreachable("service socket closed"),
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.resume = Some("profile-a".into());
+                view.repaired = true;
+                view.service = Service::Checking;
+                view.apply_probe(unreachable, cx);
+                assert_eq!(view.next(), Some(Stage::Needs));
+                assert!(matches!(
+                    &view.service,
+                    Service::Failed(reason) if reason.contains("service socket closed")
+                ));
+                view.resume = None;
+                view.repaired = false;
+            })
+            .unwrap();
+
+        // Healthy backbone marks service Ready and constructing its flow advances next() to Stage::Profile.
+        let healthy = Probe::for_test(
+            "/usr/bin",
+            vec![
+                ("git", PathBuf::from("/usr/bin/git")),
+                ("backbone", backbone_bin),
+            ],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::Running,
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.service = Service::Checking;
+                view.apply_probe(healthy, cx);
+                assert_eq!(view.service, Service::Ready);
+                let client = view.pending_flow.take().expect("queued flow client");
+                view.make_flow(client, window, cx);
+                assert_eq!(view.next(), Some(Stage::Profile));
+                assert!(view.needs_screen().is_none());
+            })
+            .unwrap();
+
+        // Choosing Continue with terminals from a missing-Git screen emits Event::Terminal,
+        // marks setup_done, and starts reveal (with a second leave as a no-op).
+        let fallback_window = cx.add_window(|_, cx| Onboarding::for_test(&initial, true, cx));
+        let fallback_view = fallback_window.root(cx).unwrap();
+        let fallback_events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let rec2 = fallback_events.clone();
+        let _sub2 = cx.update(|cx| {
+            cx.subscribe(&fallback_view, move |_, event, _| {
+                if matches!(event, Event::Terminal) {
+                    rec2.borrow_mut().push("terminal");
+                }
+            })
+        });
+        let missing_git_only = Probe::for_test(
+            "/usr/bin",
+            vec![],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        fallback_window
+            .update(cx, |view, _, cx| {
+                view.apply_probe(missing_git_only, cx);
+                assert!(matches!(
+                    view.needs_screen(),
+                    Some(NeedsScreen::Missing {
+                        names,
+                        allows_terminals: true,
+                    }) if names == vec!["git"]
+                ));
+                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
+                assert!(view.reveal().is_some());
+                let leaving = view.leaving;
+                view.leave(cx);
+                assert_eq!(view.leaving, leaving);
+            })
+            .unwrap();
+        assert_eq!(fallback_events.borrow().as_slice(), ["terminal"]);
+        assert!(events.borrow().is_empty());
+        let saved = Settings::current();
+        assert!(saved.setup_done);
+        assert!(saved.setup_profile.is_none());
+        assert!(saved.setup_identity.is_none());
+    }
+
+    #[gpui::test]
+    fn opened_completion_forget_profile_and_wait_failure_prioritize_failures_and_finish_setup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let prefs = Settings {
+            setup_done: false,
+            setup_profile: Some("profile-a".into()),
+            setup_identity: Some(("Ada".into(), "ada@example.com".into())),
+            ..Settings::default()
+        };
+        prefs.apply();
+
+        // forget_profile only clears the matching saved profile ID.
+        let mut unchanged = prefs.clone();
+        forget_profile(&mut unchanged, "profile-other");
+        assert_eq!(unchanged.setup_profile.as_deref(), Some("profile-a"));
+        assert!(unchanged.setup_identity.is_some());
+        forget_profile(&mut unchanged, "profile-a");
+        assert!(unchanged.setup_profile.is_none());
+        assert!(unchanged.setup_identity.is_none());
+
+        let open = Open::Agent {
+            profile_id: "profile-a".into(),
+            name: "orchestrator".into(),
+        };
+        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let onboarding = cx.new(|cx| Onboarding::for_test(&prefs, true, cx));
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&onboarding, move |_, event, _| {
+                if matches!(event, Event::Open(_)) {
+                    recorded.borrow_mut().push("open");
+                }
+            })
+        });
+
+        // Failed guide open returns to Stage::Needs and keeps setup unfinished until retry succeeds.
+        onboarding.update(cx, |view, cx| {
+            view.opening = Some((open.clone(), None));
+            view.opened(Err("The profile could not be reached."), cx);
+            assert_eq!(view.next(), Some(Stage::Needs));
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::OpenFailed {
+                    reason: "The profile could not be reached.",
+                    ..
+                })
+            ));
+            assert!(view.reveal().is_none());
+            assert!(!Settings::current().setup_done);
+
+            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx);
+            assert!(matches!(view.opening, Some((_, None))));
+
+            view.opened(Ok(()), cx);
+            assert!(view.opening.is_none());
+            assert!(view.reveal().is_some());
+        });
+        assert_eq!(events.borrow().as_slice(), ["open"]);
+        let completed = Settings::current();
+        assert!(completed.setup_done);
+        assert!(completed.setup_profile.is_none());
+        assert!(completed.setup_identity.is_none());
+
+        // Choosing terminal fallback from OpenFailed clears `opening` and emits Event::Terminal.
+        let fallback_events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let rec2 = fallback_events.clone();
+        let open_failed = cx.new(|cx| Onboarding::for_test(&prefs, true, cx));
+        let _sub2 = cx.update(|cx| {
+            cx.subscribe(&open_failed, move |_, event, _| {
+                if matches!(event, Event::Terminal) {
+                    rec2.borrow_mut().push("terminal");
+                }
+            })
+        });
+        open_failed.update(cx, |view, cx| {
+            view.opening = Some((open, Some("The profile could not be reached.")));
+            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx);
+            assert!(view.opening.is_none());
+            assert!(view.reveal().is_some());
+        });
+        assert_eq!(fallback_events.borrow().as_slice(), ["terminal"]);
+
+        // wait_failure prefers the target profile's failure over saved's, then saved's over the timeout.
+        let root = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1 $2 $3 $4" = "profiles show --json --" ]; then
+  case "$5" in
+    prof-target)
+      printf '{"state":"failed","protocol_version":2,"profile_id":"prof-target","display_name":"T","reason":"target failed reason"}\n'
+      ;;
+    prof-saved)
+      printf '{"state":"failed","protocol_version":2,"profile_id":"prof-saved","display_name":"S","reason":"saved failed reason"}\n'
+      ;;
+    prof-ready)
+      printf '{"state":"serving","protocol_version":2,"profile_id":"prof-ready","display_name":"R","instance_id":"0190c3a2c1107a3b8c9d0e1f2a3b4c5d","machine":{"id":"5f2c9e0d1b7a4e38"},"socket":"/run/api.sock","tmux_socket":"/run/tmux.sock","credential_reference":{"type":"socket"}}\n'
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+exit 1
+"#;
+        let backbone = crate::desktop::tests::write_test_script(root.path(), "backbone", script);
+        let probe = Probe::for_test(
+            "/usr/bin:/bin",
+            vec![("backbone", backbone)],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Backbone::NotSetUp,
+        );
+        assert_eq!(
+            wait_failure(&probe, "prof-target", Some("prof-saved")),
+            "target failed reason"
+        );
+        assert_eq!(
+            wait_failure(&probe, "prof-ready", Some("prof-saved")),
+            "saved failed reason"
+        );
+        let fallback = wait_failure(&probe, "prof-ready", Some("prof-ready"));
+        assert!(fallback.contains("did not answer"), "{fallback}");
     }
 }

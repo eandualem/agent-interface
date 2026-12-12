@@ -6,18 +6,26 @@
       "peer_id": "v1:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
       "display_name": "Second peer",
       "direction": "incoming",
+      "requested_at": "2026-11-21T13:00:04Z",
       "expires_at": "2026-11-28T12:00:00Z",
+      "answered_at": null,
       "state": "pending",
-      "generation": null
+      "generation": null,
+      "delivery": null,
+      "local_name": null
     },
     {
       "request_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c02",
       "peer_id": "v1:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
       "display_name": null,
       "direction": "outgoing",
+      "requested_at": "2026-11-21T13:00:00Z",
       "expires_at": "2026-11-28T12:00:00Z",
+      "answered_at": "2026-11-21T14:00:02Z",
       "state": "declined",
-      "generation": null
+      "generation": null,
+      "delivery": null,
+      "local_name": null
     }
   ],
   "connections": [
@@ -31,7 +39,11 @@
       "gates": {
         "incoming": "auto",
         "outgoing": "review"
-      }
+      },
+      "last_message_at": "2026-11-21T12:03:00Z",
+      "ended_at": null,
+      "ended_by": null,
+      "local_name": null
     }
   ],
   "pending_reviews": 2,
@@ -39,6 +51,7 @@
   "orchestrator": "main",
   "relay": {
     "state": "licence_required",
-    "note": "The relay needs an Agent Backbone Pro licence from this profile's machine; run backbone pro status."
+    "note": "The relay needs an Agent Backbone Pro licence from this profile's machine; run backbone pro status.",
+    "code": "licence_required"
   }
 }

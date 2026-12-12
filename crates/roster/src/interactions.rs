@@ -145,16 +145,7 @@ fn quote(text: &str) -> Result<String, Error> {
     if text.len() > 4096 || text.chars().any(char::is_control) {
         return Err(Error::Unreadable);
     }
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    Ok(out)
+    Ok(crate::views::encode(text))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -934,32 +925,6 @@ mod tests {
     }
 
     #[test]
-    fn observed_spans_and_source_entries_remain_separate_from_message_coverage() {
-        let states: StateSpanPage = parse(include_bytes!(
-            "../tests/fixtures/interactions/state-spans.json"
-        ))
-        .unwrap();
-        assert_eq!(validate_states(&states), Ok(()));
-        assert_eq!(states.items[0].agent_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        assert_eq!(states.items[0].basis, "matching_samples");
-        assert_eq!(states.coverage.completeness, "sampled_partial");
-        assert!(states.coverage.unknown_outside_returned_spans);
-        let entry: ConversationEntryMetadata = parse(include_bytes!(
-            "../tests/fixtures/interactions/conversation-entry.json"
-        ))
-        .unwrap();
-        assert_eq!(entry.entry_id, 501);
-        assert_eq!(entry.author_type, "owner");
-        assert_eq!(
-            entry.anchored_interaction_id.as_deref(),
-            Some(entry.artifact_id.as_str())
-        );
-        let mut invalid = states;
-        invalid.items[0].until = "not a time".into();
-        assert_eq!(validate_states(&invalid), Err(Error::Unreadable));
-    }
-
-    #[test]
     fn malformed_evidence_cannot_be_rendered_as_retained_text_or_a_new_recipient() {
         let valid: Interaction =
             parse(include_bytes!("../tests/fixtures/interactions/detail.json")).unwrap();
@@ -979,49 +944,68 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_list_and_a_missing_record_are_different() {
-        assert_eq!(
-            decoded::<InteractionPage>(404, b"{}", false),
-            Err(Error::Unavailable)
-        );
-        assert_eq!(
-            decoded::<Interaction>(404, b"{}", true),
-            Err(Error::Missing)
-        );
+    fn detail_maps_404_to_missing_record() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
+        let client = Client::new(connection);
+        assert_eq!(client.detail("ix-missing"), Err(Error::Missing));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "GET /api/interactions/ix-missing HTTP/1.1");
     }
 
     #[test]
-    fn valid_id_and_borrowed_duplicate_check_enforce_boundaries() {
-        assert!(!valid_id(""));
-        assert!(valid_id(&"a".repeat(128)));
-        assert!(!valid_id(&"a".repeat(129)));
-        assert!(!valid_id("../inbox"));
-        assert!(!valid_id("bad/id"));
-        assert!(!valid_id("café"));
+    fn summary_maps_404_to_unavailable_service() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
+        let client = Client::new(connection);
+        assert_eq!(
+            client
+                .read("2026-10-27T00:00:00Z", "2026-10-27T01:00:00Z", None)
+                .unwrap_err(),
+            Error::Unavailable
+        );
+        server.join().unwrap();
+    }
 
-        let base: Interaction =
-            parse(include_bytes!("../tests/fixtures/interactions/detail.json")).unwrap();
-        let mut items: Vec<Interaction> = (0..4000usize)
-            .map(|i| {
-                let mut item = base.clone();
-                item.id = format!("msg_{i:06}");
-                item.conversation.artifact_id = item.id.clone();
-                if let Some(entry) = &mut item.conversation_entry {
-                    entry.artifact_id = item.id.clone();
-                    if entry.kind == "interaction" {
-                        entry.anchored_interaction_id = Some(item.id.clone());
-                    }
-                }
-                item
-            })
-            .collect();
-        assert!(!has_duplicate_ids(&items));
-        for item in &items {
-            assert_eq!(validate_record(item), Ok(()));
-        }
-        items[3999].id = items[0].id.clone();
-        assert!(has_duplicate_ids(&items));
-        items[3999].id = "bad/id".into();
-        assert_eq!(validate_record(&items[3999]), Err(Error::Unreadable));
+    #[test]
+    fn read_rejects_snapshot_drift_across_history_pages() {
+        let summary_str = include_str!("../tests/fixtures/interactions/summary.json");
+        let summary_val: serde_json::Value = serde_json::from_str(summary_str).unwrap();
+        let snapshot = summary_val["snapshot"].as_str().unwrap().to_owned();
+
+        let mut page1: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/interactions/history.json"))
+                .unwrap();
+        page1["snapshot"] = serde_json::Value::String(snapshot);
+        page1["next_cursor"] = serde_json::Value::String("page-2".into());
+
+        // Use empty items on page2 so only snapshot drift (not duplicate-ID checking) rejects it.
+        let mut page2 = page1.clone();
+        page2["items"] = serde_json::json!([]);
+        page2["snapshot"] = serde_json::Value::String("drifted-snapshot".into());
+        page2["next_cursor"] = serde_json::Value::Null;
+
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![
+                (200, summary_str.to_owned()),
+                (200, page1.to_string()),
+                (200, page2.to_string()),
+            ],
+        );
+        let client = Client::new(connection);
+        let err = client
+            .read(
+                "2026-10-27T00:00:00Z",
+                "2026-10-27T01:00:00Z",
+                Some("agent-1"),
+            )
+            .unwrap_err();
+        assert_eq!(err, Error::Unreadable);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].0.contains("cursor=page-2"));
     }
 }

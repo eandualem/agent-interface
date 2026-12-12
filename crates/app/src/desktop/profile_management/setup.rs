@@ -115,17 +115,45 @@ fn said(event: &Event) -> Option<String> {
         "cancellation_unsafe" => "Setup had already begun to change things, so it wasn't cancelled: a cancellation is not a rollback. Look at the agent first.".into(),
         "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made: change the name or folder.".into(),
         "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.".into(),
+        // Setup's message says which tool and why the machine can't sandbox it.
+        "sandbox_unavailable" => match event.message.as_deref().map(|m| m.trim_end_matches('.')) {
+            Some(why) if !why.is_empty() => format!("Setup refused the request: {why}. Fix that on the agent's machine first."),
+            _ => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
+        },
         "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
         // A Backbone from before the choice refuses the field it doesn't know.
-        // This can go once the lowest supported Backbone (#349) includes agent-backbone-rs #747.
+        // It stays because a refusal saved by an earlier setup is shown again from the journal.
         "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Backbone is too old to make an agent the orchestrator during setup: run backbone upgrade, or turn Orchestrator off under More options and start again.".into(),
         "invalid_request" => "Setup refused the request as it was sent: change the agent's name, folder, model or instructions.".into(),
         "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with backbone up --detach.".into(),
+        // Setup's message carries the machine's own reason when it has one.
+        "launch_failed" => event
+            .message
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map_or_else(|| "The agent's CLI didn't start.".into(), sentence),
         _ => event
             .message
-            .clone()
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(sentence)
             .unwrap_or_else(|| "Setup said nothing more.".into()),
     })
+}
+/// Setup's own message as a sentence: capitalised, ending in a stop unless
+/// setup already cut it short with an ellipsis.
+fn sentence(message: &str) -> String {
+    let message = message.trim();
+    let mut chars = message.chars();
+    let mut out: String = chars
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    out.push_str(chars.as_str());
+    if !out.ends_with(['.', '!', '?', '\u{2026}']) {
+        out.push('.');
+    }
+    out
 }
 /// What the person can do next, from the decisions that offer the
 /// buttons and close the request, by what may follow the result.
@@ -152,6 +180,10 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
         "What may follow isn't one this app knows, so it is kept open and not sent again. Look at the workspace, or forget it."
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
+    } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
+        // Agent Backbone forgets the agent it could not start; where that
+        // failed too, its message says how to forget it.
+        "If it's still listed under Agents, open it there to see why."
     } else {
         "Not known what came of it: look at the workspace first."
     }
@@ -355,6 +387,7 @@ fn answer(result: Result<Started, AddError>) -> Answer {
             ),
         ),
         Err(AddError::Refused(reason)) => Answer::Stopped(reason),
+        Err(AddError::NeedsPro(feature)) => Answer::Stopped(feature.needs_pro().into()),
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
         }
@@ -390,6 +423,10 @@ impl EventEmitter<Back> for Pane {}
 impl EventEmitter<Open> for Pane {}
 impl EventEmitter<Again> for Pane {}
 impl Pane {
+    pub(super) fn finished(&self) -> bool {
+        self.finished
+    }
+
     pub fn new(
         client: Client,
         directory: PathBuf,

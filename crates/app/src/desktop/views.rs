@@ -1,4 +1,4 @@
-//! Native information views and local HTML artifacts shown beside terminals.
+//! Native information views shown beside terminals.
 //!
 //! A [`ViewPane`] exists while its pane is saved in the layout, shown or
 //! not, so it keeps what it shows while hidden; an Access pane only while
@@ -8,7 +8,6 @@
 //! the design boards. Every view stays inside its pane: choosing a skill or a
 //! policy opens it in the same pane through `reader`, with a way back. Backbone
 //! supplies record reads; a separate native composer sends explicit feedback.
-//! Artifacts have their own local catalog and an isolated system-webview renderer rather than a Backbone worker.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,8 +18,6 @@ use std::{
 };
 
 mod bound_agent;
-#[cfg(test)]
-pub(crate) use access::{bench_access_grouping, bench_access_grouping_timed};
 
 use agent_interface_core::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};
@@ -29,12 +26,15 @@ use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
+use super::agent_status;
 use super::{
     components::{self as ui, mono},
     design::{colors, tokens},
     name::{NameEvent, NameField},
 };
 use agent_interface_roster::profiles::Connection;
+use clock::{Clock, rolls_in, settle, settle_agent, since};
+pub(super) use clock::{ago, ago_now};
 use source::Source;
 
 mod access;
@@ -43,7 +43,6 @@ mod additions;
 mod agent;
 mod archive;
 pub(super) mod artifact_web;
-mod artifacts;
 mod bound_snapshot;
 mod clock;
 mod connections;
@@ -51,11 +50,15 @@ mod decisions;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
-        Badge, Entry, badge, badge_color, display_name, entries, hinted, name_color, peer_mark,
+        Badge, Entry, badge, badge_color, display_name, entries, fingerprint, hinted, name_color,
+        peer_mark, short_id,
     };
 }
 mod conversation;
-pub(super) use conversation::ImageCover;
+pub(super) use conversation::{
+    ImageCover, ImageSource, Lies, ReadCover, THUMBNAIL, image_sources, image_still, load_image,
+    read_image,
+};
 mod document_list;
 mod documents;
 mod inbox;
@@ -71,7 +74,6 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
-mod response_marks;
 pub(super) mod seen;
 mod selection;
 mod share_menu;
@@ -80,7 +82,30 @@ mod skills;
 pub(super) mod source;
 mod tags;
 mod team;
+#[cfg(test)]
+mod test_backbone;
 mod usage;
+
+/// How many of the newest responses on `page`, read through `identity`'s
+/// profile, the Responses inbox shows as unread.
+pub(super) fn unread_responses(
+    identity: &agent_interface_roster::profiles::Identity,
+    page: &views::ReportPage,
+) -> usize {
+    inbox::unread(seen::origin_key(identity), page)
+}
+
+/// Run `changed` whenever a response is opened, archived or restored in any
+/// pane, as what is unread changes.
+pub(super) fn observe_unread<T: 'static>(
+    cx: &mut Context<T>,
+    changed: fn(&mut T, &mut Context<T>),
+) -> [Subscription; 2] {
+    [
+        cx.observe_global::<seen::Opened>(changed),
+        cx.observe_global::<archive::Archived>(changed),
+    ]
+}
 
 /// A kind of view's icon and name.
 pub(super) struct About {
@@ -100,7 +125,6 @@ pub(super) fn about(kind: ViewKind) -> About {
         ViewKind::Connections => ("link-2", "Connections"),
         ViewKind::Tags => ("hash", "Tags"),
         ViewKind::Reports => ("message-square", "Workspace"),
-        ViewKind::Artifacts => ("layout-grid", "Artifacts"),
         ViewKind::Access => ("shield", "Access"),
     };
     About { icon, label }
@@ -122,6 +146,10 @@ Submit them, or leave again to discard them.";
 /// its pane to leave for the new-pane chooser.
 pub(super) struct Leave;
 
+/// A view drawn by its own entity, such as Access, gives the keys back to
+/// its pane, as when Escape leaves a field that had them.
+pub(super) struct KeysBack;
+
 /// What a view asks its owner to do.
 pub(super) enum ViewEvent {
     /// Open this view in a new pane beside this one.
@@ -137,6 +165,11 @@ pub(super) enum ViewEvent {
     WatchBrowser(WatchBrowser),
     /// Leave the view: its pane returns to the new-pane chooser.
     Leave,
+    /// Open Connections on its connect popover, as the panel's Connect a
+    /// profile does.
+    Connect,
+    /// A Workspace pane now shows another feed, kept in its view to save.
+    Feed,
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -168,7 +201,29 @@ pub(super) enum Grouping {
 pub(super) enum TeamAgentAction {
     Start { resume: bool },
     Stop,
-    Restart { resume: bool },
+    Restart,
+}
+
+impl TeamAgentAction {
+    /// What is shown while this action runs for `name`.
+    fn pending(self, name: &str) -> String {
+        match self {
+            Self::Start { resume: true } => format!("Resuming {name}…"),
+            Self::Start { resume: false } => format!("Starting {name}…"),
+            Self::Stop => format!("Stopping {name}…"),
+            Self::Restart => format!("Restarting {name}…"),
+        }
+    }
+
+    /// Run this action for `name`, stopping only `registration` when it is
+    /// given, and say how it went. Runs on an I/O worker.
+    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> String {
+        match self {
+            Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
+            Self::Stop => connection.stop_agent(name, registration).message(),
+            Self::Restart => connection.restart_agent(name, false).message(),
+        }
+    }
 }
 
 /// How the usage view groups its rows.
@@ -188,27 +243,19 @@ pub(super) enum Records {
     Held,
 }
 
-/// Which kind of Reports & updates section a pane shows.
+/// Which kind of Workspace section a pane shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// A record feed: waiting on you, updates, answers or documents.
+    /// Waiting on You, Responses or Documents.
     Records,
     Plans,
     Interactions,
     Sheets,
 }
 
-/// A section of the workspace pane a new pane opens on: the bar's five
-/// views in its order, then Interactions, which the bar does not list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Section {
-    Waiting,
-    Responses,
-    Plans,
-    Documents,
-    Sheets,
-    Interactions,
-}
+/// A section of the workspace pane a new pane opens on, which the pane saves
+/// as its feed.
+pub(super) use agent_interface_core::Feed as Section;
 
 /// What a workspace pane a new pane opens shows first: one of its sections,
 /// or a document or sheet open in its own.
@@ -237,6 +284,8 @@ pub(super) struct Open {
     /// The text the reader shows: a snapshot's once read, or a policy's listed
     /// text.
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
+    /// Deleting the open policy, or restoring its default.
+    removal: policies::Removal,
 }
 
 /// What a Reports pane reads: its open record, or else its section's feed.
@@ -307,6 +356,8 @@ pub(super) struct ViewPane {
     cost: bool,
     expanded: HashSet<String>,
     records: Records,
+    /// The width the Activity timeline's axis was last drawn at.
+    axis: listing::Width,
     /// The shown section of an agent's view.
     section: AgentSection,
     query: String,
@@ -330,7 +381,6 @@ pub(super) struct ViewPane {
     /// Whether this pane is visible; its conversations read Backbone only then.
     visible: Rc<Cell<bool>>,
     documents: documents::State,
-    artifacts: Option<Entity<artifacts::ArtifactPane>>,
     sheets: Option<Entity<sheets::Sheets>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
@@ -342,8 +392,11 @@ pub(super) struct ViewPane {
     /// Leaving was asked for while a conversation had unfinished work, and
     /// the pane said so; asking again leaves anyway.
     leave_warned: bool,
-    /// The Reports & updates section shown when it is not a record feed.
+    /// Which Workspace section the pane shows.
     pub(super) shown: Shown,
+    /// Shown as a quick view over the panes, not in a pane: its header has
+    /// no way to leave for the new-pane chooser, and leaving keeps it.
+    pub(super) quick: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
 }
@@ -351,17 +404,486 @@ pub(super) struct ViewPane {
 impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
+    #[cfg(test)]
+    pub(in crate::desktop) fn has_access_pane(&self) -> bool {
+        self.access.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_agent(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
+        self.access.as_ref()?.read(cx).agent_access(name)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_selected_agent(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .selected_agent_name()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_sending(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_sending())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_switching(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_switching())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_preflight_result(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Result<agent_interface_roster::profiles::access::Preflight, String>> {
+        self.access.as_ref()?.read(cx).preflight_result()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_form_open(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).add_form_open())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_draft_value(&self, cx: &gpui::App) -> String {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).add_draft_value(cx))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_add_error_text(&self, cx: &gpui::App) -> Option<String> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .add_error_text()
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_notice_text(&self, cx: &gpui::App) -> Option<(String, bool)> {
+        self.access
+            .as_ref()?
+            .read(cx)
+            .notice_text()
+            .map(|(text, refused)| (text.to_owned(), refused))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_shows_skip_prompts(&self, name: &str, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).shows_skip_prompts(name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_other_grant_ids(
+        &self,
+        name: &str,
+        cx: &gpui::App,
+    ) -> Vec<String> {
+        self.access
+            .as_ref()
+            .map(|a| a.read(cx).other_access_grant_ids(name))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_is_grant_changeable(
+        &self,
+        name: &str,
+        grant_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).is_grant_changeable(name, grant_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_offers_add_repo(&self, name: &str, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.read(cx).offers_add_repo(name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_select_agent_for_test(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.select_agent_for_test(name, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_add_repo_for_test(
+        &mut self,
+        access_level: agent_interface_roster::profiles::access::RepositoryAccess,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| {
+                p.start_add_repo_for_test(access_level, value, window, cx)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_submit_add_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.submit_add_for_test(cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_start_switch_for_test(
+        &mut self,
+        agent: &str,
+        mode: agent_interface_roster::profiles::access::Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(access) = self.access.clone() {
+            access.update(cx, |p, cx| p.start_switch_for_test(agent, mode, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_confirm_switch_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .clone()
+            .is_some_and(|a| a.update(cx, |p, cx| p.confirm_switch_for_test(cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_decision_ids(&self) -> Option<Vec<String>> {
+        match &self.data {
+            Some(Data::Decisions(page)) => Some(
+                page.items
+                    .iter()
+                    .map(|item| item.decision_id.clone())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_decision_sources(
+        &self,
+        decision_id: &str,
+    ) -> Option<Vec<agent_interface_roster::views::decisions::Link>> {
+        match &self.data {
+            Some(Data::Decisions(page)) => page
+                .items
+                .iter()
+                .find(|item| item.decision_id == decision_id)
+                .map(|item| item.context.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn pick_decision_option_for_test(
+        &mut self,
+        decision_id: &str,
+        revision: u32,
+        option_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.reports
+            .waiting
+            .pick_option_for_test(decision_id, revision, option_id);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_pick_option(&self, decision_id: &str) -> Option<String> {
+        self.reports.waiting.picked_option(decision_id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_is_sending(&self) -> bool {
+        self.reports.waiting.is_sending()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn waiting_sent_summary(&self) -> Option<&str> {
+        self.reports.waiting.sent_summary()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_decision_link_for_test(
+        &mut self,
+        link: &agent_interface_roster::views::decisions::Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        decisions::open_link(self, link, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_id(&self) -> Option<u64> {
+        documents::selected(self).map(|doc| doc.id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_title(&self) -> Option<String> {
+        documents::selected(self).map(|doc| doc.title.clone())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_document_served_html(&self) -> Option<String> {
+        self.documents.served_html().map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
+        match &self.data {
+            Some(Data::Reports(page)) => page.items.len(),
+            _ => 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_first_report_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(Data::Reports(page)) = &self.data else {
+            return false;
+        };
+        let Some(first) = page.items.first().cloned() else {
+            return false;
+        };
+        reports::open_record(self, first, cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_report_id(&self) -> Option<u64> {
+        self.reports.open.as_ref().map(|item| item.id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_response_answer(&self) -> Option<String> {
+        match &self.reports.open.as_ref()?.content {
+            agent_interface_roster::views::ReportContent::Response { answer, .. } => {
+                Some(answer.clone())
+            }
+            agent_interface_roster::views::ReportContent::Document(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn plans_ready(&self, cx: &gpui::App) -> bool {
+        self.plans.as_ref().is_some_and(|p| p.read(cx).is_read())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn zoom_plan_work_for_test(
+        &mut self,
+        author: &str,
+        direction: &str,
+        work: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plans) = self.plans.clone() {
+            plans.update(cx, |p, cx| {
+                p.zoom_work_for_test(author, direction, work, cx)
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn focused_plan_place(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(String, Option<String>, Option<String>)> {
+        let plans = self.plans.as_ref()?.read(cx);
+        if !plans.has_plan_loaded() {
+            return None;
+        }
+        plans.focused_place()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn sheets_catalog_ready(&self, cx: &gpui::App) -> bool {
+        self.sheets
+            .as_ref()
+            .is_some_and(|s| s.read(cx).catalog_ready())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_sheet_tab_for_test(
+        &mut self,
+        sheet_id: &str,
+        tab_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sheets
+            .clone()
+            .is_some_and(|s| s.update(cx, |s, cx| s.open_sheet_tab_for_test(sheet_id, tab_id, cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn select_open_sheet_tab_for_test(
+        &mut self,
+        tab_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sheets
+            .clone()
+            .is_some_and(|s| s.update(cx, |s, cx| s.select_open_tab_for_test(tab_id, cx)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_sheet_place(&self, cx: &gpui::App) -> Option<(String, String)> {
+        self.sheets.as_ref()?.read(cx).open_place()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn interactions_ready(&self, cx: &gpui::App) -> bool {
+        self.interactions
+            .as_ref()
+            .is_some_and(|i| i.read(cx).summary_ready())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_agent_for_test(
+        &mut self,
+        agent_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(interactions) = self.interactions.clone() {
+            interactions.update(cx, |i, cx| i.open_agent(agent_id.to_owned(), cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn interactions_has_history(&self, cx: &gpui::App) -> bool {
+        self.interactions
+            .as_ref()
+            .is_some_and(|i| i.read(cx).has_history())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_detail_for_test(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(interactions) = self.interactions.clone() {
+            interactions.update(cx, |i, cx| i.choose_for_test(id.to_owned(), cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_place(
+        &self,
+        cx: &gpui::App,
+    ) -> (Option<String>, Option<String>) {
+        self.interactions
+            .as_ref()
+            .map_or((None, None), |i| i.read(cx).open_place())
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_detail_body(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.interactions.as_ref()?.read(cx).open_detail_body()
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn leave_for_test(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_share_ready(
+        &self,
+        share_id: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.connections
+            .as_ref()
+            .is_some_and(|c| c.read(cx).share_ready_for_test(share_id))
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_keep_share_as_document_for_test(
+        &mut self,
+        share_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.connections.clone().is_some_and(|c| {
+            c.update(cx, |p, cx| {
+                p.keep_share_as_document_for_test(share_id, window, cx)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_share_kept_document_id(
+        &self,
+        share_id: &str,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.connections
+            .as_ref()?
+            .read(cx)
+            .share_kept_document_id_for_test(share_id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn connections_open_kept_document_for_test(
+        &mut self,
+        share_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.connections
+            .clone()
+            .is_some_and(|c| c.update(cx, |p, cx| p.open_kept_document_for_test(share_id, cx)))
+    }
+
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
-        self.artifacts.is_some() || documents::selected(self).is_some()
+        documents::selected(self).is_some()
     }
 
     /// Whether the pane can be seen; whether it just became visible, for
     /// [`Self::wake`], and whether it just left the layout, for
     /// [`Self::release_images`]. Hidden with `dispose`, as when the layout no
-    /// longer shows it, its document page is hidden too, keeping its scroll,
-    /// and its other native pages go; hidden with the window, it only pauses
-    /// and keeps them, with their scroll and controls.
+    /// longer shows it, its document page is hidden too, keeping its scroll;
+    /// hidden with the window, it only pauses and keeps the page showing,
+    /// with its scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
         let left = dispose && !visible && self.visible.get();
         // Hidden, its agent card no longer wants the read in flight.
@@ -380,9 +902,6 @@ impl ViewPane {
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
         }
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).set_visible(visible, dispose);
-        }
         (appeared, left)
     }
 
@@ -398,7 +917,7 @@ impl ViewPane {
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
-    /// interactions, an agent card, artifacts and the open record's
+    /// interactions, an agent card and the open record's
     /// conversation otherwise wait for their next poll.
     /// The view source reads at once by itself. Drawn again, the pane and
     /// its children bring their ages up to date and wake for the next.
@@ -413,12 +932,6 @@ impl ViewPane {
         if let Some(conversation) = &self.conversation {
             conversation_refreshed =
                 conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
-        }
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.update(cx, |artifacts, cx| {
-                artifacts.rescan(cx);
-                cx.notify();
-            });
         }
         match self.shown {
             Shown::Plans => {
@@ -470,7 +983,9 @@ impl ViewPane {
                 .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
     }
 
-    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
+    /// Hide its page while something is over it; returns whether the page
+    /// is shown again and so must be drawn.
+    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) -> bool {
         self.web_occluded.set(occluded);
         let share_open = self
             .share
@@ -479,37 +994,60 @@ impl ViewPane {
         self.documents
             .surface
             .borrow_mut()
-            .occlude(occluded || share_open);
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).occlude(occluded);
-        }
+            .occlude(occluded || share_open)
     }
 
-    pub fn focus_native(&self, cx: &gpui::App) {
+    /// Whether a menu of its own is open: drawn over everything, it can
+    /// reach past the pane or panel it belongs to.
+    pub(super) fn menu_open(&self, cx: &gpui::App) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.read(cx).menu_open())
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|interactions| interactions.read(cx).menu_open())
+    }
+
+    /// Whether its page is shown now: not hidden under something nor parked.
+    pub(super) fn page_shown(&self) -> bool {
+        self.documents.surface.borrow().shown()
+    }
+
+    /// Cut what lies `over` part of its page, in the window, out of the page.
+    pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().cut(over);
+    }
+
+    pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
-        if let Some(artifacts) = &self.artifacts {
-            artifacts.read(cx).focus_parent();
-        }
     }
 
-    /// A view in a workspace without a profile: only the local artifact
-    /// catalog has anything to show there.
-    pub fn new(
-        view: View,
-        directory: Option<PathBuf>,
-        folders: Folders,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new_with(
-            view,
-            directory,
-            Default::default(),
-            folders,
-            None,
-            window,
-            cx,
-        )
+    /// Take the keyboard back from its page if the page was pressed.
+    pub(super) fn release_native(&self) {
+        self.documents.surface.borrow().release_focus();
+    }
+
+    /// Whether this pane is visible, shared with its conversations.
+    pub(super) fn visibility(&self) -> Rc<Cell<bool>> {
+        self.visible.clone()
+    }
+
+    /// Show this view as a quick view over the panes rather than in a pane.
+    pub(super) fn make_quick(&mut self, cx: &mut Context<Self>) {
+        self.quick = true;
+        if let Some(access) = &self.access {
+            access.update(cx, |access, cx| {
+                access.quick = true;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// A view in a workspace without a profile, which asks for one.
+    pub fn new(view: View, folders: Folders, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with(view, Default::default(), folders, None, window, cx)
     }
 
     /// A view in a workspace with a profile, reading through its verified
@@ -523,19 +1061,26 @@ impl ViewPane {
             pane.update(cx, |p, cx| p.pick_peer(selection, cx));
         }
     }
+    pub(super) fn ask_disconnect(
+        &self,
+        peer: agent_interface_roster::profiles::peers::Generation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = &self.connections {
+            pane.update(cx, |p, cx| p.ask_disconnect(peer, window, cx));
+        }
+    }
+
     /// Open a Connections pane's connect popover.
     pub(super) fn open_connect(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = &self.connections {
             pane.update(cx, |p, cx| p.open_connect(window, cx));
         }
     }
-    /// Tell a Connections pane which workspace and profile it is in, for
-    /// its saved peer list choice and this profile's name; an Access pane,
-    /// the profile's name.
+    /// Tell a Connections or Access pane its profile's name.
     pub(super) fn place_connections(
         &self,
-        profile: Option<&str>,
-        workspace: &str,
         name: Option<&str>,
         window: &mut Window,
         cx: &mut gpui::App,
@@ -543,7 +1088,7 @@ impl ViewPane {
         if let Some(pane) = &self.connections {
             // Placed while the window draws, where a notify brings no frame
             // of its own: a change is drawn on the next frame.
-            if pane.update(cx, |pane, _| pane.place(profile, workspace, name)) {
+            if pane.update(cx, |pane, _| pane.place(name)) {
                 let pane = pane.downgrade();
                 window.on_next_frame(move |_, cx| {
                     let _ = pane.update(cx, |_, cx| cx.notify());
@@ -569,26 +1114,16 @@ impl ViewPane {
     pub fn new_bound(
         view: View,
         connection: Connection,
-        directory: Option<PathBuf>,
         agents: crate::desktop::agent_status::LiveAgents,
         folders: Folders,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with(
-            view,
-            directory,
-            agents,
-            folders,
-            Some(connection),
-            window,
-            cx,
-        )
+        Self::new_with(view, agents, folders, Some(connection), window, cx)
     }
 
     fn new_with(
         view: View,
-        directory: Option<PathBuf>,
         agents: crate::desktop::agent_status::LiveAgents,
         folders: Folders,
         connection: Option<Connection>,
@@ -619,6 +1154,7 @@ impl ViewPane {
             cost: false,
             expanded: HashSet::new(),
             records: Records::All,
+            axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
             section: AgentSection::default(),
             query: String::new(),
@@ -634,12 +1170,12 @@ impl ViewPane {
             conversation: None,
             visible: Rc::new(Cell::new(true)),
             documents: documents::State::default(),
-            artifacts: None,
             sheets: None,
             plans: None,
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            quick: false,
             from_interactions: false,
             leave_warned: false,
             held: false,
@@ -658,6 +1194,12 @@ impl ViewPane {
                     .occlude(pane.web_occluded.get() || open);
             })
         });
+        if let Some(share) = &pane.share {
+            pane._search
+                .push(cx.subscribe(share, |_, _, _: &share_menu::Connect, cx| {
+                    cx.emit(ViewEvent::Connect)
+                }));
+        }
         // Another pane opened a record: a record list marks which were
         // opened, an open record does not.
         pane._search
@@ -745,17 +1287,6 @@ impl ViewPane {
             pane.bound_agent = Some(card);
             return pane;
         }
-        if pane.view.kind == ViewKind::Artifacts {
-            let artifacts = artifacts::create(directory, cx);
-            pane._search
-                .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
-                    cx.emit(ViewEvent::Focus)
-                }));
-            pane._search
-                .push(cx.subscribe(&artifacts, |pane, _, _: &Leave, cx| pane.leave(cx)));
-            pane.artifacts = Some(artifacts);
-            return pane;
-        }
         let Some(connection) = pane.connection.clone() else {
             pane.error = Some("Choose a profile for this workspace to show this view.");
             return pane;
@@ -793,6 +1324,8 @@ impl ViewPane {
                 }));
             pane._search
                 .push(cx.subscribe(&access, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            pane._search
+                .push(cx.subscribe(&access, |_, _, _: &KeysBack, cx| cx.emit(ViewEvent::Focus)));
             pane.access = Some(access);
             return pane;
         }
@@ -890,7 +1423,6 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
-                        let read = update.is_ok();
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -913,7 +1445,7 @@ impl ViewPane {
                             && pane.reports.open.is_none()
                             && matches!(pane.reports.query, views::ReportQuery::Responses(_))
                         {
-                            inbox::refreshed(pane, read, cx);
+                            inbox::refreshed(pane, cx);
                         }
                         if pane.visible.get()
                             && pane.shown == Shown::Records
@@ -942,15 +1474,13 @@ impl ViewPane {
             ViewKind::Tags => Request::Tags,
             ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
-            ViewKind::Artifacts => unreachable!("artifacts have no Agent Backbone source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             // A profile's agent card reads through its own connection.
             ViewKind::Agent => unreachable!("agent cards have no view source"),
         }
     }
 
-    /// Open on `section`, as the new-pane chooser asks; the pane does not
-    /// remember it.
+    /// Open on `section`, as the new-pane chooser or a saved feed asks.
     pub(super) fn open_section(
         &mut self,
         section: Section,
@@ -968,8 +1498,8 @@ impl ViewPane {
         self.show_records(query, cx);
     }
 
-    /// Open on what a new pane chose; the pane does not remember it. A
-    /// document or sheet opens as a link to it would from Waiting on You.
+    /// Open on what a new pane chose. A document or sheet opens as a link to
+    /// it would from Waiting on You.
     pub(super) fn open_on(
         &mut self,
         opening: Opening,
@@ -985,11 +1515,14 @@ impl ViewPane {
     /// Show a record feed from its first page.
     fn show_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         self.select_records(query, cx);
+        self.keep_feed(cx);
         // Asked for while paused, the feed is read once, now.
         self.pace();
     }
 
-    /// [`Self::show_records`], leaving the view source as it is.
+    /// [`Self::show_records`], leaving the view source paused and the feed
+    /// unkept so callers can finish setting up an opened record before
+    /// [`Self::keep_feed`] and [`Self::pace`].
     fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         // A link chosen in Waiting on You and not yet open stays closed.
         self.reports.waiting.drop_links();
@@ -1017,7 +1550,36 @@ impl ViewPane {
         }
         self.reports.query = query;
         self.reports.previous.clear();
+        if let Some(source) = &self.source {
+            source.set_active(false);
+        }
         self.leave_reader(cx);
+    }
+
+    /// Keep the feed shown in the pane's view, so it reopens there, and say
+    /// so to the window, which saves it. Waiting on You is kept as none.
+    fn keep_feed(&mut self, cx: &mut Context<Self>) {
+        if self.view.kind != ViewKind::Reports {
+            return;
+        }
+        let feed = match self.shown {
+            // A record opened from Interactions is still within it.
+            Shown::Records if self.from_interactions && self.reports.open.is_some() => {
+                Some(Section::Interactions)
+            }
+            Shown::Records => match self.reports.query {
+                views::ReportQuery::Waiting => None,
+                views::ReportQuery::Responses(_) => Some(Section::Responses),
+                views::ReportQuery::Documents(..) => Some(Section::Documents),
+            },
+            Shown::Plans => Some(Section::Plans),
+            Shown::Interactions => Some(Section::Interactions),
+            Shown::Sheets => Some(Section::Sheets),
+        };
+        if self.view.feed != feed {
+            self.view.feed = feed;
+            cx.emit(ViewEvent::Feed);
+        }
     }
 
     /// Show a section other than a record feed, leaving any open record and
@@ -1031,6 +1593,7 @@ impl ViewPane {
         }
         self.leave_reader(cx);
         self.pace();
+        self.keep_feed(cx);
     }
 
     /// Whether the pane draws its view source's read.
@@ -1128,6 +1691,11 @@ impl ViewPane {
                 .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
             self._search
                 .push(cx.subscribe(&sheets, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            let share = sheets.read(cx).share.clone();
+            self._search
+                .push(cx.subscribe(&share, |_, _, _: &share_menu::Connect, cx| {
+                    cx.emit(ViewEvent::Connect)
+                }));
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
@@ -1154,18 +1722,23 @@ impl ViewPane {
     }
 
     /// Open the one answer `page` holds over the Responses feed, as a link to
-    /// it asks; whether it held one.
-    fn open_linked(&mut self, page: views::ReportPage, cx: &mut Context<Self>) -> bool {
+    /// it asks, from Interactions when `from_interactions`; whether it held one.
+    fn open_linked(
+        &mut self,
+        page: views::ReportPage,
+        from_interactions: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = page.items.first().cloned() else {
             return false;
         };
-        // One read, for the record, once it is installed.
-        if let Some(source) = &self.source {
-            source.set_active(false);
-        }
-        // An answer's own list is not shown; it opens over its feed.
+        // An answer's own list is not shown; it opens over its feed, read once
+        // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
         self.reports.open = Some(item);
+        // Opened from Interactions, the pane still reopens there.
+        self.from_interactions = from_interactions;
+        self.keep_feed(cx);
         self.data = Some(Data::Reports(page));
         self.read_at = Some(std::time::Instant::now());
         // Follow the opened record so its updates are kept.
@@ -1226,15 +1799,15 @@ impl ViewPane {
                             {
                                 return;
                             }
-                            let link_error = result.as_ref().err().copied();
-                            if let Ok(page) = result
-                                && pane.open_linked(page, cx)
-                            {
-                                pane.from_interactions = true;
-                            } else if let Some(error) = link_error
-                                && let Some(view) = &pane.interactions
-                            {
-                                view.update(cx, |view, cx| view.link_failed(error, cx));
+                            match result {
+                                Ok(page) => {
+                                    pane.open_linked(page, true, cx);
+                                }
+                                Err(error) => {
+                                    if let Some(view) = &pane.interactions {
+                                        view.update(cx, |view, cx| view.link_failed(error, cx));
+                                    }
+                                }
                             }
                         });
                     })
@@ -1346,6 +1919,7 @@ impl ViewPane {
             target,
             bound: Some(bound),
             text: initial,
+            removal: Default::default(),
         });
         self.load_bound_snapshot(cx);
     }
@@ -1394,6 +1968,7 @@ impl ViewPane {
             target,
             bound,
             text: None,
+            removal: Default::default(),
         });
         self.load_bound_snapshot(cx);
     }
@@ -1493,6 +2068,11 @@ impl ViewPane {
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
     /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        // A quick view is kept when it closes: nothing is lost.
+        if self.quick {
+            cx.emit(ViewEvent::Leave);
+            return;
+        }
         // A connection action still waiting for its answer keeps the pane.
         if self
             .connections
@@ -1565,6 +2145,119 @@ impl ViewPane {
         true
     }
 
+    /// Ask to delete the open policy, or restore its default, or stop
+    /// asking.
+    fn ask_removal(&mut self, asking: bool, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open
+            && !open.removal.sending
+        {
+            open.removal = policies::Removal {
+                asking,
+                ..Default::default()
+            };
+            cx.notify();
+        }
+    }
+
+    /// Delete the open policy, or restore its default, off the UI thread.
+    /// A retired policy closes; a restored one shows the default text
+    /// Backbone answered with. The list is read again either way.
+    fn remove_policy(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some(bound) = &open.bound else {
+            return;
+        };
+        let Some(artifact) = bound.artifact.clone() else {
+            return;
+        };
+        if open.removal.sending {
+            return;
+        }
+        open.removal.sending = true;
+        open.removal.error = None;
+        let ticket = bound.ticket();
+        let delete = cx
+            .background_executor()
+            .spawn(async move { artifact.delete_policy() });
+        cx.spawn(async move |this, cx| {
+            let result = delete.await;
+            let _ = this.update(cx, |pane, cx| {
+                let accepted = pane
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.bound.as_ref())
+                    .is_some_and(|bound| bound.accepts(&ticket));
+                match result {
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
+                        if accepted {
+                            pane.close(cx);
+                        }
+                    }
+                    // The reply's text is the default, shown as Backbone
+                    // sent it; the snapshot it recorded anchors the
+                    // discussion once read.
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(text)) => {
+                        if accepted && let Some(open) = &mut pane.open {
+                            open.removal = Default::default();
+                            open.text = Some(Ok(text.clone().into()));
+                            if let Some(bound) = &mut open.bound {
+                                bound.restored();
+                            }
+                            pane.anchor_restored(text, cx);
+                        }
+                    }
+                    Err(failure) => {
+                        if accepted && let Some(open) = &mut pane.open {
+                            open.removal = policies::Removal {
+                                asking: true,
+                                sending: false,
+                                error: Some(access::refusal(failure)),
+                            };
+                        }
+                    }
+                }
+                // Done or refused, the list may have changed: a refusal
+                // can mean it was deleted or restored elsewhere.
+                pane.refetch(false, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Read the restored policy's latest snapshot, which Backbone recorded
+    /// before it answered, for its discussion; take it only when it holds
+    /// the default `text` the reader shows.
+    fn anchor_restored(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref()) else {
+            return;
+        };
+        let (kind, artifact, ticket) = (bound.kind(), bound.artifact.clone(), bound.ticket());
+        let read_ticket = ticket.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        cx.spawn(async move |this, cx| {
+            let Ok(snapshot) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(bound) = pane.open.as_mut().and_then(|open| open.bound.as_mut())
+                    && bound.accepts(&ticket)
+                    && snapshot.content.as_deref() == Some(text.as_str())
+                {
+                    bound.snapshot = Some(snapshot);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.leave_warned = false;
@@ -1622,10 +2315,6 @@ impl ViewPane {
                 && share.update(cx, |share, cx| share.dismiss(cx))
             {
                 return true;
-            }
-            if let Some(artifacts) = self.artifacts.clone() {
-                return artifacts.update(cx, |artifacts, cx| artifacts.close_open(cx))
-                    || self.leave_on(key, cx);
             }
             if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
                 && card.update(cx, |card, cx| card.keep_on_escape(cx))
@@ -1795,26 +2484,11 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notice = Some(match action {
-            TeamAgentAction::Start { resume: true } => format!("Resuming {name}…"),
-            TeamAgentAction::Start { resume: false } => format!("Starting {name}…"),
-            TeamAgentAction::Stop => format!("Stopping {name}…"),
-            TeamAgentAction::Restart { .. } => format!("Restarting {name}…"),
-        });
+        self.team_notice = Some(action.pending(&name));
         let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                TeamAgentAction::Start { resume } => {
-                    connection.start_agent(&agent, resume).roster_message()
-                }
-                TeamAgentAction::Stop => connection
-                    .stop_agent(&agent, registration.as_deref())
-                    .message(),
-                TeamAgentAction::Restart { resume } => {
-                    connection.restart_agent(&agent, resume).message()
-                }
-            }
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { action.run(&connection, &agent, registration.as_deref()) });
         cx.spawn(async move |this, cx| {
             let message = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -1918,9 +2592,6 @@ impl ViewPane {
         }
         if let Some(access) = &self.access {
             return div().size_full().child(access.clone());
-        }
-        if let Some(artifacts) = &self.artifacts {
-            return div().size_full().child(artifacts.clone());
         }
         if let Some(view) = self
             .interactions
@@ -2073,9 +2744,20 @@ impl ViewPane {
                             .flex()
                             .flex_col()
                             // The workspace's bar stands in for its header.
+                            // A quick Usage view's controls are its header.
                             .when(
-                                self.source.is_none() || self.view.kind != ViewKind::Reports,
-                                |el| el.child(header(about.icon, ViewPane::title(&self.view), cx)),
+                                (self.source.is_none() || self.view.kind != ViewKind::Reports)
+                                    && !(self.quick
+                                        && self.source.is_some()
+                                        && self.view.kind == ViewKind::Usage),
+                                |el| {
+                                    el.child(view_header(
+                                        self,
+                                        about.icon,
+                                        ViewPane::title(&self.view),
+                                        cx,
+                                    ))
+                                },
                             )
                             // Without a worker, as with no profile, the controls
                             // would fetch nothing.
@@ -2150,6 +2832,20 @@ impl ViewPane {
 
 /// A view's header led by the button that leaves it for the new-pane
 /// chooser, as the workspace views' bar is.
+/// [`header`], or a quick view's header when `pane` is one.
+pub(super) fn view_header(
+    pane: &ViewPane,
+    icon: &str,
+    title: impl Into<SharedString>,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
+    if pane.quick {
+        ui::quick_header(title)
+    } else {
+        header(icon, title, cx)
+    }
+}
+
 pub(super) fn header(
     icon: &str,
     title: impl Into<SharedString>,
@@ -2256,146 +2952,6 @@ fn read_keeping(
     }
 }
 
-thread_local! {
-    /// Seconds until the soonest age or day label drawn since
-    /// [`Clock::begin`] reads otherwise.
-    static ROLLS: Cell<Option<f64>> = const { Cell::new(None) };
-}
-
-/// Note that a label just drawn reads otherwise in `seconds`.
-pub(super) fn rolls_in(seconds: f64) {
-    ROLLS.with(|rolls| {
-        rolls.set(Some(
-            rolls.get().map_or(seconds, |soonest| soonest.min(seconds)),
-        ))
-    });
-}
-
-/// [`ago`] for an age that grows with the clock, noting when its text
-/// changes: each second under a minute, then each minute, hour or day.
-pub(super) fn ago_now(seconds: f64) -> String {
-    let age = seconds.max(0.0);
-    // A time still ahead reads 0s until it is a second past.
-    if seconds < 0.0 {
-        rolls_in(1.0 - seconds);
-        return ago(seconds);
-    }
-    let unit = if age < 60.0 {
-        1.0
-    } else if age < 3_600.0 {
-        60.0
-    } else if age < 86_400.0 {
-        3_600.0
-    } else {
-        86_400.0
-    };
-    rolls_in(unit - age % unit);
-    ago(seconds)
-}
-
-/// When something Backbone reports only as `age` seconds old began, by
-/// this machine's clock to the second: stored in place of the age, which
-/// grows with every read, so the label clock ages it. `previous` is what an
-/// earlier read gave; within two seconds of it the start is taken as the
-/// same, since a read's latency and the rounding move it a little, so an
-/// unchanged state compares equal and its label never steps back.
-pub(super) fn began(previous: Option<f64>, age: f64) -> f64 {
-    began_at(previous, views::now() as f64, age)
-}
-
-fn began_at(previous: Option<f64>, now: f64, age: f64) -> f64 {
-    let began = (now - age).round();
-    previous
-        .filter(|previous| (previous - began).abs() <= 2.0)
-        .unwrap_or(began)
-}
-
-/// An agent card as it arrives, after `previous`: since when it is in its
-/// state, not for how long, and its evidence only while the card draws it.
-pub(super) fn settle_agent(agent: &mut views::Agent, previous: Option<&views::Agent>) {
-    // Only the same state keeps its start; a new one starts afresh.
-    let previous = previous
-        .filter(|previous| previous.state == agent.state)
-        .and_then(|previous| previous.state_began);
-    agent.state_began = agent
-        .state_age_seconds
-        .take()
-        .map(|age| began(previous, age));
-    // Its evidence as drawn: the stale note alone, or nothing.
-    let state = crate::desktop::components::AgentState::from_runtime(&agent.state);
-    (agent.state_source, agent.evidence) =
-        super::agent_status::drawn_evidence(agent.state_source.as_deref(), state, &agent.evidence);
-}
-
-/// Members as a view shows them. Backbone sends the read time as an online
-/// agent's `state_since`, and its evidence, on every read; neither is drawn
-/// from a view's members (the roster's own copy is).
-pub(super) fn quiet_members<'a>(members: impl IntoIterator<Item = &'a mut views::Member>) {
-    for member in members {
-        member.state_since = None;
-        member.evidence.clear();
-    }
-}
-
-/// A read as it arrives, after `previous`, keeping only what the pane
-/// draws, so a read that changes nothing drawn compares equal.
-fn settle(data: &mut Data, previous: Option<&Data>) {
-    match data {
-        Data::Team(team) => quiet_members(&mut team.members),
-        Data::Activity(activity) => quiet_members(&mut activity.members),
-        Data::Skills(library) => quiet_members(&mut library.agents),
-        Data::Tags(library) => quiet_members(&mut library.agents),
-        Data::Agent(agent) => settle_agent(
-            agent,
-            match previous {
-                Some(Data::Agent(previous)) => Some(previous),
-                _ => None,
-            },
-        ),
-        _ => {}
-    }
-}
-
-/// Redraws a view once, when the soonest age or day label it drew would
-/// read otherwise, so unchanged reads need not redraw it to keep time.
-#[derive(Default)]
-pub(super) struct Clock(Option<Task<()>>);
-
-impl Clock {
-    /// Before a view draws: forget labels drawn elsewhere.
-    pub(super) fn begin() {
-        ROLLS.with(|rolls| rolls.set(None));
-    }
-
-    /// After it drew: wake it when its soonest label changes, unless it is
-    /// no longer visible then; it is drawn again once shown. Labels read
-    /// the clock in whole seconds, so the wake falls just after the whole
-    /// second at which the label turns, never sooner than a tick away.
-    pub(super) fn end<V: 'static>(&mut self, visible: Rc<Cell<bool>>, cx: &mut Context<V>) {
-        self.0 = ROLLS.with(Cell::take).map(|seconds| {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |now| now.as_secs_f64());
-            let wait = wake_after(now, seconds);
-            cx.spawn(async move |view, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs_f64(wait))
-                    .await;
-                if visible.get() {
-                    let _ = view.update(cx, |_, cx| cx.notify());
-                }
-            })
-        });
-    }
-}
-
-/// Seconds from `now` until a label `rolls` seconds away turns: just after
-/// the whole second it turns at, since labels read the clock in whole
-/// seconds, and never less than a tick.
-fn wake_after(now: f64, rolls: f64) -> f64 {
-    ((now.floor() + rolls).ceil() - now + 0.02).max(0.05)
-}
-
 /// A view's read that could not be made, unlike a refusal, which keeps
 /// [`views::UNAVAILABLE`].
 const NOT_ANSWERING: &str = "Agent Backbone is not answering.";
@@ -2407,23 +2963,6 @@ fn stale_banner(error: &str, read_at: Option<std::time::Instant>) -> String {
     } else {
         format!("{error} Showing the last data read.")
     }
-}
-
-/// How long ago, in one unit: 40s, 6m, 2h, 3d.
-pub(super) fn ago(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        _ => format!("{}d", seconds / 86_400),
-    }
-}
-
-/// How long ago an epoch time was.
-fn since(at: Option<f64>) -> String {
-    at.map(|at| ago_now(views::now() as f64 - at))
-        .unwrap_or_default()
 }
 
 /// A path with the home directory written as `~`.
@@ -2441,179 +2980,6 @@ fn line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_view_whose_read_could_not_be_made_says_how_old_its_data_is() {
-        let read = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(400));
-        assert_eq!(
-            stale_banner(NOT_ANSWERING, read),
-            "Agent Backbone is not answering · last read 6m ago"
-        );
-        assert_eq!(
-            stale_banner(views::UNAVAILABLE, read),
-            "Agent Backbone could not provide this view. Showing the last data read."
-        );
-    }
-
-    #[test]
-    fn a_hidden_pane_stops_reading_and_wakes_once_when_shown() {
-        let shown = Cell::new(true);
-        assert!(!appears(&shown, true));
-        assert!(!appears(&shown, false));
-        assert!(!shown.get());
-        assert!(!appears(&shown, false));
-        assert!(appears(&shown, true));
-        assert!(shown.get());
-        assert!(!appears(&shown, true));
-    }
-
-    #[test]
-    fn a_hidden_pane_pauses_its_source_and_reads_at_once_when_shown() {
-        use crate::roster::content::tests::{Reply, provider};
-        let usage = || Reply {
-            prefix: true,
-            ..Reply::ok(
-                "/api/usage?refresh=false&limit=1000&since=",
-                serde_json::json!({"items": [], "totals": {"total_tokens": 1}}),
-            )
-        };
-        let (_directory, connection, server) = provider("pane", vec![usage(), usage()]);
-        let (wake, woken) = std::sync::mpsc::channel();
-        let wait = Duration::from_secs(5);
-        let source = Source::start(
-            &connection,
-            Request::Usage(Range::Day),
-            Duration::from_secs(3600),
-            move || {
-                let _ = wake.send(());
-            },
-        )
-        .unwrap();
-        woken.recv_timeout(wait).unwrap();
-        assert!(source.take_update().is_some());
-        let shown = Cell::new(true);
-        assert!(!show_source(&shown, Some(&source), false, true));
-        assert!(!shown.get());
-        // A request asked for while hidden waits for the pane to show.
-        source.set_request(Request::Usage(Range::Week));
-        assert!(woken.recv_timeout(Duration::from_millis(500)).is_err());
-        assert!(source.take_update().is_none());
-        // Shown again, its source reads at once, not an hour later.
-        assert!(show_source(&shown, Some(&source), true, true));
-        woken.recv_timeout(wait).unwrap();
-        let (request, _) = source.take_update().unwrap();
-        assert_eq!(request, Request::Usage(Range::Week));
-        drop(source);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn a_feed_drawn_over_reads_nothing_and_reads_at_once_when_shown_again() {
-        use crate::roster::content::tests::{Reply, provider};
-        let usage = Reply {
-            prefix: true,
-            ..Reply::ok(
-                "/api/usage?refresh=false&limit=1000&since=",
-                serde_json::json!({"items": [], "totals": {"total_tokens": 1}}),
-            )
-        };
-        let (_directory, connection, server) = provider("pane", vec![usage]);
-        let (wake, woken) = std::sync::mpsc::channel();
-        let quiet = Duration::from_millis(500);
-        let source = Source::start_paused(
-            &connection,
-            Request::Usage(Range::Day),
-            Duration::from_secs(3600),
-            move || {
-                let _ = wake.send(());
-            },
-        )
-        .unwrap();
-        // A new pane reads nothing before it is placed.
-        assert!(woken.recv_timeout(quiet).is_err());
-        // Placed visible, on a section drawn over its feed, it still reads
-        // nothing, even for a request asked for meanwhile.
-        let shown = Cell::new(true);
-        assert!(!show_source(&shown, Some(&source), true, false));
-        source.set_request(Request::Usage(Range::Week));
-        assert!(woken.recv_timeout(quiet).is_err());
-        assert!(source.take_update().is_none());
-        // The feed shown again: one read, at once.
-        assert!(!show_source(&shown, Some(&source), true, true));
-        woken.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (request, _) = source.take_update().unwrap();
-        assert_eq!(request, Request::Usage(Range::Week));
-        drop(source);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn a_feed_read_under_a_large_document_keeps_its_history_error() {
-        let (mut data, mut read_at) = (None, None);
-        let mut reports = reports::State::default();
-        let missing = Some(views::DOCUMENT_NOT_FOUND);
-        // The history check found the open Document gone.
-        let mut error = missing;
-        let mut read = |error: &mut Option<&'static str>, kept, update| {
-            read_keeping(error, kept, update, |error, update| {
-                apply_read(&mut data, error, &mut read_at, &mut reports, update)
-            })
-        };
-        let page = || Ok(Data::Agent(Box::default()));
-        assert!(read(&mut error, missing, page()));
-        assert_eq!(error, missing);
-        // The same read again changes nothing shown.
-        assert!(!read(&mut error, missing, page()));
-        assert_eq!(error, missing);
-        // The feed failing the same way changes nothing shown either.
-        assert!(!read(&mut error, missing, Err(views::DOCUMENT_NOT_FOUND)));
-        // A feed failure shows its own error, and a good read brings the kept one back.
-        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
-        assert_eq!(error, Some(views::UNAVAILABLE));
-        assert!(read(&mut error, missing, page()));
-        assert_eq!(error, missing);
-        // So does a good read with new data.
-        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
-        let renamed = Ok(Data::Agent(Box::new(views::Agent {
-            name: "renamed".into(),
-            ..Default::default()
-        })));
-        assert!(read(&mut error, missing, renamed));
-        assert_eq!(error, missing);
-        // With nothing kept, a good read clears it.
-        assert!(read(&mut error, None, page()));
-        assert_eq!(error, None);
-    }
-
-    #[test]
-    fn an_identical_read_does_not_notify() {
-        let (mut data, mut error, mut read_at) = (None, None, None);
-        let mut reports = reports::State::default();
-        let card = |name: &str| {
-            Data::Agent(Box::new(views::Agent {
-                name: name.into(),
-                ..Default::default()
-            }))
-        };
-        let mut read =
-            |update| apply_read(&mut data, &mut error, &mut read_at, &mut reports, update);
-        assert!(read(Ok(card("worker"))));
-        assert!(!read(Ok(card("worker"))));
-        assert!(read(Ok(card("reviewer"))));
-        assert!(read(Err(views::UNAVAILABLE)));
-        assert!(!read(Err(views::UNAVAILABLE)));
-        assert!(read(Ok(card("reviewer"))));
-        assert!(read_at.is_some());
-        // An age Backbone reports is kept as when it began, which a later
-        // read of an unchanged agent gives too.
-        let first = began_at(None, 1_000.0, 130.4);
-        assert_eq!(first, 870.0);
-        // A later read whose rounding falls on 869 keeps 870.
-        assert_eq!(began_at(None, 1_003.0, 133.6), 869.0);
-        assert_eq!(began_at(Some(first), 1_003.0, 133.6), first);
-        // A new state is a new start.
-        assert_eq!(began_at(Some(first), 1_003.0, 73.4), 930.0);
-    }
 
     #[test]
     fn leaving_the_reader_closes_its_record_so_a_late_read_is_refused() {
@@ -2672,36 +3038,57 @@ mod tests {
         assert_ne!(reports_request(&reports), Request::Document(7));
     }
 
-    #[test]
-    fn counts_and_ages_stay_short() {
-        assert_eq!(count(950), "950");
-        assert_eq!(count(312_400), "312k");
-        assert_eq!(count(4_820_000), "4.82M");
-        assert_eq!(count(40_180_741_701), "40.18B");
-        assert_eq!(ago(40.0), "40s");
-        assert_eq!(ago(400.0), "6m");
-        assert_eq!(ago(7_300.0), "2h");
-        assert_eq!(ago(-5.0), "0s");
-        // A growing age notes when its text next changes.
-        Clock::begin();
-        assert_eq!(ago_now(400.0), "6m");
-        assert_eq!(ago_now(40.5), "40s");
-        assert_eq!(ROLLS.with(Cell::take), Some(0.5));
-        assert_eq!(ago_now(-5.0), "0s");
-        assert_eq!(ROLLS.with(Cell::take), Some(6.0));
-        // A label a moment from turning wakes just past the next whole
-        // second, not at once and again and again.
-        assert_eq!(wake_after(1_000.999, 0.001), 0.05);
-        assert!((wake_after(1_000.25, 0.5) - 0.77).abs() < 1e-9);
-        assert_eq!(line("a\nb"), "a b");
-    }
-
-    #[test]
-    fn every_kind_has_a_distinct_label() {
-        let labels: HashSet<_> = ViewKind::ALL
-            .iter()
-            .map(|kind| about(*kind).label)
-            .collect();
-        assert_eq!(labels.len(), ViewKind::ALL.len());
+    #[gpui::test]
+    fn an_answer_linked_from_interactions_keeps_the_pane_on_interactions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::views::{ReportContent, ReportItem};
+        let mut harness = test_backbone::BoundViewHarness::open(
+            "linked-answer-feed",
+            View::of(ViewKind::Reports),
+            |_| {},
+            cx,
+        );
+        let page = views::ReportPage {
+            items: vec![ReportItem {
+                id: 7,
+                author: "worker".into(),
+                author_id: None,
+                registered: true,
+                created_at: "2026-12-10T10:00:00Z".into(),
+                conversation_id: None,
+                content: ReportContent::Response {
+                    question: "Ready?".into(),
+                    answer: "Done.".into(),
+                    action: String::new(),
+                    superseded_by: None,
+                    blocks: Vec::new(),
+                    part_of: None,
+                    began: None,
+                },
+            }],
+            next: None,
+            agents: Vec::new(),
+            runtimes: Default::default(),
+        };
+        harness.update(|pane, _, _| {
+            pane.shown = Shown::Interactions;
+            pane.view.feed = Some(Section::Interactions);
+        });
+        harness.events.borrow_mut().clear();
+        harness.update(|pane, _, cx| assert!(pane.open_linked(page, true, cx)));
+        harness.read(|pane, _| {
+            assert!(pane.reports.open.is_some());
+            assert_eq!(pane.view.feed, Some(Section::Interactions));
+        });
+        // The pane never left Interactions, so nothing is saved for it.
+        assert!(
+            !harness
+                .events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, ViewEvent::Feed))
+        );
+        harness.finish();
     }
 }

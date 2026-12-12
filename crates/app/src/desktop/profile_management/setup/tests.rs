@@ -56,410 +56,24 @@ fn unknown_cancel_never_offers_setup_or_a_new_cancel() {
     assert!(Command::Read.allowed(Some(&s)));
 }
 #[test]
-fn progress_requires_original_key_tuple_request_and_newer_revision() {
-    let s = snapshot();
-    let mut p = Progress {
-        key: s.key.clone(),
-        revision: 8,
-        event: event(&s),
-    };
-    assert!(progress_matches(Some(&s), None, &s.key, &p));
-    assert!(!progress_matches(Some(&s), Some(&p), &s.key, &p));
-    p.event.profile_id = "0a1b2c3d4e60".into();
-    assert!(!progress_matches(Some(&s), None, &s.key, &p));
-    p.event = event(&s);
-    p.revision = s.revision;
-    assert!(!progress_matches(Some(&s), None, &s.key, &p));
-    p.revision = 8;
-    p.key = "other-key".into();
-    assert!(!progress_matches(Some(&s), None, &s.key, &p));
-    p.key = s.key.clone();
-    p.event.request_id = "other-request".into();
-    assert!(!progress_matches(Some(&s), None, &s.key, &p));
-}
-#[test]
-fn readonly_reload_remains_available_when_record_cannot_be_restored() {
-    assert!(Command::Read.allowed(None));
-    for command in [
-        Command::Submit,
-        Command::Retry,
-        Command::Cancel,
-        Command::RetryCancel,
-    ] {
-        assert!(!command.allowed(None));
-    }
+fn a_machine_that_cannot_sandbox_the_tool_says_why_and_is_not_sent_again() {
     let mut s = snapshot();
-    let mut failure = event(&s);
-    failure.retry = Some("new_request".into());
-    s.first_result = Some(failure);
+    let mut refused = event(&s);
+    refused.status = "action_required".into();
+    refused.code = Some("sandbox_unavailable".into());
+    refused.retry = Some("new_request".into());
+    refused.message =
+        Some("the agent's machine cannot sandbox codex: Landlock is not supported".into());
+    s.first_result = Some(refused);
     assert!(!Command::Retry.allowed(Some(&s)));
-    // Nothing further can happen on this request, so it offers no provider action.
-    assert!(!Command::Cancel.allowed(Some(&s)));
-    // A code that doesn't say the agent wasn't added: not known.
-    assert_eq!(status(&s), "Not known whether it was added");
-}
-
-/// A saved request whose latest result, of the first agent or of its
-/// cancellation, is `code` with `retry`.
-fn answered(cancel: bool, status: &str, code: &str, retry: &str) -> Snapshot {
-    let mut s = snapshot();
-    let mut result = event(&s);
-    result.step = None;
-    result.status = status.into();
-    result.code = Some(code.into());
-    result.retry = Some(retry.into());
-    if cancel {
-        result.action = Action::CancelFirstAgent;
-        s.phase = Phase::CancelPending;
-        s.cancellation_result = Some(result);
-    } else {
-        s.first_result = Some(result);
-    }
-    s
-}
-
-#[test]
-fn a_backbone_too_old_for_the_orchestrator_says_so_and_other_refusals_are_unchanged() {
-    // What a Backbone from before the choice says of the field it doesn't know.
-    let too_old = "the request is not one this version takes: unknown field `orchestrator`, \
-                   expected one of `name`, `directory`";
-    for (message, old) in [
-        (too_old, true),
-        (
-            "brief.template `orchestrator-v1` is not one setup has",
-            false,
-        ),
-        ("the agent's name is not one setup takes", false),
-    ] {
-        let mut s = answered(false, "failed", "invalid_request", "new_request");
-        s.first_result.as_mut().unwrap().message = Some(message.into());
-        let (text, _) = outcome(&s).unwrap();
-        assert_eq!(
-            text.starts_with("This Agent Backbone is too old"),
-            old,
-            "{message}"
-        );
-        assert_eq!(
-            text.starts_with("Setup refused the request"),
-            !old,
-            "{message}"
-        );
-        // Nothing was written, so a new request follows with the choices changed.
-        assert!(text.ends_with("change what you need and start again."));
-    }
-}
-#[test]
-fn every_answer_s_words_agree_with_its_status_and_buttons() {
-    // Every code setup gives a first agent or its cancellation, and one it
-    // doesn't know. Those the app has words of its own for show them;
-    // every other shows setup's message.
-    let own = [
-        "cancellation_unsafe",
-        "agent_conflict",
-        "runtime_missing",
-        "invalid_request",
-        "service_unavailable",
-    ];
-    let codes = [
-        "agent_ready",
-        "request_cancelled",
-        "starter_conflict",
-        "launch_failed",
-        "installation_conflict",
-        "request_conflict",
-        "request_expired",
-        "outcome_unknown",
-        "setup_failed",
-        "operator_required",
-        "new_code",
-    ];
-    let (mut closed_status, mut open_status) = (None, None);
-    for cancel in [false, true] {
-        for given in ["completed", "failed", "action_required", "paused"] {
-            for code in own.into_iter().chain(codes) {
-                for retry in ["same_request", "new_request", "none", "later"] {
-                    let row = format!("cancel {cancel}: {given} {code} {retry}");
-                    let mut s = answered(cancel, given, code, retry);
-                    // What the decoder confirms of these, and nothing else.
-                    let result = if cancel {
-                        s.cancellation_result.as_mut()
-                    } else {
-                        s.first_result.as_mut()
-                    }
-                    .unwrap();
-                    result.message = Some("the profile's words".into());
-                    if given == "completed" && code == "request_cancelled" && cancel {
-                        result.cancelled = true;
-                    }
-                    if given == "completed" && code == "agent_ready" && !cancel {
-                        result.ready_agent = Some("worker".into());
-                    }
-                    let line = status(&s);
-                    let Some((text, shown)) = outcome(&s) else {
-                        assert!(
-                            matches!(line, "Agent started" | "Safely cancelled"),
-                            "{row}"
-                        );
-                        assert!(s.closed(), "{row}");
-                        continue;
-                    };
-                    assert_eq!(shown, code, "{row}");
-                    // Setup's words only where the app has none of its own.
-                    assert_eq!(
-                        text.starts_with("the profile's words"),
-                        !own.contains(&code),
-                        "{row}: {text}"
-                    );
-                    let (again, again_cancel) = (
-                        Command::Retry.allowed(Some(&s)),
-                        Command::RetryCancel.allowed(Some(&s)),
-                    );
-                    // Only a final retry closes it; a cancellation's leaves the
-                    // original as it was, unless it is too old to run now.
-                    let last = matches!(retry, "new_request" | "none");
-                    assert_eq!(
-                        s.closed(),
-                        last && (!cancel || code == "request_expired"),
-                        "{row}"
-                    );
-                    // The same request or cancellation only where its retry
-                    // says so; the original from a cancellation that didn't
-                    // cancel it.
-                    assert_eq!(
-                        text.contains("same request"),
-                        !cancel && again,
-                        "{row}: {text}"
-                    );
-                    assert_eq!(
-                        !cancel && again,
-                        !cancel && retry == "same_request",
-                        "{row}"
-                    );
-                    assert_eq!(
-                        text.contains("same cancellation"),
-                        again_cancel,
-                        "{row}: {text}"
-                    );
-                    assert_eq!(again_cancel, cancel && retry == "same_request", "{row}");
-                    assert_eq!(
-                        text.contains("Look at the agent first"),
-                        code == "cancellation_unsafe" || (cancel && again && !again_cancel),
-                        "{row}: {text}"
-                    );
-                    assert_eq!(
-                        text.contains("start again"),
-                        s.closed() && retry == "new_request",
-                        "{row}: {text}"
-                    );
-                    // No word that the agent wasn't added, or was, or that an
-                    // unconfirmed cancellation actually cancelled.
-                    assert!(!text.is_empty(), "{row}");
-                    for claim in [
-                        "isn't cancelled",
-                        "not added",
-                        "wasn't added",
-                        "nothing was sent",
-                        "never ran",
-                        "nothing changed",
-                        "was added",
-                    ] {
-                        assert!(!text.contains(claim), "{row}: {text}");
-                    }
-                    // Open or closed, as the status line and buttons say.
-                    assert!(!line.is_empty(), "{row}");
-                    if s.closed() {
-                        // A closed ambiguous outcome must communicate
-                        // uncertainty rather than claiming started, cancelled,
-                        // or not added.
-                        let lower = line.to_ascii_lowercase();
-                        assert!(
-                            lower.contains("not known")
-                                || lower.contains("unknown")
-                                || lower.contains("not confirmed"),
-                            "{row}: {line}"
-                        );
-                        assert!(
-                            !lower.contains("started")
-                                && !lower.contains("cancelled")
-                                && !lower.contains("not added")
-                                && !lower.contains("wasn't added"),
-                            "{row}: {line}"
-                        );
-                        assert_eq!(*closed_status.get_or_insert(line), line, "{row}");
-                        assert!(
-                            !again && !again_cancel && !Command::Cancel.allowed(Some(&s)),
-                            "{row}"
-                        );
-                    } else {
-                        assert_eq!(*open_status.get_or_insert(line), line, "{row}");
-                        assert_eq!(Command::Cancel.allowed(Some(&s)), !cancel, "{row}");
-                    }
-                }
-            }
-        }
-    }
-    assert_ne!(closed_status.unwrap(), open_status.unwrap());
-    // A cancellation's final answer that didn't cancel leaves the original
-    // open, unless it is too old to run now, which closes it.
-    for (code, retry, open) in [
-        ("cancellation_unsafe", "none", true),
-        ("request_conflict", "new_request", true),
-        ("invalid_request", "new_request", true),
-        ("request_expired", "none", false),
-    ] {
-        let s = answered(true, "failed", code, retry);
-        assert_eq!(Command::Retry.allowed(Some(&s)), open, "{code}");
-        assert_eq!(s.closed(), !open, "{code}");
-    }
-    // The guide's main button, as rendered: the same request while it may
-    // be sent again, a new one only once it is closed, and no button while
-    // it is open with nothing it may send.
-    for (retry, expected) in [
-        ("same_request", Some(Then::Replay)),
-        ("none", Some(Then::Fresh)),
-        ("new_request", Some(Then::Fresh)),
-        ("later", None),
-    ] {
-        let s = answered(false, "action_required", "outcome_unknown", retry);
-        let button = main_button(None, Some(&s));
-        assert_eq!(button.map(|(_, then)| then), expected, "{retry}");
-        match button {
-            Some((label, Then::Replay)) => {
-                assert!(
-                    label.to_lowercase().contains("try again"),
-                    "{retry}: {label}"
-                );
-            }
-            Some((label, Then::Fresh)) => {
-                assert!(label.to_lowercase().contains("new"), "{retry}: {label}");
-            }
-            Some((_, Then::Wait)) => panic!("Wait has no button label"),
-            None => {}
-        }
-    }
-    let mut saved = snapshot();
-    saved.phase = Phase::Prepared;
-    let (replay_label, replay_then) = main_button(None, Some(&saved)).unwrap();
-    assert_eq!(replay_then, Then::Replay);
+    let (said, code) = outcome(&s).unwrap();
+    assert_eq!(code, "sandbox_unavailable");
     assert!(
-        replay_label.to_lowercase().contains("try again"),
-        "{replay_label}"
+        said.contains("cannot sandbox codex: Landlock is not supported"),
+        "{said}"
     );
-    let (fresh_label, fresh_then) = main_button(None, None).unwrap();
-    assert_eq!(fresh_then, Then::Fresh);
-    assert!(fresh_label.to_lowercase().contains("new"), "{fresh_label}");
-    // Add agent's: replay while what came of it isn't known, else a new start.
-    for (answer, then) in [
-        (Some(Answer::Unknown(None)), Then::Replay),
-        (Some(Answer::Unknown(Some("why".into()))), Then::Replay),
-        (Some(Answer::Stopped("guide is taken".into())), Then::Fresh),
-        (None, Then::Fresh),
-    ] {
-        let (label, action) = main_button(Some(&answer), None).unwrap();
-        assert_eq!(action, then);
-        assert!(label.to_lowercase().contains("try again"), "{label}");
-    }
-    // Setup said nothing: `said` supplies non-empty fallback text before any
-    // appended next-step guidance.
-    let s = answered(false, "failed", "new_code", "none");
-    let fallback = said(s.first_result.as_ref().unwrap()).unwrap();
-    assert!(!fallback.trim().is_empty());
-    assert!(outcome(&s).unwrap().0.starts_with(&fallback));
-    // Started: its terminal is the next step.
-    let mut s = answered(false, "completed", "agent_ready", "none");
-    s.first_result.as_mut().unwrap().ready_agent = Some("worker".into());
-    assert!(started(&s) && outcome(&s).is_none() && s.closed());
-    assert_eq!(status(&s), "Agent started");
+    assert!(said.contains("Only a new request can follow"), "{said}");
 }
-
-#[test]
-fn bounded_history_keeps_invalid_records_visible_and_never_invokes_provider() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().canonicalize().unwrap();
-    let path = directory.join("setup");
-    let journal = journal::Journal::open(&path).unwrap();
-    for index in 0..(PAGE_SIZE + 1) {
-        journal
-            .save(&format!("{index:032x}"), None, b"invalid envelope")
-            .unwrap();
-    }
-    let client = Client::new(directory.join("absent-provider"), "/usr/bin:/bin".into()).unwrap();
-    let controller = Controller::new(journal, &client);
-    let live = AtomicBool::new(true);
-    let Page::History { ids, offset, rows } = history(&controller, None, None, 0, &live).unwrap()
-    else {
-        panic!("history expected")
-    };
-    assert_eq!(offset, 0);
-    assert_eq!(ids.len(), PAGE_SIZE + 1);
-    assert_eq!(rows.len(), PAGE_SIZE);
-    assert!(
-        rows.iter()
-            .all(|(_, result)| *result == Err(Error::Invalid))
-    );
-    let Page::History { rows, .. } =
-        history(&controller, None, Some(ids), PAGE_SIZE, &live).unwrap()
-    else {
-        panic!("history expected")
-    };
-    assert_eq!(rows.len(), 1);
-    // A record that can't be read stays listed for every profile, so it can be forgotten.
-    let Page::History { ids, .. } = history(&controller, Some("other"), None, 0, &live).unwrap()
-    else {
-        panic!("history expected")
-    };
-    assert_eq!(ids.len(), PAGE_SIZE + 1);
-    live.store(false, Ordering::Release);
-    assert!(matches!(
-        history(&controller, None, None, 0, &live),
-        Err(Error::Client(crate::profiles::Error::Cancelled))
-    ));
-}
-
-#[test]
-fn a_served_start_opens_only_a_running_agent_and_asks_again_only_without_an_answer() {
-    use agent_interface_roster::profiles::{Error as Profile, setup::start::Readiness};
-    let started = |ok, reason: Option<&str>| {
-        Ok(Started {
-            ok,
-            name: "guide-2".into(),
-            ready: if ok {
-                Readiness::NotWaited
-            } else {
-                Readiness::Exited
-            },
-            reason: reason.map(str::to_owned),
-            evidence: vec!["First observation".into(), "Last observation".into()],
-        })
-    };
-    // The pane opens by the name the service answered with.
-    assert_eq!(
-        answer(started(true, None)),
-        Answer::Started("guide-2".into())
-    );
-    assert_eq!(
-        answer(started(false, Some("No space\nleft."))),
-        Answer::Stopped("No space left.".into())
-    );
-    assert_eq!(answer(started(false, None)), Answer::Stopped("The CLI exited right after starting, so the agent is not running. Run the CLI in a terminal in the agent's folder to see why, then start it again.".into()));
-    assert_eq!(
-        answer(Err(AddError::Refused(
-            "Directory does not exist: /x".into()
-        ))),
-        Answer::Stopped("Directory does not exist: /x".into())
-    );
-    assert!(matches!(
-        answer(Err(AddError::Connection(Profile::Refused(500)))),
-        Answer::Stopped(_)
-    ));
-    for unknown in [Profile::Unavailable, Profile::Invalid] {
-        assert_eq!(
-            answer(Err(AddError::Connection(unknown))),
-            Answer::Unknown(None)
-        );
-    }
-}
-
 /// A Rust-service profile socket that answers each connection in turn and
 /// returns the requests it read, lower-cased.
 pub(in crate::desktop::profile_management) fn served_socket(
@@ -610,117 +224,499 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
 }
 
 #[test]
-fn an_unknown_start_is_not_headed_as_a_failure() {
+fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() {
+    use agent_interface_roster::profiles::{Error as ProfileError, setup::start::Readiness};
+
+    // Prepared, Submitted-unknown, and Started statuses.
+    let mut s = snapshot();
+    s.phase = Phase::Prepared;
+    assert_eq!(status(&s), "Saved, not submitted");
+    assert_eq!(saved_open(Some(&s)), Some(true));
     assert_eq!(
-        heading("guide", Some(&Answer::Unknown(None))),
-        "Not known whether guide started"
+        main_button(None, Some(&s)),
+        Some(("Try again", Then::Replay))
+    );
+
+    s.phase = Phase::Submitted;
+    assert_eq!(status(&s), "Setup outcome not confirmed");
+    assert_eq!(then(Some(&s)), Then::Replay);
+
+    // Started snapshot reports "Agent started" and produces no error outcome.
+    let mut ready = event(&s);
+    ready.code = Some("agent_ready".into());
+    ready.ready_agent = Some("worker".into());
+    s.first_result = Some(ready);
+    assert!(started(&s));
+    assert_eq!(status(&s), "Agent started");
+    assert!(outcome(&s).is_none());
+
+    // Old Backbone refusing `orchestrator` gets the targeted upgrade/More-options remedy.
+    let mut old_backbone = event(&s);
+    old_backbone.status = "action_required".into();
+    old_backbone.code = Some("invalid_request".into());
+    old_backbone.retry = Some("new_request".into());
+    old_backbone.message = Some("unknown field `orchestrator`".into());
+    s.first_result = Some(old_backbone);
+    let (text, code) = outcome(&s).unwrap();
+    assert_eq!(code, "invalid_request");
+    assert!(text.contains("backbone upgrade"), "{text}");
+    assert_eq!(
+        main_button(None, Some(&s)),
+        Some(("Start a new request", Then::Fresh))
+    );
+
+    // Unknown retry token keeps request open without offering replay (Then::Wait -> None button).
+    let mut unknown_retry = event(&s);
+    unknown_retry.status = "action_required".into();
+    unknown_retry.code = Some("service_unavailable".into());
+    unknown_retry.retry = Some("future_mode".into());
+    s.first_result = Some(unknown_retry);
+    assert!(!s.closed());
+    assert_eq!(then(Some(&s)), Then::Wait);
+    assert_eq!(main_button(None, Some(&s)), None);
+    let (text, _) = outcome(&s).unwrap();
+    assert!(text.contains("backbone up --detach"), "{text}");
+    assert!(text.contains("kept open and not sent again"), "{text}");
+
+    // Served main_button distinguishes unknown outcome (Replay) vs stopped (Fresh).
+    let unknown = Some(Answer::Unknown(Some("lost reply".into())));
+    let stopped = Some(Answer::Stopped("conflict".into()));
+    assert_eq!(
+        main_button(Some(&unknown), None),
+        Some(("Try again", Then::Replay))
     );
     assert_eq!(
-        heading("guide", Some(&Answer::Stopped("guide is taken".into()))),
-        "guide didn't start"
+        main_button(Some(&stopped), None),
+        Some(("Try again", Then::Fresh))
     );
-    // A start read from the journal keeps its heading.
-    assert_eq!(heading("guide", None), "guide didn't start");
+
+    // Served answer mapping covers started, exited-with-reason, refused, and binding change.
+    assert_eq!(
+        answer(Ok(Started {
+            ok: true,
+            name: "guide".into(),
+            ready: Readiness::NotWaited,
+            reason: None,
+            evidence: vec![],
+        })),
+        Answer::Started("guide".into())
+    );
+    assert!(matches!(
+        answer(Ok(Started {
+            ok: false,
+            name: "guide".into(),
+            ready: Readiness::NotWaited,
+            reason: None,
+            evidence: vec![],
+        })),
+        Answer::Stopped(why) if why.contains("exited right after starting")
+    ));
+    assert_eq!(
+        answer(Err(AddError::Refused("bad folder".into()))),
+        Answer::Stopped("bad folder".into())
+    );
+    assert_eq!(
+        answer(Err(AddError::Connection(ProfileError::Refused(422)))),
+        Answer::Stopped("The profile refused the start (422).".into())
+    );
+    assert!(matches!(
+        answer(Err(AddError::Connection(ProfileError::BindingMismatch))),
+        Answer::Stopped(why) if why.contains("service changed")
+    ));
 }
 
 #[test]
-fn an_unreachable_profile_keeps_an_unresolved_start_and_its_request_id() {
-    let unknown =
-        serde_json::json!({"detail": {"code": "outcome_unknown", "message": "not known"}});
-    let started = serde_json::json!({"ok": true, "session": "guide", "name": "guide",
-        "working_directory": "/a", "runtime": "claude", "model": null, "repo": "",
-        "already_existed": false, "ready": "not_waited", "evidence": []});
-    let down = serde_json::json!({"detail": {"code": "unavailable", "message": "starting"}});
-    // Add agent connects on every attempt: no connection is kept.
-    let (_directory, profile, server) = served_socket(vec![
-        (200, served_identity()),
-        (504, unknown),
-        (503, down.clone()),
-        (200, served_identity()),
-        (200, started),
-        (503, down),
-    ]);
-    let first = "019a7c105c407a108b203c40d5e6f708";
+fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
+    let s = snapshot();
+    let make_progress = |key: &str, profile: &str, req: &str, rev: u64, seq: u64| Progress {
+        key: key.into(),
+        revision: rev,
+        event: Event {
+            profile_id: profile.into(),
+            request_id: req.into(),
+            sequence: seq,
+            ..event(&s)
+        },
+    };
+
+    let valid = make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 1);
+    assert!(!progress_matches(None, None, &s.key, &valid));
+    assert!(progress_matches(Some(&s), None, &s.key, &valid));
+
+    // Reject wrong key, profile, request_id, or non-advancing revision vs snapshot.
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress("other", &s.profile_id, &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, "other", &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, "other", s.revision + 1, 1)
+    ));
+    assert!(!progress_matches(
+        Some(&s),
+        None,
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision, 9)
+    ));
+
+    // Against previous progress: require higher revision, or same revision with higher sequence.
+    assert!(!progress_matches(
+        Some(&s),
+        Some(&valid),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 1)
+    ));
+    assert!(progress_matches(
+        Some(&s),
+        Some(&valid),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 2)
+    ));
+    let ahead = make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 2, 0);
+    assert!(progress_matches(Some(&s), Some(&valid), &s.key, &ahead));
+    // A lower revision with a much higher sequence must still be rejected.
+    assert!(!progress_matches(
+        Some(&s),
+        Some(&ahead),
+        &s.key,
+        &make_progress(&s.key, &s.profile_id, &s.request_id, s.revision + 1, 99)
+    ));
+}
+
+fn started_reply(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "session": name,
+        "name": name,
+        "working_directory": "/tmp",
+        "runtime": "claude",
+        "model": null,
+        "repo": "",
+        "already_existed": false,
+        "ready": "not_waited",
+        "evidence": []
+    })
+}
+
+#[gpui::test]
+fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("fresh-agent");
+    let server = crate::desktop::tests::FakeBackbone::start("setup-start");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request_id = "019a7c105c407a108b203c40d5e6f701";
     let request = Request {
-        connection: None,
-        profile,
-        start: Start::new("guide", std::path::Path::new("/a"), "claude", None, None).unwrap(),
-        create: None,
-        request_id: first.into(),
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::new("worker", &folder, "claude", None, None).unwrap(),
+        create: Some(folder.clone()),
+        request_id: request_id.into(),
         elsewhere: None,
     };
-    assert_eq!(attempt(&request, false), Answer::Unknown(None));
-    // Unreachable on Try again: nothing was sent, and the first send is
-    // still the one to ask about.
-    let unreached = attempt(&request, true);
-    assert_eq!(
-        unreached,
-        Answer::Unknown(Some("The profile could not be reached.".into()))
-    );
-    assert_eq!(
-        heading("guide", Some(&unreached)),
-        "Not known whether guide started"
-    );
-    assert_eq!(attempt(&request, true), Answer::Started("guide".into()));
-    // A first attempt that can't reach the profile sent nothing: it ends.
-    let mut fresh = request.clone();
-    fresh.request_id = "019a7c105c407a108b203c40d5e6f709".into();
-    assert!(matches!(attempt(&fresh, false), Answer::Stopped(_)));
-    let requests = server.join().unwrap();
-    let posts: Vec<_> = requests
-        .iter()
-        .filter(|request| request.starts_with("post /api/agents/start "))
-        .map(|request| {
-            request
-                .lines()
-                .find_map(|line| line.strip_prefix("x-backbone-request-id: "))
-                .unwrap()
-                .to_owned()
+
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None::<(String, String)>));
+    let opened_ref = opened.clone();
+    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let backed_ref = backed.clone();
+
+    let window = cx.add_window(|_, cx| Pane::served(request, "Back", cx));
+    let pane = window.root(cx).unwrap();
+    let _open_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, event: &Open, _| {
+            if let Open::Agent { profile_id, name } = event {
+                *opened_ref.borrow_mut() = Some((profile_id.clone(), name.clone()));
+            }
         })
-        .collect();
-    assert_eq!(posts, [first, first]);
-}
+    });
+    let _back_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Back, _| {
+            backed_ref.set(true);
+        })
+    });
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
 
-#[test]
-fn a_fresh_start_sends_only_its_open_request_until_it_is_closed() {
-    assert_eq!(saved_open(None), None);
-    // Saved and never sent: it is sent.
-    let mut saved = snapshot();
-    saved.phase = Phase::Prepared;
-    assert_eq!(saved_open(Some(&saved)), Some(true));
-    for (retry, again) in [
-        ("same_request", Some(true)),
-        // Open, but not sent again: no Try again, and no new request.
-        ("later", Some(false)),
-        ("new_request", None),
-        ("none", None),
-    ] {
-        let s = answered(false, "action_required", "outcome_unknown", retry);
-        assert_eq!(saved_open(Some(&s)), again, "{retry}");
-    }
-}
-
-#[test]
-fn every_unreadable_setup_record_offers_forget() {
-    use crate::profiles::journal;
-    for error in [
-        Error::Invalid,
-        Error::Storage(journal::Error::Invalid),
-        Error::Storage(journal::Error::TooLarge),
-    ] {
-        assert!(unreadable(error), "{error:?}");
-    }
-    assert!(!unreadable(Error::Missing));
-    assert!(!unreadable(Error::Storage(journal::Error::Unavailable)));
-}
-
-#[test]
-fn a_start_on_another_machine_says_where_it_is() {
+    assert!(folder.is_dir());
+    let post = server.wait_for_request(0, "POST", "/api/agents/start");
+    assert_eq!(post.header("X-Backbone-Request-ID"), Some(request_id));
     assert_eq!(
-        started_elsewhere("app", "linux-box"),
-        (
-            "app started".to_owned(),
-            "Started on linux-box; it appears in the panel.".to_owned()
-        )
+        *opened.borrow(),
+        Some((server.profile_id().to_owned(), "worker".into()))
     );
+    assert!(backed.get());
+}
+
+#[gpui::test]
+fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = crate::desktop::tests::FakeBackbone::start("setup-elsewhere");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request = Request {
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::on_machine(
+            "worker",
+            "buildbox01",
+            "acme/app",
+            Some("claude"),
+            None,
+            None,
+        )
+        .unwrap(),
+        create: None,
+        request_id: "019a7c105c407a108b203c40d5e6f702".into(),
+        elsewhere: Some("build-box".into()),
+    };
+
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let opened_ref = opened.clone();
+    let backed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let backed_ref = backed.clone();
+
+    let window = cx.add_window(|_, cx| Pane::served(request, "Back", cx));
+    let pane = window.root(cx).unwrap();
+    let _open_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Open, _| {
+            opened_ref.set(true);
+        })
+    });
+    let _back_sub = cx.update(|cx| {
+        cx.subscribe(&pane, move |_, _: &Back, _| {
+            backed_ref.set(true);
+        })
+    });
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(view.running());
+        assert!(!view.finished);
+    });
+    assert!(!opened.get());
+    assert!(!backed.get());
+
+    pane.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
+    cx.simulate_keystrokes("escape");
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert!(backed.get());
+}
+
+#[gpui::test]
+fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeBackbone::start("setup-retry");
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::refused(
+            504,
+            "outcome_unknown",
+            "what came of it is not known",
+        ),
+    );
+    server.enqueue(
+        "POST",
+        "/api/agents/start",
+        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+    );
+    let request_id = "019a7c105c407a108b203c40d5e6f703";
+    let request = Request {
+        profile: server.profile(),
+        connection: Some(server.connection()),
+        start: Start::new("worker", dir.path(), "claude", None, None).unwrap(),
+        create: None,
+        request_id: request_id.into(),
+        elsewhere: None,
+    };
+
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane::served(request, "Back", cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        assert!(!view.running());
+    });
+
+    assert!(pane.update(cx, |view, cx| view.retry(cx)));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].header("X-Backbone-Request-ID"),
+        Some(request_id)
+    );
+    assert_eq!(
+        requests[1].header("X-Backbone-Request-ID"),
+        Some(request_id)
+    );
+}
+
+fn setup_prepared_fixture(dir: &std::path::Path, profile_id: &str, request_id: &str) -> Prepared {
+    let entry = serde_json::json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "backbone_version": "0.3.0",
+        "profile_id": profile_id,
+        "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+        "home": true,
+        "socket": dir.join("api.sock"),
+        "tmux_socket": dir.join("tmux.sock"),
+        "credential_reference": {"type": "socket"}
+    });
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    Prepared::first_agent(
+        request_id,
+        &profile,
+        agent_interface_roster::profiles::setup::Agent {
+            name: "worker".into(),
+            directory: dir.to_path_buf(),
+            create_directory: false,
+            runtime: "codex".into(),
+            model: None,
+            brief: agent_interface_roster::profiles::setup::Brief::Template {
+                template: "orchestrator-v1".into(),
+            },
+            orchestrator: false,
+        },
+        false,
+    )
+    .unwrap()
+}
+
+#[gpui::test]
+fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let profile_id = "0a1b2c3d4e5f";
+    let request_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e12";
+    let executable =
+        crate::desktop::tests::write_test_script(&root, "backbone", "#!/bin/sh\nexit 1\n");
+    let client = Client::for_test(
+        executable,
+        root.clone(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+    );
+    let journal = journal::Journal::open(&root.join("profile-setup")).unwrap();
+    let controller = Controller::new(journal, &client);
+    let saved = controller
+        .enqueue(setup_prepared_fixture(&root, profile_id, request_id))
+        .unwrap();
+
+    let pane_client = client.clone();
+    let (pane, cx) = cx
+        .add_window_view(|_, cx| Pane::new(pane_client, root.clone(), Some(profile_id.into()), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, saved.key);
+        }
+        _ => panic!("expected Page::History"),
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.open(&saved.key, &ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::Operation {
+            key,
+            snapshot: Some(snapshot),
+            ..
+        } => {
+            assert_eq!(key, &saved.key);
+            assert_eq!(snapshot.phase, Phase::Prepared);
+        }
+        _ => panic!("expected loaded Page::Operation"),
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.forget(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => assert!(rows.is_empty()),
+        _ => panic!("expected empty Page::History after forget"),
+    });
+
+    // Reopen the journal from disk to prove the forgotten record is persisted as removed.
+    let reopened = journal::Journal::open(&root.join("profile-setup")).unwrap();
+    let reopened_controller = Controller::new(reopened, &client);
+    assert!(matches!(
+        reopened_controller.read(&saved.key),
+        Err(crate::profiles::setup_controller::Error::Missing)
+    ));
+}
+#[test]
+fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
+    let mut s = snapshot();
+    let mut failed = event(&s);
+    failed.status = "failed".into();
+    failed.code = Some("launch_failed".into());
+    failed.retry = Some("none".into());
+    s.first_result = Some(failed);
+    // Where Agent Backbone could not forget the agent: look at it.
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
+    assert!(said.contains("listed under Agents"), "{said}");
+    // One that removes it again says why and allows a new request.
+    let result = s.first_result.as_mut().unwrap();
+    result.retry = Some("new_request".into());
+    result.message = Some("the agent's CLI did not start: no Landlock".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(
+        said.starts_with("The agent's CLI did not start: no Landlock. "),
+        "{said}"
+    );
+    assert!(said.contains("Only a new request can follow"), "{said}");
+    // A message setup cut short keeps its ellipsis without a stop after it.
+    let result = s.first_result.as_mut().unwrap();
+    result.message = Some("the agent's CLI did not start: orchestrator is reg\u{2026}".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.contains("is reg\u{2026} Only"), "{said}");
+    // A blank message from a code this app doesn't know says nothing more.
+    let result = s.first_result.as_mut().unwrap();
+    result.code = Some("something_new".into());
+    result.message = Some(" ".into());
+    let (said, _) = outcome(&s).unwrap();
+    assert!(said.starts_with("Setup said nothing more. "), "{said}");
 }

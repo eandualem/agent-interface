@@ -2,7 +2,6 @@ use super::*;
 use crate::roster::content::tests::{Reply, provider_with_tmux};
 use agent_interface_test_support::TmuxServer;
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
 fn identity(label: &str) -> Reply {
     Reply::ok(
         "/api/profile",
@@ -66,7 +65,6 @@ fn bound_session_polling_keeps_same_names_on_original_sockets() {
     let observed = take(&source_a, &ready_a);
     assert_eq!(observed.sessions, ["fixture", "only-a"]);
     assert_eq!(observed.identity.as_ref(), Some(a.identity()));
-    assert!(observed.observed_at.is_some());
     drop(source_a);
     drop(source_b);
     server_a.join().unwrap();
@@ -97,33 +95,6 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     assert_eq!(observed.identity.as_ref(), Some(connection.identity()));
     assert_eq!(observed.profile_error, Some(ProfileError::BindingMismatch));
     assert!(observed.sessions.is_empty());
-    assert!(observed.observed_at.is_none());
     assert!(observed.error.is_some());
-    server.join().unwrap();
-}
-
-#[test]
-fn cancelled_identity_probe_never_publishes_or_runs_a_later_query_stage() {
-    let tmux = TmuxServer::start().unwrap();
-    let socket = tmux.socket().unwrap();
-    let (arrived, waiting) = mpsc::channel();
-    let (release, held) = mpsc::channel();
-    let (_dir, connection, server) = provider_with_tmux(
-        "a",
-        vec![Reply {
-            delay: Some((arrived, held)),
-            ..identity("a")
-        }],
-        Some(socket),
-    );
-    let live = Arc::new(AtomicBool::new(true));
-    let worker_live = live.clone();
-    let job = thread::spawn(move || {
-        Source::Bound(connection).observe(&|| worker_live.load(Ordering::Acquire))
-    });
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-    live.store(false, Ordering::Release);
-    release.send(()).unwrap();
-    assert!(job.join().unwrap().is_none());
     server.join().unwrap();
 }

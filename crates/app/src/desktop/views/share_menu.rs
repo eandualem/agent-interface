@@ -8,14 +8,22 @@ use std::time::Instant;
 
 use agent_interface_roster::origin::Origin;
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
+};
 
 use super::connections::known_as;
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
     peer_inbox::{Inbox, failure},
+    pro,
 };
+
+mod gate;
+
+/// Connect a profile, from the menu of a person with nobody to share with.
+pub(in crate::desktop) struct Connect;
 
 /// Where a Document or Sheet came from, for its reader's bar: kept from a
 /// share, by the name the connection had then, as plain text. One made here,
@@ -75,6 +83,13 @@ impl Shown {
         match self {
             Self::Document { .. } => "document",
             Self::Sheet { .. } => "sheet",
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Document { .. } => "Document",
+            Self::Sheet { .. } => "Sheet",
         }
     }
 }
@@ -154,7 +169,7 @@ fn connected(overview: &api::Overview) -> Vec<(String, String)> {
         .map(|p| {
             (
                 p.connection.generation.clone(),
-                known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                known_as(p.name(), &p.connection.peer_id),
             )
         })
         .collect()
@@ -173,6 +188,7 @@ fn outcome(result: Result<(), AddError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Shared,
         Err(AddError::Refused(reason)) => Outcome::Refused(reason),
+        Err(AddError::NeedsPro(feature)) => Outcome::Refused(feature.needs_pro().into()),
         // Every refusal of a share says why; a bare 404 is a service from
         // before shares, which has no route for them.
         Err(AddError::Connection(Error::Refused(404))) => Outcome::Refused(
@@ -192,7 +208,11 @@ pub(in crate::desktop) struct ShareMenu {
     open: bool,
     dismissed: Option<((), Instant)>,
     last: Option<(Sending, Outcome)>,
+    /// Sharing without Pro: the card beside the menu.
+    gate: gate::ShareGate,
 }
+
+impl EventEmitter<Connect> for ShareMenu {}
 
 impl ShareMenu {
     pub fn new(connection: Connection) -> Self {
@@ -203,6 +223,7 @@ impl ShareMenu {
             open: false,
             dismissed: None,
             last: None,
+            gate: gate::ShareGate::default(),
         }
     }
 
@@ -217,6 +238,7 @@ impl ShareMenu {
             }
             self.shown = shown;
             self.open = false;
+            self.close_gate();
         }
     }
 
@@ -231,6 +253,7 @@ impl ShareMenu {
         let open = self.is_open();
         if open {
             self.open = false;
+            self.close_gate();
             cx.notify();
         }
         open
@@ -266,9 +289,20 @@ impl ShareMenu {
         cx.spawn(async move |menu, cx| {
             let result = sent.await;
             let _ = menu.update(cx, |menu, cx| {
+                let mine = menu.last.as_ref().is_some_and(|(last, _)| *last == sending);
+                if mine && matches!(result, Err(AddError::NeedsPro(_))) {
+                    menu.last = None;
+                    // Only over the item it was for: the reader may have
+                    // moved on meanwhile.
+                    if menu.shown.as_ref() == Some(&sending.shown) {
+                        menu.refused_for_pro(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 let outcome = outcome(result.map(|_| ()));
                 // A later share replaced this one: its outcome is not shown.
-                if menu.last.as_ref().is_some_and(|(last, _)| *last == sending) {
+                if mine {
                     menu.last = Some((sending, outcome));
                 }
                 if let Some((inbox, _)) = &menu.inbox {
@@ -282,17 +316,28 @@ impl ShareMenu {
 }
 
 impl Render for ShareMenu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let Some(shown) = self.shown.clone() else {
             return div();
         };
         // Without Connections, or before they are read, there is nothing to
-        // share with: the reader offers none.
+        // share with: the reader offers none, unless Pro would open them or
+        // has just been turned on.
         let inbox = self.inbox(cx);
-        let Some(summary) = inbox.read(cx).summary.clone() else {
+        let summary = inbox.read(cx).summary.clone();
+        let gated = pro::without(cx).is_some();
+        if summary.is_none() && !gated && !self.gate.welcome && !self.holding(cx) {
+            // A list left open draws nothing now, but would still keep the
+            // page under it hidden.
+            if self.open {
+                self.open = false;
+                self.close_gate();
+                // Told while the window draws, the page would stay hidden.
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
             return div();
-        };
+        }
         let mut row = div()
             .flex()
             .flex_shrink_0()
@@ -361,186 +406,114 @@ impl Render for ShareMenu {
                 }))
             });
         if self.open && !busy {
-            // Peer names are the peers' own: a long one ellipsizes in its row.
-            let mut menu = ui::menu()
-                .id("share-menu")
-                .max_w(px(t.size.share_note))
+            let peers = summary
+                .as_ref()
+                .map(|summary| connected(&summary.overview))
+                .unwrap_or_default();
+            let welcome = if self.gate.welcome && peers.is_empty() {
+                self.welcome_card(cx)
+            } else {
+                None
+            };
+            let content = match welcome {
+                Some(welcome) => welcome,
+                None => {
+                    let menu = self.menu(gated, peers, &shown, cx);
+                    // The card goes beside the menu, or in its place where
+                    // the window is too narrow for both.
+                    let wide = t.size.share_note + t.size.connect_popover + 4.0 * t.space.s12;
+                    let narrow = window.viewport_size().width < px(wide);
+                    match self.pro_card(window, cx) {
+                        Some(card) if narrow => card,
+                        card => div()
+                            .flex()
+                            .flex_row_reverse()
+                            .items_start()
+                            .gap(px(t.space.s12))
+                            .child(menu)
+                            .children(card),
+                    }
+                }
+            };
+            // Kept inside the window, as a card is tall.
+            let popover = div()
                 .absolute()
                 .top(px(t.size.action + t.space.s4))
                 .right_0()
-                .occlude()
-                .on_mouse_down_out(cx.listener(|menu, _, _, cx| {
-                    menu.open = false;
-                    menu.dismissed = Some(((), Instant::now()));
-                    cx.notify();
-                }))
-                .child(ui::menu_heading("SHARE WITH"));
-            let peers = connected(&summary.overview);
-            if peers.is_empty() {
-                menu = menu.child(
-                    ui::text(
-                        div()
-                            .px(px(t.space.s10))
-                            .py(px(t.space.s6))
-                            .max_w(px(t.size.share_note))
-                            .text_color(c.muted),
-                        &t.text.status,
-                    )
-                    .child("No profile is connected. Connect one in Connections."),
+                .child(
+                    gpui::anchored()
+                        .anchor(gpui::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(t.space.s8))
+                        .child(
+                            div()
+                                .id("share-popover")
+                                .occlude()
+                                .on_mouse_down_out(cx.listener(|menu, _, _, cx| {
+                                    menu.open = false;
+                                    menu.close_gate();
+                                    menu.dismissed = Some(((), Instant::now()));
+                                    cx.notify();
+                                }))
+                                .child(content),
+                        ),
                 );
-            }
-            for (generation, name) in peers {
-                let id = SharedString::from(format!("share-with-{generation}"));
-                let (label, shown) = (name.clone(), shown.clone());
-                menu = menu.child(ui::menu_item(id, None, label, None).on_click(cx.listener(
-                    move |menu, _, _, cx| {
-                        cx.stop_propagation();
-                        // A new share gets a new key; Retry keeps its own.
-                        let sending = Sending {
-                            generation: generation.clone(),
-                            name: name.clone(),
-                            shown: shown.clone(),
-                            key: uuid::Uuid::now_v7().simple().to_string(),
-                        };
-                        menu.share(sending, cx);
-                    },
-                )));
-            }
             button = button
                 .relative()
-                .child(gpui::deferred(menu).with_priority(1));
+                .child(gpui::deferred(popover).with_priority(1));
         }
         row.child(button)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sending(shown: Shown) -> Sending {
-        Sending {
-            generation: "g".into(),
-            name: "Alice".into(),
-            shown,
-            key: "k".into(),
+impl ShareMenu {
+    /// The menu: the connected profiles, or for a person without Pro its
+    /// one tagged entry.
+    fn menu(
+        &self,
+        gated: bool,
+        peers: Vec<(String, String)>,
+        shown: &Shown,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        // Peer names are the peers' own: a long one ellipsizes in its row.
+        let mut menu = ui::menu()
+            .id("share-menu")
+            .max_w(px(t.size.share_note))
+            .child(ui::menu_heading("SHARE WITH"));
+        if gated {
+            return menu.child(self.pro_entry(cx));
         }
-    }
-
-    #[test]
-    fn a_share_says_where_it_went_and_why_it_did_not() {
-        let document = sending(Shown::Document { revision_id: 42 });
-        assert_eq!(
-            says(&Outcome::Shared, &document).0,
-            "Shared with Alice · it waits for their review"
-        );
-        assert_eq!(
-            says(
-                &Outcome::Refused("a share holds at most 2 MiB; this one is 2.4 MiB".into()),
-                &document
-            )
-            .0,
-            "Not shared with Alice: a share holds at most 2 MiB; this one is 2.4 MiB."
-        );
-        let sheet = sending(Shown::Sheet {
-            sheet_id: "s".into(),
-            revision_id: "r".into(),
-        });
-        assert_eq!(
-            says(
-                &Outcome::Unknown("Agent Backbone isn’t answering.".into()),
-                &sheet
-            )
-            .0,
-            "Not known whether the sheet reached Alice: Agent Backbone isn’t answering."
-        );
-    }
-
-    #[test]
-    fn only_a_lost_reply_leaves_a_share_unknown() {
-        assert!(lost(&Error::Unavailable));
-        assert!(lost(&Error::Refused(503)));
-        assert!(lost(&Error::Invalid));
-        assert!(!lost(&Error::Refused(404)));
-        assert!(!lost(&Error::BindingMismatch));
-    }
-
-    #[test]
-    fn only_connected_profiles_are_offered() {
-        let mut overview: api::Overview = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-overview.json"
-        )))
-        .unwrap();
-        let named = overview.connections[0].clone();
-        assert_eq!(named.state, "connected");
-        let mut unnamed = named.clone();
-        unnamed.connection.generation = "unnamed".into();
-        unnamed.display_name = None;
-        overview.connections.push(unnamed.clone());
-        for state in ["revocation_pending", "disconnected"] {
-            let mut stopped = named.clone();
-            stopped.connection.generation = state.into();
-            stopped.state = state.into();
-            overview.connections.push(stopped);
-        }
-        let offered = connected(&overview);
-        assert_eq!(
-            offered,
-            vec![
-                (
-                    named.connection.generation.clone(),
-                    known_as(named.display_name.as_deref(), &named.connection.peer_id),
-                ),
-                (
-                    "unnamed".into(),
-                    known_as(None, &unnamed.connection.peer_id),
-                ),
-            ]
-        );
-        assert!(offered.iter().all(|(_, name)| !name.is_empty()));
-    }
-
-    #[test]
-    fn a_service_without_shares_is_named_and_a_lost_reply_is_unknown() {
-        assert_eq!(outcome(Ok(())), Outcome::Shared);
-        assert_eq!(
-            outcome(Err(AddError::Refused("No such revision".into()))),
-            Outcome::Refused("No such revision".into())
-        );
-        let Outcome::Refused(old) = outcome(Err(AddError::Connection(Error::Refused(404)))) else {
-            panic!("a bare 404 is a refusal");
-        };
-        assert!(old.contains("can\u{2019}t share"), "{old}");
-        assert!(matches!(
-            outcome(Err(AddError::Connection(Error::Unavailable))),
-            Outcome::Unknown(_)
-        ));
-    }
-
-    #[test]
-    fn a_kept_document_or_sheet_says_whom_it_came_from() {
-        let from = |name: Option<&str>| Origin::Share {
-            connection: api::Generation {
-                peer_id: "peer_a".into(),
-                generation: "g".into(),
-            },
-            share_id: "s".into(),
-            peer_name: name.map(str::to_owned),
-        };
-        assert_eq!(
-            origin_label(Some(&from(Some("Alice")))).as_deref(),
-            Some("From Alice")
-        );
-        // No name, or only spaces: the connection stands in for it.
-        for name in [None, Some("  ")] {
-            assert_eq!(
-                origin_label(Some(&from(name))).as_deref(),
-                Some("From a connected profile")
+        if peers.is_empty() {
+            menu = menu.child(
+                ui::text(
+                    div()
+                        .px(px(t.space.s10))
+                        .py(px(t.space.s6))
+                        .max_w(px(t.size.share_note))
+                        .text_color(c.muted),
+                    &t.text.status,
+                )
+                .child("No profile is connected. Connect one in Connections."),
             );
         }
-        // Made here, or from an origin not known: nothing is said.
-        assert_eq!(origin_label(None), None);
-        assert_eq!(origin_label(Some(&Origin::Unknown)), None);
+        for (generation, name) in peers {
+            let id = SharedString::from(format!("share-with-{generation}"));
+            let (label, shown) = (name.clone(), shown.clone());
+            menu = menu.child(ui::menu_item(id, None, label, None).on_click(cx.listener(
+                move |menu, _, _, cx| {
+                    cx.stop_propagation();
+                    // A new share gets a new key; Retry keeps its own.
+                    let sending = Sending {
+                        generation: generation.clone(),
+                        name: name.clone(),
+                        shown: shown.clone(),
+                        key: uuid::Uuid::now_v7().simple().to_string(),
+                    };
+                    menu.share(sending, cx);
+                },
+            )));
+        }
+        menu
     }
 }

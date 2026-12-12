@@ -24,8 +24,12 @@ const TOOLS: [(&str, &str, bool); 3] = [
     ("antigravity", "Antigravity", false),
 ];
 
-/// Check's label: asking a CLI may make the system ask for keychain access.
+/// Check's label: on macOS, asking a CLI may make the system ask for
+/// keychain access.
+#[cfg(target_os = "macos")]
 const CHECK: &str = "Check (may ask for keychain access)";
+#[cfg(not(target_os = "macos"))]
+const CHECK: &str = "Check";
 /// What a check refused because another of the same CLI runs says.
 const RUNNING: &str = "A check is already running.";
 /// What a stored login the service can't tell, and says nothing of, says.
@@ -101,14 +105,10 @@ impl Section {
     /// Connect to the profile and read each CLI's stored login on an I/O
     /// worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let read = TOOLS.map(|(runtime, ..)| stored(connection.stored_login(runtime)));
-            Ok::<_, Error>((connection, read))
-        });
-        cx.spawn(async move |this, cx| {
-            let opened = work.await;
-            let _ = this.update(cx, |section, cx| {
+        super::connect_and_load(
+            profile,
+            |connection| TOOLS.map(|(runtime, ..)| stored(connection.stored_login(runtime))),
+            |section, opened, cx| {
                 let owed = section.opening.take().unwrap_or_default();
                 let again = owed.rows(opened.is_ok());
                 match opened {
@@ -128,10 +128,9 @@ impl Section {
                         }
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
         Self {
             connection: None,
             opening: Some(Owed::default()),
@@ -209,6 +208,15 @@ impl Section {
             Some(owed) => owed.owe(index),
             None => self.read(index, cx),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn stored_label(&self, runtime: &str) -> Option<&str> {
+        let index = TOOLS.iter().position(|(id, ..)| *id == runtime)?;
+        self.rows[index]
+            .stored
+            .as_ref()
+            .map(|(label, _)| label.as_str())
     }
 
     /// Read the stored login of the CLI in row `index` again.

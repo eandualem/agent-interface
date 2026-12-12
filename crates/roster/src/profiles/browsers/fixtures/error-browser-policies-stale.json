@@ -1,0 +1,15 @@
+{
+  "detail": {
+    "code": "stale_revision",
+    "message": "the policies of the browser 'studio' are at revision 4, not 3: reload them and try again",
+    "current_revision": 4,
+    "current_policies": {
+      "keep_on_sites": true,
+      "sites": [
+        "youtube.com",
+        "studio.youtube.com"
+      ],
+      "stop_before_last_button": true
+    }
+  }
+}

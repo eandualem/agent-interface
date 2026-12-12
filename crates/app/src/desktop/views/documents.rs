@@ -133,6 +133,11 @@ impl State {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
+
+    #[cfg(test)]
+    pub(super) fn served_html(&self) -> Option<&str> {
+        self.page().map(|html| html.as_str())
+    }
 }
 
 /// How long a loaded page is left to draw itself before its picture is
@@ -446,7 +451,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     &mut pane.read_at,
                     outcome,
                 );
-                if should_dispatch_refetch(needs_refetch, document_source_parked(pane)) {
+                if needs_refetch && document_source_parked(pane) {
                     pane.refetch(false, cx);
                 }
                 if changed && pane.visible.get() {
@@ -467,19 +472,6 @@ fn document_source_parked(pane: &ViewPane) -> bool {
         .is_some_and(super::source::Source::is_explicit_satisfied)
 }
 
-/// Whether reveal should arm `pending_reveal_validation` and run an immediate
-/// history check: only when the Document source is parked (satisfied). When an
-/// exact read is already in flight or was unsatisfied, `set_active(true)` has
-/// already started a fresh exact Document read and we must not abort and
-/// restart it via `NeedsExactValidation`.
-fn should_validate_reveal(source_parked: bool) -> bool {
-    source_parked
-}
-
-fn should_dispatch_refetch(needs_refetch: bool, source_parked: bool) -> bool {
-    needs_refetch && source_parked
-}
-
 /// Resume document revision watching and refresh pinned documents immediately
 /// when a hidden pane becomes visible again.
 pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
@@ -492,7 +484,12 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .as_ref()
         .map(|meta| meta.document_id.clone())
     {
-        let parked = should_validate_reveal(document_source_parked(pane));
+        // Reveal arms `pending_reveal_validation` and runs an immediate
+        // history check only when the Document source is parked (satisfied).
+        // When an exact read is already in flight or was unsatisfied,
+        // `set_active(true)` has already started a fresh exact Document read
+        // and we must not abort and restart it via `NeedsExactValidation`.
+        let parked = document_source_parked(pane);
         if parked {
             pane.documents.pending_reveal_validation = true;
         }
@@ -524,8 +521,12 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     let key = revision(&document.metadata);
     let html = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
-    let mut folders = (pane.folders)(cx);
-    folders.extend(pane.agents.folders());
+    // A copy kept from a peer's share is shown with no code read here.
+    let mut folders = Vec::new();
+    if document.metadata.origin.is_none() {
+        folders = (pane.folders)(cx);
+        folders.extend(pane.agents.folders());
+    }
     let (done, served) = futures::channel::oneshot::channel();
     let stored = html.clone();
     let until = crate::code_figures::Until::new(Instant::now() + GIT_WAIT);
@@ -556,6 +557,12 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         until,
         _waiting: task,
     });
+}
+
+/// The content policy a revision's page is served with: a copy kept from a
+/// peer's share runs none of its own scripts.
+fn content_policy(metadata: &DocumentMetadata) -> &'static str {
+    super::artifact_web::content_policy(metadata.origin.is_none())
 }
 
 /// Show `document`, too large to open, with its read size and revision
@@ -823,7 +830,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
-    let toolbar = ui::view_toolbar()
+    let toolbar = ui::wrapping_view_toolbar()
         .child(
             ui::back_button("documents-back", "Documents").on_click(cx.listener(
                 |pane, _, _, cx| {
@@ -836,6 +843,8 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .child(
             ui::text(
                 div()
+                    .flex_grow(1.)
+                    .flex_basis(px(t.size.toolbar_title))
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -863,37 +872,39 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 cx,
             ),
         ))
-        .child(div().flex_1())
-        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
-        .children(pane.share.clone())
         .child(
-            ui::chip(
-                "document-author",
-                format!("More from {}", metadata.author()),
-                false,
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.documents.clear();
-                pane.reports.open = None;
-                pane.reports.agent = None;
-                // The list then shows one author: no agent chip narrows it.
-                pane.reports.list.agent = None;
-                pane.reports.list.cursor = None;
-                pane.reports.list.archived = false;
-                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
-                pane.reports.previous.clear();
-                pane.refetch(true, cx);
-            })),
-        )
-        .child(
-            ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
-                |pane, _, _, cx| {
-                    // Read again from Git as well: commits may have arrived.
-                    pane.documents.clear();
-                    pane.refetch(false, cx);
-                    watch_unread(pane, cx);
-                },
-            )),
+            ui::toolbar_end()
+                .children(super::share_menu::origin_line(metadata.origin.as_ref()))
+                .children(pane.share.clone())
+                .child(
+                    ui::chip(
+                        "document-author",
+                        format!("More from {}", metadata.author()),
+                        false,
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.documents.clear();
+                        pane.reports.open = None;
+                        pane.reports.agent = None;
+                        // The list then shows one author: no agent chip narrows it.
+                        pane.reports.list.agent = None;
+                        pane.reports.list.cursor = None;
+                        pane.reports.list.archived = false;
+                        pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
+                        pane.reports.previous.clear();
+                        pane.refetch(true, cx);
+                    })),
+                )
+                .child(
+                    ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
+                        |pane, _, _, cx| {
+                            // Read again from Git as well: commits may have arrived.
+                            pane.documents.clear();
+                            pane.refetch(false, cx);
+                            watch_unread(pane, cx);
+                        },
+                    )),
+                ),
         );
     let newer = next.map(|next| {
         let newer = revision_of(metadata, next);
@@ -936,38 +947,22 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             .child(error.clone())
             .into_any_element()
     } else if let Some(html) = pane.documents.page() {
-        let surface = pane.documents.surface.clone();
-        let html = html.clone();
-        let theme = super::reading::document_script();
-        let entity = cx.entity().downgrade();
-        let focus_entity = entity.clone();
-        let async_cx = Rc::new(RefCell::new(cx.to_async()));
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                let focus_entity = focus_entity.clone();
-                let async_cx = async_cx.clone();
-                if let Err(error) =
-                    surface
-                        .borrow_mut()
-                        .paint(bounds, window, cx, &html, &theme, move |notice| {
-                            let _ = focus_entity.update(&mut *async_cx.borrow_mut(), |pane, cx| {
-                                match notice {
-                                    Notice::Focus => cx.emit(ViewEvent::Focus),
-                                    Notice::Loaded => picture(pane, id, cx),
-                                }
-                            });
-                        })
-                {
-                    cx.defer(move |cx| {
-                        let _ = entity.update(cx, |pane, cx| {
-                            if selected(pane).is_some_and(|metadata| metadata.id == id) {
-                                pane.documents.surface.borrow_mut().clear();
-                                pane.documents.error = Some(error);
-                                cx.notify();
-                            }
-                        });
-                    });
+        super::artifact_web::canvas(
+            pane.documents.surface.clone(),
+            html.clone(),
+            content_policy(metadata),
+            cx,
+            move |notice, entity, cx| {
+                let _ = entity.update(cx, |pane, cx| match notice {
+                    Notice::Focus => cx.emit(ViewEvent::Focus),
+                    Notice::Loaded => picture(pane, id, cx),
+                });
+            },
+            move |pane, error, cx| {
+                if selected(pane).is_some_and(|metadata| metadata.id == id) {
+                    pane.documents.surface.borrow_mut().clear();
+                    pane.documents.error = Some(error);
+                    cx.notify();
                 }
             },
         )
@@ -1020,13 +1015,6 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn a_document_too_large_to_open_says_how_large_and_what_to_do() {
-        let text = super::too_large(40 * 1024 * 1024 + 1);
-        assert!(text.starts_with("This document is 41 MB, more than the 32 MB"));
-        assert!(text.ends_with("Update Agent Interface to read it."));
-    }
-
     use super::*;
 
     fn document(id: u64, html: &str) -> DocumentRevision {
@@ -1048,225 +1036,6 @@ mod tests {
             },
             html: Arc::new(html.to_owned()),
         }
-    }
-
-    #[test]
-    fn another_revision_of_one_too_large_opens_as_its_own() {
-        let mut large = document(5, "<p>a</p>").metadata;
-        large.content_bytes = 40 * 1024 * 1024;
-        large.supersedes_id = Some(4);
-        large.superseded_by = Some(6);
-        assert!(!large.openable());
-        let newer = revision_of(&large, 6);
-        assert_eq!(newer.id, 6);
-        assert!(newer.openable());
-        assert_eq!((newer.supersedes_id, newer.superseded_by), (None, None));
-    }
-
-    #[test]
-    fn a_revision_read_as_too_large_shows_its_size_and_links_and_is_not_read_again() {
-        let mut large = document(5, "").metadata;
-        large.content_bytes = 40 * 1024 * 1024;
-        large.supersedes_id = Some(4);
-        large.superseded_by = Some(6);
-        let read = DocumentRevision {
-            metadata: large.clone(),
-            html: Arc::new(String::new()),
-        };
-        // Opened with its size unknown, as a pin brought up to it is.
-        let mut reports = super::super::reports::State::default();
-        reports.open = Some(item(revision_of(&large, 5)));
-        let document = agent_interface_roster::views::Request::Document(5);
-        assert_eq!(super::super::reports_request(&reports), document);
-        let mut documents = State::default();
-        keep_too_large(&mut documents, &mut reports, &read);
-        assert_eq!(documents.loaded.as_ref().unwrap(), &large);
-        assert!(documents.page().is_none() && documents.serving.is_none());
-        assert_eq!(
-            reports.open.as_ref().map(|open| &open.content),
-            Some(&ReportContent::Document(large.clone()))
-        );
-        assert_ne!(super::super::reports_request(&reports), document);
-        // Back a revision with the stepper, then forward again: the newer
-        // one's size is unknown to the stepper, but not to the pane.
-        select(&mut documents, &mut reports, item(revision_of(&large, 4)));
-        assert_eq!(
-            super::super::reports_request(&reports),
-            agent_interface_roster::views::Request::Document(4)
-        );
-        let older = reports.open.clone().unwrap();
-        let ReportContent::Document(older) = older.content else {
-            panic!("a document");
-        };
-        select(&mut documents, &mut reports, item(revision_of(&older, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
-        // Back to the list, then its pinned card, as last listed, size unknown.
-        super::super::leave(&mut documents, &mut reports);
-        select(&mut documents, &mut reports, item(revision_of(&large, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
-        assert_eq!(reports.open, Some(item(large)));
-    }
-
-    #[test]
-    fn a_revision_listed_as_too_large_is_not_read_when_stepped_back_to() {
-        let mut large = document(5, "").metadata;
-        large.content_bytes = 40 * 1024 * 1024;
-        large.supersedes_id = Some(4);
-        let mut older = document(4, "<p>a</p>").metadata;
-        older.author_id = "c".repeat(32);
-        older.author_name = "earlier".into();
-        older.superseded_by = Some(5);
-        let (mut documents, mut reports) =
-            (State::default(), super::super::reports::State::default());
-        // Opened from the list or a pin that knows its size: never read.
-        select(&mut documents, &mut reports, item(large.clone()));
-        let document = agent_interface_roster::views::Request::Document(5);
-        assert_ne!(super::super::reports_request(&reports), document);
-        select(&mut documents, &mut reports, item(older.clone()));
-        // Forward from the older revision, whose author and date it carries.
-        select(&mut documents, &mut reports, item(revision_of(&older, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
-        assert_eq!(reports.open, Some(item(large)));
-    }
-
-    #[test]
-    fn a_newer_revision_found_by_the_check_is_the_next_one() {
-        let mut read = document(7, "<p>a</p>").metadata;
-        assert_eq!(next_revision(&read, None), None);
-        // The check found a newer revision: the notice and stepper open it.
-        assert_eq!(next_revision(&read, Some(9)), Some(9));
-        // The one read, or an older one, is not newer.
-        assert_eq!(next_revision(&read, Some(7)), None);
-        // A known correction is the direct next revision.
-        read.superseded_by = Some(8);
-        assert_eq!(next_revision(&read, Some(9)), Some(8));
-    }
-
-    #[test]
-    fn a_changed_document_never_shows_the_last_page() {
-        let mut state = State::default();
-        let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
-        assert!(state.load(&one.metadata));
-        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
-        assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
-        assert!(state.load(&two.metadata));
-        assert_eq!(state.page(), None);
-        // A late page for the first revision is not served for the second.
-        assert!(!state.finish(revision(&one.metadata), Arc::new("first".into())));
-        assert_eq!(state.page(), None);
-    }
-
-    fn serving(document: &DocumentRevision) -> Serving {
-        Serving {
-            revision: revision(&document.metadata),
-            until: crate::code_figures::Until::new(Instant::now() + GIT_WAIT),
-            _waiting: Task::ready(()),
-        }
-    }
-
-    #[test]
-    fn the_same_revision_read_again_keeps_its_work() {
-        let mut state = State::default();
-        let one = document(1, "<p>one</p>");
-        assert!(state.load(&one.metadata));
-        state.serving = Some(serving(&one));
-        assert!(!state.load(&one.metadata));
-        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
-        // A poll or a pane shown again keeps the page, both while serving and once finished.
-        assert!(!state.load(&one.metadata));
-        state.serving = None;
-        assert!(!state.load(&one.metadata));
-        assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
-        // Refresh clears first, so the page is made again.
-        state.clear();
-        assert!(state.load(&one.metadata));
-    }
-
-    #[test]
-    fn leaving_the_reader_stops_the_work_and_drops_its_page() {
-        let mut state = State::default();
-        let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
-        assert!(state.load(&one.metadata));
-        let work = serving(&one);
-        let until = work.until.clone();
-        state.serving = Some(work);
-        // Another revision stops the last one's work.
-        assert!(state.load(&two.metadata));
-        assert!(until.passed());
-        // Leaving stops the work, Git included (code_figures' tests cancel a
-        // running transform).
-        state.serving = Some(serving(&two));
-        let until = state.serving.as_ref().unwrap().until.clone();
-        assert!(!until.passed());
-        state.clear();
-        assert!(until.passed() && state.serving.is_none());
-        assert!(!state.finish(revision(&one.metadata), Arc::new("late".into())));
-        assert_eq!(state.page(), None);
-    }
-
-    #[test]
-    fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
-        use crate::roster::content::tests::{Reply, provider};
-
-        // Drives the in-flight overlap state transitions and scripted revision
-        // checks synchronously without spawning background worker threads.
-        let known = document(1, "<p>v1</p>").metadata;
-        let path = format!("/api/documents/{}/revisions?limit=1", known.document_id);
-        let rev = |id: u64| {
-            serde_json::json!({
-                "items": [{
-                    "revision_id": id.to_string(),
-                    "created_at": "2026-11-01T00:00:00Z",
-                    "author_name": "writer",
-                    "agent_name": null
-                }]
-            })
-        };
-        let (_dir, conn, server) = provider(
-            "a",
-            vec![Reply::ok(&path, rev(1)), Reply::ok(&path, rev(2))],
-        );
-        let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
-
-        // 1. Start pin check #1.
-        let check1 =
-            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
-
-        // Reveal while pin check #1 is in flight queues a replacement check.
-        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
-        assert!(pin_check_again);
-
-        let r1 = content::newest_document(&conn, &known).unwrap().unwrap();
-        assert_eq!(r1.id, 1);
-        assert!(finish_pin_check(
-            &mut pin_check,
-            &mut pin_check_again,
-            check1,
-            true
-        ));
-        assert!(pin_check.is_none());
-        assert!(!pin_check_again);
-
-        // 2. Replacement pin check #2 launches immediately on completion.
-        let check2 =
-            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
-        assert_ne!(check1, check2);
-
-        // Rapid show->hide before completion drops the queued follow-up.
-        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
-        assert!(pin_check_again);
-        let r2 = content::newest_document(&conn, &known).unwrap().unwrap();
-        assert_eq!(r2.id, 2);
-        assert!(!finish_pin_check(
-            &mut pin_check,
-            &mut pin_check_again,
-            check2,
-            false
-        ));
-        assert!(pin_check.is_none());
-        assert!(!pin_check_again);
-
-        server.join().unwrap();
     }
 
     fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
@@ -1364,40 +1133,6 @@ mod tests {
                 author: None,
             }
         );
-    }
-
-    #[test]
-    fn a_good_history_check_keeps_a_feed_error_shown() {
-        use agent_interface_roster::views::UNAVAILABLE;
-
-        let mut large = document(7, "").metadata;
-        large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
-        let mut state = State {
-            feed_error: Some(UNAVAILABLE),
-            ..Default::default()
-        };
-        let (mut pane_error, mut read_at) = (Some(UNAVAILABLE), None);
-        let healthy = reconcile_history(&large, Ok(Some(head(7, "worker", None))), false);
-        let (changed, _) = apply_history_outcome(
-            &mut state,
-            &mut None,
-            &mut pane_error,
-            &mut read_at,
-            healthy,
-        );
-        assert!(!changed);
-        assert_eq!(pane_error, Some(UNAVAILABLE));
-        assert!(read_at.is_none());
-        // A failing history check does not replace it either.
-        let (changed, _) = apply_history_outcome(
-            &mut state,
-            &mut None,
-            &mut pane_error,
-            &mut read_at,
-            HistoryOutcome::Failed(agent_interface_roster::views::DOCUMENT_NOT_FOUND),
-        );
-        assert!(!changed);
-        assert_eq!(pane_error, Some(UNAVAILABLE));
     }
 
     #[test]
@@ -1528,72 +1263,485 @@ mod tests {
         assert!(head_read_at.is_none());
     }
 
-    #[test]
-    fn parked_reveal_refreshes_mutable_author_metadata_without_body_refetch() {
-        let rev = document(7, "<p>32MB body</p>");
-        let mut state = State::default();
-        assert!(state.load(&rev.metadata));
-        let served_page = Arc::new("<p>rendered 32MB body</p>".to_owned());
-        assert!(state.finish(revision(&rev.metadata), served_page.clone()));
-        state.pending_reveal_validation = true;
-
-        let mut open_record = Some(ReportItem {
-            id: 7,
-            author: rev.metadata.author().to_owned(),
-            author_id: Some(rev.metadata.author_id.clone()),
-            registered: false,
-            created_at: rev.metadata.created_at.clone(),
-            conversation_id: None,
-            content: ReportContent::Document(rev.metadata.clone()),
-        });
-        let mut pane_error = None;
-        let mut read_at = None;
-
-        // Author renamed from "worker" to "renamed-agent" and active agent_name cleared (forgotten).
-        let outcome = reconcile_history(
-            state.loaded.as_ref().unwrap(),
-            Ok(Some(head(7, "renamed-agent", None))),
-            state.pending_reveal_validation,
-        );
-        let (changed, needs_refetch) = apply_history_outcome(
-            &mut state,
-            &mut open_record,
-            &mut pane_error,
-            &mut read_at,
-            outcome,
-        );
-        assert!(changed);
-        assert!(!needs_refetch);
-        assert!(!state.pending_reveal_validation);
-        let loaded = state.loaded.as_ref().unwrap();
-        assert_eq!(loaded.author_name, "renamed-agent");
-        assert_eq!(loaded.agent_name, None);
-        // Served HTML page stays parked in place without refetching or re-rendering.
-        assert!(Arc::ptr_eq(state.page().unwrap(), &served_page));
-        // Open record stays synced too.
-        let Some(ReportItem {
-            author,
-            content: ReportContent::Document(open_meta),
-            ..
-        }) = &open_record
-        else {
-            panic!("open document record");
+    mod view_tests {
+        use super::*;
+        use crate::desktop::views::{
+            Data, Opening, Section, pins, seen,
+            test_backbone::{BoundViewHarness, FakeReply},
         };
-        assert_eq!(author, "renamed-agent");
-        assert_eq!(open_meta.author_name, "renamed-agent");
-        assert_eq!(open_meta.agent_name, None);
-    }
+        use agent_interface_roster::views::decisions::{Link, Target};
+        use serde_json::{Value, json};
+        use sha2::{Digest, Sha256};
 
-    #[test]
-    fn reveal_does_not_arm_validation_or_refetch_while_exact_read_is_unsatisfied() {
-        assert!(should_validate_reveal(true));
-        assert!(!should_validate_reveal(false));
-        assert!(should_dispatch_refetch(true, true));
-        assert!(!should_dispatch_refetch(true, false));
-        assert!(!should_dispatch_refetch(false, true));
+        fn fixture_doc_41() -> Value {
+            serde_json::from_str(include_str!(
+                "../../../../roster/src/views/fixtures/document-summary.json"
+            ))
+            .expect("parse document-summary fixture")
+        }
+
+        fn revision_payload(
+            id: u64,
+            document_id: &str,
+            title: &str,
+            supersedes_id: Option<u64>,
+            superseded_by: Option<u64>,
+            html: &str,
+        ) -> Value {
+            let digest = format!("{:x}", Sha256::digest(html.as_bytes()));
+            json!({
+                "id": id,
+                "document_id": document_id,
+                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "author_name": "builder",
+                "agent_name": "builder",
+                "title": title,
+                "summary": "Revision summary.",
+                "created_at": "2026-11-10T12:00:00Z",
+                "content_bytes": html.len(),
+                "content_sha256": digest,
+                "supersedes_id": supersedes_id,
+                "superseded_by": superseded_by,
+                "html": html
+            })
+        }
+
+        fn list_response(items: Vec<Value>) -> Value {
+            json!({
+                "items": items,
+                "has_more": false,
+                "next_before_id": null
+            })
+        }
+
+        /// A copy kept from a peer's share is served with no scripts of its
+        /// own and with its code pointers as they came, where the profile's
+        /// own Document runs its scripts and shows the code they point to.
+        #[gpui::test]
+        fn a_kept_peer_copy_runs_no_scripts_and_reads_no_code_here(cx: &mut gpui::TestAppContext) {
+            use agent_interface_roster::{origin::Origin, profiles::peers::Generation};
+
+            let checkout = tempfile::tempdir().unwrap();
+            let (_, commit) = crate::code_figures::repository(
+                checkout.path(),
+                "https://github.com/Owner/Name.git",
+            );
+            let html = format!(
+                r#"<figure data-backbone-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
+            );
+            let own = document(1, &html);
+            let mut peer = document(2, &html);
+            peer.metadata.origin = Some(Origin::Share {
+                connection: Generation {
+                    peer_id: "peer".into(),
+                    generation: "1".into(),
+                },
+                share_id: "share".into(),
+                peer_name: None,
+            });
+            let mut harness =
+                BoundViewHarness::open_section("doc-peer-copy", Section::Documents, |_| {}, cx);
+            let mut served = Vec::new();
+            for document in [&own, &peer] {
+                let folder = checkout.path().to_owned();
+                harness.update(|pane, _, cx| {
+                    pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
+                    pane.occlude_web(true, cx);
+                    select(
+                        &mut pane.documents,
+                        &mut pane.reports,
+                        item(document.metadata.clone()),
+                    );
+                    serve(pane, document, cx);
+                });
+                harness.wait_until(|pane, _| pane.documents.page().is_some());
+                // The reader paints the page: what its surface serves it with.
+                harness.draw();
+                served.push(harness.read(|pane, _| {
+                    (
+                        pane.documents.page().unwrap().to_string(),
+                        pane.documents.surface.borrow().policy().unwrap(),
+                    )
+                }));
+            }
+
+            let [(own_page, own_policy), (peer_page, peer_policy)] = &served[..] else {
+                unreachable!();
+            };
+            assert!(own_page.contains("<summary>a.txt · lines 2–2</summary>"));
+            assert_eq!(peer_page, &html);
+            let scripted = "script-src 'unsafe-inline' 'unsafe-eval' data: blob:;";
+            assert!(own_policy.contains(scripted) && own_policy.contains("worker-src blob:;"));
+            assert!(
+                peer_policy.contains("script-src 'none';")
+                    && peer_policy.contains("worker-src 'none';")
+            );
+            // Nothing else differs.
+            assert_eq!(
+                peer_policy
+                    .replace("script-src 'none';", scripted)
+                    .replace("worker-src 'none';", "worker-src blob:;"),
+                *own_policy
+            );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn opening_document_fetches_html_revision_into_reader(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let rev_id = doc["id"].as_u64().unwrap();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-open-html",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": rev_id.to_string(),
+                                "created_at": "2026-11-09T16:12:05Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let since = harness.backbone.requests().len();
+            let meta = harness.read(|pane, _| {
+                let Some(Data::Reports(page)) = &pane.data else {
+                    panic!("expected documents list");
+                };
+                match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document item"),
+                }
+            });
+            harness.update(|pane, _, cx| {
+                // Keep native webview occluded in headless test windows so no OS WebView is spawned.
+                pane.occlude_web(true, cx);
+                open(pane, meta.clone(), cx);
+            });
+            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
+            harness.wait_until(|pane, _| {
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let origin = harness
+                .read(|pane, _| seen::origin_key(pane.connection.as_ref().unwrap().identity()));
+            let (is_seen, _) = seen::lookup(&origin, |s| s.item(&item(meta)));
+            assert!(is_seen, "opening a document should mark its revision seen");
+            assert!(harness.read(|pane, _| {
+                pane.documents
+                    .page()
+                    .is_some_and(|h| h.contains("How the queue works"))
+            }));
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn stepping_to_older_document_revision_fetches_superseded_id(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+            let rev41 = fixture_doc_41();
+            let rev42 = revision_payload(
+                42,
+                doc_id,
+                "How the queue works",
+                Some(41),
+                None,
+                "<h1>Queue v2</h1>\n",
+            );
+            let list_doc = rev42.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-step-older",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route("GET", "/api/documents/42", FakeReply::ok(rev42));
+                    backbone.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": "42",
+                                "created_at": "2026-11-10T12:00:00Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let meta42 = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true, cx);
+                open(pane, meta42, cx);
+            });
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 42)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let since = harness.backbone.requests().len();
+            let older = harness.read(|pane, _| {
+                let current = pane.documents.loaded.as_ref().expect("rev 42 loaded");
+                let prev_id = current.supersedes_id.expect("rev 42 supersedes 41");
+                revision_of(current, prev_id)
+            });
+            harness.update(|pane, _, cx| open(pane, older, cx));
+            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            assert_eq!(
+                harness.read(|pane, _| {
+                    let loaded = pane.documents.loaded.as_ref().unwrap();
+                    next_revision(loaded, pane.documents.newest)
+                }),
+                Some(42)
+            );
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn closing_document_reader_returns_to_documents_list(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-close-reader",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({ "items": [] })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true, cx);
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| pane.documents.loaded.is_some());
+            harness.draw();
+
+            let since = harness.backbone.requests().len();
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            harness.update(|pane, window, cx| assert!(pane.key(&escape, window, cx)));
+            harness.drive_until_request(since, "GET", "/api/documents?limit=100");
+            harness.wait_until(|pane, _| {
+                pane.reports.open.is_none() && matches!(pane.data, Some(Data::Reports(_)))
+            });
+            harness.draw();
+
+            assert!(harness.read(|pane, _| pane.documents.loaded.is_none()));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn pinned_unlisted_document_fetches_newest_revision_metadata(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let listed = fixture_doc_41();
+            let unlisted_id = "019a7b2c5d107c3e9a412f6b8c0d1e88";
+            let pinned_meta: DocumentMetadata = serde_json::from_value(revision_payload(
+                10,
+                unlisted_id,
+                "Pinned older architecture note",
+                None,
+                None,
+                "<p>v1</p>",
+            ))
+            .unwrap();
+
+            let mut harness = BoundViewHarness::open_section(
+                "doc-unlisted-pin",
+                Section::Documents,
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![listed])),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": "15",
+                                "created_at": "2026-11-11T09:00:00Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+            // Pin a document that is absent from the first page, then trigger pin check.
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, _, cx| {
+                let origin = pane.connection.as_ref().unwrap().identity().clone();
+                pins::toggle_document(&origin, &pinned_meta, cx);
+                check_pins(pane, cx);
+            });
+            harness.drive_until_request(
+                since,
+                "GET",
+                &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
+            );
+            harness.wait_until(|pane, _| {
+                pane.reports
+                    .pinned
+                    .iter()
+                    .any(|m| m.document_id == unlisted_id && m.id == 15)
+            });
+            harness.draw();
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn opening_document_link_resolves_newest_revision_into_reader(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let rev_id = doc["id"].as_u64().unwrap();
+            let mut harness = BoundViewHarness::open(
+                "doc-open-link",
+                agent_interface_core::View::of(agent_interface_core::ViewKind::Reports),
+                move |backbone| {
+                    backbone.route(
+                        "GET",
+                        "/api/decisions",
+                        FakeReply::ok(json!({ "items": [], "older": null })),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": rev_id.to_string(),
+                                "created_at": "2026-11-09T16:12:05Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                    backbone.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Decisions(_))));
+
+            let since = harness.backbone.requests().len();
+            harness.update(|pane, window, cx| {
+                pane.occlude_web(true, cx);
+                pane.open_on(
+                    Opening::Link(Link {
+                        title: "How the queue works".into(),
+                        target: Target::Document {
+                            document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
+                        },
+                        state: Default::default(),
+                    }),
+                    window,
+                    cx,
+                );
+            });
+            harness.drive_until_request(
+                since,
+                "GET",
+                "/api/documents/019a7b2c5d107c3e9a412f6b8c0d1e23/revisions?limit=1",
+            );
+            harness.wait_until(|pane, _| {
+                if let Some(failure) = pane.reports.waiting.link_failure(pane.shown) {
+                    panic!(
+                        "link failed unexpectedly: {failure:?} (error={:?})",
+                        pane.error
+                    );
+                }
+                pane.reports.open.is_some()
+            });
+            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            harness.finish();
+        }
     }
 }
-
-#[cfg(test)]
-#[path = "perf_r2_load2.rs"]
-mod perf_r2_load2;

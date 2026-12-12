@@ -11,11 +11,17 @@ Your themes are files in `~/.config/agent-interface/themes/`, or
 `$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set and not
 empty: the `themes` folder beside the settings file. Settings › Appearance ›
 **Customize…** copies the chosen theme into a new file there and opens it in
-the editor; the import buttons make one from a VS Code colour theme:
-**Import "…" from VS Code** for the theme you use there, or
-**Import VS Code theme file…** for any theme file. You can also write a file
-yourself. Settings reads the folder when its window opens, so close and reopen
-Settings to see a file you added there yourself.
+the editor; when one of your own themes is selected, **Edit JSON** opens it in
+the editor. In the editor, **Revert** restores the editor's last saved
+text, and choosing **Back**, closing Settings or quitting with unsaved changes
+asks you to confirm with **Discard changes** (or a second close or quit);
+switching to another Settings page keeps the open editor as it is.
+
+The **Import** menu offers **From VS Code** when the app finds your current
+VS Code colour theme. Its tooltip names the theme. Choose **VS Code theme file…**
+to import a file instead. You can also write a file yourself. Settings reads
+the folder when you open it, so close and reopen Settings to see a file you
+added there yourself.
 
 ## The theme file
 
@@ -40,9 +46,13 @@ group and token names below:
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
-- Comments and trailing commas are allowed. Colours are `#rrggbb` or
+- Comments, trailing commas and an optional `"$schema"` key (ignored by the
+  loader) are allowed. Theme files are limited to 256 KiB. The `extends` chain
+  can contain up to 8 theme files, including the selected file, followed by the
+  built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
+  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash` and `wash_strong`
+  opacities. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
@@ -50,7 +60,9 @@ group and token names below:
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
 - The app's editor does not save a theme with a mistake, such as an unknown
-  or malformed token, and the theme in use stays as it was. When a save fails
+  or malformed token, and the theme in use stays as it was. Tokens earlier
+  versions had and this one no longer draws, such as `color.edge`, still load
+  and change nothing, so a theme written for 0.4.2 keeps working. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
   without a message. Fix such a file in a text editor, close and reopen
@@ -75,11 +87,13 @@ app needs and VS Code has no key for are made from those colours, and colours
 it leaves out keep Dark's or Light's. Syntax colours (`tokenColors`) have no
 place in the app. A theme file's `include`d parents are read first, and
 whether a theme is light comes from its own `type` or the nearest included
-parent's, then, for **Import "…" from VS Code**, its extension's listing, then
+parent's, then, for **Import from VS Code**, its extension's listing, then
 its editor background, and is Dark otherwise. Settings also offers the theme
 chosen in VS Code directly: it reads `workbench.colorTheme` from VS Code's
 user settings and finds that theme among the installed and built-in
-extensions. The result is a full theme file to adjust in the editor.
+extensions. The result is a full theme file to adjust in the editor. Each
+VS Code theme, settings or manifest file read during import is limited to
+1 MiB, and `include` chains to 8 parent files.
 
 The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin
@@ -100,15 +114,15 @@ built-in settings that a theme file cannot override.
 
 | Token | Role |
 | --- | --- |
-| `ground` | Window, behind and between the panes |
-| `panel` | Panel, status row, Settings navigation |
+| `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one made from its own colours: `ground` for a light theme whose ground stands apart from `surface` (a contrast of at least 1.1), otherwise `surface` mixed 9% toward `text`. A window colour a parent theme sets itself is kept |
+| `ground` | The setup screens' window, veils over the window and recessed wells inside views |
+| `panel` | Settings navigation, bars and cards inside views, and a conversation's message box |
 | `surface` | Panes and Settings pages |
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
-| `field` | Inputs, keycaps, popovers |
+| `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
-| `edge` | Unfocused pane border |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
 | `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
@@ -121,6 +135,8 @@ built-in settings that a theme file cannot override.
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
+| `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps and the status row's hover |
 
 ### Terminal colours (`terminal`)
 
@@ -149,11 +165,12 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `group_title` | A major section of a grouped list |
+| `group_title` | A major section of a grouped list; an agent's current direction on its card in Plans |
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
-| `card_title`, `step_key`, `step_mark` | An agent's name and current direction on its card in Plans; a small uppercase status label; the `!` in a waiting mark |
-| `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
+| `card_title`, `step_mark` | An agent's name on its card in Plans; the `!` in a waiting mark |
+| `scene_title`, `scene_line` | The app's name and tagline in the opening scene. Setup screens reuse the tagline style for their subtitles. |
+| `setup_title` | Titles on first-run and New profile screens |
 
 ### Spacing, radii and sizes (`space`, `radius`, `size`)
 
@@ -164,7 +181,7 @@ on every system). Each `text` style is a `size` and a `weight`:
   `composer`.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
-  Settings window.
+  Settings panel.
 
 ### Timing (`motion`)
 

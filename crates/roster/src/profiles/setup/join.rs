@@ -2,8 +2,8 @@
 //! the profiles open for joining on the local network (`discover_profiles`),
 //! the join itself (`join_profile`), sent again unchanged until it ends, and
 //! its cancellation (`cancel_join_profile`). The join's ID on this machine is
-//! the request's own ID. Its number is confirmed on this machine's service,
-//! as [`crate::joining`] does.
+//! the request's own ID. A join from discovery waits while an approver on the
+//! profile checks this machine's fingerprint; [`crate::joining`] follows it.
 
 use super::{
     DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line, hex,
@@ -36,13 +36,15 @@ impl Action {
 /// How a join names the profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// A profile found on the local network: both machines then show a
-    /// six-digit number the person joining confirms and the owner approves.
-    Number {
+    /// A profile found on the local network: this machine shows its
+    /// fingerprint, which an approver on the profile checks and approves.
+    Headless {
         /// The profile, as discovery listed it.
         profile_id: String,
         /// Its home, as discovery listed it.
         home: String,
+        /// Where the home listens, as discovery listed it.
+        addresses: Vec<String>,
     },
     /// A join code the owner issued.
     Code {
@@ -60,13 +62,16 @@ pub struct Announced {
     pub profile_name: String,
     /// The machine that is its home.
     pub home: String,
+    /// Where the home listens.
+    #[serde(default)]
+    pub addresses: Vec<String>,
 }
 
 /// A request's exact bytes. Retries and the cancellation send the same
 /// request ID, which is the join's ID.
 pub struct Request {
     request_id: String,
-    /// The profile a join by number names, which its number must be for.
+    /// The profile a join from discovery names, which its answers must be for.
     profile_id: Option<String>,
     first: Vec<u8>,
     cancel: Option<Vec<u8>>,
@@ -93,8 +98,15 @@ impl Request {
     /// it isn't running.
     pub fn join(request_id: &str, start: &Start) -> Result<Self, Error> {
         let join = match start {
-            Start::Number { profile_id, home } if valid_id(profile_id) && hex(home, 64) => {
-                json!({"by":"number","profile_id":profile_id,"home":home})
+            Start::Headless {
+                profile_id,
+                home,
+                addresses,
+            } if valid_id(profile_id)
+                && hex(home, 64)
+                && addresses.iter().all(|address| valid_id(address)) =>
+            {
+                json!({"by":"headless","profile_id":profile_id,"home":home,"addresses":addresses})
             }
             Start::Code { code } if valid_id(code) && code.len() <= 256 => {
                 json!({"by":"code","code":code})
@@ -114,7 +126,7 @@ impl Request {
         Ok(Self {
             request_id: request_id.into(),
             profile_id: match start {
-                Start::Number { profile_id, .. } => Some(profile_id.clone()),
+                Start::Headless { profile_id, .. } => Some(profile_id.clone()),
                 Start::Code { .. } => None,
             },
             first,
@@ -152,7 +164,7 @@ impl Request {
     }
 }
 
-/// A number both machines show, once the join has one.
+/// A join waiting for approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     /// The join's ID, the request's own.
@@ -161,9 +173,9 @@ pub struct Pending {
     pub profile_id: String,
     /// Its name.
     pub profile_name: String,
-    /// Six digits.
-    pub number: String,
-    /// The exchange the number belongs to, which the confirmation names.
+    /// This machine's fingerprint (`SHA256:...`), for the approver to check.
+    pub fingerprint: String,
+    /// The exchange the approval belongs to.
     pub exchange: String,
     /// When the request lapses, in RFC 3339.
     pub expires_at: String,
@@ -174,16 +186,16 @@ pub struct Pending {
 pub enum Outcome {
     /// Profiles open for joining.
     Discovered(Vec<Announced>),
-    /// Confirm the number on this machine, then send the request again.
-    ConfirmNumber(Pending),
-    /// The owner compares the number; send the request again for the answer.
+    /// An approver checks the fingerprint; send the request again for the
+    /// answer.
     AwaitApproval(Pending),
     /// This machine is a member; `served` when it serves the profile too.
     Joined {
         /// Whether this machine now serves the profile.
         served: bool,
     },
-    /// The owner said no.
+    /// The profile's owner, or an agent with the Machines capability,
+    /// denied the request.
     Denied,
     /// The request lapsed.
     Expired,
@@ -223,15 +235,27 @@ pub struct Event {
     pub outcome: Option<Outcome>,
 }
 
-/// The `data` of a number waiting for its confirmation or approval.
+/// The `data` of a join waiting for approval.
 #[derive(Deserialize)]
 struct PendingData {
     join_id: String,
     profile_id: String,
     profile_name: String,
-    number: String,
+    fingerprint: String,
     exchange: String,
     expires_at: String,
+}
+
+/// A fingerprint as the service writes it: `SHA256:` and colon-separated
+/// hexadecimal groups.
+fn fingerprint(value: &str) -> bool {
+    value.len() <= 128
+        && value.strip_prefix("SHA256:").is_some_and(|groups| {
+            !groups.is_empty()
+                && groups.split(':').all(|group| {
+                    !group.is_empty() && group.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
 }
 
 #[derive(Deserialize)]
@@ -367,15 +391,17 @@ impl Decoder {
         // The status and retry each known code comes with, by action.
         let expected: Option<(&str, &str)> = match (self.action, code) {
             (Action::Discover, "discovered") => Some(("completed", "same_request")),
-            (Action::Join, "confirmation_required" | "approval_required") => {
-                Some(("action_required", "same_request"))
-            }
+            (Action::Join, "approval_required") => Some(("action_required", "same_request")),
             (Action::Join | Action::Cancel, "joined") => Some(("completed", "none")),
             (Action::Join | Action::Cancel, "join_denied" | "join_expired" | "join_failed") => {
                 Some(("failed", "new_request"))
             }
             (Action::Join, "join_cancelled") => Some(("failed", "new_request")),
             (Action::Cancel, "join_cancelled") => Some(("completed", "new_request")),
+            // `machines` takes a new request, `second_profile` none.
+            (Action::Join, "pro_required") if retry == "new_request" => {
+                Some(("failed", "new_request"))
+            }
             (Action::Join, "pro_required") => Some(("failed", "none")),
             _ => None,
         };
@@ -400,8 +426,7 @@ impl Decoder {
                     .profile_id
                     .as_ref()
                     .is_some_and(|chosen| *chosen != data.profile_id)
-                || data.number.len() != 6
-                || !data.number.bytes().all(|byte| byte.is_ascii_digit())
+                || !fingerprint(&data.fingerprint)
                 || !hex(&data.exchange, 32)
                 || !valid_id(&data.expires_at)
             {
@@ -414,7 +439,7 @@ impl Decoder {
                 join_id: data.join_id,
                 profile_id: data.profile_id,
                 profile_name: one_line(&data.profile_name),
-                number: data.number,
+                fingerprint: data.fingerprint,
                 exchange: data.exchange,
                 expires_at: data.expires_at,
             })
@@ -434,7 +459,6 @@ impl Decoder {
                 }
                 Outcome::Discovered(profiles)
             }
-            "confirmation_required" => Outcome::ConfirmNumber(pending(bytes)?),
             "approval_required" => Outcome::AwaitApproval(pending(bytes)?),
             "joined" => {
                 let joined: JoinedData = data(bytes)?;

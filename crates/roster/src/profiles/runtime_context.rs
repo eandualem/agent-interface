@@ -150,3 +150,90 @@ pub(super) fn valid_registration(value: &str) -> bool {
 fn label(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::secrets::tests::served;
+    use serde_json::json;
+
+    const REG_A: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b";
+    const REG_B: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5c";
+
+    #[test]
+    fn inspect_and_target_refresh_enforce_registration_runtime_and_status_guards() {
+        let card = |reg: serde_json::Value, name: &str, runtime: &str| {
+            json!({
+                "registration_id": reg,
+                "name": name,
+                "runtime": runtime,
+                "state": "idle",
+            })
+        };
+
+        let (connection, server) = served(vec![
+            // 1. Valid initial inspect -> captures Target with REG_A and runtime "codex"
+            (200, card(json!(REG_A), "builder", "codex")),
+            // 2. Refresh matching REG_A and runtime "codex" -> Ok
+            (200, card(json!(REG_A), "builder", "codex")),
+            // 3. Refresh where runtime silently swapped to "claude" -> Error::Invalid
+            (200, card(json!(REG_A), "builder", "claude")),
+            // 4. Refresh where server returns 409 registration_changed -> Error::RegistrationChanged
+            (
+                409,
+                json!({"detail": {"code": "registration_changed", "message": "replaced"}}),
+            ),
+            // 5. Inspect with expected_registration REG_A receiving REG_B -> Error::RegistrationChanged
+            (200, card(json!(REG_B), "builder", "codex")),
+            // 6. Inspect with explicit null registration_id -> Error::Unavailable
+            (200, card(json!(null), "builder", "codex")),
+            // 7. Inspect 404 -> Error::Unsupported
+            (404, json!({})),
+        ]);
+
+        // Client-side validation rejects invalid agent names and non-32-hex registration IDs.
+        assert_eq!(
+            inspect(connection.clone(), "../bad", None).err(),
+            Some(Error::Invalid)
+        );
+        assert_eq!(
+            inspect(connection.clone(), "builder", Some("not-hex")).err(),
+            Some(Error::Invalid)
+        );
+
+        let inspected = inspect(connection.clone(), "builder", None).unwrap();
+        assert_eq!(inspected.target.registration_id(), REG_A);
+
+        assert!(inspected.target.refresh().is_ok());
+        assert_eq!(inspected.target.refresh().err(), Some(Error::Invalid));
+        assert_eq!(
+            inspected.target.refresh().err(),
+            Some(Error::RegistrationChanged)
+        );
+        assert_eq!(
+            inspect(connection.clone(), "builder", Some(REG_A)).err(),
+            Some(Error::RegistrationChanged)
+        );
+        assert_eq!(
+            inspect(connection.clone(), "builder", None).err(),
+            Some(Error::Unavailable)
+        );
+        assert_eq!(
+            inspect(connection, "builder", None).err(),
+            Some(Error::Unsupported)
+        );
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 8);
+        let with_expected = format!(
+            "GET /api/agents/builder/inspect?expected_registration_id={REG_A} HTTP/1.1\r\n"
+        );
+        assert!(requests[1].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with(&with_expected));
+        assert!(requests[3].starts_with(&with_expected));
+        assert!(requests[4].starts_with(&with_expected));
+        assert!(requests[5].starts_with(&with_expected));
+        assert!(requests[6].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
+        assert!(requests[7].starts_with("GET /api/agents/builder/inspect HTTP/1.1\r\n"));
+    }
+}

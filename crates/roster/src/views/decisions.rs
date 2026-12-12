@@ -406,7 +406,7 @@ pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage,
             if let Some(before) = before {
                 // The cursor is opaque: it goes back as it came, escaped.
                 path.push_str("&before=");
-                path.push_str(&escape(before));
+                path.push_str(&super::encode(before));
             }
             path
         }
@@ -417,19 +417,6 @@ pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage,
 
 fn decode(body: &[u8]) -> Result<DecisionPage, &'static str> {
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
-}
-
-/// Percent-escape everything but unreserved characters.
-pub(super) fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            escaped.push(byte as char);
-        } else {
-            escaped.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    escaped
 }
 
 /// One answer to submit.
@@ -630,127 +617,177 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_reads_with_its_details_and_links() {
-        let decision: Decision =
-            serde_json::from_str(include_str!("fixtures/decision.json")).unwrap();
-        assert_eq!(decision.revision, 2);
-        assert_eq!(decision.options.iter().filter(|o| o.recommended).count(), 1);
-        assert!(
-            decision
-                .details
-                .iter()
-                .any(|b| matches!(b, Block::Option { .. }))
-        );
-        assert!(matches!(
-            decision.holds_up[0].target,
-            Target::PlanNode { .. }
-        ));
-        assert_eq!(decision.context[2].state, LinkState::Unchecked);
-        assert_eq!(decision.asked_by.name(), "orchestrator");
-    }
-
-    #[test]
-    fn values_this_version_does_not_know_keep_their_readings() {
-        let mut decision: serde_json::Value =
-            serde_json::from_str(include_str!("fixtures/decision.json")).unwrap();
-        decision["state"] = "parked".into();
-        decision["priority"] = "someday".into();
-        decision["details"][0] = serde_json::json!({"kind": "diagram", "nodes": []});
-        decision["context"][0]["kind"] = "board".into();
-        decision["context"][1]["state"] = "stale".into();
-        decision["timeline"][0] =
-            serde_json::json!({"at": "2026-12-05T16:00:00Z", "kind": "pinged"});
-        let decision: Decision = serde_json::from_value(decision).unwrap();
-        assert_eq!(decision.state, DecisionState::Closed);
-        assert_eq!(decision.priority, Priority::Normal);
-        assert_eq!(decision.details[0], Block::Unknown);
-        assert_eq!(decision.context[0].target, Target::Unknown);
-        assert_eq!(decision.context[1].state, LinkState::Unchecked);
-        assert_eq!(decision.timeline[0].event, Event::Unknown);
-    }
-
-    #[test]
-    fn every_submission_result_reads() {
-        let actions: serde_json::Value =
-            serde_json::from_str(include_str!("fixtures/decision-actions.json")).unwrap();
-        for name in ["submit", "submit_refused", "submit_again"] {
-            let request: serde_json::Value = actions[name]["request"].clone();
-            // The drafts write what the request holds.
-            let drafts: Vec<AnswerDraft> = request["answers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|answer| AnswerDraft {
-                    decision_id: answer["decision_id"].as_str().unwrap().into(),
-                    revision: answer["revision"].as_u64().unwrap() as u32,
-                    option_id: answer["option_id"].as_str().map(Into::into),
-                    note: answer["note"].as_str().map(Into::into),
-                })
-                .collect();
-            assert_eq!(serde_json::json!({ "answers": drafts }), request, "{name}");
-            let submitted: Submitted =
-                serde_json::from_value(actions[name]["response"].clone()).unwrap();
-            assert_eq!(submitted.results.len(), drafts.len(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_submission_holds_what_fits_in_one_body() {
-        let answer = |n: usize| AnswerDraft {
-            decision_id: format!("{n:032x}"),
+    fn decision_fitting_and_submit_enforce_limits_and_distinguish_refused_from_unknown() {
+        let draft = |id: &str, note: Option<String>| AnswerDraft {
+            decision_id: id.into(),
             revision: 1,
-            option_id: None,
-            note: Some("x".repeat(NOTE_LIMIT)),
+            option_id: Some("opt-1".into()),
+            note,
         };
-        let answers: Vec<AnswerDraft> = (0..70).map(answer).collect();
-        let count = fitting(&answers);
-        assert!(count < answers.len());
-        assert!(body(&answers[..count]).len() <= BODY_LIMIT);
-        assert!(body(&answers[..=count]).len() > BODY_LIMIT);
-        let short: Vec<AnswerDraft> = (0..120)
-            .map(|n| AnswerDraft {
-                note: None,
-                option_id: Some("a".into()),
-                ..answer(n)
-            })
+
+        // fitting caps at MOST_ANSWERS and measures serialized JSON bytes (not char count),
+        // so escaped/multibyte notes whose serialized form crosses BODY_LIMIT are rejected.
+        let many: Vec<AnswerDraft> = (0..MOST_ANSWERS + 5)
+            .map(|i| draft(&format!("d-{i}"), None))
             .collect();
-        assert_eq!(fitting(&short), MOST_ANSWERS);
-    }
+        assert_eq!(fitting(&many), MOST_ANSWERS);
 
-    #[test]
-    fn a_whole_refusal_says_whether_anything_was_taken() {
-        let message = br#"{"detail":{"message":"Too many answers."}}"#;
-        assert_eq!(
-            judged_whole(422, message),
-            SubmitError::Refused("Too many answers.".into())
+        let escaped_note = "\"".repeat(BODY_LIMIT / 2);
+        assert!(escaped_note.len() < BODY_LIMIT);
+        assert_eq!(fitting(&[draft("d-big", Some(escaped_note))]), 0);
+
+        // Empty submission is refused locally without hitting the wire.
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        assert!(matches!(
+            submit(&conn, &[], "req-0"),
+            Err(SubmitError::Refused(_))
+        ));
+
+        let queue = page(include_str!("fixtures/decisions.json"));
+        let sample_decision: serde_json::Value =
+            serde_json::from_str::<serde_json::Value>(include_str!("fixtures/decisions.json"))
+                .unwrap()["items"][0]
+                .clone();
+
+        let reply = |status: u16, body: serde_json::Value| {
+            let text = body.to_string();
+            format!(
+                "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+        };
+        let replies = vec![
+            // 1. Mixed 200 results: one accepted, one refused with reason.
+            reply(
+                200,
+                serde_json::json!({
+                    "results": [
+                        {"result": "accepted", "decision": sample_decision},
+                        {"result": "refused", "reason": "revised", "decision": null}
+                    ]
+                }),
+            ),
+            // 2. 200 where accepted lacks its decision -> SubmitError::Unknown.
+            reply(
+                200,
+                serde_json::json!({"results": [{"result": "accepted", "decision": null}]}),
+            ),
+            // 3. 413 with no detail message -> Refused("These answers are too long...")
+            reply(413, serde_json::json!({})),
+            // 4. 503 refuses before storing -> Refused with server message.
+            reply(
+                503,
+                serde_json::json!({"detail": {"message": "Temporarily unavailable"}}),
+            ),
+            // 5. 500 server error -> SubmitError::Unknown (safe to retry under same request_id).
+            reply(500, serde_json::json!({"detail": {"message": "boom"}})),
+        ];
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            listener.set_nonblocking(true).unwrap();
+            replies
+                .into_iter()
+                .map(|r| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && std::time::Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            Err(error) => panic!("fixture accept: {error}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut raw = Vec::new();
+                    while !raw.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        raw.push(byte[0]);
+                    }
+                    let mut request = String::from_utf8(raw).unwrap();
+                    if let Some(len) = request.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    }) {
+                        let mut body = vec![0; len];
+                        stream.read_exact(&mut body).unwrap();
+                        request.push_str(&String::from_utf8(body).unwrap());
+                    }
+                    stream.write_all(r.as_bytes()).unwrap();
+                    request
+                })
+                .collect::<Vec<String>>()
+        });
+
+        // Deliberately non-ascending IDs ("019b..." before "000-second") prove submission order is preserved.
+        let pair = [
+            draft(&queue.items[0].decision_id, Some("Ship it".into())),
+            draft("000-second", None),
+        ];
+        assert!(pair[0].decision_id > pair[1].decision_id);
+        let judged = submit(&conn, &pair, "req-1").unwrap();
+        assert_eq!(judged.len(), 2);
+        assert!(
+            matches!(&judged[0], Judged::Accepted(d) if d.decision_id == queue.items[0].decision_id)
         );
-        // A server error may have stored them, whatever it says.
-        assert_eq!(judged_whole(500, message), SubmitError::Unknown);
-        assert_eq!(judged_whole(502, b""), SubmitError::Unknown);
-        assert!(matches!(judged_whole(503, b""), SubmitError::Refused(_)));
-        assert!(matches!(judged_whole(404, b""), SubmitError::Refused(_)));
-        assert!(matches!(judged_whole(413, b""), SubmitError::Refused(_)));
-    }
+        assert!(
+            matches!(&judged[1], Judged::Refused { reason, decision: None } if reason == "revised")
+        );
 
-    #[test]
-    fn a_history_cursor_goes_back_escaped() {
-        assert_eq!(escape("MjAy+Ni/0=="), "MjAy%2BNi%2F0%3D%3D");
-    }
+        let one = [draft("d-1", None)];
+        assert_eq!(submit(&conn, &one, "req-2"), Err(SubmitError::Unknown));
+        assert_eq!(
+            submit(&conn, &one, "req-3"),
+            Err(SubmitError::Refused(
+                "These answers are too long to send together.".into()
+            ))
+        );
+        assert_eq!(
+            submit(&conn, &one, "req-4"),
+            Err(SubmitError::Refused("Temporarily unavailable".into()))
+        );
+        assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
 
-    #[test]
-    fn every_known_refusal_has_its_own_words() {
-        for reason in [
-            "already_answered",
-            "revised",
-            "withdrawn",
-            "superseded",
-            "unknown_decision",
-            "unknown_option",
-            "note_not_accepted",
-            "empty_answer",
-            "note_too_long",
-        ] {
-            assert_ne!(refusal_text(reason), refusal_text("new_reason"), "{reason}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (idx, req_id) in ["req-1", "req-2", "req-3", "req-4", "req-5"]
+            .iter()
+            .enumerate()
+        {
+            assert!(requests[idx].starts_with("POST /api/decisions/answers HTTP/1.1\r\n"));
+            assert!(
+                requests[idx]
+                    .to_ascii_lowercase()
+                    .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+            );
         }
+        let submitted: serde_json::Value =
+            serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            submitted,
+            serde_json::json!({
+                "answers": [
+                    {
+                        "decision_id": queue.items[0].decision_id,
+                        "revision": 1,
+                        "option_id": "opt-1",
+                        "note": "Ship it",
+                    },
+                    {
+                        "decision_id": "000-second",
+                        "revision": 1,
+                        "option_id": "opt-1",
+                    }
+                ]
+            })
+        );
     }
 }

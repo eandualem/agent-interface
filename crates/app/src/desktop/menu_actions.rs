@@ -40,7 +40,6 @@ impl Browser {
         self.tab_menu = model.tab().cloned().map(|tab| TabMenu {
             origin: None,
             ticket: Rc::new(()),
-            creation: None,
             workspace: model.selected.clone(),
             shell: model
                 .pane()
@@ -48,11 +47,9 @@ impl Browser {
                 .and_then(|_| model.attachment_target()),
             tab,
         });
-        let creation = self.creation_target();
         let origin = self.selected_navigation_origin();
         if let Some(menu) = &mut self.tab_menu {
             menu.origin = origin;
-            menu.creation = creation;
         }
         self.editing = None;
         self.chooser = None;
@@ -268,6 +265,11 @@ impl Browser {
             TabAction::ReturnToShell => unreachable!("handled before the whole-tab move guard"),
             TabAction::Rename => self.begin_name(true, window, cx),
             TabAction::Pin(pinned) => self.set_tab_pinned(&menu.tab.id, pinned, cx),
+            TabAction::Attach => {
+                if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {
+                    self.open_attach(&pane, window, cx);
+                }
+            }
             TabAction::Detach => self.detach_focused(window, cx),
             TabAction::Close => self.close_tab_id(Some(menu.tab.id.clone()), window, cx),
             TabAction::OpenTerminal => {
@@ -331,12 +333,14 @@ impl Browser {
         self.profile_change = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.peer_menu = None;
         self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
     }
 
     pub(super) fn web_content_occluded(&self) -> bool {
+        // Settings is cut out of the pages under it rather than hiding them.
         if self.profile_picker.is_some()
             || self.onboarding.is_some()
             || self.profile_picker_requested
@@ -348,6 +352,7 @@ impl Browser {
             || self.icon_picker
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
+            || self.peer_menu.is_some()
             || self
                 .presence_menu
                 .as_ref()
@@ -360,6 +365,8 @@ impl Browser {
             || self.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
             // Native web content covers every pane drawn under it.
             || self.pane_motion.is_some()
+            // A quick view's moving or sizing passes over any of them.
+            || self.quick_gesture_active()
     }
 
     pub(super) fn icon_event_is_current(

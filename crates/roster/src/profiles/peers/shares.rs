@@ -8,10 +8,6 @@ use crate::views::DocumentMetadata;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// A share's content is at most 2 MiB as sent; its reply carries that
-/// content as JSON beside the share's record, so it has room to spare.
-const SHARE_LIMIT: usize = 4 * 1024 * 1024;
-
 /// What a keep says when Agent Backbone had no room for another Document or
 /// Sheet and gave no reason of its own.
 pub const NO_ROOM: &str =
@@ -240,31 +236,6 @@ impl From<Error> for KeepError {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-/// What a share holds, while its home still does.
-pub enum ShareContent {
-    /// A Document's HTML: the peer's, shown only in a reader that runs
-    /// nothing.
-    Document {
-        /// The HTML as sent.
-        html: String,
-    },
-    /// A Sheet's workbook and the values its sender's home showed; never
-    /// calculated again here.
-    Sheet(Value),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-/// One share with its content, while its home holds it.
-pub struct ShareDetail {
-    /// The share.
-    #[serde(flatten)]
-    pub share: Share,
-    /// Its content; absent once the home dropped it.
-    pub content: Option<ShareContent>,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 /// One page of a connection's shares, newest first.
 pub struct SharePage {
@@ -322,16 +293,6 @@ impl Connection {
             return Err(Error::BindingMismatch);
         }
         Ok(page)
-    }
-
-    /// Read one share with its content, while this home holds it.
-    pub fn peer_share(&self, generation: &str, share_id: &str) -> Result<ShareDetail, Error> {
-        let path = self.share_path(generation, Some(share_id))?;
-        let detail: ShareDetail = self.read_peer_within(path, SHARE_LIMIT)?;
-        if detail.share.connection.generation != generation || detail.share.share_id != share_id {
-            return Err(Error::BindingMismatch);
-        }
-        Ok(detail)
     }
 
     /// Share `revision` with the connection `generation`, under the request
@@ -397,6 +358,7 @@ impl Connection {
         if (400..500).contains(&response.status) || response.status == 507 {
             return Err(match added(&response) {
                 Err(AddError::Refused(reason)) => KeepError::Refused(reason),
+                Err(AddError::NeedsPro(feature)) => KeepError::Refused(feature.needs_pro().into()),
                 Err(AddError::Connection(Error::Refused(507))) => {
                     KeepError::Refused(NO_ROOM.into())
                 }

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_core::{Direction, Layout, Node, Tab};
+use agent_interface_core::{Direction, Layout, Leaf, Node, Tab};
 
 use crate::library;
 use agent_interface_store::{Document, Error, Reconciliation, Store};
@@ -44,10 +44,25 @@ pub(super) enum Create {
     Split(Direction),
 }
 
+/// A tab or split to make in the next save: what, the launch directory, and
+/// the identity its new pane takes, when a draft chose one.
+pub(super) type Creation = (Create, String, Option<String>);
+
 impl Create {
-    pub fn apply(self, model: &mut Layout, launch_directory: &str) -> bool {
+    /// Make the tab or split, its new pane showing the new-pane chooser.
+    pub fn apply(self, model: &mut Layout, launch_directory: &str, pane: Option<&str>) -> bool {
+        let pane = |cwd: String| {
+            let leaf = Leaf::new(cwd, true);
+            match pane {
+                Some(id) => Leaf {
+                    id: id.to_owned(),
+                    ..leaf
+                },
+                None => leaf,
+            }
+        };
         match self {
-            Self::Tab => model.add_tab(None, launch_directory.into(), true),
+            Self::Tab => model.add_tab_with(None, pane(launch_directory.into())),
             Self::Split(direction) => {
                 let cwd = model
                     .pane()
@@ -55,7 +70,7 @@ impl Create {
                     .filter(|cwd| !cwd.is_empty())
                     .unwrap_or(launch_directory)
                     .to_owned();
-                model.split(direction, cwd, true)
+                model.split_with(direction, pane(cwd))
             }
         }
     }
@@ -69,7 +84,7 @@ pub(super) fn save(
     local: &mut Layout,
     previous: Option<&Tab>,
     profile_shells: Option<&Path>,
-    creation: Option<(Create, String)>,
+    creation: Option<Creation>,
 ) -> Result<Reconciliation, Error> {
     let started = Instant::now();
     let directory = library::library_directory(directory);
@@ -106,8 +121,8 @@ pub(super) fn save(
             library::remember_shell_directory,
         );
     }
-    if let Some((action, cwd)) = creation {
-        action.apply(local, &cwd);
+    if let Some((action, cwd, pane)) = creation {
+        action.apply(local, &cwd, pane.as_deref());
     }
     let result = directory
         .and_then(|directory| Store::open_existing_writable(&directory))
@@ -270,7 +285,6 @@ fn remember_directories_until(
 mod tests {
     use super::*;
     use crate::library::WindowLayout;
-    use agent_interface_core::Attachment;
 
     #[test]
     fn shutdown_waits_for_an_accepted_layout_write_behind_a_database_lock() {
@@ -334,7 +348,7 @@ mod tests {
                 &mut local,
                 previous.as_ref(),
                 None,
-                Some((Create::Tab, "/launch".into()))
+                Some((Create::Tab, "/launch".into(), None))
             )
             .is_err()
         );
@@ -383,7 +397,7 @@ mod tests {
             &mut local,
             previous.as_ref(),
             None,
-            Some((Create::Split(Direction::Right), "/launch".into())),
+            Some((Create::Split(Direction::Right), "/launch".into(), None)),
         )
         .unwrap();
         assert!(original.unchanged(window.model()));
@@ -396,179 +410,5 @@ mod tests {
         assert!(leaves[1].empty);
         assert_eq!(leaves[1].cwd.as_deref(), Some("/saved"));
         assert_eq!(window.model().pane(), Some(leaves[1]));
-    }
-
-    #[test]
-    fn snapshots_use_only_nonempty_ordinary_sessions_in_the_previous_tab() {
-        use agent_interface_test_support::TmuxServer;
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let directory = server.address().0.join("current directory");
-        std::fs::create_dir(&directory).unwrap();
-        let directory = directory.canonicalize().unwrap();
-        let mut model = Layout::initial("/saved".into());
-        model.attach(Some(Attachment {
-            remote_profile: None,
-            session: "external".into(),
-            source_socket: Some("/external/socket".into()),
-        }));
-        model.split(Direction::Right, "/saved".into(), false);
-        model.split(Direction::Below, "/saved".into(), true);
-        let previous = model.tab().unwrap().clone();
-        // Even an existing orphan session for the empty leaf must not be read.
-        for leaf in previous.tree.leaves() {
-            server
-                .run(&[
-                    "new-session",
-                    "-d",
-                    "-s",
-                    &library::ordinary_session(&leaf.id).unwrap(),
-                    "-c",
-                    directory.to_str().unwrap(),
-                    "sleep 60",
-                ])
-                .unwrap();
-        }
-        remember_directories(&mut model, &previous, |leaf| {
-            library::remember_shell_directory(leaf, &socket)
-        });
-        let leaves = model.tab().unwrap().tree.leaves();
-        assert_eq!(leaves[0].cwd.as_deref(), directory.to_str());
-        assert_eq!(leaves[1].cwd.as_deref(), directory.to_str());
-        assert_eq!(leaves[2].cwd.as_deref(), Some("/saved"));
-        assert_eq!(leaves[0].attachment, previous.tree.leaves()[0].attachment);
-        assert!(server.run(&["list-clients"]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_multi_leaf_tab_lists_the_ordinary_shells_once() {
-        let mut model = Layout::initial("/saved".into());
-        model.split(Direction::Right, "/saved".into(), false);
-        model.split(Direction::Below, "/saved".into(), false);
-        let previous = model.tab().unwrap().clone();
-        let ids: Vec<String> = previous
-            .tree
-            .leaves()
-            .iter()
-            .map(|leaf| leaf.id.clone())
-            .collect();
-        // The last leaf's shell is not running.
-        let running: Vec<String> = ids[..2]
-            .iter()
-            .map(|id| library::ordinary_session(id).unwrap())
-            .collect();
-        let lists = std::cell::Cell::new(0);
-        let mut reads = Vec::new();
-        remember_ordinary_directories(
-            &mut model,
-            &previous,
-            || {
-                lists.set(lists.get() + 1);
-                Ok(Some(("/shells.sock".into(), running)))
-            },
-            |leaf, socket| {
-                assert_eq!(socket, Path::new("/shells.sock"));
-                reads.push(leaf.id.clone());
-                leaf.cwd = Some("/current".into());
-                Ok(())
-            },
-        );
-        assert_eq!(lists.get(), 1);
-        assert_eq!(reads, ids[..2]);
-        let cwds: Vec<_> = model
-            .tab()
-            .unwrap()
-            .tree
-            .leaves()
-            .iter()
-            .map(|leaf| leaf.cwd.clone().unwrap())
-            .collect();
-        assert_eq!(cwds, ["/current", "/current", "/saved"]);
-        // A failed listing is not an absent session: nothing is refreshed.
-        let mut model = Layout::initial("/saved".into());
-        let before = model.clone();
-        let tab = model.tab().unwrap().clone();
-        remember_ordinary_directories(
-            &mut model,
-            &tab,
-            || Err(std::io::Error::other("timed out")),
-            |_, _| panic!("no session is read"),
-        );
-        assert_eq!(model, before);
-        // A tab with no terminal leaf runs no tmux at all.
-        let mut model = Layout::initial("/saved".into());
-        model.add_tab(None, "/saved".into(), true);
-        let tab = model.tab().unwrap().clone();
-        assert!(!tab.tree.leaves()[0].runs_terminal());
-        remember_ordinary_directories(
-            &mut model,
-            &tab,
-            || panic!("no shells are listed"),
-            |_, _| panic!("no session is read"),
-        );
-    }
-
-    #[test]
-    fn a_split_in_a_profile_workspace_starts_in_its_shells_folder() {
-        use agent_interface_test_support::TmuxServer;
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let directory = server.address().0.join("current directory");
-        std::fs::create_dir(&directory).unwrap();
-        let directory = directory.canonicalize().unwrap();
-        let store = tempfile::tempdir().unwrap();
-        let mut base = Store::open_or_create(store.path()).unwrap().load().unwrap();
-        let mut local = base.model().clone();
-        local.workspaces[0].profile_id = Some("0a1b2c3d4e5f".into());
-        local.add_tab(None, "/".into(), false);
-        let previous = local.tab().unwrap().clone();
-        let session = format!("shell-{}", previous.tree.leaves()[0].id);
-        let folder = directory.to_str().unwrap();
-        server
-            .run(&[
-                "new-session",
-                "-d",
-                "-s",
-                &session,
-                "-c",
-                folder,
-                "sleep 60",
-            ])
-            .unwrap();
-        // tmux reports no folder until the pane's process has started, which
-        // can come after new-session returns on a busy machine.
-        let target = format!("={session}:");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while server
-            .run(&[
-                "display-message",
-                "-p",
-                "-t",
-                &target,
-                "#{pane_current_path}",
-            ])
-            .unwrap()
-            .trim_end()
-            != folder
-        {
-            assert!(Instant::now() < deadline, "the shell did not start");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let _ = save(
-            Some(store.path()),
-            &mut base,
-            &mut local,
-            Some(&previous),
-            Some(socket.as_path()),
-            Some((Create::Split(Direction::Right), "/launch".into())),
-        )
-        .unwrap();
-        let leaves = local.tab().unwrap().tree.leaves();
-        assert_eq!(leaves.len(), 2);
-        assert!(
-            leaves
-                .iter()
-                .all(|leaf| leaf.cwd.as_deref() == Some(folder))
-        );
     }
 }

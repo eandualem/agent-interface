@@ -1,7 +1,8 @@
 # Install Agent Interface
 
-You do not need to install Rust or Zig yourself. The installer installs Agent
-Interface, then Agent Backbone once it is published (see
+You do not need to install Rust or Zig yourself. The online installer installs
+Agent Interface and then tries to install Agent Backbone from its signed
+release (`--archive` installs the app alone; see
 [Connect Agent Backbone](#connect-agent-backbone)). Terminal sessions require
 **tmux 3.4 or newer**.
 
@@ -28,16 +29,33 @@ brew install tmux
 ```
 
 On Linux, the desktop must provide system fonts, fontconfig, FreeType, XCB, xkbcommon,
-xkbcommon-x11, and a usable Vulkan or EGL/OpenGL driver. HTML Documents need WebKitGTK 4.1. Wayland sessions also
+xkbcommon-x11, a usable Vulkan or EGL/OpenGL driver, and WebKitGTK 4.1 (with GTK 3 and libsoup 3): the app links
+it to show HTML Documents and does not start without it. Wayland sessions also
 need the Wayland client library and XWayland; the app uses X11 for embedded
 Documents on both Wayland desktops and WSLg. **Open Library…** uses `xdg-desktop-portal` and
 a portal backend for your desktop, normally installed by the distribution.
 On Ubuntu 24.04, the basic runtime packages are:
 
 ```sh
-sudo apt install curl tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
+sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
   libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal
 ```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed curl git tmux ttf-dejavu fontconfig libxkbcommon-x11 mesa vulkan-icd-loader \
+  webkit2gtk-4.1 xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+On Fedora:
+
+```sh
+sudo dnf install curl git tmux dejavu-sans-fonts dejavu-sans-mono-fonts fontconfig libxkbcommon-x11 \
+  mesa-libEGL vulkan-loader webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+For Chinese, Japanese or Korean text, also install a CJK font such as Noto CJK.
 
 Keep your desktop's portal backend and GPU driver installed. A headless server
 needs a graphical session to use the app. Each Linux package includes
@@ -192,24 +210,24 @@ Open **Agent Interface** from Windows Start to begin setup. Workspaces in the
 app's own data folder (see [Update or remove](#update-or-remove)) are preserved;
 setup appears until you finish it. You can also launch it inside
 WSL with `"$HOME/.local/bin/agent-interface"`.
-Use **Interface size** at the bottom of the welcome window if the text is too
-small. Run agent-tool installation commands inside WSL as well. After installing
-a tool, choose **Check again** in setup; you do not need
-to restart the app.
+Use **Interface size** at the bottom right during first run (or **Settings →
+Appearance → Interface size** afterwards) if WSL draws text too small on a
+high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
+WSL directly. After installing a tool yourself inside WSL, choose **Check again**
+under the tools so setup finds it; it is there while Claude Code or Codex
+shows as not installed, and when setup could not read the profile's tools.
 
 After setup, add a tab with Ctrl+Shift+T, choose **Open terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
-reconnect. The terminals run inside that Ubuntu distribution. On a
-high-resolution display WSL can draw the window too small; change
-**Settings → Appearance → Interface size** to suit it. If no window
+reconnect. The terminals run inside that Ubuntu distribution. If no window
 appears, check
 [Microsoft's WSLg display troubleshooting](https://github.com/microsoft/wslg/wiki/Diagnosing-%22cannot-open-display%22-type-issues-with-WSLg)
 and the app's [diagnostic logging](GUIDE.md#find-work-and-change-appearance).
 
 ## Connect Agent Backbone
 
-Once the app is installed, the installer also installs Agent Backbone, the
-service that runs your agents. On Linux it installs the `backbone` program as
+Once the app is installed, the online installer also tries to install Agent
+Backbone, the service that runs your agents (`--archive` skips it). On Linux it installs the `backbone` program as
 `~/.local/bin/backbone`. On macOS it installs the app bundle
 `~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
 keeps its Local Network permission, puts the `backbone` program in
@@ -249,13 +267,16 @@ it; run the installer without `--archive` to install Agent Backbone.
 
 If the installer recognizes the Agent Backbone from Agent Interface 0.3.0,
 it offers to [replace it](#upgrading-from-agent-interface-030). It leaves
-unrecognized Backbone programs, bundles and login services in place and
+unrecognized Agent Backbone programs, bundles and login services in place and
 finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
-is missing, then asks you to name your first profile, with your Git name and
+is missing (on macOS, Git counts as missing until the command line tools are
+installed, and **Install Git** opens Apple's installer for them); after you
+install one yourself in a terminal, choose **Check again**. It then
+asks you to name your first profile, with your Git name and
 email if you want to add them, and sets Agent Backbone up with that profile.
 On a computer that already has a profile, onboarding goes on with that one,
 whatever name you type. Then it starts your orchestrator in Claude Code, Codex
@@ -265,9 +286,19 @@ Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
 Backbone is installed but can't be set up, the profile step says why, with
-**Try again** and **Continue with terminals**. If first run was interrupted
+**Try again** and **Continue with terminals**. **Continue with terminals** is
+also there while setup is still working, which then finishes in the
+background. If first run was interrupted
 and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
+
+Onboarding starts the orchestrator in Agent Backbone's sandbox. On Linux the
+sandbox needs unprivileged user namespaces and `pasta` (from passt). A stock
+Ubuntu 24.04 LTS needs three changes first: a 6.12 or later kernel, an
+AppArmor change that allows unprivileged user namespaces, and a newer passt
+than Ubuntu's own. Run `backbone docs getting-started` for Agent Backbone's
+steps, then restart Agent Backbone's service (`backbone service restart`
+when it runs as a login service).
 
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The

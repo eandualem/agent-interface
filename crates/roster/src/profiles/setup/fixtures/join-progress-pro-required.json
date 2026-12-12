@@ -3,7 +3,7 @@
   "profile_id": "0a1b2c3d4e5f",
   "profile_name": "Team",
   "step": "failed",
-  "number": null,
+  "fingerprint": null,
   "expires_at": null,
   "message": "sharing a profile with more machines needs Agent Backbone Pro: nothing changed",
   "reason": "pro_required",

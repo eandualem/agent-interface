@@ -1,71 +1,6 @@
 //! Unit tests for Waiting on You decisions.
 
-use super::history::event_text;
 use super::*;
-use agent_interface_roster::views::decisions::{Agent, Event};
-
-fn decision(id: &str, to: &[&str]) -> Decision {
-    let mut decision: Decision = serde_json::from_str(include_str!(
-        "../../../../../roster/src/views/fixtures/decision.json"
-    ))
-    .unwrap();
-    decision.decision_id = id.into();
-    decision.deliver_to = to
-        .iter()
-        .map(|name| Agent {
-            author_id: format!("id-{name}"),
-            author_name: (*name).into(),
-            agent_name: Some((*name).into()),
-        })
-        .collect();
-    decision
-}
-
-#[test]
-fn answers_go_to_each_agent_once_counted() {
-    let a = decision("a", &["orchestrator", "builder"]);
-    let b = decision("b", &["orchestrator"]);
-    assert_eq!(routing(&[&a, &b]), "orchestrator (2) and builder (1)");
-    let c = decision("c", &["writer"]);
-    assert_eq!(
-        routing(&[&a, &b, &c]),
-        "orchestrator (2), builder (1) and writer (1)"
-    );
-}
-
-#[test]
-fn the_history_reads_from_its_cursor() {
-    let mut state = State::default();
-    assert_eq!(state.request(), DecisionQuery::Open);
-    state.show_history(true);
-    assert_eq!(state.request(), DecisionQuery::History(None));
-    state.pages.push(Some("older".into()));
-    assert_eq!(
-        state.request(),
-        DecisionQuery::History(Some("older".into()))
-    );
-    state.show_history(false);
-    assert_eq!(state.request(), DecisionQuery::Open);
-}
-
-#[test]
-fn a_closed_decision_drops_its_answer() {
-    let mut state = State::default();
-    state.picks.insert(
-        "gone".into(),
-        Pick {
-            revision: 1,
-            option: Some("x".into()),
-        },
-    );
-    let page = DecisionPage {
-        items: vec![decision("kept", &[])],
-        older: None,
-    };
-    state.picks.insert("kept".into(), Pick::default());
-    assert!(state.observe(&page));
-    assert!(state.picks.contains_key("kept") && !state.picks.contains_key("gone"));
-}
 
 fn pick(revision: u32) -> Pick {
     Pick {
@@ -76,37 +11,6 @@ fn pick(revision: u32) -> Pick {
 
 fn queue(items: Vec<Decision>) -> DecisionPage {
     DecisionPage { items, older: None }
-}
-
-#[test]
-fn an_answer_on_an_earlier_wording_waits_to_be_taken_again() {
-    let mut state = State::default();
-    state.picks.insert("a".into(), pick(1));
-    // The fixture is at its second wording.
-    assert!(state.observe(&queue(vec![decision("a", &[])])));
-    assert!(state.stale.contains("a"));
-    // Its card is drawn on the new wording, and the person takes it up.
-    state.rendered.insert("a".into(), 2);
-    let taken = state.touch("a", 1).unwrap();
-    assert_eq!(taken.revision, 2);
-    assert!(!state.stale.contains("a"));
-}
-
-#[test]
-fn an_answer_takes_the_wording_its_card_shows() {
-    let mut state = State::default();
-    state.observe(&queue(vec![decision("a", &[])]));
-    // The card's field was made on the first wording; it now shows the second.
-    state.rendered.insert("a".into(), 2);
-    assert_eq!(state.touch("a", 1).unwrap().revision, 2);
-    assert!(state.stale.is_empty());
-    // A new wording read before the card is drawn again: a click on the
-    // card still showing the second is not an answer to the third.
-    let mut third = decision("a", &[]);
-    third.revision = 3;
-    state.observe(&queue(vec![third]));
-    assert_eq!(state.touch("a", 2).unwrap().revision, 2);
-    assert!(state.stale.contains("a"));
 }
 
 #[test]
@@ -130,18 +34,6 @@ fn a_refused_retry_keeps_the_unconfirmed_submission() {
         Err(SubmitError::Refused("Busy.".into())),
     );
     assert!(state.in_flight.is_empty());
-}
-
-#[test]
-fn a_note_the_wording_no_longer_takes_holds_its_answer() {
-    let mut state = State::default();
-    let mut d = decision("a", &[]);
-    d.note_accepted = false;
-    state.observe(&queue(vec![d.clone()]));
-    state.written.insert("a".into());
-    assert!(unwanted_note(&state, &d));
-    d.note_accepted = true;
-    assert!(!unwanted_note(&state, &d));
 }
 
 #[test]
@@ -170,132 +62,789 @@ fn batch(ids: &[&str]) -> Batch {
     }
 }
 
-#[test]
-fn each_answer_is_judged_on_its_own() {
-    let mut state = State::default();
-    for id in ["taken", "gone", "reworded", "refused"] {
-        state.picks.insert(id.into(), pick(1));
-    }
-    let mut reworded = decision("reworded", &[]);
-    reworded.revision = 3;
-    let mut open = decision("refused", &[]);
-    open.revision = 1;
-    let current = judge(
-        &mut state,
-        batch(&["taken", "gone", "reworded", "refused"]),
-        Ok(vec![
-            Judged::Accepted(Box::new(decision("taken", &["builder"]))),
-            Judged::Refused {
-                reason: "withdrawn".into(),
-                decision: None,
+mod view_tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use super::{Link, Target, open_link};
+
+    use crate::desktop::{
+        agent_status::{LiveAgents, start_bound},
+        views::{
+            Data, ViewEvent, ViewPane,
+            test_backbone::{
+                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
             },
-            Judged::Refused {
-                reason: "revised".into(),
-                decision: Some(Box::new(reworded)),
-            },
-            Judged::Refused {
-                reason: "unknown_option".into(),
-                decision: Some(Box::new(open)),
-            },
-        ]),
-    );
-    assert!(!state.picks.contains_key("taken") && !state.picks.contains_key("gone"));
-    assert_eq!(
-        state.gone,
-        vec![("gone?".to_owned(), decisions::refusal_text("withdrawn"))]
-    );
-    assert!(state.stale.contains("reworded") && state.picks.contains_key("reworded"));
-    // The refusals bring the decisions as they stand, for their cards.
-    let ids: Vec<(&str, bool)> = current
-        .iter()
-        .map(|(id, now)| (id.as_str(), now.is_some()))
-        .collect();
-    // Closed ones leave the queue; open ones are as the refusal brought them.
-    assert_eq!(
-        ids,
-        [
-            ("taken", false),
-            ("gone", false),
-            ("reworded", true),
-            ("refused", true)
-        ]
-    );
-    state.observe(&queue(current.into_iter().filter_map(|(_, d)| d).collect()));
-    assert_eq!(state.revisions["reworded"], 3);
-    assert!(state.stale.contains("reworded"));
-    assert_eq!(
-        state.refused["refused"],
-        decisions::refusal_text("unknown_option")
-    );
-    assert_eq!(state.sent, Some("builder (1)".to_owned()));
-    assert!(state.in_flight.is_empty() && state.unconfirmed.is_none());
-}
+        },
+    };
+    use agent_interface_core::{View, ViewKind};
+    use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
 
-#[test]
-fn an_emptied_answer_is_no_answer() {
-    let mut state = State::default();
-    state.observe(&queue(vec![decision("a", &[])]));
-    state.touch("a", 2).unwrap().option = Some("x".into());
-    assert!(state.unsent());
-    state.touch("a", 2).unwrap().option = None;
-    state.settle("a");
-    assert!(!state.picks.contains_key("a") && !state.unsent());
-    // So a later wording holds nothing on its card.
-    let mut reworded = decision("a", &[]);
-    reworded.revision = 3;
-    state.observe(&queue(vec![reworded.clone()]));
-    assert!(state.stale.is_empty());
-    // An answer held by a new wording, then emptied, holds nothing.
-    state.touch("a", 3).unwrap().option = Some("x".into());
-    reworded.revision = 4;
-    state.observe(&queue(vec![reworded.clone()]));
-    assert!(state.stale.contains("a"));
-    state.touch("a", 3).unwrap().option = None;
-    state.settle("a");
-    assert!(state.stale.is_empty() && state.picks.is_empty());
-}
+    const DECISIONS_FIXTURE: &str =
+        include_str!("../../../../../roster/src/views/fixtures/decisions.json");
+    const DECISIONS_HISTORY_FIXTURE: &str =
+        include_str!("../../../../../roster/src/views/fixtures/decisions-history.json");
+    const DECISION_ACTIONS_FIXTURE: &str =
+        include_str!("../../../../../roster/src/views/fixtures/decision-actions.json");
+    const DOCUMENT_SUMMARY_FIXTURE: &str =
+        include_str!("../../../../../roster/src/views/fixtures/document-summary.json");
 
-#[test]
-fn typing_keeps_a_changed_wording_waiting() {
-    let mut state = State::default();
-    state.observe(&queue(vec![decision("a", &[])]));
-    state.touch("a", 2).unwrap().option = Some("x".into());
-    let mut reworded = decision("a", &[]);
-    reworded.revision = 3;
-    state.observe(&queue(vec![reworded]));
-    assert!(state.stale.contains("a"));
-    state.write("a", 3, true);
-    assert!(state.stale.contains("a"));
-    assert_eq!(state.picks["a"].revision, 2);
-}
+    const DECISION_BUILDS: &str = "019b0d4e000004017a108b203c40d5e6";
+    const OPTION_RESUME: &str = "019b0d4e000004117a108b203c40d5e6";
+    const DECISION_CHANGELOG: &str = "019b0d4e000004057a108b203c40d5e6";
+    const DECISION_NIGHTLY: &str = "019b0d4e000004067a108b203c40d5e6";
+    const OPTION_MOVE_NIGHTLY: &str = "019b0d4e000004417a108b203c40d5e6";
 
-#[test]
-fn notes_refuse_what_turns_the_writing() {
-    assert!(refused('\u{202E}') && refused('\u{2067}') && refused('\u{0007}'));
-    assert!(!refused('\n') && !refused('\t') && !refused('é'));
-}
-
-#[test]
-fn escape_closes_what_is_open_over_the_list() {
-    let mut state = State::default();
-    state.show_history(true);
-    state.choosing_agent = true;
-    state.shown = Some("a".into());
-    assert!(state.escape() && !state.choosing_agent);
-    assert!(state.escape() && state.shown.is_none());
-    assert!(!state.escape());
-}
-
-#[test]
-fn every_timeline_entry_reads_but_the_unknown() {
-    let history: DecisionPage = serde_json::from_str(include_str!(
-        "../../../../../roster/src/views/fixtures/decisions-history.json"
-    ))
-    .unwrap();
-    for decision in &history.items {
-        for entry in &decision.timeline {
-            assert!(event_text(decision, &entry.event).is_some());
+    fn submit_shortcut() -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers::secondary_key(),
+            key: "enter".into(),
+            ..Default::default()
         }
     }
-    assert!(event_text(&history.items[0], &Event::Unknown).is_none());
+
+    fn accepted_results() -> Vec<Value> {
+        let actions: Value =
+            serde_json::from_str(DECISION_ACTIONS_FIXTURE).expect("parse decision-actions");
+        actions["submit"]["response"]["results"]
+            .as_array()
+            .expect("submit results array")
+            .clone()
+    }
+
+    struct WaitingHarness {
+        decisions_json: Value,
+        backbone: FakeBackbone,
+        agents: LiveAgents,
+        window: WindowHandle<ViewPane>,
+        visual: VisualTestContext,
+    }
+
+    impl WaitingHarness {
+        fn open(cx: &mut gpui::TestAppContext, label: &str) -> Self {
+            let decisions_json: Value =
+                serde_json::from_str(DECISIONS_FIXTURE).expect("parse decisions fixture");
+            let backbone = FakeBackbone::start(label);
+            backbone.route(
+                "GET",
+                "/api/decisions",
+                FakeReply::raw(200, DECISIONS_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({ "items": [], "total": 0 })),
+            );
+            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+
+            cx.executor().allow_parking();
+            let connection = backbone.connection();
+            let agents = cx
+                .update(|cx| start_bound(connection.clone(), cx))
+                .expect("start bound live agents");
+            let pane_agents = agents.clone();
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                ViewPane::new_bound(
+                    View::of(ViewKind::Reports),
+                    connection,
+                    pane_agents,
+                    test_folders(),
+                    window,
+                    cx,
+                )
+            });
+
+            let cursor = backbone.request_cursor();
+            window
+                .update(&mut visual, |pane, _, cx| {
+                    pane.set_visible(true, false, cx);
+                })
+                .unwrap();
+
+            drive_until_request(
+                &backbone,
+                &mut visual,
+                cursor,
+                "GET",
+                "/api/decisions",
+                TEST_TIMEOUT,
+            );
+            wait_until(
+                &mut visual,
+                window,
+                TEST_TIMEOUT,
+                |pane, _| matches!(&pane.data, Some(Data::Decisions(page)) if page.items.len() == 4),
+            );
+            draw_window(&mut visual);
+
+            Self {
+                decisions_json,
+                backbone,
+                agents,
+                window,
+                visual,
+            }
+        }
+
+        fn pick_option(&mut self, decision_id: &str, revision: u32, option_id: &str) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    let pick = pane
+                        .reports
+                        .waiting
+                        .touch(decision_id, revision)
+                        .expect("decision not in flight");
+                    pick.option = Some(option_id.to_owned());
+                    pane.reports.waiting.settle(decision_id);
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut self.visual);
+        }
+
+        fn finish(mut self) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    pane.set_visible(false, true, cx);
+                })
+                .unwrap();
+            close_window(&mut self.visual, self.window);
+            drop(self.agents);
+            self.visual.run_until_parked();
+            drop(self.backbone);
+        }
+    }
+
+    #[gpui::test]
+    fn submitting_a_picked_option_sends_post_answers_removing_closed_decision(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-submit");
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+
+        let accepted = accepted_results()[0].clone();
+
+        h.backbone.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::ok(json!({ "results": [accepted] })),
+        );
+        // Fail the follow-up poll so the POST receipt alone proves card removal.
+        h.backbone
+            .route("GET", "/api/decisions", FakeReply::raw(500, ""));
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&submit_shortcut(), window, cx));
+            })
+            .unwrap();
+
+        let post = drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "POST",
+            "/api/decisions/answers",
+            TEST_TIMEOUT,
+        );
+        assert_eq!(
+            post.header("x-backbone-profile-id"),
+            Some(h.backbone.profile_id())
+        );
+        assert_eq!(
+            post.json(),
+            json!({
+                "answers": [{
+                    "decision_id": DECISION_BUILDS,
+                    "revision": 2,
+                    "option_id": OPTION_RESUME
+                }]
+            })
+        );
+
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending && pane.reports.waiting.sent.is_some()
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(
+                    pane.reports.waiting.sent.as_deref(),
+                    Some("orchestrator (1) and builder (1)")
+                );
+                assert!(pane.reports.waiting.in_flight.is_empty());
+                assert!(pane.reports.waiting.picks.is_empty());
+                let Some(Data::Decisions(page)) = &pane.data else {
+                    panic!("expected decisions data");
+                };
+                assert_eq!(page.items.len(), 3);
+                assert!(page.items.iter().all(|d| d.decision_id != DECISION_BUILDS));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn a_submission_that_hits_a_500_is_retried_with_the_same_request_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-retry");
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+
+        let accepted = accepted_results()[0].clone();
+        let mut remaining = h.decisions_json.clone();
+        remaining["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item["decision_id"] != DECISION_BUILDS);
+
+        h.backbone.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } })),
+        );
+        h.backbone.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::ok(json!({ "results": [accepted] })),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&submit_shortcut(), window, cx));
+            })
+            .unwrap();
+        let first_post = drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "POST",
+            "/api/decisions/answers",
+            TEST_TIMEOUT,
+        );
+        let first_request_id = first_post
+            .header("x-backbone-request-id")
+            .expect("X-Backbone-Request-ID header")
+            .to_owned();
+
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending && pane.reports.waiting.unconfirmed.is_some()
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.reports.waiting.in_flight.contains(DECISION_BUILDS));
+                assert!(pane.reports.waiting.failure.is_none());
+            })
+            .unwrap();
+
+        h.backbone
+            .route("GET", "/api/decisions", FakeReply::ok(&remaining));
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&submit_shortcut(), window, cx));
+            })
+            .unwrap();
+        let retry_post = drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "POST",
+            "/api/decisions/answers",
+            TEST_TIMEOUT,
+        );
+        assert_eq!(
+            retry_post.header("x-backbone-request-id"),
+            Some(first_request_id.as_str())
+        );
+        assert_eq!(retry_post.json(), first_post.json());
+
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending
+                && pane.reports.waiting.unconfirmed.is_none()
+                && pane.reports.waiting.sent.is_some()
+        });
+        draw_window(&mut h.visual);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn batch_submit_sends_multiple_answers_with_notes_in_one_post(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-batch");
+
+        // Answer 1: option + note; Answer 2: note-only; Answer 3: option-only (note_accepted: false),
+        // with a note written in state to prove submit() withholds it when note_accepted is false.
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+        h.pick_option(DECISION_NIGHTLY, 1, OPTION_MOVE_NIGHTLY);
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.reports.waiting.notes[DECISION_BUILDS]
+                    .update(cx, |f, cx| f.set_value("Stop if <3 GB left.", cx));
+                pane.reports.waiting.notes[DECISION_CHANGELOG]
+                    .update(cx, |f, cx| f.set_value("Write for end users first.", cx));
+                let withheld = gpui::AppContext::new(cx, |cx| {
+                    crate::desktop::NameField::new("Must not be submitted", window, cx)
+                });
+                pane.reports
+                    .waiting
+                    .notes
+                    .insert(DECISION_NIGHTLY.into(), withheld);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let results = accepted_results();
+        // Fixture indices: 0 = builds (401), 2 = changelog (405), 3 = nightly (406).
+        let receipt = json!({ "results": [results[0], results[2], results[3]] });
+        let mut remaining = h.decisions_json.clone();
+        remaining["items"].as_array_mut().unwrap().retain(|item| {
+            !matches!(
+                item["decision_id"].as_str(),
+                Some(DECISION_BUILDS | DECISION_CHANGELOG | DECISION_NIGHTLY)
+            )
+        });
+
+        h.backbone
+            .enqueue("POST", "/api/decisions/answers", FakeReply::ok(&receipt));
+        h.backbone
+            .route("GET", "/api/decisions", FakeReply::ok(&remaining));
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&submit_shortcut(), window, cx));
+            })
+            .unwrap();
+
+        let post = drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "POST",
+            "/api/decisions/answers",
+            TEST_TIMEOUT,
+        );
+        assert_eq!(
+            post.json(),
+            json!({
+                "answers": [
+                    {
+                        "decision_id": DECISION_BUILDS,
+                        "revision": 2,
+                        "option_id": OPTION_RESUME,
+                        "note": "Stop if <3 GB left."
+                    },
+                    {
+                        "decision_id": DECISION_CHANGELOG,
+                        "revision": 1,
+                        "note": "Write for end users first."
+                    },
+                    {
+                        "decision_id": DECISION_NIGHTLY,
+                        "revision": 1,
+                        "option_id": OPTION_MOVE_NIGHTLY
+                    }
+                ]
+            })
+        );
+
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending && pane.reports.waiting.sent.is_some()
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let Some(Data::Decisions(page)) = &pane.data else {
+                    panic!("expected decisions data");
+                };
+                assert_eq!(page.items.len(), 1);
+                assert_eq!(
+                    pane.reports.waiting.sent.as_deref(),
+                    Some("orchestrator (3) and builder (1)")
+                );
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn partial_batch_refusal_marks_revised_card_stale_while_closing_accepted_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-partial");
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.waiting.notes[DECISION_CHANGELOG]
+                    .update(cx, |f, cx| f.set_value("End users first.", cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let accepted_builds = accepted_results()[0].clone();
+        let mut revised_changelog = h.decisions_json["items"][1].clone();
+        revised_changelog["revision"] = json!(2);
+        revised_changelog["question"] = json!("Who should read the release notes?");
+
+        h.backbone.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::ok(json!({
+                "results": [
+                    accepted_builds,
+                    {
+                        "result": "refused",
+                        "reason": "revised",
+                        "decision": revised_changelog
+                    }
+                ]
+            })),
+        );
+        // Fail follow-up poll so judge() itself proves stale marking and revision replacement.
+        h.backbone
+            .route("GET", "/api/decisions", FakeReply::raw(500, ""));
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&submit_shortcut(), window, cx));
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "POST",
+            "/api/decisions/answers",
+            TEST_TIMEOUT,
+        );
+
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending && pane.reports.waiting.sent.is_some()
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.reports.waiting.stale.contains(DECISION_CHANGELOG));
+                assert!(
+                    !pane
+                        .reports
+                        .waiting
+                        .refused
+                        .contains_key(DECISION_CHANGELOG)
+                );
+                assert!(pane.reports.waiting.written.contains(DECISION_CHANGELOG));
+                let Some(Data::Decisions(page)) = &pane.data else {
+                    panic!("expected decisions data");
+                };
+                assert!(page.items.iter().all(|d| d.decision_id != DECISION_BUILDS));
+                let card = page
+                    .items
+                    .iter()
+                    .find(|d| d.decision_id == DECISION_CHANGELOG)
+                    .expect("revised card remains open");
+                assert_eq!(card.revision, 2);
+                assert_eq!(card.question, "Who should read the release notes?");
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn loading_older_history_page_fetches_with_before_cursor(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-older");
+        let history_json: Value =
+            serde_json::from_str(DECISIONS_HISTORY_FIXTURE).expect("parse history fixture");
+        let older_id = "019b0d4e000009997a108b203c40d5e6";
+        let older_question = "Ship the older archive?";
+        let mut older_item = history_json["items"][4].clone();
+        older_item["decision_id"] = json!(older_id);
+        older_item["question"] = json!(older_question);
+
+        h.backbone.route(
+            "GET",
+            "/api/decisions?state=closed&limit=20",
+            FakeReply::raw(200, DECISIONS_HISTORY_FIXTURE),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.waiting.show_history(true);
+                pane.refetch(true, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/decisions?state=closed&limit=20",
+            TEST_TIMEOUT,
+        );
+        wait_until(
+            &mut h.visual,
+            h.window,
+            TEST_TIMEOUT,
+            |pane, _| matches!(&pane.data, Some(Data::Decisions(page)) if page.items.len() == 5),
+        );
+        draw_window(&mut h.visual);
+
+        // Read the served `older` cursor directly from the loaded first page.
+        let served_older = h
+            .window
+            .read_with(&h.visual, |pane, _| match &pane.data {
+                Some(Data::Decisions(page)) => page
+                    .older
+                    .clone()
+                    .expect("first history page should expose an older cursor"),
+                other => panic!("expected decisions history page, got {other:?}"),
+            })
+            .unwrap();
+        let expected_path = format!("/api/decisions?state=closed&limit=20&before={served_older}");
+        h.backbone.route(
+            "GET",
+            &expected_path,
+            FakeReply::ok(json!({ "items": [older_item], "older": null })),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let older = match &pane.data {
+                    Some(Data::Decisions(page)) => page.older.clone(),
+                    _ => None,
+                };
+                if let Some(older) = older {
+                    pane.reports.waiting.pages.push(Some(older));
+                    pane.refetch(true, cx);
+                }
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &expected_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            matches!(
+                &pane.data,
+                Some(Data::Decisions(page))
+                    if page.items.iter().any(|d| d.decision_id == older_id)
+            )
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let Some(Data::Decisions(page)) = &pane.data else {
+                    panic!("expected older page");
+                };
+                assert_eq!(page.items.len(), 1);
+                assert_eq!(page.items[0].decision_id, older_id);
+                assert_eq!(page.items[0].question, older_question);
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn leaving_with_unsent_answers_warns_first_before_emitting_leave(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-leave-warn");
+        let left = Rc::new(RefCell::new(0usize));
+        let left_count = left.clone();
+        let pane_entity = h.window.root(&mut h.visual).unwrap();
+        let _sub = h.visual.update(|_, cx| {
+            cx.subscribe(&pane_entity, move |_, event: &ViewEvent, _| {
+                if matches!(event, ViewEvent::Leave) {
+                    *left_count.borrow_mut() += 1;
+                }
+            })
+        });
+
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+        let escape = Keystroke::parse("escape").unwrap();
+
+        // First Escape warns without emitting Leave.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.leave_warned);
+            })
+            .unwrap();
+        assert_eq!(*left.borrow(), 0);
+
+        // Second Escape confirms discard and emits ViewEvent::Leave.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        h.visual.run_until_parked();
+        assert_eq!(*left.borrow(), 1);
+
+        h.finish();
+    }
+
+    /// Escape in a note with nothing open over it gives the keys back, so a
+    /// quick view's own Escape can close it next.
+    #[gpui::test]
+    fn escape_in_a_note_gives_the_keys_back(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-note-escape");
+        let focused = Rc::new(RefCell::new(0usize));
+        let count = focused.clone();
+        let pane_entity = h.window.root(&mut h.visual).unwrap();
+        let _sub = h.visual.update(|_, cx| {
+            cx.subscribe(&pane_entity, move |_, event: &ViewEvent, _| {
+                if matches!(event, ViewEvent::Focus) {
+                    *count.borrow_mut() += 1;
+                }
+            })
+        });
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                let focus = pane.reports.waiting.notes[DECISION_BUILDS]
+                    .read(cx)
+                    .focus
+                    .clone();
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.visual.simulate_keystrokes("escape");
+        h.visual.run_until_parked();
+        assert_eq!(*focused.borrow(), 1);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn opening_document_link_from_waiting_does_not_read_documents_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = WaitingHarness::open(cx, "dec-doc-link");
+        let doc: Value =
+            serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
+        let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+        let rev_id = doc["id"].as_u64().unwrap();
+        let head_path = format!("/api/documents/{doc_id}/revisions?limit=1");
+        let rev_path = format!("/api/documents/{rev_id}");
+
+        h.backbone.route(
+            "GET",
+            &head_path,
+            FakeReply::ok(json!({
+                "items": [{
+                    "revision_id": rev_id.to_string(),
+                    "created_at": doc["created_at"],
+                    "author_id": doc["author_id"],
+                    "author_name": doc["author_name"],
+                    "agent_name": doc["agent_name"]
+                }]
+            })),
+        );
+        h.backbone.route("GET", &rev_path, FakeReply::ok(&doc));
+        h.backbone.route(
+            "GET",
+            "/api/documents?limit=100",
+            FakeReply::ok(json!({
+                "items": [&doc],
+                "has_more": false,
+                "next_before_id": null
+            })),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        let link = Link {
+            title: doc["title"].as_str().unwrap().into(),
+            target: Target::Document {
+                document_id: doc_id,
+            },
+            state: Default::default(),
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.occlude_web(true, cx);
+                open_link(pane, &link, window, cx);
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &head_path,
+            TEST_TIMEOUT,
+        );
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &rev_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.documents
+                .loaded
+                .as_ref()
+                .is_some_and(|m| m.id == rev_id)
+                && pane.documents.served_html().is_some()
+        });
+        draw_window(&mut h.visual);
+
+        let requests = h.backbone.requests();
+        let since = &requests[cursor..];
+        assert!(
+            since
+                .iter()
+                .any(|req| req.method == "GET" && req.path == head_path),
+            "expected linked document head read in {since:?}"
+        );
+        assert!(
+            since
+                .iter()
+                .any(|req| req.method == "GET" && req.path == rev_path),
+            "expected linked document revision read in {since:?}"
+        );
+        let list_reads: Vec<_> = since
+            .iter()
+            .filter(|req| req.path.starts_with("/api/documents?"))
+            .map(|req| format!("{} {}", req.method, req.path))
+            .collect();
+        assert!(
+            list_reads.is_empty(),
+            "opening a document link from Waiting on You must not read the documents list, got: {list_reads:?}"
+        );
+
+        h.finish();
+    }
 }

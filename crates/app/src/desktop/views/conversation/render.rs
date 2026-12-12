@@ -5,14 +5,18 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
-use super::super::{clock::Local, markdown, selection};
+use super::super::{
+    clock::{Local, epoch},
+    markdown, selection,
+};
 use super::{
-    Conversation, Delivery, Redelivery, Via, at_latest, epoch, folded, images,
-    should_defer_mark_read, stored_spinner_id,
+    Conversation, Delivery, Redelivery, Via, at_latest, folded, images, should_defer_mark_read,
+    stored_spinner_id,
 };
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    notes::NoteDrag,
     settings,
 };
 
@@ -117,8 +121,10 @@ impl Conversation {
         self.needs_recipient() && self.recipient.is_none()
     }
 
-    /// The closed conversation: a pill that opens it.
-    pub(super) fn pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The word that opens and closes the conversation, which its reader
+    /// places at the end of its toolbar or header: floating over the reader
+    /// would cover the reader's own controls, or a document's system view.
+    pub fn toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let agent = self.agent();
         let unread = self
             .stored
@@ -137,28 +143,20 @@ impl Conversation {
         } else {
             String::new()
         };
+        let label = match (self.open, self.unchosen()) {
+            (true, _) => "Minimize the conversation".to_owned(),
+            (false, true) => format!("Open the conversation{said}"),
+            (false, false) => format!("Open the conversation with {agent}{said}"),
+        };
         let button = div()
             .id("conversation-open")
             .role(gpui::accesskit::Role::Button)
-            .aria_label(if self.unchosen() {
-                "Open the conversation".to_owned()
-            } else {
-                format!("Open the conversation with {agent}{said}")
-            })
+            .aria_label(label)
+            .aria_expanded(self.open)
+            // Not focusable: a press would take the reader's keys, and C
+            // opens and closes it from the keyboard.
             .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
-        if self.unchosen() {
-            ui::conversation_pill(button, "", "Ask", unread, state)
-        } else {
-            ui::conversation_pill(button, &agent, agent.clone(), unread, state)
-        }
-        .into_any_element()
-    }
-
-    /// The closed conversation's pill, which its reader places at the end of
-    /// its toolbar or header: floating over the reader would cover the
-    /// reader's own controls, or a document's system view.
-    pub fn collapsed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (!self.open).then(|| self.pill(cx))
+        ui::conversation_toggle(button, self.open, unread, state).into_any_element()
     }
 
     /// With nobody responsible, the agents the person can ask, one chosen.
@@ -364,7 +362,7 @@ impl Conversation {
     /// Backbone's entries in order, with the "new" divider and day dividers.
     pub(super) fn entries(
         &self,
-        now: Option<Local>,
+        now: Local,
         day: &mut Option<Local>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -425,7 +423,7 @@ impl Conversation {
         let mut seen_stored_ids: HashMap<u64, usize> = HashMap::new();
         for (at, entry) in entries.iter().enumerate() {
             let local = epoch(&entry.created_at).and_then(Local::at);
-            if let (Some(local), Some(now)) = (local, now)
+            if let Some(local) = local
                 && day.is_none_or(|day| !day.same_day(&local))
             {
                 out.push(ui::thread_divider(local.day_name(&now), false).into_any_element());
@@ -713,7 +711,7 @@ impl Conversation {
                 continue;
             }
             let local = Local::at(message.at);
-            if let (Some(local), Some(now)) = (local, now)
+            if let Some(local) = local
                 && day.is_none_or(|day| !day.same_day(&local))
             {
                 thread = thread.child(ui::thread_divider(local.day_name(&now), false));
@@ -870,50 +868,26 @@ impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Drawn after the view holding it, so it keeps its own day labels.
         super::super::Clock::begin();
-        let drawn = self.panel(None, window, cx).into_any_element();
+        let drawn = self.panel(window, cx).into_any_element();
         self.clock.end(self.visible.clone(), cx);
         drawn
     }
 }
 
 impl Conversation {
-    /// Draw the shared thread and composer with the reader's selected context.
-    pub fn panel(
-        &mut self,
-        context: Option<AnyElement>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Draw the shared thread and composer.
+    pub fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
-        let t = tokens();
+        // Its reader places the button that opens it: see `toggle_button`.
         if !self.open {
-            return match context {
-                // The context keeps its card; the pill sits beside it.
-                Some(context) => ui::conversation_panel()
-                    .child(
-                        ui::conversation_card()
-                            .flex_row()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(context),
-                            )
-                            .child(div().flex_shrink_0().p(px(t.space.s8)).child(self.pill(cx))),
-                    )
-                    .into_any_element(),
-                // Its reader places the pill: see `collapsed`.
-                None => div().into_any_element(),
-            };
+            return div().into_any_element();
         }
+        let t = tokens();
         let can_send = self.can_send(cx);
         self.presented_draft = (self.draft(cx).is_empty(), can_send);
         self.forget_images(window);
@@ -982,16 +956,15 @@ impl Conversation {
         let card = ui::conversation_card()
             .child(ui::conversation_header(
                 if self.unchosen() { "" } else { &agent },
-                agent.clone(),
+                self.about,
                 status,
-                ui::icon_button("conversation-close", "minus")
+                ui::icon_button("conversation-close", "chevron-down")
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Minimize conversation")
                     .on_click(
                         cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
                     ),
             ))
-            .children(context)
             .child(loop {
                 // As in a reader: a block that changed after earlier ones
                 // were drawn clears the selection, so draw them again.
@@ -1052,6 +1025,18 @@ impl Conversation {
             ));
         let viewer = self.viewer(window, cx);
         ui::conversation_panel()
+            .on_drop(cx.listener(Self::drop_images))
+            .on_drag_move(cx.listener(
+                |conversation, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                    let at = event.event.position;
+                    let over = !conversation.blocked && event.bounds.contains(&at);
+                    event
+                        .drag(cx)
+                        .clone()
+                        .over_input(cx.entity_id(), over, at, cx);
+                },
+            ))
+            .on_drop(cx.listener(Self::drop_note))
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.

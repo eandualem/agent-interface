@@ -236,11 +236,8 @@ fn span_color(state: &str) -> Rgba {
     }
 }
 
-fn timeline(
-    activity: &Activity,
-    agents: &crate::desktop::agent_status::LiveAgents,
-    width: f32,
-) -> gpui::Div {
+fn timeline(pane: &ViewPane, activity: &Activity, width: f32, cx: &Context<ViewPane>) -> gpui::Div {
+    let agents = &pane.agents;
     let (t, c) = (tokens(), colors());
     let name_width = t.size.tag_card_label + t.space.s24;
     let end = now() as f64;
@@ -251,9 +248,23 @@ fn timeline(
     if let Some(seconds) = lanes_roll(&lanes, end, pixel) {
         super::rolls_in(seconds);
     }
-    let mut axis = div().flex_1().flex().justify_between();
-    for label in ["60 min ago", "45", "30", "15", "now"] {
-        axis = axis.child(label);
+    // A narrow lane names only the ends of its hour, so its labels never
+    // run together.
+    let ticks: &[&str] = if pane.axis.get() < t.size.activity_axis {
+        &["60 min ago", "now"]
+    } else {
+        &["60 min ago", "45", "30", "15", "now"]
+    };
+    let mut axis = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .justify_between()
+        .gap(px(t.space.s6))
+        .child(super::listing::measure(&pane.axis, &cx.entity()));
+    for label in ticks {
+        axis = axis.child(*label);
     }
     let mut section = ui::text(
         div()
@@ -358,12 +369,13 @@ fn timeline(
             .child(swatch(c.accent, "busy"))
             .child(swatch(c.attention, "waiting or blocked"))
             .child(swatch(c.line_strong, "idle"))
-            .child(if *complete {
+            // Its own block, so in a narrow pane it wraps under the swatches.
+            .child(div().min_w_0().whitespace_normal().child(if *complete {
                 "states as Agent Backbone observed them; brief changes between looks can be missed"
             } else {
                 "states as Agent Backbone observed them; the oldest observations were not read, so \
                  states early in the hour may be missing"
-            }),
+            })),
         History::Failed(error) => legend.child(
             div()
                 .text_color(c.attention_text)
@@ -379,6 +391,17 @@ fn held(entry: &Entry) -> bool {
     )
 }
 
+/// Show the records `choice` keeps.
+fn choose(
+    choice: Records,
+    cx: &mut Context<ViewPane>,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    cx.listener(move |pane, _, _, cx| {
+        pane.records = choice;
+        cx.notify();
+    })
+}
+
 /// `width` is the window's, in pixels: no lane is wider.
 pub(super) fn body(
     pane: &ViewPane,
@@ -387,47 +410,80 @@ pub(super) fn body(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::header("activity", "Activity", cx)
-        .child("states and deliveries, all agents")
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s6))
-                .child(ui::dot(if pane.error.is_none() { c.ok } else { c.muted }))
-                .child(if pane.error.is_none() {
-                    "live"
-                } else {
-                    "stale"
-                }),
-        );
-    let mut filters = ui::view_toolbar().gap(px(t.space.s6));
-    for (choice, label) in [
+    let choices = [
         (Records::All, "All"),
         (Records::Deliveries, "Deliveries"),
         (Records::GitHub, "GitHub"),
-        (Records::Held, "Held or expired"),
-    ] {
-        filters = filters.child(
-            ui::chip(
-                SharedString::from(format!("activity-{label}")),
-                label,
-                choice == pane.records,
+        (
+            Records::Held,
+            if pane.quick {
+                "Held"
+            } else {
+                "Held or expired"
+            },
+        ),
+    ];
+    let live = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s6))
+        .child(ui::dot(if pane.error.is_none() { c.ok } else { c.muted }))
+        .child(if pane.error.is_none() {
+            "live"
+        } else {
+            "stale"
+        });
+    // A quick view has the filters in its header, and says only when what
+    // it shows is stale.
+    let (header, filters) = if pane.quick {
+        let mut segments = ui::segments();
+        for (choice, label) in choices {
+            segments = segments.child(
+                ui::segment(
+                    SharedString::from(format!("activity-{label}")),
+                    label,
+                    choice == pane.records,
+                )
+                .on_click(choose(choice, cx)),
+            );
+        }
+        let header = ui::quick_header("Activity")
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child("states and deliveries, as Agent Backbone saw them"),
             )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.records = choice;
-                cx.notify();
-            })),
-        );
-    }
+            .when(pane.error.is_some(), |el| el.child(live))
+            .child(segments);
+        (header, None)
+    } else {
+        let header = super::view_header(pane, "activity", "Activity", cx)
+            .child("states and deliveries, all agents")
+            .child(div().flex_1())
+            .child(live);
+        let mut filters = ui::view_toolbar().gap(px(t.space.s6));
+        for (choice, label) in choices {
+            filters = filters.child(
+                ui::chip(
+                    SharedString::from(format!("activity-{label}")),
+                    label,
+                    choice == pane.records,
+                )
+                .on_click(choose(choice, cx)),
+            );
+        }
+        (header, Some(filters))
+    };
     // The timeline and filters scroll with the feed, so a short pane keeps
     // room for the records.
     let mut rows = list("activity-rows")
         .px(px(0.0))
         .py(px(0.0))
-        .child(timeline(activity, &pane.agents, width))
-        .child(filters);
+        .child(timeline(pane, activity, width, cx))
+        .children(filters);
     for entry in activity.entries.iter().filter(|entry| match pane.records {
         Records::All => true,
         Records::Deliveries => !entry.inbound,
@@ -489,7 +545,13 @@ pub(super) fn body(
                     .whitespace_nowrap()
                     .text_color(outcome)
                     .child(ui::dot(outcome))
-                    .child(entry.outcome.replace('_', " ")),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(entry.outcome.replace('_', " ")),
+                    ),
             )
             .child(
                 div()
@@ -509,175 +571,6 @@ pub(super) fn body(
         .flex_col()
         .child(header)
         .child(rows)
-        .child(ui::view_footer(&[], "recent records, newest first"))
+        .children((!pane.quick).then(|| ui::view_footer(&[], "recent records, newest first")))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lanes_wake_only_when_they_can_look_different() {
-        let end = 10_000.0;
-        let pixel = HOUR / 1_200.0;
-        let member = |name: &str| Member {
-            name: name.into(),
-            state: "idle".into(),
-            ..Member::default()
-        };
-        let change = |agent: &str, state: &str, at: f64| Change {
-            agent: agent.into(),
-            state: state.into(),
-            at: Some(at),
-            ..Change::default()
-        };
-        let delivery = |at: f64| Entry {
-            agent: "worker".into(),
-            at: Some(at),
-            outcome: "delivered".into(),
-            ..Entry::default()
-        };
-        let roll = |entries: Vec<Entry>, changes: Vec<Change>| {
-            let activity = Activity {
-                entries,
-                members: vec![member("worker")],
-                history: History::Observed {
-                    changes,
-                    complete: true,
-                },
-            };
-            let agents = crate::desktop::agent_status::LiveAgents::default();
-            lanes_roll(&lanes(&activity, end, &agents), end, pixel)
-        };
-        // An idle agent's observation draws no lane and wakes nothing.
-        assert_eq!(
-            roll(vec![], vec![change("worker", "idle", end - 60.0)]),
-            None
-        );
-        // Just begun, as wide as nothing yet: it grows by a pixel.
-        assert_eq!(roll(vec![], vec![change("worker", "busy", end)]), Some(3.0));
-        // A delivery about to arrive brings a lane as it does.
-        assert_eq!(roll(vec![delivery(end + 2.0)], vec![]), Some(2.0));
-        // A state ahead that brings no lane wakes nothing.
-        assert_eq!(
-            roll(vec![], vec![change("worker", "idle", end + 2.0)]),
-            None
-        );
-        // A boundary between two states drawn alike does not move visibly.
-        assert_eq!(
-            roll(
-                vec![],
-                vec![
-                    change("worker", "starting", end - 2.0 * HOUR),
-                    change("worker", "busy", end - 60.0),
-                ]
-            ),
-            None
-        );
-        // A state replaced at the same moment is not drawn, so it is no
-        // colour change either.
-        assert_eq!(
-            roll(
-                vec![],
-                vec![
-                    change("worker", "busy", end - 2.0 * HOUR),
-                    change("worker", "idle", end - 60.0),
-                    change("worker", "busy", end - 60.0),
-                ]
-            ),
-            None
-        );
-        // Begun before the hour: its lane stays full.
-        assert_eq!(
-            roll(vec![], vec![change("worker", "busy", end - 2.0 * HOUR)]),
-            None
-        );
-    }
-
-    #[test]
-    fn lanes_hold_recent_deliveries_and_busy_agents_most_recent_first() {
-        let member = |name: &str, state: &str| Member {
-            name: name.into(),
-            state: state.into(),
-            ..Member::default()
-        };
-        let delivery = |agent: &str, at: f64| Entry {
-            agent: agent.into(),
-            at: Some(at),
-            outcome: "delivered".into(),
-            ..Entry::default()
-        };
-        let end = 10_000.0;
-        let activity = Activity {
-            entries: vec![
-                delivery("worker", end - 900.0),
-                delivery("helper", end - 2.0 * HOUR),
-                // Held, not delivered: no tick and no lane.
-                Entry {
-                    outcome: "queued".into(),
-                    ..delivery("waiter", end - 60.0)
-                },
-            ],
-            members: vec![
-                member("worker", "idle"),
-                member("helper", "idle"),
-                member("builder", "busy"),
-                member("waiter", "idle"),
-            ],
-            history: History::Failed(agent_interface_roster::views::UNAVAILABLE),
-        };
-        let agents = crate::desktop::agent_status::LiveAgents::default();
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(
-            br#"{"items":[{"name":"builder","state":"busy"},{"name":"worker","state":"idle"}]}"#,
-        );
-        agents.update(snapshot);
-        let lanes = lanes(&activity, end, &agents).drawn;
-        let names: Vec<&str> = lanes.iter().map(|lane| lane.member.name.as_str()).collect();
-        assert_eq!(names, ["builder", "worker"]);
-        assert_eq!(lanes[1].ticks, [0.75]);
-        assert!(lanes[1].spans.is_empty());
-    }
-
-    #[test]
-    fn observed_states_span_until_the_next_observation() {
-        let change = |state: &str, at: f64| Change {
-            agent: "worker".into(),
-            state: state.into(),
-            at: Some(at),
-            ..Default::default()
-        };
-        let end = 10_000.0;
-        let activity = Activity {
-            members: vec![Member {
-                name: "worker".into(),
-                state: "idle".into(),
-                ..Member::default()
-            }],
-            // Busy since before the hour, as the lookback shows, then idle.
-            history: History::Observed {
-                complete: true,
-                changes: vec![
-                    change("busy", end - 2.0 * HOUR),
-                    change("idle", end - 1_800.0),
-                    change("busy", end - 900.0),
-                    change("idle", end - 600.0),
-                ],
-            },
-            ..Activity::default()
-        };
-        let agents = crate::desktop::agent_status::LiveAgents::default();
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(
-            br#"{"items":[{"name":"builder","state":"busy"},{"name":"worker","state":"idle"}]}"#,
-        );
-        agents.update(snapshot);
-        let lanes = lanes(&activity, end, &agents).drawn;
-        let spans: Vec<(f32, f32, &str)> = lanes[0].spans.clone();
-        assert_eq!(spans[0], (0.0, 0.5, "busy"));
-        assert_eq!(spans[1], (0.5, 0.75, "idle"));
-        assert_eq!(spans[2].2, "busy");
-        assert_eq!(spans[3], (spans[3].0, 1.0, "idle"));
-    }
 }

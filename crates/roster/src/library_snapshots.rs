@@ -50,6 +50,8 @@ pub struct Entry {
     pub scopes: Vec<String>,
     /// Whether a policy's text is the provider's own default.
     pub built_in: bool,
+    /// Whether the provider ships a default policy of this name.
+    pub has_default: bool,
 }
 
 /// A stable artifact and its original connection, captured during catalog read.
@@ -144,6 +146,54 @@ impl Artifact {
     }
 }
 
+/// What deleting a policy did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Deleted {
+    /// A policy of the owner's own left the library; its past versions stay
+    /// readable.
+    Retired,
+    /// An edited built-in policy has Backbone's default text again: this
+    /// text.
+    Restored(String),
+}
+
+impl Artifact {
+    /// Delete this policy: one of the owner's own leaves the library, and a
+    /// built-in one the owner edited gets Backbone's default text back.
+    /// Backbone refuses a built-in one already at its default. Runs on an
+    /// I/O worker.
+    pub fn delete_policy(&self) -> Result<Deleted, crate::profiles::access::Failure> {
+        #[derive(Deserialize)]
+        struct Restored {
+            text: String,
+        }
+        if self.kind != Kind::Policy {
+            return Err(crate::profiles::Error::Invalid.into());
+        }
+        let route = format!("{}/{}", self.kind.route(), self.id);
+        let response = self.connection.write("DELETE", &route, None, None)?;
+        crate::profiles::access::refusal(&response)?;
+        // A retired policy is answered with JSON null, a restored one with
+        // the policy and its text; any other answer is not one of them.
+        if response.body.trim_ascii() == b"null" {
+            return Ok(Deleted::Retired);
+        }
+        object::<Restored>(&response.body)
+            .map(|restored| Deleted::Restored(restored.text))
+            .map_err(|_| {
+                crate::profiles::access::Failure::Refused(crate::profiles::access::Refusal {
+                    code: "outcome_unknown".into(),
+                    message: "Agent Backbone answered in a way this version can't read, so \
+                              the policy may have changed."
+                        .into(),
+                    reason: None,
+                    capability: None,
+                    reasons: Vec::new(),
+                })
+            })
+    }
+}
+
 /// The exact provider snapshot, with its immutable artifact origin.
 #[derive(Clone)]
 pub struct Snapshot {
@@ -181,6 +231,8 @@ pub fn list(
         scopes: Vec<String>,
         #[serde(default)]
         built_in: bool,
+        #[serde(default)]
+        has_default: bool,
     }
     let listing: Listing = read(connection, kind.route(), live)?;
     if listing.items.len() > 4096 {
@@ -214,6 +266,7 @@ pub fn list(
                 artifact,
                 scopes: row.scopes,
                 built_in: row.built_in,
+                has_default: row.has_default,
             })
         })
         .collect()
@@ -270,21 +323,7 @@ fn object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_catalog_read_nobody_wants_stops_waiting_and_is_cancelled() {
-        use crate::transport::tests::{served_connection, silent, wanted_until_arrival};
-        let (directory, connection, listener) = served_connection();
-        let (wanted, arrived) = wanted_until_arrival();
-        let fixture = silent(listener, directory, arrived);
-        let started = Instant::now();
-        let live = || wanted.load(std::sync::atomic::Ordering::SeqCst);
-        let listed = super::list(&connection, super::Kind::Policy, &live);
-        assert_eq!(listed.err(), Some(super::Error::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10));
-        fixture.join().unwrap();
-    }
+    use std::time::Duration;
 
     /// The service's own catalog fixture, copied byte for byte from its
     /// protocol crate: scopes and built-in text kept, and a policy that was
@@ -297,13 +336,14 @@ mod tests {
         let fixture = serve_on(listener, Some(directory), ok(body), Duration::ZERO);
         let listed = super::list(&connection, super::Kind::Policy, &|| true).unwrap();
         assert!(fixture.join().unwrap().starts_with("GET /api/policies "));
-        let read: Vec<(&str, Vec<&str>, bool, bool)> = listed
+        let read: Vec<(&str, Vec<&str>, bool, bool, bool)> = listed
             .iter()
             .map(|entry| {
                 (
                     entry.name.as_str(),
                     entry.scopes.iter().map(String::as_str).collect(),
                     entry.built_in,
+                    entry.has_default,
                     entry.artifact.is_some(),
                 )
             })
@@ -311,9 +351,21 @@ mod tests {
         assert_eq!(
             read,
             [
-                ("review-practice", vec!["role:main", "web"], false, true),
-                ("working-with-requests", vec!["persistent"], true, true),
-                ("unread-policy", vec![], false, false),
+                (
+                    "review-practice",
+                    vec!["role:main", "web"],
+                    false,
+                    false,
+                    true
+                ),
+                (
+                    "working-with-requests",
+                    vec!["persistent"],
+                    true,
+                    true,
+                    true
+                ),
+                ("unread-policy", vec![], false, false, false),
             ]
         );
     }

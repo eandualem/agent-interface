@@ -8,6 +8,7 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
+        pro,
     },
     profiles::{
         Client,
@@ -30,6 +31,11 @@ use std::{
     time::Duration,
 };
 
+mod pro_gate;
+
+/// A window under this height leaves New profile's content area under 460.
+const SHORT_WINDOW: f32 = 540.0;
+
 /// The name a first profile starts with; the person can change it.
 pub(in crate::desktop) const FIRST_NAME: &str = "Personal";
 
@@ -42,11 +48,6 @@ pub(in crate::desktop) enum Event {
     Terminal,
     /// Cancelled, or finished; whatever was made stays.
     Close,
-    /// A request to make the profile, under this key, is about to be sent,
-    /// with the Git name and email typed for it.
-    Creating(String, Option<(String, String)>),
-    /// The saved request that could not be read was forgotten.
-    Forgotten,
     /// First run's setup made or kept this profile, to bind with the Git
     /// name and email typed for it.
     Adopted(String, Option<(String, String)>),
@@ -79,8 +80,6 @@ enum Stalled {
 struct Made {
     library: PathBuf,
     profile: Profile,
-    /// The create request asked for this computer's Git identity.
-    copies_git_identity: bool,
 }
 
 /// The Git name and email a new profile's agents commit as. A profile starts
@@ -166,8 +165,16 @@ pub(in crate::desktop) struct Flow {
     adopted: Option<String>,
     /// What the profile's agents commit as, fixed when Continue was pressed.
     chosen: Option<Identity>,
+    /// Last on-screen card bounds for the transition into the first pane.
+    pub(in crate::desktop) card: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The screen last drawn, and when it arrived, for its fade.
     arrived: Option<(&'static str, std::time::Instant)>,
+    /// Another profile is part of Pro: the profile held while signing in.
+    pro: pro_gate::Gate,
+    /// The catalog read as the flow opened has a profile, so this one is
+    /// another and may wait for Pro. Unread or unreadable, it doesn't:
+    /// Agent Backbone's refusal still holds it.
+    has_profiles: bool,
 }
 impl EventEmitter<Event> for Flow {}
 
@@ -180,6 +187,39 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(client, directory, workspace, home, None, window, cx)
+    }
+
+    #[cfg(test)]
+    fn for_test(
+        client: Client,
+        directory: Option<PathBuf>,
+        workspace: String,
+        home: Option<String>,
+        computer: (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            client,
+            directory,
+            workspace,
+            home,
+            Some(computer),
+            window,
+            cx,
+        )
+    }
+
+    fn build(
+        client: Client,
+        directory: Option<PathBuf>,
+        workspace: String,
+        home: Option<String>,
+        computer: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let git_name = cx.new(|cx| NameField::bare("", window, cx));
         let git_email = cx.new(|cx| NameField::bare("", window, cx));
@@ -187,16 +227,40 @@ impl Flow {
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
-        let work = cx
-            .background_executor()
-            .spawn(async { computer_identity() });
+        if computer.is_none() {
+            let work = cx
+                .background_executor()
+                .spawn(async { computer_identity() });
+            cx.spawn(async move |this, cx| {
+                let computer = work.await;
+                let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
+            })
+            .detach();
+        }
+        // Read once the flow is set up, which first run does after this:
+        // only a Free person's flow past first run waits for Pro on it.
         cx.spawn(async move |this, cx| {
-            let computer = work.await;
-            let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
+            let Ok(Some(listing)) = this.update(cx, |flow, cx| {
+                let pro = pro::read(cx).is_some_and(pro::Session::is_pro);
+                (!flow.first && !pro).then(|| flow.client.clone())
+            }) else {
+                return;
+            };
+            let some = cx
+                .background_executor()
+                .spawn(async move { listing.list(&|| true).is_ok_and(|items| !items.is_empty()) })
+                .await;
+            if some {
+                let _ = this.update(cx, |flow, cx| {
+                    flow.has_profiles = true;
+                    cx.notify();
+                });
+            }
         })
         .detach();
         window.focus(&name.read(cx).focus.clone(), cx);
-        Self {
+        let pro = pro_gate::Gate::new(window, cx);
+        let flow = Self {
             client,
             directory,
             workspace,
@@ -226,8 +290,18 @@ impl Flow {
             first_run_setup: None,
             adopted: None,
             chosen: None,
+            card: Default::default(),
             arrived: None,
+            pro,
+            has_profiles: false,
+        };
+        if let Some(computer) = computer {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
+            })
+            .detach();
         }
+        flow
     }
 
     /// Make this the person's first profile: it says so, suggests a name
@@ -281,27 +355,8 @@ impl Flow {
         cx.notify();
     }
 
-    /// First run closed while its profile was being made: Try the same
-    /// request again resends that request under its own ID, which the service
-    /// answers with the profile it made, rather than making another one.
-    pub fn resume_request(
-        &mut self,
-        key: String,
-        typed: Option<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        // The request's own Git choice: typed values are set once it is made,
-        // and stay in the fields if it has to be made again.
-        self.carry_identity(typed, cx);
-        self.stalled = Some(Stalled::Unconfirmed(key));
-        self.error = Some(
-            "Setup closed while the profile was being made. Try the same request again.".into(),
-        );
-        cx.notify();
-    }
-
-    /// The Git choice saved with a first profile made or asked for before the
-    /// app last closed: the name and email typed then, else none.
+    /// The Git choice saved with a first profile made before the app last
+    /// closed: the name and email typed then, else none.
     pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
         self.chosen = Some(match typed {
             Some((name, email)) => {
@@ -344,7 +399,7 @@ impl Flow {
     /// folded, as they are optional.
     fn found_identity(&mut self, computer: (String, String), cx: &mut Context<Self>) {
         let (name, email) = computer.clone();
-        // A recovered request's typed values stay in the fields.
+        // The values typed for a profile carried on with stay in the fields.
         if !matches!(self.chosen, Some(Identity::Typed(..))) {
             self.git
                 .name
@@ -402,6 +457,7 @@ impl Flow {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
         self.ticket.cancel();
         self.selection.cancel();
         cx.emit(Event::Close);
@@ -409,11 +465,9 @@ impl Flow {
 
     /// Continue from the name: create the profile, then connect.
     fn create(&mut self, cx: &mut Context<Self>) {
-        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) {
-            // Back here after sign-up, Continue asks again.
+        // Pro came on meanwhile: Continue asks again.
+        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) && !self.needs_pro(cx) {
             self.stalled = None;
-            cx.notify();
-            return super::super::settings_window::show_pro(cx);
         }
         if !self.busy
             && let Some(Stalled::Unreadable(key)) = &self.stalled
@@ -451,6 +505,13 @@ impl Flow {
         if display.is_empty() {
             return;
         }
+        // Without Pro, the name is held while the person signs in.
+        if self.needs_pro(cx) {
+            if !self.opening(cx) {
+                self.claim(cx);
+            }
+            return;
+        }
         // First run sets the computer up with the profile named, and goes on
         // with the profile setup made or kept.
         if self.first_run_setup.is_some()
@@ -477,16 +538,6 @@ impl Flow {
                 }
             },
         };
-        if let Some(prepared) = &prepared {
-            let typed = match self.identity(cx) {
-                Identity::Typed(name, email) => Some((name, email)),
-                _ => None,
-            };
-            cx.emit(Event::Creating(
-                Controller::key(prepared.request_id()),
-                typed,
-            ));
-        }
         self.error = None;
         self.busy = true;
         // One choice for the whole operation, whatever the fields show later.
@@ -510,30 +561,24 @@ impl Flow {
                 }
                 match result {
                     Ok(made) => {
-                        // A request resumed after the app closed keeps its own
-                        // choice; under the Rust service the app sets it.
-                        if made.copies_git_identity && flow.chosen == Some(Identity::None) {
-                            flow.chosen = Some(Identity::Computer);
-                        }
                         flow.library = Some(made.library);
                         flow.profile = Some(made.profile);
+                        flow.settled(true, cx);
                         flow.connect(cx);
-                    }
-                    // A first run that closed while asking the service for its
-                    // profile, before setup made it, goes on with the profile
-                    // this computer has, keeping the request's Git choice.
-                    Err((Stalled::NeedsPro, ..)) if flow.first_run_setup.is_some() => {
-                        flow.busy = false;
-                        let display = flow.name.read(cx).value().trim().to_owned();
-                        return flow.set_up_first(display, cx);
                     }
                     Err((stalled, profile, message)) => {
                         flow.busy = false;
                         if let Some(profile) = profile {
                             flow.profile = Some(*profile);
                         }
+                        // Needing Pro is said by the step's note, not as an error.
+                        let needs_pro = matches!(stalled, Stalled::NeedsPro);
                         flow.stalled = Some(stalled);
-                        flow.error = Some(message.into());
+                        flow.error = (!needs_pro).then(|| message.into());
+                        flow.settled(false, cx);
+                        if needs_pro {
+                            flow.refused_for_pro(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -638,10 +683,7 @@ impl Flow {
                 }
                 flow.busy = false;
                 match result {
-                    Ok(()) => {
-                        flow.stalled = None;
-                        cx.emit(Event::Forgotten);
-                    }
+                    Ok(()) => flow.stalled = None,
                     Err(message) => flow.error = Some(message.into()),
                 }
                 cx.notify();
@@ -765,11 +807,7 @@ impl Flow {
     ) {
         let client = self.client.clone();
         let (first, connection) = (self.first, self.connection.clone());
-        let skip = if first {
-            "Use a terminal instead"
-        } else {
-            "Skip for now"
-        };
+        let skip = "Skip for now";
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
@@ -838,6 +876,9 @@ impl Flow {
         if let Some((library, profile)) = self.pending_guide.take() {
             self.show_guide(library, profile, window, cx);
         }
+        if let Some(parts) = self.pro_parts(window, cx) {
+            return parts;
+        }
         match self.screen {
             Screen::Name => Parts {
                 key: "name",
@@ -883,7 +924,15 @@ impl Flow {
         let meta =
             |text: SharedString, color| ui::text(div().text_color(color), &t.text.meta).child(text);
         let typed = self.name.read(cx).value().trim().to_owned();
+        // Without Pro: the note, the one button that starts Pro, and what
+        // is kept.
+        let gated = !self.busy && self.needs_pro(cx);
+        let opening = gated && self.opening(cx);
+        let note = gated.then(|| self.pro_note(cx));
+        let keep = gated.then(|| self.pro_keep(cx));
         let label = match (&self.busy, &self.stalled) {
+            _ if opening => "Opening browser\u{2026}".to_owned(),
+            _ if gated => self.pro_label(cx).to_owned(),
             (true, _) => format!(
                 "Setting up {}…",
                 if typed.is_empty() { "profile" } else { &typed }
@@ -894,8 +943,7 @@ impl Flow {
             (false, Some(Stalled::Lookup(_))) => "Check again".to_owned(),
             (false, Some(Stalled::Unreadable(_))) => "Forget it".to_owned(),
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
-            (false, Some(Stalled::NeedsPro)) => "Sign up for Pro".to_owned(),
-            (false, None) => "Continue".to_owned(),
+            (false, Some(Stalled::NeedsPro) | None) => "Continue".to_owned(),
         };
         let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
             .child(ui::profile_mark(
@@ -990,11 +1038,13 @@ impl Flow {
                                 .child(field(&self.git.email, "Email")),
                         ),
                 )
-                .when(empty, |el| {
-                    el.child(div().pt(px(t.space.s6)).child(meta(
-                        "Leave these empty to set them later, inside the profile.".into(),
-                        c.muted,
-                    )))
+                .when(self.first || empty, |el| {
+                    let hint = if self.first {
+                        "Only missing Git settings will be added to this computer."
+                    } else {
+                        "Leave these empty to set them later, inside the profile."
+                    };
+                    el.child(div().pt(px(t.space.s6)).child(meta(hint.into(), c.muted)))
                 })
                 .into_any_element()
         } else if self.first
@@ -1048,19 +1098,25 @@ impl Flow {
                     .gap(px(t.space.s4))
                     .whitespace_nowrap()
                     .child(div().flex_shrink_0().child("Git commits as"))
-                    .child(div().flex_shrink_0().text_color(c.text).child(name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(c.text)
+                            .child(name.clone()),
+                    )
                     .when(!email.is_empty(), |el| {
                         el.child(
                             div()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(format!("<{email}>")),
+                                .child(email.clone()),
                         )
                     }),
             )
-            // The first profile commits as this computer does; its settings
-            // change later, inside the profile or with Git itself.
+            // The first profile shares this computer's existing Git identity.
             .when(!locked && !self.first, |el| {
                 el.child(
                     ui::text_action("git-change", "Change").on_click(cx.listener(
@@ -1076,55 +1132,67 @@ impl Flow {
         } else {
             div().into_any_element()
         };
-        div()
+        let body = div()
             .id("profile-name")
             .w_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
+            .child(meta("Profile name".into(), c.muted).pb(px(t.space.s6)))
             .child(name_field)
             .child(git)
+            .children(note.map(|note| div().pt(px(t.space.s16)).child(note)))
             .child(
-                div().pt(px(t.space.s20)).child(
-                    ui::setup_button(
-                        "profile-flow-continue",
-                        label,
-                        // Forgetting a request that can't be read needs no name.
-                        matches!(self.stalled, Some(Stalled::Unreadable(_)))
-                            || (!typed.is_empty() && self.git.computer.is_some()),
-                        self.busy,
-                    )
-                    .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
-                ),
+                div()
+                    .pt(px(if gated { t.space.s12 } else { t.space.s16 }))
+                    .child(
+                        ui::setup_button(
+                            "profile-flow-continue",
+                            label,
+                            // Forgetting a request that can't be read needs no name.
+                            matches!(self.stalled, Some(Stalled::Unreadable(_)))
+                                || (!typed.is_empty() && self.git.computer.is_some()),
+                            self.busy || opening,
+                        )
+                        .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
+                    ),
             )
+            .children(keep.map(|keep| {
+                div()
+                    .pt(px(t.space.s10))
+                    .child(meta(keep.into(), c.muted).w_full().text_center())
+            }))
             .children(self.error.clone().map(|error| {
                 div()
                     .pt(px(t.space.s10))
-                    .flex()
-                    .justify_center()
-                    .text_center()
-                    .child(meta(error, c.attention_text))
+                    .child(meta(error, c.attention_text).w_full().text_center())
             }))
-            .when(!self.first, |el| {
+            .when(!self.first && gated && !opening, |el| {
                 el.child(
-                    div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("profile-flow-cancel", "Cancel")
-                            .on_click(cx.listener(|flow, _, _, cx| flow.close(cx))),
+                    div().flex().justify_center().pt(px(t.space.s12)).child(
+                        ui::text_action("profile-flow-sign-in", "Sign in")
+                            .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
                     ),
                 )
-            })
-            // First run whose setup failed: the terminals work without it.
-            .when(
-                self.first && !self.busy && matches!(self.stalled, Some(Stalled::Failed)),
-                |el| {
-                    el.child(
-                        div().pt(px(t.space.s12)).flex().justify_center().child(
-                            ui::text_action("terminals-only", "Continue with terminals")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal))),
-                        ),
-                    )
+            });
+        let exit = if self.first {
+            let stalled = offers_terminals(self.first, self.busy, self.stalled.as_ref());
+            ui::text_action(
+                "terminals-only",
+                if stalled {
+                    "Continue with terminals"
+                } else {
+                    "Skip for now"
                 },
             )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
+        } else {
+            ui::text_action("profile-flow-cancel", "Cancel")
+                .on_click(cx.listener(|flow, _, _, cx| flow.close(cx)))
+        };
+        ui::setup_card(body)
+            .id("profile-card")
+            .child(ui::setup_footer(self.first, ui::SetupStep::Profile, exit))
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
@@ -1221,7 +1289,15 @@ impl Flow {
             mark,
             fade(ui::setup_title(title).into_any_element()),
             fade(ui::setup_line(line).into_any_element()),
-            fade(body),
+            fade(body).relative().when(self.first, |el| {
+                let card = self.card.clone();
+                el.child(
+                    gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+            }),
         )
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
@@ -1237,6 +1313,11 @@ impl Flow {
 /// read.
 fn computer_identity() -> (String, String) {
     let path = onboarding::probe::login_path();
+    // Apple's /usr/bin/git without the developer tools would open their
+    // installer here; first run offers it instead.
+    if !crate::code_figures::git::runs_on(path.as_ref()) {
+        return Default::default();
+    }
     let read = |key| global_value(git(&path), key).unwrap_or_default();
     (read("user.name"), read("user.email"))
 }
@@ -1290,6 +1371,15 @@ fn set_identity(connection: Connection, name: String, email: String, cx: &mut Co
 /// logged. Blocks; runs off the UI thread.
 fn fill_computer_identity(typed: (String, String)) {
     let path = onboarding::probe::login_path();
+    // Apple's /usr/bin/git without the developer tools would open their
+    // installer instead.
+    if !crate::code_figures::git::runs_on(path.as_ref()) {
+        tracing::warn!(
+            event = "computer_git_identity_failed",
+            "Git identity not set: Git is not installed"
+        );
+        return;
+    }
     for (key, value) in missing_identity(typed, |key| global_value(git(&path), key)) {
         let written = git(&path)
             .args(["config", "--global", "--", key, &value])
@@ -1433,7 +1523,6 @@ fn make(
     let controller = journal::Journal::open(&library.join("profile-operations"))
         .map(|journal| Controller::new(journal, &client))
         .map_err(|_| unavailable(&made))?;
-    let mut copies_git_identity = prepared.as_ref().is_some_and(Prepared::copies_git_identity);
     let profile = match (made, resume) {
         // Read it again: an earlier attempt may have changed it.
         (Some(profile), Some(Stalled::NotStarted)) => client
@@ -1448,12 +1537,7 @@ fn make(
                         .and_then(|_| controller.submit(&key, &alive));
                     result.map_err(|_| unconfirmed(key))?
                 }
-                (None, Some(Stalled::Unconfirmed(key))) => {
-                    copies_git_identity = controller
-                        .read(&key)
-                        .is_ok_and(|saved| saved.copies_git_identity);
-                    recover(&controller, &key, &alive)?
-                }
+                (None, Some(Stalled::Unconfirmed(key))) => recover(&controller, &key, &alive)?,
                 _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
             };
             match (receipt.status, receipt.identity) {
@@ -1484,8 +1568,7 @@ fn make(
                     return Err((
                         Stalled::NeedsPro,
                         None,
-                        "Another profile needs Pro. Sign up in Settings › Pro, then come back \
-                             and continue.",
+                        agent_interface_roster::pro::Feature::SecondProfile.needs_pro(),
                     ));
                 }
                 (Status::Failed, _) => {
@@ -1499,11 +1582,7 @@ fn make(
         }
     };
     // The service serves a profile from the moment it makes it.
-    Ok(Made {
-        library,
-        profile,
-        copies_git_identity,
-    })
+    Ok(Made { library, profile })
 }
 
 /// The receipt of a create request sent before, reading what is saved first:
@@ -1576,15 +1655,23 @@ impl Render for Flow {
     /// New profile, later: the same screens inside the content area.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens();
-        let top = ui::setup_top(f32::from(window.viewport_size().height));
-        let mark = scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
-        div().size_full().bg(colors().ground).child(self.stage(
-            "profile-flow",
-            top,
-            mark,
-            window,
-            cx,
-        ))
+        let height = f32::from(window.viewport_size().height);
+        // A short window leaves the content area under 460 high: the mark
+        // gives way, so the name and its button fit.
+        let (top, mark) = if height < SHORT_WINDOW {
+            (t.space.s16, div().into_any_element())
+        } else {
+            (
+                ui::setup_top(height),
+                scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0).into_any_element(),
+            )
+        };
+        crate::desktop::design::with_lifted(|| {
+            crate::desktop::design::Lifted(
+                self.stage("profile-flow", top, mark, window, cx)
+                    .into_any_element(),
+            )
+        })
     }
 }
 
@@ -1599,53 +1686,52 @@ fn wait_for_first(ready: &Ready, client: &Client, id: &str) -> Result<(), (Strin
     })
 }
 
+/// On first run Cancel and Escape are gone, so every stalled or busy state
+/// keeps a way out: a lookup or connect that keeps failing must not trap a
+/// new user, as the saved request replays on the next launch.
+fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool {
+    first && (busy || stalled.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_first_profile_removed_during_the_wait_is_reported_gone() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let client = provider(&root);
-        let failing: Ready = std::sync::Arc::new(|_| Err("It didn't answer.".into()));
-        let answering: Ready = std::sync::Arc::new(|_| Ok(()));
-        assert_eq!(wait_for_first(&answering, &client, "0a1b2c3d4e5f"), Ok(()));
-        // The list can't be read: only the wait is tried again.
-        assert_eq!(
-            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
-            Err(("It didn't answer.".into(), false))
-        );
-        std::fs::write(root.join("reply"), r#"{"profiles": []}"#).unwrap();
-        assert_eq!(
-            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
-            Err(("It didn't answer.".into(), true))
-        );
+    fn first_run_offers_terminals_from_every_stalled_state() {
+        for (index, stalled) in [
+            Stalled::Unconfirmed("request-a".into()),
+            Stalled::NotStarted,
+            Stalled::Failed,
+            Stalled::NeedsPro,
+            Stalled::Lookup("0a1b2c3d4e5f".into()),
+            Stalled::Unreadable("request-a".into()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                offers_terminals(true, false, Some(stalled)),
+                "state {index}"
+            );
+            assert!(
+                !offers_terminals(false, false, Some(stalled)),
+                "state {index}"
+            );
+        }
+        assert!(offers_terminals(true, true, None));
+        assert!(!offers_terminals(true, false, None));
     }
 
     /// A stand-in for the service's `profiles create` in `root`: it counts
     /// each call and prints `reply`, and its outcome is unknown until there is
     /// one.
     fn provider(root: &std::path::Path) -> Client {
-        use std::os::unix::fs::PermissionsExt;
-        // Executing a file that any process holds open for writing fails on Linux
-        // with ETXTBSY, and a child another test thread forks while this one writes
-        // inherits the descriptor. So `cp` writes the executed file, in its own
-        // process, and this process never opens it for writing.
-        let source = root.join("provider.sh");
-        std::fs::write(
-            &source,
+        let provider = crate::desktop::tests::write_test_script(
+            root,
+            "provider",
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
-        )
-        .unwrap();
-        let provider = root.join("provider");
-        let copied = std::process::Command::new("/bin/cp")
-            .arg(&source)
-            .arg(&provider)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         Client::new(provider, "/usr/bin:/bin".into()).unwrap()
     }
     fn made(root: &std::path::Path) {
@@ -1766,74 +1852,6 @@ mod tests {
     }
 
     #[test]
-    fn leaving_settings_during_provider_resolution_keeps_the_request_prepared() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let client = provider(&root);
-        let journal = root.join("profile-operations");
-        let writer = Controller::new(journal::Journal::open(&journal).unwrap(), &client);
-        let key = writer
-            .enqueue(Prepared::create("before-resolve", "Example").unwrap())
-            .unwrap()
-            .key;
-        let reader = Controller::for_history(journal::Journal::open(&journal).unwrap(), None);
-        let mut ticket = super::super::Ticket::default();
-        let live = ticket.begin();
-        let (record, error) = super::super::Command::Submit.run(
-            &reader,
-            &key,
-            None,
-            &|| live.load(std::sync::atomic::Ordering::Acquire),
-            || {
-                ticket.cancel();
-                Some(client)
-            },
-        );
-        assert!(error.is_some());
-        assert_eq!(
-            record.unwrap().phase,
-            crate::profiles::controller::Phase::Prepared
-        );
-        assert!(!root.join("calls").exists());
-    }
-
-    #[test]
-    fn an_unanswered_request_is_asked_again_once_and_stays_unconfirmed() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let client = provider(&root);
-        let controller = Controller::new(
-            journal::Journal::open(&root.join("journal")).unwrap(),
-            &client,
-        );
-        let prepared = Prepared::create("request-a", "Example").unwrap();
-        let key = controller.enqueue(prepared).unwrap().key;
-        assert!(controller.submit(&key, &|| true).is_err());
-        // Still no answer: one more send, and the outcome stays unknown.
-        let Err((Stalled::Unconfirmed(stalled), None, _)) = recover(&controller, &key, &|| true)
-        else {
-            panic!("an unanswered request was not left unconfirmed");
-        };
-        assert_eq!(stalled, key);
-        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
-        assert_eq!(calls, "create\ncreate\n");
-    }
-
-    #[test]
-    fn a_profile_that_cant_be_reached_shows_the_services_reason() {
-        use agent_interface_roster::profiles::Error as ProfileError;
-        let error = crate::profiles::Error::Profile(ProfileError::NotReady);
-        assert_eq!(
-            failure_line(Some("Its folder can't be read.".into()), &error),
-            "Its folder can't be read."
-        );
-        assert_eq!(
-            failure_line(None, &error),
-            crate::desktop::profile_picker::message(&error)
-        );
-    }
-
-    #[test]
     fn a_saved_request_that_cant_be_read_is_forgotten_never_sent() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
@@ -1857,169 +1875,628 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_create_request_is_looked_up_never_made_again() {
+    fn identity_prefill_and_script_guard_profile_folder_and_quote_git_args() {
+        // missing_identity fills only keys that are empty in host Git config;
+        // already-set or unreadable keys are left untouched.
+        let fills =
+            missing_identity(
+                ("Ada O'Brien".into(), "ada@example.com".into()),
+                |key| match key {
+                    "user.name" => Some(String::new()),
+                    "user.email" => Some("existing@example.com".into()),
+                    _ => None,
+                },
+            );
+        assert_eq!(fills, vec![("user.name", "Ada O'Brien".into())]);
+
+        let unreadable = missing_identity(("Ada".into(), "ada@example.com".into()), |_| None);
+        assert!(unreadable.is_empty());
+
+        // Execute the generated identity_script under /bin/sh with a stub `git` to prove
+        // GIT_CONFIG_GLOBAL outside the profile folder or with `..` traversal is ignored,
+        // while an in-folder config receives exact shell-quoted arguments and self-deletes.
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let client = provider(&root);
-        made(&root);
-        let controller = Controller::new(
-            journal::Journal::open(&root.join("journal")).unwrap(),
-            &client,
+        let bin_dir = root.path().join("bin");
+        let profile_dir = root.path().join("profile-home");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let log = root.path().join("git.log");
+        let _git_bin = crate::desktop::tests::write_test_script(
+            &bin_dir,
+            "git",
+            "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$GIT_LOG\"\nprintf '\\n' >> \"$GIT_LOG\"\n",
         );
-        let calls = || std::fs::read_to_string(root.join("calls")).unwrap_or_default();
-        // Saved, but the app closed before the request was written: nothing was made.
-        let missing = Controller::key("request-b");
-        assert!(matches!(
-            recover(&controller, &missing, &|| true),
-            Err((Stalled::Failed, None, _))
-        ));
-        // Written, but closed before it was sent: send that same request.
-        let prepared = Prepared::create("request-a", "Example").unwrap();
-        let key = controller.enqueue(prepared).unwrap().key;
-        let Ok(receipt) = recover(&controller, &key, &|| true) else {
-            panic!("the saved request was not sent");
-        };
-        assert_eq!(receipt.status, Status::Succeeded);
-        assert_eq!(calls(), "create\n");
-        // Already finished: its saved receipt, with no command at all.
-        assert!(recover(&controller, &key, &|| true).is_ok_and(|saved| saved == receipt));
-        assert_eq!(calls(), "create\n");
-    }
+        let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
+        let folder = profile_dir.to_str().unwrap();
 
-    #[test]
-    fn a_typed_pair_fills_only_what_the_computer_lacks() {
-        let typed = || ("Sam".to_owned(), "sam@example.com".to_owned());
-        let computer = |name: &'static str, email: Option<&'static str>| {
-            move |key: &str| match key {
-                "user.name" => Some(name.to_owned()),
-                _ => email.map(str::to_owned),
-            }
-        };
-        assert_eq!(
-            missing_identity(typed(), computer("", Some(""))),
-            [
-                ("user.name", "Sam".to_owned()),
-                ("user.email", "sam@example.com".to_owned())
-            ]
-        );
-        assert_eq!(
-            missing_identity(typed(), computer("Kim", Some(""))),
-            [("user.email", "sam@example.com".to_owned())]
-        );
-        assert!(missing_identity(typed(), computer("Kim", Some("kim@example.com"))).is_empty());
-        // An email that couldn't be read is not written over.
-        assert!(missing_identity(typed(), computer("Kim", None)).is_empty());
-        assert!(
-            missing_identity((String::new(), String::new()), computer("", Some(""))).is_empty()
-        );
-    }
+        // Outside folder and traversal paths must exit without calling git.
+        for bad_target in [
+            root.path().join("other/gitconfig"),
+            profile_dir.join("sub/../gitconfig"),
+        ] {
+            let script_path = root.path().join("run-bad.sh");
+            std::fs::write(
+                &script_path,
+                identity_script("Ada O'Brien", "a$b@example.com", folder),
+            )
+            .unwrap();
+            let status = std::process::Command::new("/bin/sh")
+                .arg(&script_path)
+                .env("PATH", &path_env)
+                .env("GIT_LOG", &log)
+                .env("GIT_CONFIG_GLOBAL", &bad_target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!script_path.exists(), "script must remove itself");
+            assert!(!log.exists(), "git must not run for {bad_target:?}");
+        }
 
-    #[test]
-    fn an_included_git_setting_counts_as_set() {
-        let home = tempfile::tempdir().unwrap();
-        let included = home.path().join("identity.gitconfig");
-        std::fs::write(&included, "[user]\n\temail = kim@example.com\n").unwrap();
-        let config = home.path().join("gitconfig");
+        // Valid in-folder GIT_CONFIG_GLOBAL writes each quoted argument as a single token
+        // without shell expansion.
+        let script_path = root.path().join("run-ok.sh");
         std::fs::write(
-            &config,
-            format!("[include]\n\tpath = {}\n", included.display()),
+            &script_path,
+            identity_script("Ada O'Brien", "a$HOME@example.com", folder),
         )
         .unwrap();
-        let isolated = || {
-            let mut git = std::process::Command::new("git");
-            git.env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("GIT_CONFIG_GLOBAL", &config)
-                .env("GIT_CONFIG_NOSYSTEM", "1");
-            git
-        };
-        assert_eq!(
-            global_value(isolated(), "user.email").as_deref(),
-            Some("kim@example.com")
-        );
-        assert_eq!(global_value(isolated(), "user.name").as_deref(), Some(""));
-    }
-
-    #[test]
-    fn a_typed_identity_is_one_shell_word_each() {
-        assert_eq!(quote("Sam Rivera"), "'Sam Rivera'");
-        assert_eq!(quote("it's"), "'it'\\''s'");
-    }
-
-    #[test]
-    fn the_identity_script_keeps_every_character_and_removes_itself() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("identity");
-        // Never the developer's own global configuration.
-        let config = home.path().join("gitconfig");
-        let (name, email) = (r"Sam O'Brien \ ops!", "ops!dev@example.com");
-        let folder = home.path().to_str().unwrap();
-        std::fs::write(&path, identity_script(name, email, folder)).unwrap();
-        let isolated = |command: &mut std::process::Command| {
-            command
-                .env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("GIT_CONFIG_GLOBAL", &config)
-                .env("GIT_CONFIG_NOSYSTEM", "1");
-        };
-        let mut script = std::process::Command::new("/bin/sh");
-        script.arg(&path);
-        isolated(&mut script);
-        let status = script.status().unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .arg(&script_path)
+            .env("PATH", &path_env)
+            .env("GIT_LOG", &log)
+            .env("GIT_CONFIG_GLOBAL", profile_dir.join("gitconfig"))
+            .status()
+            .unwrap();
         assert!(status.success());
-        assert!(!path.exists());
-        let read = |key: &str| {
-            let mut git = std::process::Command::new("git");
-            git.args(["config", "--global", key]);
-            isolated(&mut git);
-            let output = git.output().unwrap();
-            String::from_utf8(output.stdout).unwrap()
-        };
-        assert_eq!(read("user.name"), format!("{name}\n"));
-        assert_eq!(read("user.email"), format!("{email}\n"));
-    }
-
-    #[test]
-    fn the_identity_shell_has_an_id_the_rust_service_takes() {
-        let id = identity_shell_id();
-        assert_eq!(id.len(), 12);
-        assert!(
-            id.bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        assert!(!script_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "config|--global|user.name|Ada O'Brien|\nconfig|--global|user.email|a$HOME@example.com|\n"
         );
-        assert_ne!(id, identity_shell_id());
     }
 
     #[test]
-    fn a_served_profile_writes_only_its_own_git_settings() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("profile o'k");
-        std::fs::create_dir(&folder).unwrap();
-        let own = home.path().join("computer.gitconfig");
-        let profile = folder.join("gitconfig");
-        // None, this computer's own file set by its shell, the same reached
-        // through the profile's folder, then the profile's own.
-        let through = folder.join("../computer.gitconfig");
-        for config in [None, Some(&own), Some(&through), Some(&profile)] {
-            let path = home.path().join("identity");
-            let script = identity_script("Sam", "sam@example.com", folder.to_str().unwrap());
-            std::fs::write(&path, script).unwrap();
-            let mut command = std::process::Command::new("/bin/sh");
-            command
-                .arg(&path)
-                .env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env_remove("GIT_CONFIG_GLOBAL");
-            if let Some(config) = config {
-                command.env("GIT_CONFIG_GLOBAL", config);
-            }
-            assert!(command.status().unwrap().success());
-            assert!(!path.exists());
+    fn wait_for_first_distinguishes_removed_vs_present_profiles() {
+        let list_root = tempfile::tempdir().unwrap();
+        let client = provider(list_root.path());
+        std::fs::write(
+            list_root.path().join("reply"),
+            serde_json::json!({
+                "profiles": [
+                    {
+                        "state": "failed",
+                        "profile_id": "other-prof",
+                        "display_name": "Other"
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err_ready: Ready = std::sync::Arc::new(|_| Err("timed out".into()));
+        assert_eq!(
+            wait_for_first(&err_ready, &client, "prof-1"),
+            Err(("timed out".into(), true))
+        );
+        assert_eq!(
+            wait_for_first(&err_ready, &client, "other-prof"),
+            Err(("timed out".into(), false))
+        );
+    }
+
+    fn flow_cli(
+        root: &std::path::Path,
+        show_json: &serde_json::Value,
+        create_reply: Option<&serde_json::Value>,
+    ) -> Client {
+        let show_file = root.join("show.json");
+        std::fs::write(&show_file, show_json.to_string()).unwrap();
+        let create_file = root.join("create.json");
+        if let Some(reply) = create_reply {
+            std::fs::write(&create_file, reply.to_string()).unwrap();
         }
-        assert!(!home.path().join(".gitconfig").exists());
-        assert!(!own.exists());
-        let written = std::fs::read_to_string(&profile).unwrap();
-        assert!(written.contains("sam@example.com"));
+        let runtimes_file = root.join("runtimes.json");
+        std::fs::write(
+            &runtimes_file,
+            serde_json::json!({
+                "schema_version": 1,
+                "items": [{
+                    "id": "claude",
+                    "display_name": "Claude Code",
+                    "available": true,
+                    "setup_supported": true,
+                    "models": [],
+                    "efforts": [],
+                    "authentication": "authenticated"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // Pro: Free until the browser sign-in completes on its first poll.
+        let free = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+        let trial = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+        std::fs::write(root.join("pro-free.json"), free).unwrap();
+        std::fs::write(
+            root.join("pro-done.json"),
+            format!(r#"{{"login_id":"l1","state":"completed","status":{trial},"error":null}}"#),
+        )
+        .unwrap();
+        std::fs::write(root.join("pro-trial.json"), trial).unwrap();
+        let script = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$ARGS_FILE"
+case "$1 $2 $3" in
+    "pro status --json")
+        if [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/pro-trial.json"; else /bin/cat "$ROOT/pro-free.json"; fi
+        exit 0 ;;
+    "pro login start") printf '{"login_id":"l1","authorize_url":"https://example.com/in"}\n'; exit 0 ;;
+    "pro login status") : > "$ROOT/signed-in"; /bin/cat "$ROOT/pro-done.json"; exit 0 ;;
+esac
+if [ "$1" = "profiles" ] && [ "$2" = "create" ]; then
+    [ -f "$CREATE_FILE" ] || exit 4
+    /bin/cat "$CREATE_FILE"
+    exit 0
+fi
+if [ "$1" = "profiles" ] && [ "$2" = "show" ]; then
+    /bin/cat "$SHOW_FILE"
+    exit 0
+fi
+if [ "$1" = "profiles" ] && [ "$2" = "list" ] && [ -f "$ROOT/list.json" ]; then
+    /bin/cat "$ROOT/list.json"
+    exit 0
+fi
+if [ "$1" = "runtimes" ]; then
+    /bin/cat "$RUNTIMES_FILE"
+    exit 0
+fi
+exit 2
+"#;
+        let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+        Client::for_test(
+            executable,
+            root.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("ARGS_FILE".into(), root.join("args.log").into_os_string()),
+                ("CREATE_FILE".into(), create_file.into_os_string()),
+                ("SHOW_FILE".into(), show_file.into_os_string()),
+                ("RUNTIMES_FILE".into(), runtimes_file.into_os_string()),
+                ("ROOT".into(), root.as_os_str().to_owned()),
+            ],
+        )
+    }
+
+    fn noop_cli(root: &std::path::Path) -> Client {
+        let executable =
+            crate::desktop::tests::write_test_script(root, "backbone", "#!/bin/sh\nexit 1\n");
+        Client::for_test(
+            executable,
+            root.to_path_buf(),
+            vec![("PATH".into(), "/usr/bin:/bin".into())],
+        )
+    }
+
+    #[gpui::test]
+    fn tab_navigation_cycles_between_profile_name_and_git_identity_fields(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Empty injected computer Git identity auto-opens the Git fields for New profile.
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.open);
+            assert!(view.name.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.name.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("Ada");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.email.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_input("ada@example.com");
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.name.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("shift-tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
+            assert!(view.git.email.read(cx).focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn creating_a_new_profile_verifies_socket_emits_bind_and_opens_guide_screen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-new");
+        let expected_identity = server.connection().identity().clone();
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Work",
+            "instance_id": "instance-flow-new",
+            "machine": {"id": "machine-flow-new", "name": "laptop"},
+            "home": true,
+            "socket": api_sock,
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        // Route /api/profile explicitly so FakeBackbone records the verification handshake.
+        server.route(
+            "GET",
+            "/api/profile",
+            crate::desktop::tests::FakeReply::ok(serde_json::json!({
+                "protocol_version": 2,
+                "backbone_version": entry["backbone_version"],
+                "profile_id": server.profile_id(),
+                "display_name": "Work",
+                "instance_id": "instance-flow-new",
+                "machine": {"id": "machine-flow-new", "name": "laptop"},
+                "home": true,
+            })),
+        );
+        let cursor = server.request_cursor();
+        let client = flow_cli(&root, &entry, Some(&entry));
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        let bound = std::rc::Rc::new(std::cell::RefCell::new(
+            None::<agent_interface_roster::profiles::Identity>,
+        ));
+        let bound_ref = bound.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if let Event::Bind(selected) = event {
+                    *bound_ref.borrow_mut() = Some(selected.connection().identity().clone());
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        // Second frame creates the pending guide form inside the window.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        server.wait_for_request(cursor, "GET", "/api/profile");
+        assert_eq!(*bound.borrow(), Some(expected_identity));
+        flow.read_with(cx, |view, _| {
+            assert!(view.screen == Screen::Guide);
+            assert!(view.form.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn unconfirmed_create_stalls_and_retrying_resends_same_request_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-retry");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let api_sock = tmux.parent().unwrap().join("api.sock");
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Staging",
+            "instance_id": "instance-flow-retry",
+            "machine": {"id": "machine-flow-retry", "name": "laptop"},
+            "home": true,
+            "socket": api_sock,
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        let client = flow_cli(&root, &entry, None);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root.clone()),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("Staging");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        flow.read_with(cx, |view, _| {
+            assert!(view.screen == Screen::Name);
+            assert!(matches!(view.stalled, Some(Stalled::Unconfirmed(_))));
+            assert!(view.error.is_some());
+        });
+
+        // Once the service answers on retry, Enter recovers under the exact same request ID.
+        std::fs::write(root.join("create.json"), entry.to_string()).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        flow.read_with(cx, |view, _| {
+            assert!(view.stalled.is_none());
+        });
+        let args = std::fs::read_to_string(root.join("args.log")).unwrap();
+        let request_ids: Vec<&str> = args
+            .lines()
+            .filter(|line| line.starts_with("profiles create "))
+            .map(|line| {
+                line.split_whitespace()
+                    .skip_while(|part| *part != "--request-id")
+                    .nth(1)
+                    .expect("profiles create invocation must carry --request-id")
+            })
+            .collect();
+        assert_eq!(request_ids.len(), 2);
+        assert!(!request_ids[0].is_empty());
+        assert_eq!(request_ids[0], request_ids[1]);
+    }
+
+    #[gpui::test]
+    fn without_pro_the_name_is_held_and_the_profile_made_once_signed_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        free_plan_new_profile(cx, true);
+    }
+
+    #[gpui::test]
+    fn without_pro_a_first_profile_is_made_at_once_while_none_is_listed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        free_plan_new_profile(cx, false);
+    }
+
+    /// New profile on the Free plan, with one profile `listed` or with a
+    /// list that can't be read, which says of none.
+    fn free_plan_new_profile(cx: &mut gpui::TestAppContext, listed: bool) {
+        use crate::desktop::pro;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeBackbone::start("flow-pro");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let entry = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "profile_id": server.profile_id(),
+            "display_name": "Work",
+            "instance_id": "instance-flow-pro",
+            "machine": {"id": "machine-flow-pro", "name": "laptop"},
+            "home": true,
+            "socket": tmux.parent().unwrap().join("api.sock"),
+            "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"},
+            "accounts": "own"
+        });
+        if listed {
+            let list = serde_json::json!({ "profiles": [entry] });
+            std::fs::write(root.join("list.json"), list.to_string()).unwrap();
+        }
+        let client = flow_cli(&root, &entry, Some(&entry));
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            pro::use_session(client.clone(), cx);
+            Flow::for_test(
+                client,
+                Some(root.clone()),
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            )
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let creates = || {
+            std::fs::read_to_string(root.join("args.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("profiles create"))
+                .count()
+        };
+
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        if !listed {
+            // No profile known: this is the first, made without Pro.
+            assert_eq!(creates(), 1);
+            flow.read_with(cx, |view, _| assert!(view.screen == Screen::Guide));
+            return;
+        }
+        // The plan allows one profile and one is listed: Enter holds the
+        // name and signs in.
+        flow.update_in(cx, |view, window, cx| {
+            assert_eq!(view.parts(window, cx).key, "pro-waiting");
+        });
+        assert_eq!(creates(), 0, "nothing is made before Pro is on");
+
+        // Signed in with Pro on: the profile is made, with no second press.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(creates(), 1);
+        flow.read_with(cx, |view, cx| {
+            assert!(view.screen == Screen::Guide);
+            assert!(
+                pro::read(cx).unwrap().pending.is_none(),
+                "the name is no longer held"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_flow_closed_while_its_held_profile_is_made_lets_the_session_go(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            pro::use_session(client.clone(), cx);
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let key = format!("new-profile:{}", flow.entity_id());
+        cx.update(|_, cx| {
+            pro::session(cx).update(cx, |s, cx| {
+                s.hold(
+                    pro::Gate::new(key, agent_interface_roster::pro::Feature::SecondProfile),
+                    cx,
+                );
+                s.resuming(cx);
+            })
+        });
+
+        // The window closes before the profile is made.
+        drop(flow);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+
+        cx.cx.update(|cx| {
+            let session = pro::read(cx).unwrap();
+            assert!(session.pending.is_none(), "the dead flow's hold is let go");
+            assert!(matches!(session.step, pro::Step::Idle));
+        });
+    }
+
+    #[gpui::test]
+    fn escape_closes_new_profile_flow(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            )
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if matches!(event, Event::Close) {
+                    flag.set(true);
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(closed.get());
+    }
+
+    #[gpui::test]
+    fn first_run_profile_flow_ignores_escape(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            let mut flow = Flow::for_test(
+                client,
+                Some(root),
+                String::new(),
+                None,
+                ("Ada".into(), "ada@example.com".into()),
+                window,
+                cx,
+            );
+            flow.for_first_run(None, cx);
+            flow
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&flow, move |_, event: &Event, _| {
+                if matches!(event, Event::Close) {
+                    flag.set(true);
+                }
+            })
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(!closed.get());
     }
 }

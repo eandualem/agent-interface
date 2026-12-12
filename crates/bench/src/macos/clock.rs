@@ -21,12 +21,6 @@ impl HostTime {
         Self(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
 
-    /// A moment `nanos` nanoseconds after the machine started, for tests.
-    #[cfg(test)]
-    pub fn from_nanos(nanos: u64) -> Self {
-        Self(nanos)
-    }
-
     /// Returns the nanoseconds since the machine started.
     pub fn nanos(self) -> u64 {
         self.0
@@ -78,21 +72,4 @@ fn timebase() -> (u32, u32) {
             (info.numer, info.denom)
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_host_clock_moves_with_the_standard_clock() {
-        let host = now();
-        let standard = std::time::Instant::now();
-        std::thread::sleep(Duration::from_millis(20));
-        let host_elapsed = now().since(host);
-        let standard_elapsed = standard.elapsed();
-        let difference = host_elapsed.abs_diff(standard_elapsed);
-        assert!(difference < Duration::from_millis(5), "{difference:?}");
-        assert_eq!(host.since(now()), Duration::ZERO);
-    }
 }

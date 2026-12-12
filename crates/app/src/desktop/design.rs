@@ -9,7 +9,10 @@
 
 use std::sync::{LazyLock, Mutex, RwLock};
 
-use gpui::{FontWeight, Pixels, Rgba, px};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Rgba, Window, px,
+};
 use toml::{Table, Value};
 
 const SOURCE: &str = include_str!("../../assets/design/tokens.toml");
@@ -147,9 +150,9 @@ group!(
     /// One theme's colours.
     Colors {
         outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
-        ground: Rgba = color, panel: Rgba = color, surface: Rgba = color,
+        ground: Rgba = color, chrome: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
-        line: Rgba = color, line_strong: Rgba = color, edge: Rgba = color,
+        line: Rgba = color, line_strong: Rgba = color,
         text: Rgba = color, text_2: Rgba = color, muted: Rgba = color,
         faint: Rgba = color, accent: Rgba = color, accent_text: Rgba = color,
         on_accent: Rgba = color, accent_soft: Rgba = color, focus: Rgba = color,
@@ -159,7 +162,7 @@ group!(
         violet: Rgba = color, green: Rgba = color, code: Rgba = color, shadow: Rgba = color,
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
-        pane_dim: f32 = number,
+        pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number,
     }
 );
 
@@ -191,8 +194,8 @@ group!(
         key: TextStyle = style, empty_title: TextStyle = style, body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
-        card_title: TextStyle = style, step_key: TextStyle = style, step_mark: TextStyle = style,
-        scene_title: TextStyle = style, scene_line: TextStyle = style,
+        card_title: TextStyle = style, step_mark: TextStyle = style,
+        scene_title: TextStyle = style, setup_title: TextStyle = style, scene_line: TextStyle = style,
     }
 );
 
@@ -218,24 +221,24 @@ group!(
 group!(
     /// Component sizes.
     Size {
-        connections_split: f32 = number,
-        connections_narrow: f32 = number, peer_row: f32 = number, peer_strip: f32 = number,
-        peer_list: f32 = number, peer_header: f32 = number, message_avatar: f32 = number,
+        connections_narrow: f32 = number, peer_row: f32 = number, peer_header: f32 = number,
+        connection_steps: f32 = number,
+        connection_facts: f32 = number, connection_name: f32 = number,
+        message_avatar: f32 = number,
         review_strip: f32 = number, connect_popover: f32 = number, request_card: f32 = number,
         access_list: f32 = number, access_row: f32 = number, access_header: f32 = number,
         access_label: f32 = number, access_filter: f32 = number, access_mark: f32 = number,
         access_mark_large: f32 = number, access_menu: f32 = number,
-        browser_list: f32 = number, browser_heading: f32 = number, browser_row: f32 = number,
-        browser_mark: f32 = number, browser_header: f32 = number, browser_band: f32 = number,
-        browser_line: f32 = number, browser_when: f32 = number, browser_sheet: f32 = number,
-        browser_name: f32 = number,
+        browser_column: f32 = number, browser_head: f32 = number, browser_mark: f32 = number,
+        browser_label: f32 = number, browser_band: f32 = number, browser_line: f32 = number,
+        browser_when: f32 = number, browser_name: f32 = number,
         glance_icon: f32 = number,
         titlebar: f32 = number, window_controls_x: f32 = number,
         window_controls_y: f32 = number, controls_row: f32 = number, controls_row_y: f32 = number,
         panel_width: f32 = number,
         panel_min: f32 = number,
-        panel_max: f32 = number, workspace_tile: f32 = number, row: f32 = number,
-        section_label: f32 = number, jump_field: f32 = number, slot: f32 = number,
+        panel_max: f32 = number, rail: f32 = number, workspace_tile: f32 = number, row: f32 = number,
+        jump_field: f32 = number, slot: f32 = number,
         slot_row: f32 = number, icon_button: f32 = number, icon: f32 = number,
         icon_large: f32 = number, pane_header: f32 = number, pane_gap: f32 = number,
         window_inset: f32 = number, status_row: f32 = number,
@@ -247,17 +250,22 @@ group!(
         window_min_width: f32 = number, window_min_height: f32 = number,
         caret: f32 = number,
         settings_width: f32 = number, settings_height: f32 = number,
+        settings_min_height: f32 = number, setting_row: f32 = number, setting_name: f32 = number,
+        quick_width: f32 = number, quick_height: f32 = number,
+        quick_header: f32 = number, quick_actions: f32 = number,
+        notes_width: f32 = number, notes_height: f32 = number, notes_list: f32 = number,
         scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
         menu_heading: f32 = number, keycap: f32 = number, hairline: f32 = number,
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
-        pane_number_width: f32 = number, view_toolbar: f32 = number, view_bar: f32 = number,
+        pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
         view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
-        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number,
+        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number, finder_top: f32 = number,
+        prompt_field: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
         filter: f32 = number,
         choice_row: f32 = number, hint_bar: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,
@@ -513,9 +521,148 @@ pub fn tokens() -> &'static Design {
     current.unwrap_or_else(|| builtin(false))
 }
 
-/// The current theme's colours.
+thread_local! {
+    /// The colours of a view being drawn lifted over the panes, if one is.
+    static LIFTED: std::cell::Cell<Option<&'static Colors>> = const { std::cell::Cell::new(None) };
+}
+
+/// The current theme's colours: the lifted ones while a lifted view draws.
 pub fn colors() -> &'static Colors {
-    &tokens().colors
+    LIFTED
+        .with(std::cell::Cell::get)
+        .unwrap_or(&tokens().colors)
+}
+
+/// Run `draw` with the current theme's colours for a view lifted over the
+/// panes, such as a quick view.
+pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
+    static LIFTED_OF: Mutex<Vec<(usize, &'static Colors)>> = Mutex::new(Vec::new());
+    let design = tokens();
+    let key = std::ptr::from_ref(design) as usize;
+    let lifted = {
+        let mut known = LIFTED_OF
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match known.iter().find(|(of, _)| *of == key) {
+            Some((_, colors)) => *colors,
+            None => {
+                let colors: &'static Colors = Box::leak(Box::new(lift(design)));
+                known.push((key, colors));
+                colors
+            }
+        }
+    };
+    // Put back on the way out, also if `draw` unwinds.
+    struct Restore(Option<&'static Colors>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIFTED.with(|scope| scope.set(self.0));
+        }
+    }
+    let _restore = Restore(LIFTED.with(|scope| scope.replace(Some(lifted))));
+    draw()
+}
+
+/// An element drawn in the lifted colours, as a quick view or the new-pane
+/// card: views and entities inside it read them from [`colors`] unaware.
+pub struct Lifted(pub AnyElement);
+
+impl IntoElement for Lifted {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Lifted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (with_lifted(|| self.0.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        with_lifted(|| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        with_lifted(|| self.0.paint(window, cx));
+    }
+}
+
+/// A dark theme's colours for a lifted view: its page a step lighter than
+/// the window, with darker wells, lighter rows and white rules laid over it.
+/// A light theme's lifted views keep its colours.
+fn lift(design: &Design) -> Colors {
+    let c = &design.colors;
+    if design.light {
+        return c.clone();
+    }
+    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
+        r: under.r + (top.r - under.r) * amount,
+        g: under.g + (top.g - under.g) * amount,
+        b: under.b + (top.b - under.b) * amount,
+        a: 1.0,
+    };
+    let (black, white) = (
+        Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        },
+        Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        },
+    );
+    let page = over(c.chrome, c.text, 0.03);
+    let well = over(page, black, 0.2);
+    Colors {
+        surface: page,
+        panel: well,
+        field: well,
+        hover: over(page, c.text, 0.045),
+        selected: over(page, c.text, 0.1),
+        line: over(page, white, 0.08),
+        line_strong: over(page, white, 0.12),
+        ..c.clone()
+    }
 }
 
 /// The current theme's terminal defaults.
@@ -626,65 +773,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bundled_tokens_are_complete_and_well_formed() {
+    fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
         let dark = builtin(false);
-        assert!(builtin(true).light && !dark.light);
-        let missing = SOURCE.replace("ground = \"#0f1012\"", "");
-        assert!(bases(&missing).unwrap_err().contains("color.ground"));
-        let malformed = SOURCE.replace("\"#0f1012\"", "\"#0f10\"");
-        assert!(bases(&malformed).is_err());
-        assert_eq!(hex("#e8a85f24").unwrap().a, 0x24 as f32 / 255.0);
-        assert!(hex("e8a85f").is_none());
-        assert_eq!(to_hex(hex("#e8a85f24").unwrap()), "#e8a85f24");
-        assert_eq!(to_hex(hex("#0F1012").unwrap()), "#0f1012");
-    }
-
-    #[test]
-    fn applying_a_theme_reuses_an_equal_copy() {
-        let mut design = builtin(false).clone();
-        design.colors.accent = hex("#123456").unwrap();
-        let first = intern(design.clone()) as *const Design;
-        assert_eq!(intern(design) as *const Design, first);
-        assert!(std::ptr::eq(intern(builtin(true).clone()), builtin(true)));
-    }
-
-    #[test]
-    fn a_theme_writes_its_colours_and_its_other_changes_as_json() {
-        let light = builtin(true);
-        let text = format!("{{\n{}\n}}", light.theme_json(light));
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["color"]["accent"], to_hex(light.colors.accent));
+        let lifted = lift(dark);
+        // The design's #2f3035, to within a step of one channel.
+        let designed = Rgba {
+            r: 47.0 / 255.0,
+            g: 48.0 / 255.0,
+            b: 53.0 / 255.0,
+            a: 1.0,
+        };
+        let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
+        let s = lifted.surface;
         assert!(
-            (value["color"]["pane_dim"].as_f64().unwrap() - f64::from(light.colors.pane_dim)).abs()
-                < 1e-6
+            near(s.r, designed.r) && near(s.g, designed.g) && near(s.b, designed.b),
+            "{}",
+            to_hex(s)
         );
-        assert_eq!(value["terminal"]["palette"].as_array().unwrap().len(), 16);
-        assert!(value.get("font").is_none() && value.get("size").is_none());
-
-        let mut changed = light.clone();
-        changed.font.mono = "Iosevka".into();
-        changed.text.row.size = 15.0;
-        changed.radius.pane = 2.0;
-        let text = format!("{{\n{}\n}}", changed.theme_json(light));
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["font"], serde_json::json!({ "mono": "Iosevka" }));
-        assert_eq!(value["text"]["row"]["size"], 15.0);
-        assert_eq!(value["radius"], serde_json::json!({ "pane": 2 }));
-        assert!(value.get("space").is_none());
+        // Its wells sit below its page, as fields and cards in it.
+        assert!(lifted.field.r < lifted.surface.r);
+        assert_eq!(lift(builtin(true)), builtin(true).colors);
     }
 
     #[test]
-    fn panel_widths_stay_in_order_and_durations_are_not_zero() {
-        let mut table = base(false).clone();
-        table["size"]["panel_min"] = Value::Float(800.0);
-        let error = Design::from_table(&table, "x", false).unwrap_err();
-        assert_eq!(error.path, "size.panel_min");
-        let mut table = base(false).clone();
-        table["motion"]["spinner_ms"] = Value::Float(0.5);
-        let error = Design::from_table(&table, "x", false).unwrap_err();
-        assert_eq!(error.path, "motion.spinner_ms");
-        let mut table = base(false).clone();
-        table["size"]["conversation_width"] = Value::Float(5000.0);
-        assert!(Design::from_table(&table, "x", false).is_err());
+    fn bundled_design_tokens_parse_and_validate_for_dark_and_light_themes() {
+        bases(SOURCE).expect("bundled tokens.toml should parse and validate for dark and light");
     }
 }

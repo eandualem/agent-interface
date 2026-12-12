@@ -3,7 +3,7 @@ use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's bar: back to the shelf, its title, the revision
-    /// being read, and Copy values and Export on the right. The shelf has
+    /// being read, and Copy values, Export and Chat on the right. The shelf has
     /// none; the section bar serves it.
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Some(open) = self.open.as_ref() else {
@@ -61,7 +61,7 @@ impl Sheets {
                 .child(gpui::deferred(menu).with_priority(1));
         }
         Some(
-            ui::view_toolbar()
+            ui::wrapping_view_toolbar()
                 .child(
                     ui::back_button("sheets-back", "Sheets")
                         .on_click(cx.listener(|s, _, _, cx| s.back(cx))),
@@ -69,6 +69,8 @@ impl Sheets {
                 .child(
                     ui::text(
                         div()
+                            .flex_grow(1.)
+                            .flex_basis(px(t.size.toolbar_title))
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -92,24 +94,33 @@ impl Sheets {
                         }),
                     ),
                 ))
-                .child(div().flex_1())
-                .children(super::super::share_menu::origin_line(
-                    open.record.origin.as_ref(),
-                ))
                 .child(
-                    ui::action(
-                        "sheet-copy",
-                        "copy",
-                        if self.selection.is_some() {
-                            "Copy selected values"
-                        } else {
-                            "Copy displayed values"
-                        },
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
-                )
-                .child(self.share.clone())
-                .child(export),
+                    ui::toolbar_end()
+                        .children(super::super::share_menu::origin_line(
+                            open.record.origin.as_ref(),
+                        ))
+                        .child(
+                            ui::action(
+                                "sheet-copy",
+                                "copy",
+                                if self.selection.is_some() {
+                                    "Copy selected values"
+                                } else {
+                                    "Copy displayed values"
+                                },
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+                        )
+                        .child(self.share.clone())
+                        .child(export)
+                        // Revision history hides the conversation.
+                        .when(self.history.is_none(), |end| {
+                            end.child(
+                                self.conversation
+                                    .update(cx, |conversation, cx| conversation.toggle_button(cx)),
+                            )
+                        }),
+                ),
         )
     }
 
@@ -329,32 +340,25 @@ impl Sheets {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::super::listing::{self, Column, Part};
-        let mut toolbar = listing::toolbar().child(listing::search(
+        let toolbar = listing::toolbar().child(listing::toolbar_search(
             &self.search,
             "Find a sheet",
             focused,
             &self.reveal,
             cx,
         ));
-        let mut chips = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(tokens().space.s6))
-            .child(
-                listing::filter_chip(
-                    "sheets-all-agents",
-                    "All agents",
-                    shown.total,
-                    self.list.agent.is_none(),
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.list.agent = None;
-                    cx.notify();
-                })),
-            );
+        let mut chips = listing::chips().child(
+            listing::filter_chip(
+                "sheets-all-agents",
+                "All agents",
+                shown.total,
+                self.list.agent.is_none(),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.list.agent = None;
+                cx.notify();
+            })),
+        );
         let (agents, folded) = shown.chips(&self.list);
         for (agent, count) in agents {
             let pick = agent.clone();
@@ -391,7 +395,7 @@ impl Sheets {
                 cx.notify();
             })),
         );
-        toolbar = toolbar.child(chips).child(
+        let buttons = ui::toolbar_end().child(
             listing::archived_button("sheets-archived", shown.archived, self.list.archived)
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.list.archived = !s.list.archived;
@@ -399,8 +403,9 @@ impl Sheets {
                     cx.notify();
                 })),
         );
-        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
         let compact = self.width.compact();
+        let toolbar = listing::filters(toolbar, chips, buttons, compact);
+        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
         if shown.rows.is_empty() {
             let (title, line) = listing::empty_reason(
                 shown,
@@ -491,21 +496,7 @@ impl Sheets {
                     )),
             )
             .when(!compact, |row| {
-                row.child(
-                    Part::Who.frame().child(
-                        ui::text(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .font_family(t.font.mono.clone()),
-                            &t.text.status,
-                        )
-                        .child(entry.who.clone()),
-                    ),
-                )
-                .child(
+                row.child(listing::who_cell(entry.who.clone())).child(
                     Part::Rows.frame().child(
                         ui::text(
                             div().font_family(t.font.mono.clone()).text_color(c.text),
@@ -515,11 +506,7 @@ impl Sheets {
                     ),
                 )
             })
-            .child(
-                Part::When.frame().child(
-                    ui::text(div(), &t.text.status).child(super::super::listing::age(entry.at)),
-                ),
-            )
+            .child(listing::when_cell(entry.at))
             .child(actions)
             .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
     }
@@ -536,23 +523,12 @@ impl Sheets {
         let id = entry.key.clone();
         let (pin, ask) = (id.clone(), (id.clone(), record.title.clone()));
         vec![
-            if entry.pinned {
-                listing::action(
-                    SharedString::from(format!("sheet-{place}-unpin-{id}")),
-                    "pin-off",
-                    "Unpin",
-                )
-            } else {
-                listing::action(
-                    SharedString::from(format!("sheet-{place}-pin-{id}")),
-                    "pin",
-                    "Pin",
-                )
-            }
-            .on_click(cx.listener(move |s, _, _, cx| {
-                cx.stop_propagation();
-                super::super::pins::toggle_sheet(s.source.identity(), &pin, cx);
-            })),
+            listing::pin_action("sheet", place, &id, entry.pinned).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    super::super::pins::toggle_sheet(s.source.identity(), &pin, cx);
+                },
+            )),
             listing::action(
                 SharedString::from(format!("sheet-{place}-archive-{id}")),
                 "archive",
@@ -893,6 +869,9 @@ impl Sheets {
                     }
                     Err(e) => s.error = Some(e.message().into()),
                 }
+                if s.follow_link(cx) {
+                    return;
+                }
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
@@ -1013,7 +992,7 @@ impl Sheets {
                 Ok(Ok(None)) => {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
-                        if s.shown && s.visible.get() {
+                        if !s.follow_link(cx) && s.shown && s.visible.get() {
                             cx.notify();
                         }
                     });
@@ -1023,6 +1002,7 @@ impl Sheets {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
                         s.fail("Could not open the save dialog.", cx);
+                        s.follow_link(cx);
                     });
                     return;
                 }
@@ -1055,6 +1035,9 @@ impl Sheets {
                         });
                     }
                     Err(e) => s.error = Some(e.into()),
+                }
+                if s.follow_link(cx) {
+                    return;
                 }
                 if s.shown && s.visible.get() {
                     cx.notify();

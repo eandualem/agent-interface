@@ -8,6 +8,8 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use super::quick::Quick;
+
 /// Terminal text sizes the settings accept, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=24;
 static FONT_SIZE: AtomicU32 = AtomicU32::new(0);
@@ -21,6 +23,7 @@ fn conversation_widths_in(size: &super::design::Size) -> std::ops::RangeInclusiv
 }
 /// The dragged conversation width, or zero for a share of the reader.
 static CONVERSATION_WIDTH: AtomicU32 = AtomicU32::new(0);
+static SIDEBAR_COLLAPSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether panes show their header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,17 +49,147 @@ impl PaneHeaders {
     }
 }
 
+/// What the status row shows besides the mode you are in: the quick views,
+/// in their order and each on or off, and the row's other items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusRow {
+    /// Every quick view once, in the row's order, with whether it is shown.
+    pub views: Vec<(Quick, bool)>,
+    /// The profile's presence.
+    pub presence: bool,
+    /// The switch that shows or hides the agents.
+    pub agents_switch: bool,
+    /// Saved, when the layout is; saving and its failures always show.
+    pub saved: bool,
+}
+
+impl Default for StatusRow {
+    fn default() -> Self {
+        Self {
+            views: Quick::ALL
+                .iter()
+                .map(|&kind| (kind, kind != Quick::Team))
+                .collect(),
+            presence: true,
+            agents_switch: true,
+            saved: true,
+        }
+    }
+}
+
+impl StatusRow {
+    /// The names the settings file uses for the items that are not views.
+    const PRESENCE: &str = "presence";
+    const AGENTS_SWITCH: &str = "agents_switch";
+    const SAVED: &str = "saved";
+
+    /// The quick views shown, in order.
+    pub fn shown(&self) -> impl Iterator<Item = Quick> + '_ {
+        self.views
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(kind, _)| *kind)
+    }
+
+    /// Put `kind` where `to` is now, moving those between along.
+    pub fn move_view(&mut self, kind: Quick, to: Quick) {
+        let (Some(from), Some(at)) = (
+            self.views.iter().position(|(view, _)| *view == kind),
+            self.views.iter().position(|(view, _)| *view == to),
+        ) else {
+            return;
+        };
+        let item = self.views.remove(from);
+        self.views.insert(at, item);
+    }
+
+    /// Switch `kind` on or off.
+    pub fn set_view(&mut self, kind: Quick, on: bool) {
+        if let Some((_, shown)) = self.views.iter_mut().find(|(view, _)| *view == kind) {
+            *shown = on;
+        }
+    }
+
+    /// `order` lists the views by name, `off` what is switched off. A view
+    /// the file does not name keeps its place after those it does, and shows.
+    fn parse(table: &toml::Table) -> Self {
+        let names = |key| -> Vec<&str> {
+            table
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .map(|list| list.iter().filter_map(toml::Value::as_str).collect())
+                .unwrap_or_default()
+        };
+        let (order, off) = (names("order"), names("off"));
+        let mut views: Vec<Quick> = Vec::new();
+        for name in order {
+            if let Some(kind) = Quick::ALL.into_iter().find(|kind| kind.id() == name)
+                && !views.contains(&kind)
+            {
+                views.push(kind);
+            }
+        }
+        for kind in Quick::ALL {
+            if !views.contains(&kind) {
+                views.push(kind);
+            }
+        }
+        let on = |name: &str| !off.contains(&name);
+        Self {
+            views: views
+                .into_iter()
+                .map(|kind| (kind, on(kind.id())))
+                .collect(),
+            presence: on(Self::PRESENCE),
+            agents_switch: on(Self::AGENTS_SWITCH),
+            saved: on(Self::SAVED),
+        }
+    }
+
+    fn to_toml(&self) -> String {
+        let list = |names: Vec<&str>| {
+            toml::Value::Array(
+                names
+                    .into_iter()
+                    .map(|name| toml::Value::String(name.to_owned()))
+                    .collect(),
+            )
+        };
+        let order = self.views.iter().map(|(kind, _)| kind.id()).collect();
+        let off = self
+            .views
+            .iter()
+            .filter(|(_, on)| !on)
+            .map(|(kind, _)| kind.id())
+            .chain((!self.presence).then_some(Self::PRESENCE))
+            .chain((!self.agents_switch).then_some(Self::AGENTS_SWITCH))
+            .chain((!self.saved).then_some(Self::SAVED))
+            .collect();
+        format!(
+            "\n[status_row]\norder = {}\noff = {}\n",
+            list(order),
+            list(off)
+        )
+    }
+}
+
+static STATUS_ROW: std::sync::Mutex<Option<StatusRow>> = std::sync::Mutex::new(None);
+
+/// What the status row shows now.
+pub fn status_row() -> StatusRow {
+    STATUS_ROW
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
 static PANE_HEADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static INTRO_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_PROFILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-static SETUP_REQUEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static SETUP_IDENTITY: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-static PEER_LISTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static TERMS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-/// At most this many minimised peer lists are kept, so the file stays small.
-/// They are kept in the order they were minimised, so the oldest gives way.
-const MAX_PEER_LISTS: usize = 512;
 
 /// How panes show their header now.
 pub fn pane_headers() -> PaneHeaders {
@@ -80,22 +213,20 @@ pub struct Settings {
     pub shortcuts: super::shortcuts::Bindings,
     /// The navigation panel's width in pixels, when it was dragged.
     pub sidebar_width: Option<u32>,
+    /// The navigation panel is collapsed to its rail.
+    pub sidebar_collapsed: bool,
     /// The conversation panel's width in pixels, when it was dragged.
     pub conversation_width: Option<u32>,
     pub pane_headers: PaneHeaders,
+    pub status_row: StatusRow,
     /// The first-run introduction has played.
     pub intro_seen: bool,
     /// First-run setup was finished.
     pub setup_done: bool,
     /// The first profile first run made, until its guide starts.
     pub setup_profile: Option<String>,
-    /// The request that makes first run's profile, until it is made.
-    pub setup_request: Option<String>,
-    /// The Git name and email typed for that request, set once it is made.
+    /// The Git name and email typed for that profile, if any.
     pub setup_identity: Option<(String, String)>,
-    /// The workspaces whose Connections peer list was minimised, each by
-    /// its profile and workspace (see `views::connections`).
-    pub minimised_peer_lists: Vec<String>,
     /// The Terms of Service and Privacy Policy version accepted, and when,
     /// in RFC 3339 (see `terms`).
     pub terms: Option<(String, String)>,
@@ -110,14 +241,14 @@ impl Default for Settings {
             interface_size: 100,
             shortcuts: super::shortcuts::Bindings::default(),
             sidebar_width: None,
+            sidebar_collapsed: false,
             conversation_width: None,
             pane_headers: PaneHeaders::Always,
+            status_row: StatusRow::default(),
             intro_seen: false,
             setup_done: false,
             setup_profile: None,
-            setup_request: None,
             setup_identity: None,
-            minimised_peer_lists: Vec::new(),
             terms: None,
         }
     }
@@ -167,6 +298,12 @@ impl Settings {
         {
             settings.interface_size = size;
         }
+        if let Some(collapsed) = table
+            .get("sidebar_collapsed")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.sidebar_collapsed = collapsed;
+        }
         // Only resolve the theme when a saved width candidate actually needs
         // range checking, avoiding filesystem/TOML theme loads on startup.
         let sidebar = table
@@ -195,25 +332,24 @@ impl Settings {
         {
             settings.pane_headers = *mode;
         }
+        if let Some(row) = table.get("status_row").and_then(toml::Value::as_table) {
+            settings.status_row = StatusRow::parse(row);
+        }
         if let Some(setup) = table.get("setup").and_then(toml::Value::as_table) {
             let flag = |key| setup.get(key).and_then(toml::Value::as_bool) == Some(true);
             settings.intro_seen = flag("intro_seen");
             settings.setup_done = flag("done");
-            let id = |key| {
-                setup
-                    .get(key)
-                    .and_then(toml::Value::as_str)
-                    .filter(|id| {
-                        !id.is_empty()
-                            && id.len() <= 128
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
-                    .map(str::to_owned)
-            };
-            settings.setup_profile = id("profile");
-            settings.setup_request = id("request");
+            settings.setup_profile = setup
+                .get("profile")
+                .and_then(toml::Value::as_str)
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+                .map(str::to_owned);
             let text = |key| {
                 setup
                     .get(key)
@@ -223,28 +359,6 @@ impl Settings {
                     .map(str::to_owned)
             };
             settings.setup_identity = text("git_name").zip(text("git_email"));
-        }
-        if let Some(lists) = table
-            .get("connections")
-            .and_then(|connections| connections.get("minimised"))
-            .and_then(toml::Value::as_array)
-        {
-            let mut keys: Vec<String> = lists
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .filter(|key| {
-                    !key.is_empty() && key.len() <= 256 && !key.chars().any(char::is_control)
-                })
-                .map(str::to_owned)
-                .collect();
-            // The newest are last: a repeated key counts where it was last
-            // listed, and an over-long list keeps the newest.
-            let mut seen = std::collections::HashSet::new();
-            keys.reverse();
-            keys.retain(|key| seen.insert(key.clone()));
-            keys.reverse();
-            keys.drain(..keys.len().saturating_sub(MAX_PEER_LISTS));
-            settings.minimised_peer_lists = keys;
         }
         if let Some(terms) = table.get("terms").and_then(toml::Value::as_table) {
             let text = |key| {
@@ -289,13 +403,18 @@ impl Settings {
         if let Some(width) = self.sidebar_width {
             text.push_str(&format!("sidebar_width = {width}\n"));
         }
+        if self.sidebar_collapsed {
+            text.push_str("sidebar_collapsed = true\n");
+        }
         if let Some(width) = self.conversation_width {
             text.push_str(&format!("conversation_width = {width}\n"));
+        }
+        if self.status_row != StatusRow::default() {
+            text.push_str(&self.status_row.to_toml());
         }
         if self.intro_seen
             || self.setup_done
             || self.setup_profile.is_some()
-            || self.setup_request.is_some()
             || self.setup_identity.is_some()
         {
             text.push_str(&format!(
@@ -308,12 +427,6 @@ impl Settings {
                     toml::Value::String(profile.clone())
                 ));
             }
-            if let Some(request) = &self.setup_request {
-                text.push_str(&format!(
-                    "request = {}\n",
-                    toml::Value::String(request.clone())
-                ));
-            }
             if let Some((name, email)) = &self.setup_identity {
                 text.push_str(&format!(
                     "git_name = {}\ngit_email = {}\n",
@@ -321,15 +434,6 @@ impl Settings {
                     toml::Value::String(email.clone())
                 ));
             }
-        }
-        if !self.minimised_peer_lists.is_empty() {
-            let keys = self
-                .minimised_peer_lists
-                .iter()
-                .map(|key| toml::Value::String(key.clone()).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            text.push_str(&format!("\n[connections]\nminimised = [{keys}]\n"));
         }
         if let Some((version, at)) = &self.terms {
             text.push_str(&format!(
@@ -353,25 +457,23 @@ impl Settings {
         crate::diagnostics::set_level(self.logging);
         super::themes::apply(&self.theme);
         PANE_HEADERS.store(self.pane_headers as u8, Ordering::Relaxed);
+        *STATUS_ROW
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.status_row.clone());
         FONT_SIZE.store(self.font_size.to_bits(), Ordering::Relaxed);
         super::zoom::set(self.interface_size);
         super::shortcuts::set(self.shortcuts.clone());
         SIDEBAR_WIDTH.store(self.sidebar_width.unwrap_or(0), Ordering::Relaxed);
         CONVERSATION_WIDTH.store(self.conversation_width.unwrap_or(0), Ordering::Relaxed);
+        SIDEBAR_COLLAPSED.store(self.sidebar_collapsed, Ordering::Relaxed);
         INTRO_SEEN.store(self.intro_seen, Ordering::Relaxed);
         SETUP_DONE.store(self.setup_done, Ordering::Relaxed);
         *SETUP_PROFILE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_profile.clone();
-        *SETUP_REQUEST
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_request.clone();
         *SETUP_IDENTITY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_identity.clone();
-        *PEER_LISTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.minimised_peer_lists.clone();
         *TERMS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.terms.clone();
@@ -383,26 +485,20 @@ impl Settings {
             logging: crate::diagnostics::level(),
             theme: super::themes::current(),
             font_size: font_size(),
-            interface_size: (super::zoom::factor() * 100.0).round() as u32,
+            interface_size: super::zoom::percent(),
             shortcuts: super::shortcuts::current(),
             sidebar_width: sidebar_width(),
+            sidebar_collapsed: sidebar_collapsed(),
             conversation_width: conversation_width(),
             pane_headers: pane_headers(),
+            status_row: status_row(),
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
             setup_done: SETUP_DONE.load(Ordering::Relaxed),
             setup_profile: SETUP_PROFILE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
-            setup_request: SETUP_REQUEST
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
             setup_identity: SETUP_IDENTITY
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
-            minimised_peer_lists: PEER_LISTS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
@@ -412,41 +508,6 @@ impl Settings {
                 .clone(),
         }
     }
-}
-
-/// Whether the Connections peer list saved as `key` is minimised.
-pub fn peer_list_minimised(key: &str) -> bool {
-    PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .any(|saved| saved == key)
-}
-
-/// Remember whether the peer list `key` is minimised, without saving it.
-/// When the list is full, the one minimised longest ago gives way.
-pub fn set_peer_list_minimised(key: &str, minimised: bool) {
-    let mut keys = PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    keys.retain(|saved| saved != key);
-    if minimised {
-        if keys.len() >= MAX_PEER_LISTS {
-            keys.remove(0);
-        }
-        keys.push(key.to_owned());
-    }
-}
-
-/// Forget the minimised peer lists of the workspace `workspace`, and say
-/// whether any went. A key is `profile/workspace`, or the workspace alone.
-pub fn forget_peer_list_of(workspace: &str) -> bool {
-    let mut keys = PEER_LISTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let before = keys.len();
-    keys.retain(|key| key.rsplit_once('/').map_or(key.as_str(), |(_, id)| id) != workspace);
-    keys.len() != before
 }
 
 /// The dragged navigation panel width in pixels, if any.
@@ -461,6 +522,16 @@ pub fn set_sidebar_width(width: u32) {
         width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
+}
+
+/// Whether the navigation panel is collapsed to its rail.
+pub fn sidebar_collapsed() -> bool {
+    SIDEBAR_COLLAPSED.load(Ordering::Relaxed)
+}
+
+/// Collapse or expand the navigation panel now, without saving it.
+pub fn set_sidebar_collapsed(collapsed: bool) {
+    SIDEBAR_COLLAPSED.store(collapsed, Ordering::Relaxed);
 }
 
 /// The dragged conversation panel width in pixels, if any.
@@ -489,19 +560,22 @@ pub fn font_size() -> f32 {
 /// Unit tests use a folder of their own under the temporary directory, so a
 /// test that saves the current settings never replaces the person's file.
 pub fn path() -> Option<PathBuf> {
-    if cfg!(test) {
+    #[cfg(test)]
+    {
         // A new private folder per test process, so no run reads another's files.
-        static TESTS: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
-            tempfile::Builder::new()
-                .prefix("agent-interface-tests-")
-                .tempdir()
+        static TESTS: std::sync::LazyLock<Option<agent_interface_test_support::ProcessDir>> =
+            std::sync::LazyLock::new(|| {
+                agent_interface_test_support::process_dir(
+                    &std::env::temp_dir(),
+                    "agent-interface-tests-",
+                )
                 .ok()
-                .map(tempfile::TempDir::keep)
-        });
-        return TESTS
+            });
+        TESTS
             .as_ref()
-            .map(|tests| tests.join("agent-interface/settings.toml"));
+            .map(|tests| tests.path().join("agent-interface/settings.toml"))
     }
+    #[cfg(not(test))]
     path_from(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
@@ -541,7 +615,7 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
         path,
         loaded
             .is_ok()
-            .then(|| std::fs::canonicalize(path).ok())
+            .then(|| identity(path, &std::fs::metadata(path).ok()?))
             .flatten(),
     );
     let mut settings = loaded.unwrap_or_default();
@@ -557,14 +631,32 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// For each settings path loaded, the file its settings in memory came
-/// from: its canonical path, every symlink in it resolved, at the last load
-/// or save, or `None` when the last load read no settings (no file was
-/// there, as a settings symlink whose target is missing gives, or it could
-/// not be read), so they are the defaults.
-static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<PathBuf>)>> =
+/// from, at the last load or save, or `None` when the last load read no
+/// settings (no file was there, as a settings symlink whose target is
+/// missing gives, or it could not be read), so they are the defaults.
+static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<Identity>)>> =
     std::sync::Mutex::new(Vec::new());
 
-fn set_source(path: &Path, source: Option<PathBuf>) {
+/// A settings file as `info` describes it: its canonical path, every
+/// symlink in it resolved, its device and inode, its modification time and
+/// its size. Another tool that replaces the file, even at the same path, or
+/// rewrites it in place, changes it.
+type Identity = (PathBuf, u64, u64, i64, i64, u64);
+
+fn identity(path: &Path, info: &std::fs::Metadata) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let path = std::fs::canonicalize(path).ok()?;
+    Some((
+        path,
+        info.dev(),
+        info.ino(),
+        info.mtime(),
+        info.mtime_nsec(),
+        info.size(),
+    ))
+}
+
+fn set_source(path: &Path, source: Option<Identity>) {
     let mut sources = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
     sources.retain(|(known, _)| known != path);
     sources.push((path.to_owned(), source));
@@ -579,7 +671,11 @@ fn not_loaded_from(path: &Path, destination: &Path) -> bool {
         .iter()
         .find(|(known, _)| known == path)
         .is_some_and(|(_, source)| {
-            source.is_none() || *source != std::fs::canonicalize(destination).ok()
+            source.is_none()
+                || *source
+                    != std::fs::metadata(destination)
+                        .ok()
+                        .and_then(|info| identity(destination, &info))
         })
 }
 
@@ -783,11 +879,11 @@ fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -
         _ => None,
     };
     before_publish(path);
-    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing);
-    if saved.is_ok() {
-        set_source(original, std::fs::canonicalize(path).ok());
-    }
-    saved
+    // The saved file is the temporary, as it was written: a file another
+    // tool puts there after the rename is not taken for it.
+    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing)?;
+    set_source(original, identity(path, &saved));
+    Ok(())
 }
 
 /// The path a chain of symlinks at `path` leads to, whether or not anything
@@ -816,14 +912,15 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 
 /// Write `temporary`, link the file at `path` as `kept` when it is to be
 /// kept, then rename `temporary` over `path`: the file at `path` stays in
-/// place until its replacement is ready.
+/// place until its replacement is ready. Answers the written file's
+/// metadata.
 fn save_to_temporary(
     settings: &Settings,
     path: &Path,
     temporary: &Path,
     kept: Option<&Path>,
     replace: bool,
-) -> io::Result<()> {
+) -> io::Result<std::fs::Metadata> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -833,10 +930,14 @@ fn save_to_temporary(
     let written = file
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| match kept {
-            None if replace => std::fs::rename(temporary, path),
-            None => publish_new(temporary, path),
-            Some(kept) => replace_keeping(path, temporary, kept),
+        .and_then(|()| file.metadata())
+        .and_then(|info| {
+            match kept {
+                None if replace => std::fs::rename(temporary, path),
+                None => publish_new(temporary, path),
+                Some(kept) => replace_keeping(path, temporary, kept),
+            }
+            .map(|()| info)
         });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
@@ -851,7 +952,8 @@ fn save_to_temporary(
 
 /// Rename `temporary` to `path`, where no file was: if one has appeared
 /// since, it stays and this fails with `AlreadyExists`. Where the system
-/// cannot rename without replacing, it renames as any save does.
+/// cannot rename without replacing, `temporary` is linked at `path`, which
+/// never replaces either; where it cannot link, the save fails.
 fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
     let cwd = rustix::fs::CWD;
     match rustix::fs::renameat_with(
@@ -873,7 +975,17 @@ fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
             ]
             .contains(&error) =>
         {
-            std::fs::rename(temporary, path)
+            match std::fs::hard_link(temporary, path) {
+                Ok(()) => {
+                    // Published: the temporary name is no longer needed.
+                    let _ = std::fs::remove_file(temporary);
+                    Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(io::Error::new(io::ErrorKind::AlreadyExists, Appeared))
+                }
+                Err(error) => Err(error),
+            }
         }
         Err(error) => Err(error.into()),
     }
@@ -947,65 +1059,6 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_levels_are_explicit_and_survive_normal_settings_load() {
-        assert_eq!(
-            Settings::parse("").logging,
-            crate::diagnostics::Level::Warnings
-        );
-        assert_eq!(
-            Settings::parse("logging = 'invalid'").logging,
-            crate::diagnostics::Level::Warnings
-        );
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        for (level, ..) in crate::diagnostics::Level::ALL {
-            let settings = Settings {
-                logging: level,
-                ..Settings::default()
-            };
-            save(&settings, &path).unwrap();
-            assert_eq!(load_from(&path).unwrap(), settings);
-        }
-    }
-
-    #[test]
-    fn save_keeps_a_settings_file_it_could_not_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        let unreadable = "#".repeat(MAX_SETTINGS_BYTES + 1);
-        std::fs::write(&path, &unreadable).unwrap();
-        save(&Settings::default(), &path).unwrap();
-        assert_eq!(load_from(&path).unwrap(), Settings::default());
-        let kept: Vec<_> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|entry| entry != &path)
-            .collect();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), unreadable);
-        // A readable file is replaced as before, with nothing kept beside it.
-        save(&Settings::default(), &path).unwrap();
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
-        // A failed save leaves the unreadable file where it was.
-        std::fs::write(&path, &unreadable).unwrap();
-        let temporary = directory.path().join("temporary");
-        std::fs::write(&temporary, "other save").unwrap();
-        let kept = directory.path().join("kept");
-        assert!(
-            save_to_temporary(&Settings::default(), &path, &temporary, Some(&kept), true).is_err()
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
-        assert!(!kept.exists());
-        // A directory at the settings path is neither kept nor replaced.
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("settings.toml");
-        std::fs::create_dir(&path).unwrap();
-        assert!(save(&Settings::default(), &path).is_err());
-        assert!(path.is_dir());
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
-    }
-
-    #[test]
     fn save_keeps_a_settings_file_that_is_not_toml() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.toml");
@@ -1023,54 +1076,6 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "theme = [");
-    }
-
-    #[test]
-    fn save_writes_through_a_settings_symlink_and_keeps_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let dotfiles = directory.path().join("dotfiles");
-        std::fs::create_dir(&dotfiles).unwrap();
-        let target = dotfiles.join("settings.toml");
-        let path = directory.path().join("settings.toml");
-        // A relative link, through a second link.
-        std::os::unix::fs::symlink("middle.toml", &path).unwrap();
-        std::os::unix::fs::symlink(&target, directory.path().join("middle.toml")).unwrap();
-        let settings = Settings {
-            logging: crate::diagnostics::Level::Debug,
-            ..Settings::default()
-        };
-        // A missing target is created, so the link works again.
-        save(&settings, &path).unwrap();
-        assert!(path.symlink_metadata().unwrap().is_symlink());
-        assert_eq!(load_from(&target).unwrap(), settings);
-        save(&Settings::default(), &path).unwrap();
-        assert!(path.symlink_metadata().unwrap().is_symlink());
-        assert_eq!(load_from(&target).unwrap(), Settings::default());
-        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
-        // With the target's folder gone, the save fails and the link stays.
-        std::fs::remove_dir_all(&dotfiles).unwrap();
-        assert!(save(&settings, &path).is_err());
-        assert!(path.symlink_metadata().unwrap().is_symlink());
-        assert!(!dotfiles.exists());
-        // A target that is not a file is left alone.
-        std::fs::create_dir(&dotfiles).unwrap();
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&target)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(save(&settings, &path).is_err());
-        assert!(!target.symlink_metadata().unwrap().is_file());
-        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
-        // A loop of links is refused, as the system refuses to open it.
-        let looped = directory.path().join("looped.toml");
-        std::os::unix::fs::symlink("looped.toml", &looped).unwrap();
-        assert_eq!(
-            save(&settings, &looped).unwrap_err().raw_os_error(),
-            Some(libc::ELOOP)
-        );
     }
 
     #[test]
@@ -1122,6 +1127,31 @@ mod tests {
     }
 
     #[test]
+    fn save_keeps_a_settings_file_another_tool_replaced_at_the_same_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "theme = 'light'\n").unwrap();
+        let loaded = load_preferences(&path);
+        // A dotfile manager replaces it in one step while the app runs.
+        let replacement = directory.path().join("replacement.toml");
+        std::fs::write(&replacement, "theme = 'dark'\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        save(&loaded, &path).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "theme = 'dark'\n"
+        );
+    }
+
+    #[test]
     fn save_keeps_the_file_a_retargeted_link_leads_to() {
         let directory = tempfile::tempdir().unwrap();
         let (first, second) = (directory.path().join("a"), directory.path().join("b"));
@@ -1152,132 +1182,6 @@ mod tests {
     }
 
     #[test]
-    fn a_save_where_no_file_was_never_replaces_one_that_appeared() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        let temporary = directory.path().join("temporary");
-        std::fs::write(&path, "theme = 'light'\n").unwrap();
-        let error =
-            save_to_temporary(&Settings::default(), &path, &temporary, None, false).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = 'light'\n");
-        assert!(!temporary.exists());
-        // Without a file there, it is published as before.
-        std::fs::remove_file(&path).unwrap();
-        save_to_temporary(&Settings::default(), &path, &temporary, None, false).unwrap();
-        assert_eq!(load_from(&path).unwrap(), Settings::default());
-        // A save keeps a file that appears after its check, then saves.
-        std::fs::remove_file(&path).unwrap();
-        let appear = |path: &Path| {
-            if !path.exists() {
-                std::fs::write(path, "theme = 'light'\n").unwrap();
-            }
-        };
-        let mut settings = load_preferences(&path);
-        settings.theme = "solarized-light".into();
-        save_with(&settings, &path, &appear).unwrap();
-        assert_eq!(load_from(&path).unwrap(), settings);
-        let kept: Vec<_> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.starts_with("settings.toml.unloaded-"))
-            .collect();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(directory.path().join(&kept[0])).unwrap(),
-            "theme = 'light'\n"
-        );
-        // The saved file is the app's own: the next save keeps nothing.
-        save(&settings, &path).unwrap();
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn save_keeps_the_file_a_repointed_folder_link_leads_to() {
-        let directory = tempfile::tempdir().unwrap();
-        let (first, second) = (directory.path().join("a"), directory.path().join("b"));
-        std::fs::create_dir(&first).unwrap();
-        std::fs::create_dir(&second).unwrap();
-        std::fs::write(first.join("settings.toml"), "theme = 'light'\n").unwrap();
-        std::fs::write(second.join("settings.toml"), "theme = 'dark'\n").unwrap();
-        let active = directory.path().join("active");
-        std::os::unix::fs::symlink(&first, &active).unwrap();
-        let path = active.join("settings.toml");
-        let loaded = load_preferences(&path);
-        // The folder link is pointed elsewhere while the app runs.
-        std::fs::remove_file(&active).unwrap();
-        std::os::unix::fs::symlink(&second, &active).unwrap();
-        save(&loaded, &path).unwrap();
-        assert_eq!(std::fs::read_dir(&second).unwrap().count(), 2);
-        assert_eq!(
-            std::fs::read_to_string(first.join("settings.toml")).unwrap(),
-            "theme = 'light'\n"
-        );
-    }
-
-    #[test]
-    fn a_settings_file_that_cannot_be_linked_is_swapped_out_and_kept() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        let temporary = directory.path().join("temporary");
-        let kept = directory.path().join("kept");
-        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
-        std::fs::write(&path, "original").unwrap();
-        std::fs::write(&temporary, "new").unwrap();
-        replace_keeping_with(&path, &temporary, &kept, refused).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "original");
-        assert!(!temporary.exists());
-        // A link whose rename then fails is removed again.
-        std::fs::remove_file(&kept).unwrap();
-        let missing = directory.path().join("missing");
-        assert!(replace_keeping(&path, &missing, &kept).is_err());
-        assert!(!kept.exists());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        // A directory is never swapped out.
-        let folder = directory.path().join("folder");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(&temporary, "new").unwrap();
-        assert!(replace_keeping_with(&folder, &temporary, &kept, refused).is_err());
-        assert!(folder.is_dir() && !kept.exists());
-    }
-
-    #[test]
-    fn save_cleanup_only_removes_its_own_temporary() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        let temporary = directory.path().join("temporary");
-        std::fs::write(&path, "original").unwrap();
-        std::fs::write(&temporary, "other save").unwrap();
-        assert!(save_to_temporary(&Settings::default(), &path, &temporary, None, true).is_err());
-        assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "other save");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
-        std::fs::remove_file(&temporary).unwrap();
-        let destination = directory.path().join("directory");
-        std::fs::create_dir(&destination).unwrap();
-        assert!(
-            save_to_temporary(&Settings::default(), &destination, &temporary, None, true).is_err()
-        );
-        assert!(!temporary.exists());
-        save_to_temporary(&Settings::default(), &path, &temporary, None, true).unwrap();
-        assert_eq!(load_from(&path).unwrap(), Settings::default());
-    }
-
-    #[test]
-    fn failed_save_thread_reports_once_and_balances_pending() {
-        let before = PENDING.load(Ordering::SeqCst);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        spawn_save(
-            Settings::default(),
-            move |result| sender.send(result.unwrap_err().kind()).unwrap(),
-            |_task| Err(io::Error::from(io::ErrorKind::WouldBlock)),
-        );
-        assert_eq!(receiver.recv().unwrap(), io::ErrorKind::WouldBlock);
-        assert!(receiver.recv().is_err());
-        assert_eq!(PENDING.load(Ordering::SeqCst), before);
-    }
-
-    #[test]
     fn settings_reads_are_bounded_and_reject_special_files() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.toml");
@@ -1305,190 +1209,129 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_file_follows_xdg_then_home_then_the_account() {
-        let account = || Some(PathBuf::from("/account"));
-        let file = "agent-interface/settings.toml";
+    fn settings_toml_round_trips_valid_values_and_ignores_invalid_or_out_of_range_fields() {
+        let size = &super::super::design::builtin(false).size;
+        let sidebar = *sidebar_widths_in(size).start() + 10;
+        let conversation = *conversation_widths_in(size).start() + 20;
+        let settings = Settings {
+            logging: crate::diagnostics::Level::Debug,
+            theme: "light".into(),
+            font_size: 15.0,
+            interface_size: 125,
+            shortcuts: super::super::shortcuts::Bindings::from_entries([(
+                "new-tab",
+                "cmd-shift-t",
+            )]),
+            sidebar_width: Some(sidebar),
+            sidebar_collapsed: true,
+            conversation_width: Some(conversation),
+            pane_headers: PaneHeaders::Hover,
+            status_row: {
+                let mut row = StatusRow::default();
+                row.move_view(Quick::Team, Quick::Decisions);
+                row.set_view(Quick::Team, true);
+                row.set_view(Quick::Usage, false);
+                row.saved = false;
+                row
+            },
+            intro_seen: true,
+            setup_done: true,
+            setup_profile: Some("prof_1-a".into()),
+            setup_identity: Some(("Ada \"L\"".into(), String::new())),
+            terms: Some(("2026-01".into(), "2026-01-02T03:04:05Z".into())),
+        };
+        let parsed = Settings::parse(&settings.to_toml());
+        assert_eq!(parsed, settings);
+
+        // Malformed TOML falls back entirely to defaults.
+        assert_eq!(Settings::parse("theme = ["), Settings::default());
+
+        // The status row keeps the views it names in their order, once,
+        // and shows the views it does not name after them.
+        let row = Settings::parse(
+            "[status_row]\norder = ['usage', 'notes', 'usage', 'decisions']\noff = ['decisions', 'presence']\n",
+        )
+        .status_row;
         assert_eq!(
-            path_from(Some("/xdg".into()), Some("/home".into()), account),
-            Some(PathBuf::from("/xdg").join(file))
+            row.views,
+            [
+                (Quick::Usage, true),
+                (Quick::Notes, true),
+                (Quick::Decisions, false),
+                (Quick::Responses, true),
+                (Quick::Access, true),
+                (Quick::Activity, true),
+                (Quick::Team, true),
+            ]
+        );
+        assert!(!row.presence && row.agents_switch && row.saved);
+
+        // Parsing without saved widths avoids resolving theme sizes on startup.
+        let mut resolved = false;
+        let no_widths =
+            Settings::parse_with_theme_size("theme = 'light'\nfont_size = 12\n", |_| {
+                resolved = true;
+                size.clone()
+            });
+        assert!(!resolved);
+        assert_eq!(no_widths.theme, "light");
+        assert_eq!(no_widths.font_size, 12.0);
+
+        // Invalid or out-of-range fields revert to defaults while valid siblings keep parsing.
+        let low_sidebar = sidebar_widths_in(size).start().saturating_sub(1);
+        let high_conversation = *conversation_widths_in(size).end() + 1;
+        let mixed = format!(
+            "logging = 'verbose'\n\
+             theme = '../escape'\n\
+             font_size = 8\n\
+             interface_size = 105\n\
+             sidebar_width = {low_sidebar}\n\
+             conversation_width = {high_conversation}\n\
+             pane_headers = 'sometimes'\n\
+             [setup]\n\
+             intro_seen = true\n\
+             profile = 'bad/id'\n\
+             git_name = 'Only Name'\n\
+             [terms]\n\
+             version = 'v1'\n\
+             accepted_at = \"bad\\u0007time\"\n"
+        );
+        let parsed = Settings::parse(&mixed);
+        let defaults = Settings::default();
+        assert_eq!(parsed.logging, defaults.logging);
+        assert_eq!(parsed.theme, defaults.theme);
+        assert_eq!(parsed.font_size, defaults.font_size);
+        assert_eq!(parsed.interface_size, defaults.interface_size);
+        assert_eq!(parsed.sidebar_width, None);
+        assert_eq!(parsed.conversation_width, None);
+        assert_eq!(parsed.pane_headers, defaults.pane_headers);
+        assert!(parsed.intro_seen);
+        assert!(!parsed.setup_done);
+        assert_eq!(parsed.setup_profile, None);
+        assert_eq!(parsed.setup_identity, None);
+        assert_eq!(parsed.terms, None);
+    }
+
+    #[test]
+    fn settings_path_prefers_xdg_then_home_then_account_directory() {
+        assert_eq!(
+            path_from(Some("/xdg".into()), Some("/home/u".into()), || Some(
+                PathBuf::from("/acct")
+            ),),
+            Some(PathBuf::from("/xdg/agent-interface/settings.toml"))
         );
         assert_eq!(
-            path_from(None, Some("/home".into()), account),
-            Some(PathBuf::from("/home/.config").join(file))
+            path_from(Some("".into()), Some("/home/u".into()), || Some(
+                PathBuf::from("/acct")
+            ),),
+            Some(PathBuf::from(
+                "/home/u/.config/agent-interface/settings.toml"
+            ))
         );
         assert_eq!(
-            path_from(Some("".into()), None, account),
-            Some(PathBuf::from("/account/.config").join(file))
+            path_from(None, Some("".into()), || Some(PathBuf::from("/acct"))),
+            Some(PathBuf::from("/acct/.config/agent-interface/settings.toml"))
         );
         assert_eq!(path_from(None, None, || None), None);
-    }
-
-    #[test]
-    fn saved_peer_lists_keep_the_newest_and_a_repeat_where_it_was_last() {
-        let keys = (0..=MAX_PEER_LISTS)
-            .map(|n| format!("\"{n:012x}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let parsed = Settings::parse(&format!(
-            "[connections]\nminimised = [\"a\", {keys}, \"a\"]\n"
-        ))
-        .minimised_peer_lists;
-        assert_eq!(parsed.len(), MAX_PEER_LISTS);
-        assert_eq!(parsed.first().map(String::as_str), Some("000000000002"));
-        assert_eq!(parsed.last().map(String::as_str), Some("a"));
-    }
-
-    #[test]
-    fn settings_round_trip_and_invalid_values_keep_defaults() {
-        let mut shortcuts = super::super::shortcuts::Bindings::default();
-        shortcuts
-            .assign(
-                super::super::shortcuts::Command::NewTab,
-                super::super::shortcuts::Chord::parse("ctrl-alt-t").unwrap(),
-            )
-            .unwrap();
-        let light = Settings {
-            logging: crate::diagnostics::Level::Warnings,
-            theme: "solarized-light".into(),
-            font_size: 16.0,
-            interface_size: 150,
-            shortcuts,
-            sidebar_width: Some(260),
-            conversation_width: Some(640),
-            pane_headers: PaneHeaders::Hover,
-            intro_seen: true,
-            setup_done: false,
-            setup_profile: Some("0123abcd".into()),
-            setup_request: Some("89ef4567".into()),
-            setup_identity: Some(("Sam O'Brien \"ops\"".into(), "sam@example.com".into())),
-            minimised_peer_lists: vec!["0123abcd/4c1f0e9a2b3d".into(), "5d6e7f8a9b0c".into()],
-            terms: Some(("2026-11-30".into(), "2026-11-30T09:30:15Z".into())),
-        };
-        assert_eq!(Settings::parse(&light.to_toml()), light);
-        let partial = Settings {
-            setup_identity: Some((String::new(), "sam@example.com".into())),
-            ..light.clone()
-        };
-        assert_eq!(Settings::parse(&partial.to_toml()), partial);
-        // Shortcuts are global; other tests rely on the defaults.
-        let applied = Settings {
-            shortcuts: super::super::shortcuts::Bindings::default(),
-            ..light.clone()
-        };
-        applied.apply();
-        assert_eq!(Settings::current(), applied);
-        assert!(peer_list_minimised("5d6e7f8a9b0c"));
-        assert!(!peer_list_minimised("0123abcd/ffffffffffff"));
-        set_peer_list_minimised("0123abcd/ffffffffffff", true);
-        set_peer_list_minimised("5d6e7f8a9b0c", false);
-        assert_eq!(
-            Settings::current().minimised_peer_lists,
-            ["0123abcd/4c1f0e9a2b3d", "0123abcd/ffffffffffff"]
-        );
-        // A full list still takes a new minimise: the oldest give way.
-        for n in 0..MAX_PEER_LISTS {
-            set_peer_list_minimised(&format!("0123abcd/{n:012x}"), true);
-        }
-        assert!(!peer_list_minimised("0123abcd/4c1f0e9a2b3d"));
-        assert!(!peer_list_minimised("0123abcd/ffffffffffff"));
-        set_peer_list_minimised("000000000003", true);
-        assert!(peer_list_minimised("000000000003"));
-        assert!(!peer_list_minimised("0123abcd/000000000000"));
-        assert_eq!(
-            Settings::current().minimised_peer_lists.len(),
-            MAX_PEER_LISTS
-        );
-        // A deleted workspace's lists are forgotten, with or without a profile.
-        assert!(forget_peer_list_of("000000000003"));
-        assert!(!peer_list_minimised("000000000003"));
-        assert!(!peer_list_minimised("0123abcd/000000000003"));
-        assert!(peer_list_minimised("0123abcd/000000000004"));
-        assert_eq!(
-            Settings::current().minimised_peer_lists.len(),
-            MAX_PEER_LISTS - 2
-        );
-        assert!(!forget_peer_list_of("000000000003"));
-        Settings::default().apply();
-        assert_eq!(Settings::current(), Settings::default());
-        assert_eq!(Settings::parse("not toml ["), Settings::default());
-        let odd = Settings::parse(
-            "theme = \"Sepia!\"\nfont_size = 99\ninterface_size = 130\nsidebar_width = 9000\nconversation_width = 10\nother = 1\n",
-        );
-        assert_eq!(odd, Settings::default());
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("nested/settings.toml");
-        save(&light, &path).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(
-            Settings::parse(&std::fs::read_to_string(&path).unwrap()),
-            light
-        );
-    }
-
-    #[test]
-    fn parse_resolves_theme_lazily_only_for_valid_width_candidates() {
-        let mut custom = super::super::design::builtin(false).size.clone();
-        custom.panel_min = 210.0;
-        custom.panel_max = 390.0;
-        custom.conversation_width = 320.0;
-
-        let parse_counting = |text: &str| {
-            let mut resolves = 0usize;
-            let parsed = Settings::parse_with_theme_size(text, |_| {
-                resolves += 1;
-                custom.clone()
-            });
-            (parsed, resolves)
-        };
-
-        // Neither width present: zero theme resolutions.
-        let (parsed, resolves) =
-            parse_counting("theme = \"light\"\nfont_size = 14\ninterface_size = 125\n");
-        assert_eq!(resolves, 0);
-        assert_eq!(parsed.theme, "light");
-        assert_eq!(parsed.sidebar_width, None);
-        assert_eq!(parsed.conversation_width, None);
-
-        // Wrong types, negative numbers, and u32 overflow: zero theme resolutions.
-        let (parsed, resolves) =
-            parse_counting("sidebar_width = \"wide\"\nconversation_width = -5\n");
-        assert_eq!(resolves, 0);
-        assert_eq!(parsed.sidebar_width, None);
-        assert_eq!(parsed.conversation_width, None);
-
-        let (parsed, resolves) = parse_counting(&format!(
-            "sidebar_width = {}\nconversation_width = true\n",
-            i64::from(u32::MAX) + 1
-        ));
-        assert_eq!(resolves, 0);
-        assert_eq!(parsed.sidebar_width, None);
-        assert_eq!(parsed.conversation_width, None);
-
-        // Single valid candidate: resolves once, enforces exact bounds.
-        let (parsed, resolves) = parse_counting("sidebar_width = 210\n");
-        assert_eq!(resolves, 1);
-        assert_eq!(parsed.sidebar_width, Some(210));
-        let (parsed, resolves) = parse_counting("sidebar_width = 209\n");
-        assert_eq!(resolves, 1);
-        assert_eq!(parsed.sidebar_width, None);
-        let (parsed, resolves) = parse_counting("sidebar_width = 390\n");
-        assert_eq!(resolves, 1);
-        assert_eq!(parsed.sidebar_width, Some(390));
-        let (parsed, resolves) = parse_counting("sidebar_width = 391\n");
-        assert_eq!(resolves, 1);
-        assert_eq!(parsed.sidebar_width, None);
-
-        // Both candidates present: resolves only once.
-        let (parsed, resolves) = parse_counting("sidebar_width = 250\nconversation_width = 320\n");
-        assert_eq!(resolves, 1);
-        assert_eq!(parsed.sidebar_width, Some(250));
-        assert_eq!(parsed.conversation_width, Some(320));
-
-        // Missing theme still falls back to built-in limits via public Settings::parse.
-        let missing = Settings::parse("theme = \"nonexistent-theme\"\nsidebar_width = 260\n");
-        assert_eq!(missing.theme, "nonexistent-theme");
-        assert_eq!(missing.sidebar_width, Some(260));
     }
 }

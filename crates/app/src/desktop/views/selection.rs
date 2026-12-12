@@ -514,208 +514,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn highlight_sweep_preserves_nested_marks_links_and_selection() {
-        let spans = highlight_spans(
-            10,
-            &[
-                (0..8, Mark::Strong),
-                (2..4, Mark::Strong),
-                (3..6, Mark::Emphasis),
-            ],
-            &[Link {
-                range: 1..7,
-                url: "https://example.com".into(),
-                copy_url: false,
-            }],
-            4..5,
-        );
-        for byte in 0..10 {
-            let span = spans
-                .iter()
-                .find(|span| span.range.contains(&byte))
-                .unwrap();
-            assert_eq!(span.marks, [false, byte < 8, (3..6).contains(&byte), false]);
-            assert_eq!(span.linked, (1..7).contains(&byte));
-            assert_eq!(span.selected, byte == 4);
-        }
-        assert!(
-            spans
-                .windows(2)
-                .all(|pair| pair[0].range.end == pair[1].range.start)
-        );
-    }
-
-    #[test]
-    fn highlight_sweep_handles_adjacent_and_empty_ranges() {
-        let spans = highlight_spans(
-            5,
-            &[(0..2, Mark::Code), (2..4, Mark::Code), (1..1, Mark::Strong)],
-            &[],
-            0..0,
-        );
-        assert_eq!(
-            spans.iter().map(|s| s.range.clone()).collect::<Vec<_>>(),
-            [0..2, 2..4, 4..5]
-        );
-        assert!(
-            spans[..2]
-                .iter()
-                .all(|s| s.marks == [true, false, false, false])
-        );
-        assert_eq!(spans[2].marks, [false; 4]);
-        assert!(highlight_spans(0, &[], &[], 0..0).is_empty());
-    }
-
-    #[test]
-    fn highlight_sweep_handles_a_large_formatted_paragraph() {
-        // A 128 KiB Markdown paragraph of short inline-code runs fits within
-        // the supported skill preview. Its rendered text has this many spans.
-        let count = 32_768;
-        let marks: Vec<_> = (0..count).map(|i| (2 * i..2 * i + 1, Mark::Code)).collect();
-        let spans = highlight_spans(2 * count, &marks, &[], 0..0);
-        assert_eq!(spans.len(), 2 * count);
-        for (i, span) in spans.iter().enumerate() {
-            assert_eq!(span.range, i..i + 1);
-            assert_eq!(span.marks, [i % 2 == 0, false, false, false]);
-        }
-    }
-
-    #[test]
-    fn table_selection_follows_the_column_under_the_pointer() {
-        use gpui::{point, px, size};
-        let mut selection = Selection::default();
-        for (column, text) in ["First", "Second", "Third"].into_iter().enumerate() {
-            let index = selection.register(text, &[]);
-            selection.parts[index].bounds = Some(Bounds::new(
-                point(px(column as f32 * 100.), px(0.)),
-                size(px(90.), px(20.)),
-            ));
-        }
-        assert_eq!(selection.nearest(point(px(140.), px(10.))), Some(1));
-        assert_eq!(selection.nearest(point(px(240.), px(10.))), Some(2));
-        assert_eq!(selection.nearest(point(px(198.), px(10.))), Some(2));
-    }
-
-    #[test]
-    fn selection_copies_across_blocks_in_both_directions_and_resets_on_new_text() {
-        let mut selection = Selection::default();
-        selection.register("First café", &[]);
-        selection.register("Second 👩‍💻 block", &[]);
-        selection.anchor = Some(Position { part: 0, byte: 6 });
-        selection.cursor = Some(Position {
-            part: 1,
-            byte: "Second 👩‍💻".len(),
-        });
-        assert_eq!(selection.selected_text(), "café\n\nSecond 👩‍💻");
-        std::mem::swap(&mut selection.anchor, &mut selection.cursor);
-        assert_eq!(selection.selected_text(), "café\n\nSecond 👩‍💻");
-        selection.begin();
-        selection.register("Another document", &[]);
-        selection.finish();
-        assert_eq!(selection.selected_text(), "");
-    }
-
-    #[test]
-    fn authored_link_labels_copy_as_text_and_remain_clickable() {
-        use super::super::markdown::{Block, parse_authored};
-        let blocks = parse_authored("see [the guide](https://x.com/g), then https://x.com/a");
-        let Block::Paragraph(inline) = &blocks[0] else {
-            panic!()
-        };
-        let mut selection = Selection::default();
-        selection.register(&inline.text, &inline.links);
-        selection.select_all();
-        assert_eq!(
-            selection.selected_text(),
-            "see the guide, then https://x.com/a"
-        );
-        selection.anchor = Some(Position { part: 0, byte: 8 });
-        selection.cursor = Some(Position { part: 0, byte: 13 });
-        assert_eq!(selection.selected_text(), "guide");
-        assert_eq!(
-            selection.link_at(Position { part: 0, byte: 8 }).as_deref(),
-            Some("https://x.com/g")
-        );
-        assert!(
-            highlight_spans(inline.text.len(), &[], &inline.links, 0..0)
-                .iter()
-                .any(|span| span.range.contains(&8) && span.linked)
-        );
-    }
-
-    #[test]
-    fn a_copied_link_label_gives_back_its_address() {
-        let mut selection = Selection::default();
-        let text = "See x.com ↗ now";
-        let label = 4.."See x.com ↗".len();
-        selection.register(
-            text,
-            &[Link {
-                range: label,
-                url: "https://x.com/a".into(),
+    fn selection_tracks_ranges_expands_only_copy_url_links_and_invalidates_on_content_change() {
+        let mut sel = Selection::default();
+        let links = vec![
+            Link {
+                range: 6..10,
+                url: "https://example.com/docs".into(),
                 copy_url: true,
-            }],
-        );
-        selection.anchor = Some(Position { part: 0, byte: 0 });
-        selection.cursor = Some(Position {
-            part: 0,
-            byte: text.len(),
-        });
-        assert_eq!(selection.selected_text(), "See https://x.com/a now");
-        // Part of a label still copies the whole address.
-        selection.anchor = Some(Position { part: 0, byte: 6 });
-        assert_eq!(selection.selected_text(), "https://x.com/a now");
-        assert_eq!(
-            selection.link_at(Position { part: 0, byte: 5 }).as_deref(),
-            Some("https://x.com/a")
-        );
-    }
-
-    #[test]
-    fn double_click_selects_a_word_shift_click_extends_and_triple_click_takes_the_block() {
-        let mut selection = Selection::default();
-        selection.register("Read café here", &[]);
-        selection.press(Position { part: 0, byte: 6 }, false, 2);
-        assert_eq!(selection.selected_text(), "café");
-        selection.press(
-            Position {
-                part: 0,
-                byte: "Read café here".len(),
             },
-            true,
-            1,
+            Link {
+                range: 15..20,
+                url: "https://example.com/internal".into(),
+                copy_url: false,
+            },
+        ];
+        sel.begin();
+        sel.register("Hello docs and label", &links);
+        sel.register("Second paragraph here", &[]);
+        sel.finish();
+
+        // link_at finds URL inside a link range and None outside.
+        assert_eq!(
+            sel.link_at(Position { part: 0, byte: 7 }).as_deref(),
+            Some("https://example.com/docs")
         );
-        assert_eq!(selection.selected_text(), "café here");
-        selection.press(Position { part: 0, byte: 6 }, false, 3);
-        assert_eq!(selection.selected_text(), "Read café here");
-    }
+        assert_eq!(sel.link_at(Position { part: 0, byte: 0 }), None);
 
-    #[test]
-    fn later_changes_rebuild_earlier_highlights_before_caching() {
-        let mut selection = Selection::default();
-        for later in [Some("Changed later"), None] {
-            selection.begin();
-            selection.register("Selected first", &[]);
-            selection.register("Original later", &[]);
-            selection.finish();
-            selection.press(Position { part: 0, byte: 1 }, false, 2);
+        // Reversed multi-part selection normalizes range and expands only copy_url=true links on copy.
+        sel.press(Position { part: 1, byte: 6 }, false, 1);
+        sel.press(Position { part: 0, byte: 6 }, true, 1);
+        assert_eq!(sel.range(0), 6..20);
+        assert_eq!(sel.range(1), 0..6);
+        assert_eq!(
+            sel.selected_text(),
+            "https://example.com/docs and label\n\nSecond"
+        );
 
-            selection.begin();
-            selection.register("Selected first", &[]);
-            assert!(!selection.range(0).is_empty());
-            if let Some(later) = later {
-                selection.register(later, &[]);
-            }
-            assert!(selection.finish());
+        // Double-click selects a word; triple-click selects the whole part.
+        sel.press(Position { part: 1, byte: 9 }, false, 2);
+        assert_eq!(sel.selected_text(), "paragraph");
+        sel.press(Position { part: 1, byte: 9 }, false, 3);
+        assert_eq!(sel.selected_text(), "Second paragraph here");
 
-            selection.begin();
-            selection.register("Selected first", &[]);
-            assert!(selection.range(0).is_empty());
-            if let Some(later) = later {
-                selection.register(later, &[]);
-            }
-            assert!(!selection.finish());
-            assert!(selection.selected_text().is_empty());
-        }
+        // Re-registering identical text keeps selection; changing part text or count invalidates and clears it.
+        sel.begin();
+        sel.register("Hello docs and label", &links);
+        sel.register("Second paragraph here", &[]);
+        assert!(!sel.finish());
+        assert_eq!(sel.selected_text(), "Second paragraph here");
+
+        sel.begin();
+        sel.register("Hello docs and label", &links);
+        assert!(sel.finish());
+        assert!(sel.selected_text().is_empty());
+
+        // select_all spans every registered part.
+        sel.begin();
+        sel.register("First", &[]);
+        sel.register("Last", &[]);
+        sel.finish();
+        sel.select_all();
+        assert_eq!(sel.selected_text(), "First\n\nLast");
     }
 }

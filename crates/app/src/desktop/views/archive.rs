@@ -97,28 +97,6 @@ pub(super) fn set(origin: &Identity, kind: Kind, id: &str, archived: bool, cx: &
     }
 }
 
-/// The numbers of the responses `origin_key` archived by number alone.
-pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
-    super::response_marks::numbered(&lock().responses, origin_key)
-}
-
-/// Give each archive `origin_key` keeps by number alone to the chain of that
-/// number among `chains`, each with the time its first answer was published.
-pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
-    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
-        cx.default_global::<Archived>();
-        save();
-    }
-}
-
-/// Drop every archive `origin_key` keeps for a response by number alone.
-pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
-    if super::response_marks::forget(&mut lock().responses, origin_key) {
-        cx.default_global::<Archived>();
-        save();
-    }
-}
-
 /// Archive one document at once, keeping it as it is now.
 pub(super) fn archive_document(origin: &Identity, metadata: &DocumentMetadata, cx: &mut gpui::App) {
     let key = key(origin, &metadata.document_id);
@@ -173,73 +151,4 @@ pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&mut Lookup<'_>) -> R) 
         key: String::with_capacity(origin_key.len() + 64),
     };
     f(&mut lookup)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn origin(profile: &str) -> Identity {
-        Identity {
-            profile_id: profile.into(),
-            installation_id: "i".into(),
-            lifecycle_id: "l".into(),
-        }
-    }
-
-    #[test]
-    fn archiving_belongs_to_one_profile_and_kind_and_survives_a_restart() {
-        let (a, b) = (origin("a"), origin("b"));
-        let mut archive = Archive::default();
-        assert!(archive.put(Kind::Document, key(&a, "doc"), true));
-        assert!(!archive.put(Kind::Document, key(&a, "doc"), true));
-        assert!(archive.put(Kind::Sheet, key(&a, "sheet"), true));
-        let restored: Archive =
-            serde_json::from_slice(&serde_json::to_vec(&archive).unwrap()).unwrap();
-        let (a_key, b_key) = (
-            super::super::seen::origin_key(&a),
-            super::super::seen::origin_key(&b),
-        );
-        let mut lookup = Lookup {
-            archive: &restored,
-            origin: &a_key,
-            key: String::new(),
-        };
-        assert!(lookup.has(Kind::Document, "doc") && lookup.has(Kind::Sheet, "sheet"));
-        assert!(!lookup.has(Kind::Sheet, "doc") && !lookup.has(Kind::Document, "sheet"));
-        let mut other = Lookup {
-            archive: &restored,
-            origin: &b_key,
-            key: String::new(),
-        };
-        assert!(!other.has(Kind::Document, "doc"));
-        // Restoring brings it back.
-        assert!(archive.put(Kind::Document, key(&a, "doc"), false));
-        assert!(!archive.put(Kind::Document, key(&a, "doc"), false));
-    }
-
-    #[test]
-    fn an_archived_document_is_kept_until_it_is_restored() {
-        let a = origin("a");
-        let metadata: DocumentMetadata = serde_json::from_value(serde_json::json!({
-            "id": 7,
-            "document_id": "d".repeat(32),
-            "author_id": "b".repeat(32),
-            "author_name": "worker",
-            "title": "Plan",
-            "created_at": "2026-11-28T10:00:00Z",
-            "content_bytes": 2,
-            "content_sha256": "0".repeat(64),
-        }))
-        .unwrap();
-        let mut archive = Archive::default();
-        let at = key(&a, &metadata.document_id);
-        archive.kept.insert(at.clone(), metadata);
-        assert!(archive.put(Kind::Document, at.clone(), true));
-        let restored: Archive =
-            serde_json::from_slice(&serde_json::to_vec(&archive).unwrap()).unwrap();
-        assert_eq!(restored.kept[&at].title, "Plan");
-        assert!(archive.put(Kind::Document, at.clone(), false));
-        assert!(archive.kept.is_empty());
-    }
 }

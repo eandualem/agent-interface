@@ -17,7 +17,7 @@ use agent_interface_roster::profiles::{
 use field::{Event, Masked, wipe};
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
-mod field;
+pub(in crate::desktop) mod field;
 
 /// GitHub's token, which agents use for GitHub. Its row is always first,
 /// set or not.
@@ -75,31 +75,24 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let list = connection.secrets();
-            Ok::<_, Error>((connection, list))
-        });
-        cx.spawn(async move |this, cx| {
-            let read = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match read {
-                    Ok((connection, list)) => {
-                        section.list = listed(list);
-                        section.connection = Some(connection);
-                        // Asked for while opening: the first list may be older.
-                        if std::mem::take(&mut section.again) {
-                            section.refresh(cx);
-                        }
-                    }
-                    Err(error) => {
-                        section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+        super::connect_and_load(
+            profile,
+            |connection| connection.secrets(),
+            |section, read, cx| match read {
+                Ok((connection, list)) => {
+                    section.list = listed(list);
+                    section.connection = Some(connection);
+                    // Asked for while opening: the first list may be older.
+                    if std::mem::take(&mut section.again) {
+                        section.refresh(cx);
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             list: List::Loading,
@@ -305,6 +298,7 @@ fn listed(list: Result<Vec<Secret>, AddError>) -> List {
 fn unread(error: AddError) -> String {
     match error {
         AddError::Refused(message) => message,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
         AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => CHANGED.into(),
         AddError::Connection(_) => "Couldn't read the profile's secrets.".into(),
     }
@@ -353,6 +347,7 @@ fn outcome(changed: Result<Change, AddError>) -> String {
             (false, false) => format!("{name} had no value."),
         },
         Err(AddError::Refused(message)) => message,
+        Err(AddError::NeedsPro(feature)) => feature.needs_pro().into(),
         Err(AddError::Connection(Error::Refused(status))) => {
             format!("The service refused it ({status}).")
         }

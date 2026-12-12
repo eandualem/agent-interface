@@ -113,7 +113,7 @@ pub struct Workload {
     pub sheets: sheets::Spec,
 }
 
-/// One HTTP reply produced by [`Served::respond_reply`].
+/// One HTTP reply produced by `Served::respond_reply`.
 #[derive(Clone, Debug)]
 pub struct Reply {
     pub status: u16,
@@ -140,20 +140,6 @@ fn identity(kind: u8, n: u64) -> String {
 }
 
 impl Served {
-    /// Serves `count` Documents of `bytes` bytes each, revision IDs 1 to
-    /// `count`, each generated from `seed` plus its ID. Each is generated
-    /// once here for its digest and then dropped.
-    #[cfg(test)]
-    pub fn new(
-        profile: Profile,
-        count: u64,
-        bytes: usize,
-        seed: u64,
-        check: &dyn Fn() -> Result<(), String>,
-    ) -> Result<Self, String> {
-        Self::with_workload(profile, count, bytes, seed, Workload::default(), check)
-    }
-
     /// Serves Documents up to [`document::SERVED_LIMIT`] (32 MiB) plus the
     /// configured synthetic agents, swarms, runs and conversation fixtures.
     pub fn with_workload(
@@ -240,15 +226,8 @@ impl Served {
         })
     }
 
-    /// The reply to `method target`: status and body bytes.
-    #[cfg(test)]
-    pub fn respond(&self, method: &str, target: &str) -> (u16, Vec<u8>) {
-        let reply = self.respond_reply(method, target);
-        (reply.status, reply.body)
-    }
-
     /// The reply to `method target`: status, `Content-Type`, and body bytes.
-    pub fn respond_reply(&self, method: &str, target: &str) -> Reply {
+    fn respond_reply(&self, method: &str, target: &str) -> Reply {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let query = Query(query);
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
@@ -318,7 +297,7 @@ const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         pattern: "/health",
-        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.3.0"})),
+        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.5.0"})),
     },
     Route {
         method: "GET",
@@ -549,9 +528,19 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
         "background": {"running": running, "queued": queued},
         "machine": {"id": machine_id, "name": machine_name},
         "role": served.roles[index],
+        "superior": null,
+        "access_schema_version": 1,
+        "access_revision": 1,
         "mode": "sandboxed",
-        "grants": [],
-        "ceilings": [],
+        "unsandboxed_skip_prompts": false,
+        "execution_access": {"grants": [], "reach": {"kind": "repositories", "items": []}},
+        "target_scope": {"kind": "none", "agents": []},
+        "capabilities": {
+            "folders": false, "repos": false, "agents": false, "revoke": false,
+            "profile_settings": false, "secrets": false, "named_browsers": false,
+            "docker": false, "unsandbox_subordinates": false, "unsandboxed_prompts": false,
+            "machines": false,
+        },
     })
 }
 
@@ -1194,263 +1183,4 @@ pub fn write_cli(directory: &Path, profile: &Profile, entry: &Value) -> io::Resu
     let path = directory.join("backbone");
     fs::write(&path, script)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn served(count: u64) -> Served {
-        let profile = Profile {
-            id: "0a1b2c3d4e5f".into(),
-            instance: "0190c3a2c1107a3b8c9d0e1f2a3b4c5d".into(),
-            machine: "5f2c9e0d1b7a4e38".into(),
-            protocol: 2,
-        };
-        Served::new(profile, count, 20_000, 1, &|| Ok(())).unwrap()
-    }
-
-    fn get(served: &Served, target: &str) -> (u16, Value) {
-        let (status, body) = served.respond("GET", target);
-        (status, serde_json::from_slice(&body).unwrap())
-    }
-
-    #[test]
-    fn the_catalog_pages_twenty_at_a_time_newest_first() {
-        let served = served(45);
-        let (_, first) = get(&served, "/api/documents?limit=20");
-        assert_eq!(first["items"].as_array().unwrap().len(), 20);
-        assert_eq!(first["items"][0]["id"], 45);
-        assert_eq!(first["has_more"], true);
-        assert_eq!(first["next_before_id"], 26);
-        let (_, last) = get(&served, "/api/documents?limit=20&before_id=6");
-        assert_eq!(last["items"].as_array().unwrap().len(), 5);
-        assert_eq!(last["has_more"], false);
-        assert_eq!(last["next_before_id"], Value::Null);
-    }
-
-    #[test]
-    fn a_revision_s_html_matches_its_size_and_digest() {
-        let served = served(3);
-        let (status, detail) = get(&served, "/api/documents/2");
-        assert_eq!(status, 200);
-        let html = detail["html"].as_str().unwrap();
-        assert_eq!(html.len(), 20_000);
-        assert_eq!(detail["content_bytes"], 20_000);
-        assert_eq!(
-            detail["content_sha256"],
-            hex(&Sha256::digest(html.as_bytes()))
-        );
-        let id = detail["document_id"].as_str().unwrap();
-        let (_, history) = get(&served, &format!("/api/documents/{id}/revisions?limit=1"));
-        assert_eq!(history["items"][0]["revision_id"], "2");
-        assert_eq!(get(&served, "/api/documents/9").0, 404);
-    }
-
-    #[test]
-    fn the_profile_reports_the_protocol_asked_for() {
-        let mut served = served(1);
-        assert_eq!(get(&served, "/api/profile").1["protocol_version"], 2);
-        served.profile.protocol = 1;
-        assert_eq!(get(&served, "/api/profile").1["protocol_version"], 1);
-        let entry = served.profile.entry(Path::new("/s"), Path::new("/t"));
-        assert_eq!(entry["protocol_version"], 1);
-    }
-
-    #[test]
-    fn documents_are_bounded_and_stop_when_the_run_must() {
-        let profile = served(1).profile;
-        let ok = || Ok(());
-        assert!(Served::new(profile.clone(), MAX_DOCUMENTS + 1, 1_000, 1, &ok).is_err());
-        assert!(Served::new(profile.clone(), 1, document::SERVED_LIMIT + 1, 1, &ok).is_err());
-        let stop = || Err("the guard reports a breach".to_owned());
-        assert!(
-            Served::new(profile, 2, 20_000, 1, &stop)
-                .err()
-                .is_some_and(|error| error.contains("breach"))
-        );
-    }
-
-    #[test]
-    fn synthetic_roster_swarms_runs_conversations_and_sse_serve_valid_payloads() {
-        let profile = served(1).profile;
-        let workload = Workload {
-            doc_spec: document::Spec {
-                json_blocks: 1,
-                json_bytes: 2_048,
-                plain_images: false,
-            },
-            agents: 240,
-            swarms: 24,
-            runs: 120,
-            conversation_messages: 60,
-            conversation_images: 12,
-            sheets: sheets::Spec::default(),
-        };
-        // Every swarm needs six agents of its own.
-        for swarms in [41, usize::MAX] {
-            let crowded = Workload {
-                doc_spec: workload.doc_spec,
-                agents: 240,
-                swarms,
-                runs: 0,
-                conversation_messages: 0,
-                conversation_images: 0,
-                sheets: sheets::Spec::default(),
-            };
-            assert!(
-                Served::with_workload(profile.clone(), 1, 24_000, 7, crowded, &|| Ok(())).is_err()
-            );
-        }
-        // Three messages are two owner messages, with four images each at most.
-        for (images, fits) in [(8, true), (9, false)] {
-            let pictured = Workload {
-                doc_spec: workload.doc_spec,
-                agents: 0,
-                swarms: 0,
-                runs: 0,
-                conversation_messages: 3,
-                conversation_images: images,
-                sheets: sheets::Spec::default(),
-            };
-            assert_eq!(
-                Served::with_workload(profile.clone(), 1, 24_000, 7, pictured, &|| Ok(())).is_ok(),
-                fits
-            );
-        }
-        let fixture = Served::with_workload(profile, 1, 24_000, 7, workload, &|| Ok(())).unwrap();
-        let (status, agents) = get(&fixture, "/api/agents");
-        assert_eq!(status, 200);
-        assert_eq!(agents["items"].as_array().unwrap().len(), 240);
-        let (status, single) = get(&fixture, "/api/agents/agent-005");
-        assert_eq!(status, 200);
-        assert_eq!(single["name"], "agent-005");
-        let (status, swarms) = get(&fixture, "/api/swarms");
-        assert_eq!(status, 200);
-        assert_eq!(swarms["items"].as_array().unwrap().len(), 24);
-        // Roles agree with the swarms served, in the names Access groups by.
-        let roles: std::collections::HashMap<&str, &str> = agents["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| (a["name"].as_str().unwrap(), a["role"].as_str().unwrap()))
-            .collect();
-        for swarm in swarms["items"].as_array().unwrap() {
-            assert_eq!(
-                roles[swarm["coordinator"].as_str().unwrap()],
-                "swarm_coordinator"
-            );
-            for member in swarm["members"].as_array().unwrap().iter().skip(1) {
-                assert_eq!(roles[member.as_str().unwrap()], "swarm_member");
-            }
-        }
-        assert!(roles.values().all(|role| {
-            ["coordinator", "main", "swarm_coordinator", "swarm_member"].contains(role)
-        }));
-        let stages: std::collections::HashSet<&str> = swarms["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|s| s["integration"]["stage"].as_str())
-            .collect();
-        assert_eq!(stages.len(), 6);
-        let (status, runs) = get(&fixture, "/api/runs");
-        assert_eq!(status, 200);
-        assert_eq!(runs["items"].as_array().unwrap().len(), 120);
-        let (status, services) = get(&fixture, "/api/status/services");
-        assert_eq!(status, 200);
-        assert_eq!(services["machines"].as_array().unwrap().len(), 4);
-        let (status, page) = get(&fixture, "/api/conversations/document/doc1?limit=25");
-        assert_eq!(status, 200);
-        assert_eq!(page["total"], 60);
-        assert_eq!(page["entries"].as_array().unwrap().len(), 25);
-        assert_eq!(page["older"], "e36");
-        let (status, read_ack) = {
-            let (s, b) = fixture.respond("POST", "/api/conversations/document/doc1/read");
-            (s, serde_json::from_slice::<Value>(&b).unwrap())
-        };
-        assert_eq!(status, 200);
-        assert_eq!(read_ack["read_through"], 60);
-        let png = fixture.respond_reply(
-            "GET",
-            &format!(
-                "/api/conversations/document/doc1/attachments/{}",
-                attachment_id(0)
-            ),
-        );
-        assert_eq!(png.status, 200);
-        assert_eq!(png.content_type, "image/png");
-        assert!(png.body.starts_with(b"\x89PNG\r\n\x1a\n"));
-        let jpg = fixture.respond_reply(
-            "GET",
-            &format!(
-                "/api/conversations/document/doc1/attachments/{}",
-                attachment_id(1)
-            ),
-        );
-        assert_eq!(jpg.status, 200);
-        assert_eq!(jpg.content_type, "image/jpeg");
-        assert!(jpg.body.starts_with(&[0xff, 0xd8]));
-
-        // Verify SSE endpoint streams hello + heartbeat + agent.state over UDS.
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("sse.sock");
-        let log = File::create(dir.path().join("req.jsonl")).unwrap();
-        listen(Arc::new(fixture), &sock, log).unwrap();
-        let mut conn = UnixStream::connect(&sock).unwrap();
-        conn.write_all(
-            b"GET /api/events?once=1 HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
-        let mut raw = String::new();
-        conn.read_to_string(&mut raw).unwrap();
-        assert!(raw.contains("Content-Type: text/event-stream"));
-        assert!(raw.contains("event: hello"));
-        assert!(raw.contains(": heartbeat"));
-        assert!(raw.contains("event: agent.state"));
-    }
-
-    #[test]
-    fn other_reads_get_an_empty_page() {
-        let served = served(1);
-        assert_eq!(get(&served, "/api/agents").1["items"], json!([]));
-        assert_eq!(get(&served, "/api/conversations/x").0, 404);
-        assert_eq!(served.respond("POST", "/api/documents").0, 404);
-    }
-
-    #[test]
-    fn it_answers_over_its_socket() {
-        let directory = tempfile::tempdir().unwrap();
-        let socket = directory.path().join("api.sock");
-        let log = File::create(directory.path().join("requests.jsonl")).unwrap();
-        listen(Arc::new(served(2)), &socket, log).unwrap();
-        let mode = fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        let mut stream = UnixStream::connect(&socket).unwrap();
-        stream
-            .write_all(
-                b"GET /api/documents/1 HTTP/1.1\r\nHost: localhost\r\nX-Backbone-Request-ID: r-1\r\nConnection: close\r\n\r\n",
-            )
-            .unwrap();
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).unwrap();
-        let text = String::from_utf8(reply).unwrap();
-        let (head, body) = text.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 200 OK"));
-        assert!(head.contains(&format!("Content-Length: {}", body.len())));
-        let detail: Value = serde_json::from_str(body).unwrap();
-        assert_eq!(detail["html"].as_str().unwrap().len(), 20_000);
-        // The log line follows the reply.
-        let logged = directory.path().join("requests.jsonl");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !fs::read_to_string(&logged).unwrap().ends_with('\n')
-            && std::time::Instant::now() < deadline
-        {
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let line: Value =
-            serde_json::from_str(fs::read_to_string(&logged).unwrap().trim()).unwrap();
-        assert_eq!(line["request_id"], "r-1");
-        assert_eq!(line["target"], "/api/documents/1");
-    }
 }

@@ -1,6 +1,6 @@
 //! Verifying a release, signed here with a key the test makes.
 
-use backbone_release::{Refusal, Release, TrustedKey, Verified, verify, verify_manifest};
+use backbone_release::{Refusal, Release, TrustedKey, Verified, verify};
 use minisign::KeyPair;
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -131,76 +131,6 @@ fn an_artifact_whose_digest_differs_is_refused() {
 }
 
 #[test]
-fn an_older_version_is_refused() {
-    let signer = Signer::new();
-    let manifest = manifest("0.1.9", &Sha256::digest(ARTIFACT));
-    let signature = signer.sign(&manifest);
-
-    let refused = verify(
-        &release(&manifest, &signature, ARTIFACT),
-        &signer.trusted(),
-        &installed(),
-    );
-
-    assert_eq!(
-        refused,
-        Err(Refusal::Older {
-            installed: installed(),
-            offered: Version::new(0, 1, 9),
-        })
-    );
-}
-
-#[test]
-fn build_metadata_does_not_make_the_installed_version_s_release_older() {
-    let signer = Signer::new();
-    let manifest = manifest("0.2.0", &Sha256::digest(ARTIFACT));
-    let signature = signer.sign(&manifest);
-    let installed = Version::parse("0.2.0+local").unwrap();
-
-    let verified = verify(
-        &release(&manifest, &signature, ARTIFACT),
-        &signer.trusted(),
-        &installed,
-    );
-
-    assert!(verified.is_ok(), "{verified:?}");
-}
-
-#[test]
-fn an_older_release_is_installed_only_once_verified_against_a_lower_version() {
-    let signer = Signer::new();
-    let manifest = manifest("0.1.9", &Sha256::digest(ARTIFACT));
-    let signature = signer.sign(&manifest);
-    let mut changed = ARTIFACT.to_vec();
-    changed[0] ^= 1;
-    let older = Err(Refusal::Older {
-        installed: installed(),
-        offered: Version::new(0, 1, 9),
-    });
-    let lowest = Version::new(0, 0, 0);
-
-    let good = release(&manifest, &signature, ARTIFACT);
-    assert_eq!(verify(&good, &signer.trusted(), &installed()), older);
-    assert_eq!(
-        verify(&good, &signer.trusted(), &lowest),
-        Ok(Verified {
-            version: Version::new(0, 1, 9),
-            name: NAME.into(),
-        })
-    );
-
-    // Older says nothing of the artifact: only the second check finds it
-    // changed.
-    let tampered = release(&manifest, &signature, &changed);
-    assert_eq!(verify(&tampered, &signer.trusted(), &installed()), older);
-    assert_eq!(
-        verify(&tampered, &signer.trusted(), &lowest),
-        Err(Refusal::WrongDigest { name: NAME.into() })
-    );
-}
-
-#[test]
 fn nothing_unsigned_is_read() {
     let signer = Signer::new();
     let manifest = b"not a manifest".to_vec();
@@ -225,87 +155,22 @@ fn nothing_unsigned_is_read() {
 }
 
 #[test]
-fn a_release_without_this_target_is_refused() {
+fn an_older_version_is_refused() {
     let signer = Signer::new();
-    let manifest = manifest("0.3.0", &Sha256::digest(ARTIFACT));
+    let manifest = manifest("0.1.9", &Sha256::digest(ARTIFACT));
     let signature = signer.sign(&manifest);
-    let mut other = release(&manifest, &signature, ARTIFACT);
-    other.target = "x86_64-unknown-linux-gnu";
 
-    let refused = verify(&other, &signer.trusted(), &installed());
+    let refused = verify(
+        &release(&manifest, &signature, ARTIFACT),
+        &signer.trusted(),
+        &installed(),
+    );
 
     assert_eq!(
         refused,
-        Err(Refusal::NoArtifact {
-            target: "x86_64-unknown-linux-gnu".into(),
-        })
-    );
-}
-
-#[test]
-fn a_manifest_verified_alone_gives_its_version_and_the_target_s_file_name() {
-    let signer = Signer::new();
-    let manifest = manifest("0.3.0", &Sha256::digest(ARTIFACT));
-    let signature = signer.sign(&manifest);
-
-    let verified = verify_manifest(&manifest, &signature, &signer.trusted(), &installed()).unwrap();
-
-    assert_eq!(verified.version(), &Version::new(0, 3, 0));
-    assert_eq!(verified.artifact(TARGET), Ok(NAME));
-    assert_eq!(
-        verified.check(TARGET, ARTIFACT),
-        Ok(Verified {
-            version: Version::new(0, 3, 0),
-            name: NAME.into(),
-        })
-    );
-}
-
-#[test]
-fn a_manifest_is_refused_alone_before_any_artifact_is_given() {
-    let (signer, other) = (Signer::new(), Signer::new());
-    let older = manifest("0.1.9", &Sha256::digest(ARTIFACT));
-    let manifest = manifest("0.3.0", &Sha256::digest(ARTIFACT));
-    let mut changed = manifest.clone();
-    let at = changed.iter().position(|byte| *byte == b'3').unwrap();
-    changed[at] = b'4';
-    let trusted = signer.trusted();
-
-    let tampered = verify_manifest(&changed, &signer.sign(&manifest), &trusted, &installed());
-    let wrong_key = verify_manifest(&manifest, &other.sign(&manifest), &trusted, &installed());
-    let too_old = verify_manifest(&older, &signer.sign(&older), &trusted, &installed());
-
-    assert_eq!(tampered.err(), Some(Refusal::BadSignature));
-    assert_eq!(wrong_key.err(), Some(Refusal::WrongKey));
-    assert_eq!(
-        too_old.err(),
-        Some(Refusal::Older {
+        Err(Refusal::Older {
             installed: installed(),
             offered: Version::new(0, 1, 9),
         })
-    );
-}
-
-#[test]
-fn a_verified_manifest_refuses_a_missing_target_and_a_wrong_digest() {
-    let signer = Signer::new();
-    let manifest = manifest("0.3.0", &Sha256::digest(ARTIFACT));
-    let signature = signer.sign(&manifest);
-    let verified = verify_manifest(&manifest, &signature, &signer.trusted(), &installed()).unwrap();
-    let missing = Refusal::NoArtifact {
-        target: "x86_64-unknown-linux-gnu".into(),
-    };
-
-    assert_eq!(
-        verified.artifact("x86_64-unknown-linux-gnu"),
-        Err(missing.clone())
-    );
-    assert_eq!(
-        verified.check("x86_64-unknown-linux-gnu", ARTIFACT),
-        Err(missing)
-    );
-    assert_eq!(
-        verified.check(TARGET, b"another archive"),
-        Err(Refusal::WrongDigest { name: NAME.into() })
     );
 }

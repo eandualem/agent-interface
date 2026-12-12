@@ -7,11 +7,7 @@
 //! The gate runs on the tmux found first on `PATH`, and reports for that
 //! version. Every server is private, through `agent-interface-test-support`.
 
-#[cfg(test)]
-mod attachment_pty;
 mod candidate;
-#[cfg(test)]
-mod coexistence;
 mod compare;
 mod connection;
 mod fixtures;

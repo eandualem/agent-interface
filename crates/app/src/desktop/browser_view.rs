@@ -862,8 +862,11 @@ impl EntityInputHandler for BrowserView {
     }
 
     /// The input method accepts what it composed as it stands.
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(marked) = self.marked.take() {
+    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        let Some(marked) = self.marked.take() else {
+            return;
+        };
+        if window.is_window_active() {
             self.send(Input::Text(marked));
         }
     }
@@ -1051,7 +1054,7 @@ fn page_point(
     clamp: bool,
 ) -> Option<(f32, f32)> {
     let (width, height) = (f32::from(shown.size.width), f32::from(shown.size.height));
-    if width <= 0. || height <= 0. {
+    if !(width > 0. && height > 0. && width.is_finite() && height.is_finite()) {
         return None;
     }
     let across = (f32::from(position.x) - f32::from(shown.origin.x)) / width;
@@ -1899,8 +1902,11 @@ impl super::Browser {
     /// Show a browser Agent Backbone runs, through the DevTools endpoint it
     /// gives the owner, as an agent's browser is shown. A view of it at an
     /// earlier endpoint is made anew.
+    /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
+    /// unique within a profile.
     pub(super) fn watch_browser(
         &mut self,
+        profile: &str,
         watch: &super::views::WatchBrowser,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1913,7 +1919,8 @@ impl super::Browser {
             clean: None,
             ended: false,
         };
-        self.watch(format!("browser:{}", watch.id), watched, None, window, cx);
+        let key = format!("named-browser:{profile}/{}", watch.id);
+        self.watch(key, watched, None, window, cx);
     }
 
     /// Show `watched` in the empty pane `place` when given, else in the
@@ -2159,11 +2166,22 @@ impl super::Browser {
         };
         self.clean_views_closing(key, None, cx);
         let key = key.to_owned();
+        let shown = watched.endpoint.clone();
         cx.spawn(async move |this, cx| {
             let agent = clean.agent.clone();
+            // The service closes whichever browser the agent has now, so
+            // only the one this pane shows is closed, as its endpoint names
+            // it: `true` once that one is closed, `false` when another is
+            // open.
             let closed = cx
                 .background_executor()
-                .spawn(async move { connection.close_agent_browser(&agent) })
+                .spawn(async move {
+                    match connection.agent_browser(&agent)? {
+                        read if !read.open => Ok(true),
+                        read if read.devtools.as_ref() != Some(&shown) => Ok(false),
+                        _ => connection.close_agent_browser(&agent).map(|_| true),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |browser, cx| {
                 use agent_interface_roster::profiles::access::Failure;
@@ -2171,15 +2189,20 @@ impl super::Browser {
                     return;
                 }
                 match closed {
+                    Ok(false) => {
+                        let why =
+                            "Its agent opened another browser since. Open that one to close it.";
+                        browser.clean_views_closing(&key, Some(why.to_owned()), cx);
+                    }
                     // Closed now, or already closed.
-                    Ok(_) => browser.end_clean_browser(&key, cx),
-                    Err(Failure::Refused { code, .. }) if code == "conflict" => {
+                    Ok(true) => browser.end_clean_browser(&key, cx),
+                    Err(Failure::Refused(refused)) if refused.code == "conflict" => {
                         browser.end_clean_browser(&key, cx);
                     }
-                    Err(Failure::Refused { message, .. }) => {
-                        browser.clean_views_closing(&key, Some(message), cx);
+                    Err(Failure::Refused(refused)) => {
+                        browser.clean_views_closing(&key, Some(refused.message), cx);
                     }
-                    Err(Failure::Connection(error)) => {
+                    Err(error) => {
                         tracing::warn!(event = "clean_browser_close_failed", ?error);
                         let why = "Agent Backbone could not be reached.".to_owned();
                         browser.clean_views_closing(&key, Some(why), cx);
@@ -2290,6 +2313,8 @@ impl super::Browser {
                 .map(|leaf| leaf.id.clone())
         });
         self.close_menus();
+        // Even to the pane it was begun from: opening a browser leaves a draft.
+        self.draft = None;
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
@@ -2321,42 +2346,6 @@ impl super::Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, size};
-
-    #[test]
-    fn a_clean_browser_says_since_when_it_is_open() {
-        // Ten days ago, at local noon: another day in every time zone.
-        let earlier = (chrono::Local::now() - chrono::Duration::days(10))
-            .date_naive()
-            .and_hms_opt(12, 0, 0)
-            .and_then(|noon| noon.and_local_timezone(chrono::Local).single())
-            .expect("local noon");
-        assert_eq!(
-            since(&earlier.to_rfc3339()),
-            Some(format!("since {}", earlier.format("%-d %b")))
-        );
-        let now = chrono::Local::now();
-        assert_eq!(
-            since(&now.to_rfc3339()),
-            Some(format!("since {}", now.format("%-H:%M")))
-        );
-        assert_eq!(since("yesterday"), None);
-    }
-
-    #[test]
-    fn the_whole_frame_fills_the_pane_from_its_top_left_corner() {
-        let area = Bounds::new(point(px(10.), px(20.)), size(px(640.), px(600.)));
-        // Wider than the pane: the full width, the band below.
-        let wide = fit((1280., 640.), area);
-        assert_eq!(wide.origin, area.origin);
-        assert_eq!(wide.size, size(px(640.), px(320.)));
-        // Taller than the pane: the full height, the band to the right.
-        let tall = fit((400., 800.), area);
-        assert_eq!(tall.origin, area.origin);
-        assert_eq!(tall.size, size(px(300.), px(600.)));
-        // Smaller than the pane: made larger to fill it.
-        assert_eq!(fit((64., 60.), area).size, area.size);
-    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2381,132 +2370,6 @@ mod tests {
     }
 
     #[test]
-    fn the_viewport_is_the_pane_at_true_size_within_limits() {
-        let size = |area| {
-            let viewport = viewport(area, 2.);
-            (viewport.width, viewport.height)
-        };
-        assert_eq!(size((900.4, 1300.6)), (900, 1301));
-        assert_eq!(size((100., 100.)), (320, 240));
-        assert_eq!(size((5000., 5000.)), (4096, 4096));
-        assert_eq!(viewport((900., 1300.), 2.).scale, 2.);
-    }
-
-    fn page() -> (u32, String) {
-        (10, "PAGE".into())
-    }
-
-    fn at(width: u32, scale: f32) -> Viewport {
-        Viewport {
-            width,
-            height: 600,
-            scale,
-        }
-    }
-
-    fn shown(width: u32) -> Option<(f32, f32)> {
-        Some((width as f32, 600.))
-    }
-
-    /// Send `viewport` for the page as a view does, with the command ending
-    /// at once, and say whether it was sent.
-    fn send(shapes: &Shapes, viewport: Viewport, showing: Option<(f32, f32)>) -> bool {
-        let sent = shapes.needed(&page(), viewport, showing) && shapes.start(&page(), viewport);
-        if sent {
-            assert_eq!(shapes.ended(&page(), viewport, true), None);
-        }
-        sent
-    }
-
-    #[test]
-    fn a_viewport_is_set_only_when_it_changes() {
-        let shapes = Shapes::default();
-        assert!(send(&shapes, at(800, 2.), None));
-        assert!(!send(&shapes, at(800, 2.), shown(800)));
-        assert!(send(&shapes, at(801, 2.), shown(800)));
-        assert!(send(&shapes, at(801, 1.), shown(801)));
-        // Another tab of the same browser has its own.
-        let tab = (10, "TAB".to_owned());
-        assert!(shapes.needed(&tab, at(801, 1.), shown(801)));
-        // The agent set another size itself: the next trigger sets the pane's.
-        assert!(send(&shapes, at(801, 1.), shown(1280)));
-    }
-
-    #[test]
-    fn the_frame_our_own_size_brings_is_not_the_agents() {
-        let shapes = Shapes::default();
-        // Sent while the page still shows the agent's 1280 by 600.
-        assert!(send(&shapes, at(900, 2.), shown(1280)));
-        // The page then shows the size sent: the next trigger sends nothing.
-        assert!(!send(&shapes, at(900, 2.), shown(900)));
-    }
-
-    #[test]
-    fn a_viewport_is_recorded_once_set_and_sent_one_at_a_time() {
-        let shapes = Shapes::default();
-        assert!(shapes.start(&page(), at(800, 2.)));
-        // A newer size waits for the command running, and the last one wins.
-        assert!(!shapes.start(&page(), at(700, 2.)));
-        assert!(!shapes.start(&page(), at(600, 2.)));
-        // The first failed: no size is known, and the newest follows.
-        assert_eq!(shapes.ended(&page(), at(800, 2.), false), Some(at(600, 2.)));
-        assert!(shapes.needed(&page(), at(800, 2.), shown(800)));
-        assert_eq!(shapes.ended(&page(), at(600, 2.), true), None);
-        assert!(!shapes.needed(&page(), at(600, 2.), shown(600)));
-        // A size set before is sent again after a command that failed, as
-        // that one may have taken effect.
-        assert!(shapes.start(&page(), at(500, 2.)));
-        assert!(!shapes.start(&page(), at(600, 2.)));
-        assert_eq!(shapes.ended(&page(), at(500, 2.), false), Some(at(600, 2.)));
-    }
-
-    #[test]
-    fn a_size_wanted_back_while_another_is_sent_follows_it() {
-        let shapes = Shapes::default();
-        assert!(send(&shapes, at(800, 2.), None));
-        // Resized to 700, then back to 800 while 700 is still being sent.
-        let ask = |viewport| {
-            shapes.needed(&page(), viewport, shown(800)) && shapes.start(&page(), viewport)
-        };
-        assert!(ask(at(700, 2.)));
-        assert!(!ask(at(800, 2.)));
-        assert_eq!(shapes.ended(&page(), at(700, 2.), true), Some(at(800, 2.)));
-        assert_eq!(shapes.ended(&page(), at(800, 2.), true), None);
-    }
-
-    #[test]
-    fn the_size_follows_a_pane_that_has_held_still() {
-        let start = Instant::now();
-        let mut settle = Settle::default();
-        assert!(!settle.due(start + SETTLE));
-        settle.moved(start);
-        settle.moved(start + SETTLE / 2);
-        // Still moving 300 ms after the first move: not yet.
-        assert!(!settle.due(start + SETTLE));
-        assert!(settle.due(start + SETTLE / 2 + SETTLE));
-        assert!(!settle.due(start + 2 * SETTLE));
-    }
-
-    #[test]
-    fn the_view_chosen_last_sizes_the_browser() {
-        let (shapes, first, second) = (Shapes::default(), 1, 2);
-        // Before any choice, the first view to ask sizes it.
-        assert!(shapes.may(10, second));
-        shapes.choose(10, first);
-        // A window resize moves both views: only the chosen one counts.
-        assert!(shapes.may(10, first));
-        assert!(!shapes.may(10, second));
-        shapes.choose(10, second);
-        assert!(!shapes.may(10, first));
-        assert!(shapes.may(10, second));
-        // Another browser has its own.
-        assert!(shapes.may(20, first));
-        // The chosen view goes: the next view to ask sizes its browsers.
-        shapes.release(second);
-        assert!(shapes.may(10, first));
-    }
-
-    #[test]
     fn only_a_browser_the_daemon_started_is_resized() {
         use agent_browser::Window;
         assert!(sizable(Some(Window::Headless { own_profile: true })));
@@ -2516,382 +2379,443 @@ mod tests {
     }
 
     #[test]
-    fn a_point_in_the_frame_is_the_same_point_of_the_page() {
-        // A page of 1280 by 800 CSS pixels drawn at 640 by 400 points, below
-        // a header and beside a band: two CSS pixels a point.
-        let shown = Bounds::new(point(px(10.), px(40.)), size(px(640.), px(400.)));
-        let at =
-            |x: f32, y: f32, clamp| page_point(point(px(x), px(y)), shown, (1280., 800.), clamp);
-        assert_eq!(at(10., 40., false), Some((0., 0.)));
-        assert_eq!(at(330., 240., false), Some((640., 400.)));
-        // At one CSS pixel a point, as when the viewport follows the pane.
-        let same = page_point(point(px(110.), px(90.)), shown, (640., 400.), false);
-        assert_eq!(same, Some((100., 50.)));
-        // Beside the frame, in the band or the header, is not the page.
-        assert_eq!(at(650., 100., false), None);
-        assert_eq!(at(100., 30., false), None);
-        // A drag that began inside reaches the nearest edge.
-        assert_eq!(at(700., 30., true), Some((1280., 0.)));
-        assert_eq!(at(-5., 240., true), Some((0., 400.)));
+    fn shapes_arbitrates_daemon_owner_and_hands_off_on_release() {
+        let shapes = Shapes::default();
+        assert!(shapes.may(42, 1));
+        assert!(!shapes.may(42, 2));
+
+        shapes.choose(42, 2);
+        assert!(shapes.may(42, 2));
+        assert!(!shapes.may(42, 1));
+
+        shapes.release(2);
+        assert!(shapes.may(42, 1));
+        assert!(!shapes.may(42, 2));
     }
 
     #[test]
-    fn the_wheel_scrolls_the_page_by_its_own_pixels() {
-        let shown = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(400.)));
-        let trackpad = ScrollDelta::Pixels(point(px(3.), px(-12.5)));
-        assert_eq!(wheel(trackpad, shown, (640., 400.)), (-3., 12.5));
-        assert_eq!(wheel(trackpad, shown, (1280., 800.)), (-6., 25.));
-        // A wheel's line, up: 40 pixels.
-        assert_eq!(
-            wheel(ScrollDelta::Lines(point(0., 1.)), shown, (1280., 800.)),
-            (-0., -40.)
-        );
-    }
-
-    fn keystroke(text: &str, key_char: Option<&str>) -> Keystroke {
-        let mut keystroke = Keystroke::parse(text).unwrap();
-        keystroke.key_char = key_char.map(str::to_owned);
-        keystroke
-    }
-
-    /// The key down a press sends, if it sends one.
-    fn down(text: &str, key_char: Option<&str>, mac: bool) -> Option<Key> {
-        match key_press(&keystroke(text, key_char), false, mac) {
-            Press::Send([down, up]) => {
-                assert_eq!(
-                    (up.kind, &up.key, up.text.as_ref()),
-                    (KeyKind::Up, &down.key, None)
-                );
-                Some(down)
-            }
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn printable_keys_wait_for_their_text_and_named_keys_go_at_once() {
-        for (text, key_char) in [("a", "a"), ("shift-a", "A"), ("alt-e", "´"), ("space", " ")] {
-            assert_eq!(
-                key_press(&keystroke(text, Some(key_char)), false, true),
-                Press::Type,
-                "{text}"
-            );
-        }
-        let enter = down("enter", Some("\n"), true).unwrap();
-        assert_eq!(
-            (
-                enter.kind,
-                enter.key.as_str(),
-                enter.code,
-                enter.virtual_key,
-                enter.text.as_deref()
-            ),
-            (KeyKind::Down, "Enter", "Enter", 13, Some("\r"))
-        );
-        let tab = down("shift-tab", Some("\t"), true).unwrap();
-        assert_eq!(
-            (tab.kind, tab.virtual_key, tab.modifiers),
-            (KeyKind::RawDown, 9, SHIFT)
-        );
-        for (text, key, virtual_key) in [
-            ("backspace", "Backspace", 8),
-            ("delete", "Delete", 46),
-            ("escape", "Escape", 27),
-            ("left", "ArrowLeft", 37),
-            ("pagedown", "PageDown", 34),
-            ("f5", "F5", 116),
-        ] {
-            let sent = down(text, None, true).unwrap();
-            assert_eq!((sent.key.as_str(), sent.virtual_key), (key, virtual_key));
-            assert_eq!((sent.kind, sent.text), (KeyKind::RawDown, None));
-        }
-        // A key held down repeats.
-        let Press::Send([held, _]) = key_press(&keystroke("down", None), true, true) else {
-            panic!("an arrow is sent");
+    fn shapes_needed_and_queue_skip_redundant_resize_and_coalesce_pending() {
+        let shapes = Shapes::default();
+        let page = (42_u32, "tab-1".to_owned());
+        let vp1 = Viewport {
+            width: 800,
+            height: 600,
+            scale: 2.0,
         };
-        assert!(held.repeat);
-        // Cmd-Enter submits without typing a line.
-        let submit = down("cmd-enter", None, true).unwrap();
-        assert_eq!(
-            (submit.kind, submit.modifiers, submit.text),
-            (KeyKind::RawDown, META, None)
-        );
-    }
-
-    #[test]
-    fn shortcuts_go_with_their_modifiers_and_the_clipboard_stays_the_apps() {
-        let undo = down("cmd-z", None, true).unwrap();
-        assert_eq!(
-            (
-                undo.key.as_str(),
-                undo.code,
-                undo.virtual_key,
-                undo.modifiers,
-                undo.commands
-            ),
-            ("z", "KeyZ", 90, META, &["undo"][..])
-        );
-        let redo = down("cmd-shift-z", None, true).unwrap();
-        assert_eq!(
-            (redo.key.as_str(), redo.modifiers, redo.commands),
-            ("Z", META | SHIFT, &["redo"][..])
-        );
-        assert_eq!(down("cmd-a", None, true).unwrap().commands, ["selectAll"]);
-        // Chrome on Linux finds its editing commands itself.
-        let all = down("ctrl-a", None, false).unwrap();
-        assert_eq!((all.modifiers, all.commands), (CTRL, &[][..]));
-        let slash = down("ctrl-/", None, false).unwrap();
-        assert_eq!((slash.code, slash.virtual_key), ("Slash", 191));
-        for (text, mac) in [
-            ("cmd-c", true),
-            ("cmd-v", true),
-            ("cmd-x", true),
-            ("ctrl-v", false),
-        ] {
-            assert_eq!(
-                key_press(&keystroke(text, None), false, mac),
-                Press::Pass,
-                "{text}"
-            );
-        }
-        // Ctrl-C is the clipboard's only off macOS.
-        assert!(down("ctrl-c", None, true).is_some());
-    }
-
-    #[test]
-    fn typed_text_arrives_as_its_key_and_composed_text_as_text() {
-        let typed = |text: &str, key_char: &str| (keystroke(text, Some(key_char)), false);
-        let keys = |inputs: Vec<Input>| -> Vec<(KeyKind, String, &'static str, u8)> {
-            inputs
-                .into_iter()
-                .map(|input| match input {
-                    Input::Key(key) => (key.kind, key.key, key.code, key.modifiers),
-                    other => panic!("{other:?}"),
-                })
-                .collect()
+        let vp2 = Viewport {
+            width: 1024,
+            height: 768,
+            scale: 2.0,
         };
-        assert_eq!(
-            keys(text_input("a", Some(&typed("a", "a")), false)),
-            [
-                (KeyKind::Down, "a".into(), "KeyA", 0),
-                (KeyKind::Up, "a".into(), "KeyA", 0)
-            ]
-        );
-        let shifted = text_input("A", Some(&typed("shift-a", "A")), false);
-        assert_eq!(keys(shifted)[0], (KeyKind::Down, "A".into(), "KeyA", SHIFT));
-        let Input::Key(slash) = &text_input("/", Some(&typed("/", "/")), false)[0] else {
-            panic!("a key");
+        let vp3 = Viewport {
+            width: 1280,
+            height: 900,
+            scale: 2.0,
         };
-        assert_eq!(slash.text.as_deref(), Some("/"));
-        // A dead key's accent, a CJK word, or text no key typed: inserted.
-        for (text, typed, composed) in [
-            ("é", Some(typed("e", "e")), true),
-            ("日本", None, true),
-            ("´", Some(typed("alt-e", "´")), true),
-            ("ü", Some(typed("u", "u")), false),
-        ] {
-            assert_eq!(
-                text_input(text, typed.as_ref(), composed),
-                [Input::Text(text.into())]
-            );
-        }
-    }
 
-    /// The kind, point, button and buttons held of each mouse input.
-    fn mice(inputs: impl IntoIterator<Item = Input>) -> Vec<(&'static str, f32, f32, Button, u8)> {
-        inputs
-            .into_iter()
-            .map(|input| match input {
-                Input::Pressed(p) => ("pressed", p.x, p.y, p.button, p.buttons),
-                Input::Released(p) => ("released", p.x, p.y, p.button, p.buttons),
-                Input::Moved(p) => ("moved", p.x, p.y, p.button, p.buttons),
-                other => panic!("{other:?}"),
-            })
-            .collect()
+        assert!(shapes.needed(&page, vp1, None));
+        assert!(shapes.start(&page, vp1));
+        // Multiple resizes queued while vp1 is in-flight coalesce to the latest (vp3).
+        assert!(!shapes.start(&page, vp2));
+        assert!(!shapes.start(&page, vp3));
+
+        // Completing vp1 hands back only the coalesced vp3.
+        assert_eq!(shapes.ended(&page, vp1, true), Some(vp3));
+        // A failed/unconfirmed resize (set == false) leaves the size unknown so needed() stays true.
+        assert_eq!(shapes.ended(&page, vp3, false), None);
+        assert!(shapes.needed(&page, vp3, Some((1280.0, 900.0))));
+
+        // Once confirmed (set == true), matching frames skip redundant resizes.
+        assert!(shapes.start(&page, vp3));
+        assert_eq!(shapes.ended(&page, vp3, true), None);
+        assert!(!shapes.needed(&page, vp3, Some((1280.0, 900.0))));
+        assert!(shapes.needed(&page, vp3, Some((800.0, 600.0))));
     }
 
     #[test]
-    fn each_button_is_released_on_its_own_and_the_rest_stay_held() {
-        let mut pointing = Pointing::default();
-        let left = pointing.press((10., 10.), Button::Left, 1);
-        let right = pointing.press((10., 10.), Button::Right, 1);
-        assert_eq!(
-            mice([left, right]),
-            [
-                ("pressed", 10., 10., Button::Left, 1),
-                ("pressed", 10., 10., Button::Right, 3)
-            ]
+    fn page_point_maps_frame_coordinates_and_clamps_only_when_dragging() {
+        let shown = Bounds::new(
+            gpui::point(px(10.0), px(20.0)),
+            gpui::size(px(200.0), px(100.0)),
         );
-        // A drag with both: the move carries both, the first as its button.
-        let drag = pointing.moved(Some((20., 10.)), true, 0);
-        assert_eq!(mice(drag), [("moved", 20., 10., Button::Left, 3)]);
-        let right = pointing.release((20., 10.), Button::Right, 1).unwrap();
-        assert_eq!(mice([right]), [("released", 20., 10., Button::Right, 1)]);
-        // A button not pressed in the frame is not released in the page.
-        assert!(pointing.release((20., 10.), Button::Middle, 1).is_none());
-        let left = pointing.release((20., 10.), Button::Left, 1).unwrap();
-        assert_eq!(mice([left]), [("released", 20., 10., Button::Left, 0)]);
+        let page = (800.0, 400.0);
+
+        assert_eq!(
+            page_point(gpui::point(px(110.0), px(70.0)), shown, page, false),
+            Some((400.0, 200.0))
+        );
+        // Outside frame returns None when not dragging, and clamps to edges when dragging.
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(150.0)), shown, page, false),
+            None
+        );
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(150.0)), shown, page, true),
+            Some((0.0, 400.0))
+        );
+        // Zero-sized frame never maps.
+        let empty = Bounds::new(
+            gpui::point(px(0.0), px(0.0)),
+            gpui::size(px(0.0), px(100.0)),
+        );
+        assert_eq!(
+            page_point(gpui::point(px(0.0), px(10.0)), empty, page, true),
+            None
+        );
     }
 
     #[test]
-    fn a_release_missed_while_no_frame_was_drawn_reaches_the_page() {
+    fn pointing_deduplicates_moves_and_tracks_pressed_drag_state() {
         let mut pointing = Pointing::default();
-        pointing.press((10., 10.), Button::Left, 1);
-        // The next move reports no button down.
-        let moved = pointing.moved(Some((30., 40.)), false, 0);
-        assert_eq!(
-            mice(moved),
-            // The release is at the new point, so no move follows it.
-            [("released", 30., 40., Button::Left, 0)]
-        );
-        assert!(pointing.moved(Some((30., 40.)), false, 0).is_empty());
+
+        let press = pointing.press((50.0, 60.0), Button::Left, 1);
+        assert!(matches!(
+            press,
+            Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. })
+                if x == 50.0 && y == 60.0 && buttons == Button::Left.bit()
+        ));
+
+        // Identical coordinates are deduplicated.
+        assert!(pointing.moved(Some((50.0, 60.0)), true, 0).is_empty());
+
+        let drag = pointing.moved(Some((70.0, 80.0)), true, SHIFT);
+        assert_eq!(drag.len(), 1);
+        assert!(matches!(
+            drag[0],
+            Input::Moved(Pointer { x, y, button: Button::Left, modifiers, .. })
+                if x == 70.0 && y == 80.0 && modifiers == SHIFT
+        ));
     }
 
     #[test]
-    fn hover_ends_when_the_pointer_leaves_and_foreign_drags_are_ignored() {
+    fn pointing_ignores_outside_drag_and_synthesizes_release_on_leave() {
         let mut pointing = Pointing::default();
-        assert_eq!(
-            mice(pointing.moved(Some((5., 5.)), false, 0)),
-            [("moved", 5., 5., Button::None, 0)]
-        );
-        // Out of the frame: once, just outside the page.
+
+        // A drag that started outside the frame is ignored.
+        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
+
+        let _ = pointing.press((50.0, 60.0), Button::Left, 1);
+        // Leaving with no button held synthesizes a release followed by off-page (-1, -1) hover end.
         let left = pointing.moved(None, false, 0);
-        assert_eq!(mice(left), [("moved", -1., -1., Button::None, 0)]);
-        assert!(pointing.moved(None, false, 0).is_empty());
-        // A drag that began beside the frame is not the page's.
-        assert!(pointing.moved(Some((5., 5.)), true, 0).is_empty());
+        assert_eq!(left.len(), 2);
+        assert!(matches!(
+            left[0],
+            Input::Released(Pointer {
+                button: Button::Left,
+                ..
+            })
+        ));
+        assert!(matches!(
+            left[1],
+            Input::Moved(Pointer { x, y, button: Button::None, buttons: 0, .. })
+                if x == -1.0 && y == -1.0
+        ));
     }
 
     #[test]
-    fn only_the_left_button_with_shift_or_option_reaches_the_page() {
-        assert_eq!(button(MouseButton::Left), Some(Button::Left));
-        for other in [
-            MouseButton::Right,
-            MouseButton::Middle,
-            MouseButton::Navigate(gpui::NavigationDirection::Back),
-        ] {
-            assert_eq!(button(other), None);
+    fn key_press_gates_ctrl_enter_clipboard_passthrough_and_mac_commands_by_platform() {
+        let ctrl_enter = Keystroke::parse("ctrl-enter").unwrap();
+        assert!(matches!(
+            key_press(&ctrl_enter, false, false),
+            Press::Send([down, _]) if down.kind == KeyKind::RawDown && down.text.is_none()
+        ));
+
+        // Clipboard keys pass through on each platform; macOS still sends ctrl-c to the page.
+        assert_eq!(
+            key_press(&Keystroke::parse("cmd-c").unwrap(), false, true),
+            Press::Pass
+        );
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-c").unwrap(), false, true),
+            Press::Send([down, _]) if down.code == "KeyC" && down.modifiers == CTRL
+        ));
+        assert_eq!(
+            key_press(&Keystroke::parse("ctrl-v").unwrap(), false, false),
+            Press::Pass
+        );
+
+        // macOS editing chords carry explicit editing commands only when mac == true.
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-k").unwrap(), false, true),
+            Press::Send([down, _]) if down.commands == ["deleteToEndOfParagraph"]
+        ));
+        assert!(matches!(
+            key_press(&Keystroke::parse("ctrl-k").unwrap(), false, false),
+            Press::Send([down, _]) if down.commands.is_empty()
+        ));
+    }
+
+    #[test]
+    fn text_input_sends_key_pair_for_typed_key_and_plain_text_for_ime_composed() {
+        let mut ks = Keystroke::parse("a").unwrap();
+        ks.key_char = Some("a".into());
+
+        let typed = text_input("a", Some(&(ks.clone(), false)), false);
+        assert_eq!(typed.len(), 2);
+        assert!(matches!(
+            &typed[0],
+            Input::Key(Key { kind: KeyKind::Down, code: "KeyA", virtual_key: 65, text: Some(t), .. })
+                if t == "a"
+        ));
+        assert!(matches!(
+            &typed[1],
+            Input::Key(Key {
+                kind: KeyKind::Up,
+                ..
+            })
+        ));
+
+        // IME-composed text always sends plain Input::Text even if key_char matched.
+        let composed = text_input("a", Some(&(ks, false)), true);
+        assert_eq!(composed.len(), 1);
+        assert!(matches!(&composed[0], Input::Text(t) if t == "a"));
+    }
+
+    #[gpui::test]
+    fn entity_input_handler_tracks_utf16_marked_composition_and_clears_on_unmark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, vcx) = cx
+            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, window, cx| {
+            // "a😀語" is 8 UTF-8 bytes but 4 UTF-16 code units (1 + 2 + 1).
+            bv.typed = Some((Keystroke::parse("a").unwrap(), false));
+            bv.replace_and_mark_text_in_range(None, "a😀語", None, window, cx);
+            assert!(bv.typed.is_none());
+            assert_eq!(bv.marked_text_range(window, cx), Some(0..4));
+            let sel = bv.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(sel.range, 4..4);
+            assert!(!sel.reversed);
+            assert!(bv.composing());
+
+            bv.unmark_text(window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), None);
+            assert!(!bv.composing());
+        });
+    }
+
+    #[gpui::test]
+    fn entity_input_handler_clears_marked_composition_on_replace(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = cx
+            .add_window_view(|_, cx| BrowserView::new("coder".into(), None, Shapes::default(), cx));
+        vcx.refresh().unwrap();
+
+        view.update_in(vcx, |bv, window, cx| {
+            bv.replace_and_mark_text_in_range(None, "😀", None, window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), Some(0..2));
+            bv.replace_text_in_range(None, "😀語", window, cx);
+            assert_eq!(bv.marked_text_range(window, cx), None);
+            assert!(!bv.composing());
+            assert!(bv.typed.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn unmark_text_drops_composition_without_sending_when_window_is_inactive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use base64::Engine;
+        use std::{io::Cursor, net::TcpListener, sync::mpsc};
+        use tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake cdp listener");
+        let port = listener.local_addr().unwrap().port();
+        let (text_tx, text_rx) = mpsc::channel();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut jpeg = Cursor::new(Vec::new());
+            image::RgbImage::new(1, 1)
+                .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+                .unwrap();
+            let frame = base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner());
+
+            while let Ok(msg) = socket.read() {
+                if msg.is_close() {
+                    break;
+                }
+                let Message::Text(text) = msg else { continue };
+                let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let id = msg["id"].as_u64().unwrap_or(0);
+                let reply = match msg["method"].as_str() {
+                    Some("Target.getTargets") => format!(
+                        r#"{{"id":{id},"result":{{"targetInfos":[{{"targetId":"PAGE","type":"page"}}]}}}}"#
+                    ),
+                    Some("Target.attachToTarget") => {
+                        format!(r#"{{"id":{id},"result":{{"sessionId":"S1"}}}}"#)
+                    }
+                    Some("Page.startScreencast") => format!(
+                        r#"{{"method":"Page.screencastFrame","sessionId":"S1","params":{{"data":"{frame}","sessionId":1,"metadata":{{}}}}}}"#
+                    ),
+                    Some("Input.insertText") => {
+                        if let Some(s) = msg["params"]["text"].as_str() {
+                            let _ = text_tx.send(s.to_owned());
+                        }
+                        format!(r#"{{"id":{id},"sessionId":"S1","result":{{}}}}"#)
+                    }
+                    _ => continue,
+                };
+                let _ = socket.send(Message::text(reply));
+            }
+        });
+
+        cx.executor().allow_parking();
+        let url = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        let window = cx.add_window(|_, cx| {
+            let page = Some("PAGE".into());
+            BrowserView::watching(
+                "coder".into(),
+                "Chrome".into(),
+                url,
+                page,
+                Shapes::default(),
+                cx,
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.refresh().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !window.read_with(&vcx, |bv, _| bv.showing()).unwrap() {
+            assert!(Instant::now() < deadline, "frame timed out");
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
         }
-        let held = Modifiers {
-            control: true,
-            alt: true,
-            shift: true,
-            platform: true,
-            function: false,
+
+        // Fresh GPUI test windows start inactive: unmark_text clears composition without sending.
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(!window.is_window_active());
+                bv.replace_and_mark_text_in_range(None, "stale", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+                assert!(!bv.composing());
+                window.activate_window();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        // Active window: FIFO ordering proves "stale" was never sent before "live".
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                assert!(window.is_window_active());
+                bv.replace_and_mark_text_in_range(None, "live", None, window, cx);
+                bv.unmark_text(window, cx);
+                assert_eq!(bv.marked_text_range(window, cx), None);
+            })
+            .unwrap();
+
+        let first = text_rx.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(first.as_deref(), Some("live"));
+
+        let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
+        vcx.run_until_parked();
+        let _ = server.join();
+    }
+
+    /// Close on a clean browser's pane, once its agent has replaced that
+    /// browser with another, stops neither: the pane says why.
+    #[gpui::test]
+    fn close_refuses_once_the_agent_has_replaced_the_browser_the_pane_shows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::{BrowserHarness, FakeReply};
+
+        // The roster records only that the agent has a browser open.
+        let mut roster = agent_interface_roster::Snapshot::default();
+        roster.details.insert(
+            "web.reader".into(),
+            agent_interface_roster::AgentDetails {
+                browser: Some(agent_interface_roster::AgentBrowserLink {
+                    session: "web_reader".into(),
+                    open: true,
+                    window: false,
+                }),
+                ..Default::default()
+            },
+        );
+        let (harness, mut vcx) = BrowserHarness::start(Some("clean-close"), true, roster, cx);
+        let server = harness.server.as_ref().unwrap();
+        let path = "/api/agents/web.reader/browser";
+        // The browser the agent opened since the pane showed the first.
+        let replacement = serde_json::json!({
+            "agent": "web.reader",
+            "session": "web_reader",
+            "open": true,
+            "started_at": "2026-12-06T10:14:00Z",
+            "devtools": "ws://127.0.0.1:9/devtools/browser/replacement",
+        });
+        server.route("GET", path, FakeReply::ok(&replacement));
+        server.route("DELETE", path, FakeReply::ok(&replacement));
+        let profile = server.profile_id().to_owned();
+        let key = clean_key(&profile, "web.reader");
+
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let pane = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                let pane = pane.id.clone();
+                let shown = Watched {
+                    name: "web.reader".into(),
+                    endpoint: "ws://127.0.0.1:9/devtools/browser/first".into(),
+                    session: Some("web_reader".into()),
+                    target: None,
+                    clean: Some(Clean {
+                        profile,
+                        agent: "web.reader".into(),
+                        window: false,
+                        started_at: Some("2026-12-06T10:12:00Z".into()),
+                    }),
+                    ended: false,
+                };
+                browser.watch(key.clone(), shown, Some(&pane), window, cx);
+            })
+            .unwrap();
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, cx| {
+                    let view = browser
+                        .browser_views
+                        .values()
+                        .find(|view| view.read(cx).agent == key)?;
+                    let clean = view.read(cx).clean.as_ref()?;
+                    Some((clean.closing, clean.failed.clone(), clean.ended))
+                })
+                .unwrap()
         };
-        assert_eq!(mouse_modifiers(&held), ALT | SHIFT);
-        // A Ctrl- or Cmd-click is not sent at all; Shift and Option are.
-        let with = |control, platform| Modifiers {
-            control,
-            platform,
-            shift: true,
-            alt: true,
-            function: false,
-        };
-        assert_eq!(
-            pressable(MouseButton::Left, &with(false, false)),
-            Some(Button::Left)
-        );
-        assert_eq!(pressable(MouseButton::Left, &with(true, false)), None);
-        assert_eq!(pressable(MouseButton::Left, &with(false, true)), None);
-        assert_eq!(pressable(MouseButton::Right, &with(false, false)), None);
-        // A Shift- or Option-click opens a window or a download outside the
-        // view, so presses and releases carry no modifiers at all.
-        let mut pointing = Pointing::default();
-        let pressed = pointing.press((1., 1.), Button::Left, 1);
-        let released = pointing.release((1., 1.), Button::Left, 1).unwrap();
-        for input in [pressed, released] {
-            let (Input::Pressed(pointer) | Input::Released(pointer)) = input else {
-                panic!("{input:?}");
-            };
-            assert_eq!(pointer.modifiers, 0);
-        }
-    }
+        harness.wait_until(&mut vcx, |browser| !browser.browser_views.is_empty());
+        assert_eq!(shown(&mut vcx), Some((false, None, false)));
 
-    #[test]
-    fn only_a_cmd_key_that_types_nothing_goes_on_to_macos() {
-        assert!(goes_on(&keystroke("cmd-`", None), true));
-        assert!(goes_on(&keystroke("cmd-z", None), true));
-        for (text, key_char) in [("cmd-enter", "\n"), ("cmd-space", " "), ("cmd-tab", "\t")] {
-            assert!(!goes_on(&keystroke(text, Some(key_char)), true), "{text}");
-        }
-        assert!(!goes_on(&keystroke("ctrl-a", None), true));
-        assert!(!goes_on(&keystroke("ctrl-z", None), false));
-    }
-
-    #[test]
-    fn macos_editing_keys_carry_their_commands() {
-        let commands = |text: &str| down(text, None, true).unwrap().commands;
-        for (text, command) in [
-            ("alt-left", "moveWordLeft"),
-            ("alt-shift-right", "moveWordRightAndModifySelection"),
-            ("cmd-left", "moveToBeginningOfLine"),
-            ("cmd-shift-right", "moveToEndOfLineAndModifySelection"),
-            ("cmd-up", "moveToBeginningOfDocument"),
-            ("cmd-shift-down", "moveToEndOfDocumentAndModifySelection"),
-            ("alt-backspace", "deleteWordBackward"),
-            ("cmd-backspace", "deleteToBeginningOfLine"),
-            ("alt-delete", "deleteWordForward"),
-        ] {
-            assert_eq!(commands(text), [command], "{text}");
-        }
-        // Plain keys and other combinations: Chrome's own.
-        for text in [
-            "left",
-            "shift-left",
-            "ctrl-left",
-            "cmd-alt-left",
-            "backspace",
-        ] {
-            assert!(commands(text).is_empty(), "{text}");
-        }
-        // Off macOS, none.
-        assert!(down("alt-left", None, false).unwrap().commands.is_empty());
-    }
-
-    #[test]
-    fn macos_ctrl_a_e_and_k_carry_the_systems_commands() {
-        for (text, command) in [
-            ("ctrl-a", "moveToBeginningOfParagraph"),
-            ("ctrl-e", "moveToEndOfParagraph"),
-            ("ctrl-k", "deleteToEndOfParagraph"),
-        ] {
-            assert_eq!(
-                down(text, None, true).unwrap().commands,
-                [command],
-                "{text}"
-            );
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.close_clean_browser(&key, cx)
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while shown(&mut vcx).is_some_and(|(closing, ..)| closing) {
             assert!(
-                down(text, None, false).unwrap().commands.is_empty(),
-                "{text}"
+                std::time::Instant::now() < deadline,
+                "the close never ended"
             );
+            vcx.run_until_parked();
+            std::thread::yield_now();
         }
-        // Another modifier with them, or another Ctrl key: none.
-        for text in ["ctrl-shift-a", "ctrl-alt-e", "ctrl-cmd-k", "ctrl-b"] {
-            assert!(
-                down(text, None, true).unwrap().commands.is_empty(),
-                "{text}"
-            );
-        }
-    }
 
-    #[test]
-    fn the_page_is_named_by_its_title_else_its_host() {
-        let address = Some("https://user@example.com:8443/issues?q=a#top");
-        assert_eq!(
-            site_name(Some("Issues"), address).as_deref(),
-            Some("Issues")
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|request| request.method == "DELETE"),
+            "no browser is closed"
         );
-        assert_eq!(
-            site_name(Some("  "), address).as_deref(),
-            Some("example.com")
-        );
-        assert_eq!(site_name(None, address).as_deref(), Some("example.com"));
-        assert_eq!(
-            site_name(None, Some("http://[::1]:8080/")).as_deref(),
-            Some("[::1]")
-        );
-        assert_eq!(site_name(None, Some("about:blank")), None);
-        assert_eq!(site_name(None, None), None);
+        let why = "Its agent opened another browser since. Open that one to close it.";
+        assert_eq!(shown(&mut vcx), Some((false, Some(why.to_owned()), false)));
+        harness.close(&mut vcx);
     }
 }

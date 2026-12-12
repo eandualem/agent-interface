@@ -1,177 +1,6 @@
 //! Unit tests for the navigation panel.
 
-use super::{reorder_tab_proposal, tab_needs_you_in, tab_row};
-
-#[test]
-fn a_tab_row_counts_the_line_under_the_pinned_tabs() {
-    let mut model = agent_interface_core::Layout::initial("/tmp".into());
-    for _ in 0..2 {
-        model.add_tab(None, "/tmp".into(), true);
-    }
-    let rows = |model: &agent_interface_core::Layout| {
-        let tabs = &model.workspace().unwrap().tabs;
-        (0..tabs.len())
-            .map(|index| tab_row(tabs, index))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(rows(&model), [1, 2, 3]);
-    let ids: Vec<String> = model
-        .workspace()
-        .unwrap()
-        .tabs
-        .iter()
-        .map(|tab| tab.id.clone())
-        .collect();
-    assert!(model.set_tab_pinned(&ids[0], true));
-    assert_eq!(rows(&model), [0, 2, 3]);
-    assert!(model.set_tab_pinned(&ids[1], true));
-    assert!(model.set_tab_pinned(&ids[2], true));
-    assert_eq!(rows(&model), [0, 1, 2]);
-}
-
-#[test]
-fn tab_needs_you_in_respects_socket_and_agent_state() {
-    use crate::desktop::components::AgentState;
-    use agent_interface_core::{Attachment, Direction, Leaf, Node, Tab};
-    use std::collections::HashMap;
-    use std::path::Path;
-
-    let leaf = |id: &str, session: &str, socket: Option<&str>| {
-        Node::Leaf(Leaf {
-            id: id.into(),
-            attachment: Some(Attachment {
-                remote_profile: None,
-                session: session.into(),
-                source_socket: socket.map(str::to_owned),
-            }),
-            cwd: None,
-            empty: false,
-            view: None,
-        })
-    };
-    let mut states = HashMap::new();
-    states.insert("waiter".into(), AgentState::NeedsYou);
-    states.insert("worker".into(), AgentState::Working);
-
-    let socket = Path::new("/tmp/profile-a/tmux.sock");
-    let matching = Tab {
-        id: "t1".into(),
-        name: "T1".into(),
-        focus: "p1".into(),
-        expanded: false,
-        pinned: false,
-        tree: Node::Split {
-            id: "s1".into(),
-            direction: Direction::Right,
-            ratio: 0.5,
-            first: Box::new(leaf("p1", "worker", None)),
-            second: Box::new(leaf("p2", "waiter", Some("/tmp/profile-a/tmux.sock"))),
-        },
-    };
-    assert!(tab_needs_you_in(&matching, &states, socket));
-
-    // Same agent name on another tmux server does not match.
-    let other_socket = Tab {
-        tree: leaf("p3", "waiter", Some("/tmp/other/tmux.sock")),
-        ..matching.clone()
-    };
-    assert!(!tab_needs_you_in(&other_socket, &states, socket));
-
-    // Working agent alone does not need attention.
-    let calm = Tab {
-        tree: leaf("p4", "worker", None),
-        ..matching
-    };
-    assert!(!tab_needs_you_in(&calm, &states, socket));
-}
-
-#[test]
-fn dragging_tabs_reorders_in_both_directions_without_changing_selection() {
-    let directory = tempfile::tempdir().unwrap();
-    drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
-    let mut store = agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
-    let mut base = store.load().unwrap();
-    let mut model = base.model().clone();
-    for name in ["First", "Second", "Third"] {
-        model.add_tab(Some(name.into()), "/work".into(), true);
-    }
-    assert!(!store.save(&mut base, &model).unwrap().conflict);
-    let layout = crate::library::WindowLayout::new(store.load().unwrap());
-    let space = model.workspace().unwrap();
-    let (first, second, third) = (&space.tabs[0].id, &space.tabs[1].id, &space.tabs[2].id);
-    let (mut base, down) = reorder_tab_proposal(&layout, &space.id, first, third, true).unwrap();
-    assert_eq!(
-        down.workspace()
-            .unwrap()
-            .tabs
-            .iter()
-            .map(|tab| &tab.id)
-            .collect::<Vec<_>>(),
-        [second, third, first]
-    );
-    assert_eq!(down.workspace().unwrap().selected, space.selected);
-    assert!(!store.save(&mut base, &down).unwrap().conflict);
-    let layout = crate::library::WindowLayout::new(store.load().unwrap());
-    let (_, up) = reorder_tab_proposal(&layout, &space.id, first, second, false).unwrap();
-    assert_eq!(up.workspace().unwrap().tabs, space.tabs);
-    assert_eq!(up.workspace().unwrap().selected, space.selected);
-    assert!(reorder_tab_proposal(&layout, &space.id, "removed", second, false).is_none());
-    assert!(reorder_tab_proposal(&layout, "other-workspace", first, third, false).is_none());
-    assert!(reorder_tab_proposal(&layout, &space.id, first, "removed", false).is_none());
-    // Third is already just before First: dropping it there changes nothing.
-    assert!(reorder_tab_proposal(&layout, &space.id, third, first, false).is_none());
-}
-
-#[test]
-fn the_pin_line_and_the_pin_boundary_pin_and_unpin() {
-    let directory = tempfile::tempdir().unwrap();
-    drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
-    let mut store = agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
-    let mut base = store.load().unwrap();
-    let mut model = base.model().clone();
-    for name in ["First", "Second", "Third"] {
-        model.add_tab(Some(name.into()), "/work".into(), true);
-    }
-    let ids: Vec<String> = model
-        .workspace()
-        .unwrap()
-        .tabs
-        .iter()
-        .map(|tab| tab.id.clone())
-        .collect();
-    assert!(model.set_tab_pinned(&ids[0], true));
-    assert!(!store.save(&mut base, &model).unwrap().conflict);
-    let layout = crate::library::WindowLayout::new(store.load().unwrap());
-    let space = model.workspace().unwrap().id.clone();
-    let order = |model: &agent_interface_core::Layout| {
-        model
-            .workspace()
-            .unwrap()
-            .tabs
-            .iter()
-            .map(|tab| (tab.id.as_str().to_owned(), tab.pinned))
-            .collect::<Vec<_>>()
-    };
-    let tab = |index: usize, pinned: bool| (ids[index].clone(), pinned);
-    // On the line, an unpinned tab joins the pinned ones and a pinned one
-    // leaves them.
-    let (_, pinned) = super::pin_tab_proposal(&layout, &space, &ids[2]).unwrap();
-    assert_eq!(order(&pinned), [tab(0, true), tab(2, true), tab(1, false)]);
-    let (_, unpinned) = super::pin_tab_proposal(&layout, &space, &ids[0]).unwrap();
-    assert_eq!(
-        order(&unpinned),
-        [tab(0, false), tab(1, false), tab(2, false)]
-    );
-    // Dropped just after the last pinned tab, the first unpinned tab keeps
-    // its place and is pinned.
-    let (_, repinned) = reorder_tab_proposal(&layout, &space, &ids[1], &ids[0], true).unwrap();
-    assert_eq!(
-        order(&repinned),
-        [tab(0, true), tab(1, true), tab(2, false)]
-    );
-}
-
-use super::{Reorder, click_ends_drag, landing_at, reorder_workspace_proposal, tab_row_draggable};
+use super::{Reorder, reorder_workspace_proposal};
 
 fn library(workspaces: &[(&str, &[&str])]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -210,104 +39,6 @@ fn workspace_names(model: &agent_interface_core::Layout) -> Vec<&str> {
 fn tab_names(model: &agent_interface_core::Layout) -> Vec<&str> {
     let space = model.workspace().unwrap();
     space.tabs.iter().map(|tab| tab.name.as_str()).collect()
-}
-
-#[test]
-fn after_a_drag_only_a_mouse_release_is_held_back_and_keys_still_activate() {
-    let at = gpui::point(gpui::px(20.), gpui::px(20.));
-    let mouse = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
-        down: gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position: at,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-            first_mouse: false,
-        },
-        up: gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position: at,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-        },
-    });
-    let bounds = gpui::Bounds::new(at, gpui::size(gpui::px(40.), gpui::px(30.)));
-    let enter = gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-        button: gpui::KeyboardButton::Enter,
-        bounds,
-    });
-    let space = gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-        button: gpui::KeyboardButton::Space,
-        bounds,
-    });
-    assert!(click_ends_drag(true, &mouse));
-    assert!(!click_ends_drag(false, &mouse));
-    for key in [&enter, &space] {
-        assert!(!click_ends_drag(true, key));
-        assert!(!click_ends_drag(false, key));
-    }
-}
-
-#[test]
-fn a_dragged_tab_shows_a_landing_only_among_its_own_workspaces_tabs() {
-    let directory = library(&[("Work", &["First", "Second"]), ("Other", &["Third"])]);
-    let mut browser = super::Browser {
-        layout: Some(crate::library::WindowLayout::new(
-            store(directory.path()).load().unwrap(),
-        )),
-        directory: Some(directory.path().to_owned()),
-        ..Default::default()
-    };
-    let model = browser.layout.as_ref().unwrap().model().clone();
-    let (work, other) = (&model.workspaces[0], &model.workspaces[1]);
-    let first = work.tabs[0].id.clone();
-    let origin = browser.selected_navigation_origin();
-    assert!(browser.tab_drag_lands_here(origin.as_ref(), &work.id, &first));
-    assert!(!browser.tab_drag_lands_here(origin.as_ref(), &work.id, "removed"));
-    assert!(browser.workspace_exists(&other.id));
-    assert!(!browser.workspace_exists("removed"));
-    // Switched to another workspace mid-drag: its tabs show no landing.
-    browser
-        .layout
-        .as_mut()
-        .unwrap()
-        .model_mut()
-        .choose_workspace(&other.id);
-    assert!(!browser.tab_drag_lands_here(origin.as_ref(), &work.id, &first));
-}
-
-#[test]
-fn a_running_save_leaves_tab_rows_draggable() {
-    assert!(tab_row_draggable(false, false));
-    assert!(!tab_row_draggable(true, false));
-    assert!(!tab_row_draggable(false, true));
-}
-
-#[test]
-fn a_drop_lands_after_an_item_past_its_middle_and_only_where_its_list_shows_it() {
-    let bounds = gpui::Bounds::new(
-        gpui::point(gpui::px(10.), gpui::px(100.)),
-        gpui::size(gpui::px(40.), gpui::px(30.)),
-    );
-    let list = gpui::Bounds::new(
-        gpui::point(gpui::px(0.), gpui::px(0.)),
-        gpui::size(gpui::px(200.), gpui::px(400.)),
-    );
-    let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
-    assert_eq!(landing_at(bounds, list, at(45., 105.), false), Some(false));
-    assert_eq!(landing_at(bounds, list, at(15., 125.), false), Some(true));
-    assert_eq!(landing_at(bounds, list, at(15., 125.), true), Some(false));
-    assert_eq!(landing_at(bounds, list, at(45., 105.), true), Some(true));
-    assert_eq!(landing_at(bounds, list, at(5., 105.), false), None);
-    // The row's top is scrolled under the section header: no landing there.
-    let scrolled = gpui::Bounds::new(
-        gpui::point(gpui::px(0.), gpui::px(110.)),
-        gpui::size(gpui::px(200.), gpui::px(290.)),
-    );
-    assert_eq!(landing_at(bounds, scrolled, at(15., 105.), false), None);
-    assert_eq!(
-        landing_at(bounds, scrolled, at(15., 125.), false),
-        Some(true)
-    );
 }
 
 /// Save `change` to the library as another save would, and return its result.
@@ -469,4 +200,173 @@ fn a_moved_workspace_is_stored_and_merges_or_conflicts_with_another_writer() {
         workspace_names(library.load().unwrap().model()),
         ["Alpha", "Bravo", "Gamma"]
     );
+}
+
+#[test]
+fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
+    use super::{landing_at, pin_tab_proposal, reorder_tab_proposal};
+    use gpui::{Bounds, point, px, size};
+
+    // landing_at splits each target at its midpoint on the axis and rejects clipped points.
+    let row = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(40.)));
+    let visible = Bounds::new(point(px(0.), px(25.)), size(px(120.), px(100.)));
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(22.)), false),
+        None
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(35.)), false),
+        Some(false)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(50.), px(45.)), false),
+        Some(true)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(40.), px(35.)), true),
+        Some(false)
+    );
+    assert_eq!(
+        landing_at(row, visible, point(px(80.), px(35.)), true),
+        Some(true)
+    );
+
+    // Pinning/unpinning and crossing the pinned boundary via drag.
+    let directory = library(&[("Work", &["One", "Two", "Three"]), ("Other", &[])]);
+    let mut lib = store(directory.path());
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let space = layout.model().workspace().unwrap();
+    let ws_id = space.id.clone();
+    let other_ws = layout.model().workspaces[1].id.clone();
+    let tab_ids: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
+
+    // Pin "One" via pin_tab_proposal.
+    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let tabs = &layout.model().workspace().unwrap().tabs;
+    assert!(tabs[0].pinned && !tabs[1].pinned && !tabs[2].pinned);
+
+    // Dropping an unpinned tab onto a pinned tab pins it; dropping onto itself or another
+    // workspace yields None.
+    assert!(reorder_tab_proposal(&layout, &ws_id, &tab_ids[1], &tab_ids[1], false).is_none());
+    assert!(reorder_tab_proposal(&layout, &other_ws, &tab_ids[1], &tab_ids[0], false).is_none());
+    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0]).is_none());
+
+    let (mut base, proposed) =
+        reorder_tab_proposal(&layout, &ws_id, &tab_ids[2], &tab_ids[0], true).unwrap();
+    assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
+    let layout = crate::library::WindowLayout::new(lib.load().unwrap());
+    let tabs = &layout.model().workspace().unwrap().tabs;
+    assert_eq!(tab_names(layout.model()), ["One", "Three", "Two"]);
+    assert!(tabs[0].pinned && tabs[1].pinned && !tabs[2].pinned);
+
+    // Dropping a pinned tab onto an unpinned tab unpins it.
+    let (_, proposed) =
+        reorder_tab_proposal(&layout, &ws_id, &tab_ids[0], &tab_ids[1], true).unwrap();
+    let unpinned = proposed
+        .workspace()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_ids[0])
+        .unwrap();
+    assert!(!unpinned.pinned);
+
+    // Unpinning via pin_tab_proposal toggles pinned -> unpinned.
+    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    let toggled = proposed
+        .workspace()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_ids[0])
+        .unwrap();
+    assert!(!toggled.pinned);
+}
+
+#[test]
+fn attention_and_attachment_state_respect_profile_server_boundaries() {
+    use super::{AgentState, Browser, tab_needs_you_in};
+    use agent_interface_core::Attachment;
+    use std::collections::HashMap;
+
+    let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
+    let socket_str = connection.tmux_socket().to_string_lossy().into_owned();
+
+    let directory = library(&[("Work", &["SameServer", "OtherServer", "DefaultServer"])]);
+    let mut lib = store(directory.path());
+    let mut base = lib.load().unwrap();
+    let mut model = base.model().clone();
+    model.workspaces[0].profile_id = Some("profile-a".into());
+    let tab_ids: Vec<String> = model.workspaces[0]
+        .tabs
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert!(model.choose_tab(&tab_ids[0]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some(socket_str.clone()),
+    })));
+    assert!(model.choose_tab(&tab_ids[1]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some("/tmp/foreign-tmux.sock".into()),
+    })));
+    assert!(model.choose_tab(&tab_ids[2]));
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: None,
+    })));
+    assert!(!lib.save(&mut base, &model).unwrap().conflict);
+
+    let mut states = HashMap::new();
+    states.insert("helper".to_owned(), AgentState::NeedsYou);
+    let saved = lib.load().unwrap();
+    let tabs = &saved.model().workspaces[0].tabs;
+    assert!(tab_needs_you_in(&tabs[0], &states, &connection));
+    assert!(
+        !tab_needs_you_in(&tabs[1], &states, &connection),
+        "same-name session on another tmux server must not propagate profile attention"
+    );
+    assert!(tab_needs_you_in(&tabs[2], &states, &connection));
+
+    states.insert("helper".to_owned(), AgentState::Working);
+    assert!(!tab_needs_you_in(&tabs[0], &states, &connection));
+
+    // attachment_state enforces the bound profile's server.
+    let mut browser = Browser {
+        layout: Some(crate::library::WindowLayout::new(saved)),
+        ..Default::default()
+    };
+    let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+    assert!(browser.workspace_profiles.bind(&space, connection));
+
+    let same = Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some(socket_str),
+    };
+    let foreign = Attachment {
+        remote_profile: None,
+        session: "helper".into(),
+        source_socket: Some("/tmp/foreign-tmux.sock".into()),
+    };
+    assert_eq!(
+        browser.attachment_state(&same, Some(&states)),
+        Some(AgentState::Working)
+    );
+    assert_eq!(browser.attachment_state(&foreign, Some(&states)), None);
+    // A remote pane shows another profile's agent, whatever its name.
+    let remote = Attachment {
+        remote_profile: Some("profile-b".into()),
+        session: "helper".into(),
+        source_socket: None,
+    };
+    assert_eq!(browser.attachment_state(&remote, Some(&states)), None);
+    assert_eq!(browser.attachment_state(&same, None), None);
 }

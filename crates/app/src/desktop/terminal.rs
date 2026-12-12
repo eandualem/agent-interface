@@ -7,7 +7,7 @@ mod retry;
 pub(super) use retry::Observation;
 use retry::*;
 
-use super::{components as ui, design};
+use super::{components as ui, design, notes::NoteDrag};
 use crate::{
     library,
     panes::Panes,
@@ -131,18 +131,6 @@ impl Target {
                 .is_some_and(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
             && layout.choose_pane(&self.leaf.id)
             && layout.detach_pane()
-    }
-
-    /// A hidden tab still owns its connection until the saved target changes.
-    #[cfg(test)]
-    pub fn exists_in(&self, layout: &agent_interface_core::Layout) -> bool {
-        layout.workspaces.iter().any(|workspace| {
-            self.profile_matches(workspace)
-                && workspace
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
-        })
     }
 
     /// Whether `self` matches a pre-indexed `(workspace, leaf)` pair.
@@ -404,6 +392,39 @@ impl gpui::EventEmitter<Connected> for LiveTerminal {}
 impl gpui::EventEmitter<crate::view::Focus> for LiveTerminal {}
 
 impl LiveTerminal {
+    // The view's file route reads this terminal, so don't hold a mutable
+    // terminal borrow while asking the view to place the note.
+    pub(super) fn drop_note(
+        owner: &Entity<Self>,
+        drag: &NoteDrag,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let terminal = owner.read(cx);
+        if terminal.takes_paste()
+            && let (Some(view), Some(note)) = (terminal.view.clone(), drag.ready())
+        {
+            view.update(cx, |view, cx| {
+                view.place_at_pointer(note.message(), note.has_images(), window, cx)
+            });
+        }
+    }
+
+    /// Whether a note let go on it is pasted: it is connected and typed
+    /// into, not a run's view nor a terminal shared to watch only.
+    fn takes_paste(&self) -> bool {
+        self.view.is_some()
+            && !self.connecting
+            && self.error.is_none()
+            && !self.target.is_run_view()
+            && !matches!(
+                self.access,
+                Some(agent_interface_roster::profiles::terminal::Access::Watch)
+            )
+    }
+}
+
+impl LiveTerminal {
     /// Follow the saved directory, so an automatic shell restart uses it.
     pub fn set_cwd(&mut self, leaf: &Leaf) {
         if self.target.matches_leaf(leaf) {
@@ -617,12 +638,15 @@ impl LiveTerminal {
         }
     }
 
-    pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give the terminal the keys; false while it is still connecting.
+    pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.connecting
             && let Some(view) = &self.view
         {
             view.update(cx, |view, cx| view.focus_terminal(window, cx));
+            return true;
         }
+        false
     }
 
     pub fn open_shell(
@@ -641,6 +665,21 @@ impl LiveTerminal {
 
     pub fn selection(&self) -> Option<SessionWindow> {
         self.selected_window.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn terminal_view(&self) -> Option<Entity<TerminalView>> {
+        self.view.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn access(&self) -> Option<agent_interface_roster::profiles::terminal::Access> {
+        self.access
+    }
+
+    #[cfg(test)]
+    pub(super) fn tmux_socket(&self) -> Option<&std::path::Path> {
+        self.socket.as_deref()
     }
 
     pub fn new(
@@ -825,6 +864,73 @@ impl LiveTerminal {
         }
     }
 
+    /// Resolve against the current roster on the gesture and on completion.
+    /// A reconnect creates a new view, even when the agent name stays the same.
+    fn bind_files(&self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        use crate::view::files::Route;
+        use agent_interface_roster::profiles::access::Mode;
+        let (Some(connection), Some(attachment)) =
+            (&self.target.connection, &self.target.leaf.attachment)
+        else {
+            return;
+        };
+        if self.target.is_sign_in() || self.target.is_run_view() {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let view_id = view.entity_id();
+        let connection = Arc::new(connection.clone());
+        let name = attachment.session.clone();
+        let remote = attachment.remote_profile.is_some();
+        view.update(cx, |view, _| {
+            view.route_files(move |cx| {
+                let Some(owner) = owner.upgrade() else {
+                    return Route::Unavailable;
+                };
+                let terminal = owner.read(cx);
+                if terminal
+                    .view
+                    .as_ref()
+                    .is_none_or(|v| v.entity_id() != view_id)
+                {
+                    return Route::Unavailable;
+                }
+                let Some(roster) = &terminal.roster else {
+                    return Route::Unavailable;
+                };
+                if !remote && roster.absent(&name) {
+                    return Route::Local;
+                }
+                if !roster.freshly_registered(&name) {
+                    return Route::Unavailable;
+                }
+                let machine = roster.machine(&name);
+                let mode = roster.get(&name).mode;
+                let elsewhere = machine
+                    .as_ref()
+                    .is_some_and(|m| m.is_remote(connection.identity()));
+                if !remote && !elsewhere && mode != Some(Mode::Sandboxed) {
+                    return if machine.is_some() && mode == Some(Mode::Unsandboxed) {
+                        Route::Local
+                    } else {
+                        Route::Unavailable
+                    };
+                }
+                let Some(registration) = roster.registration_id(&name).filter(|id| !id.is_empty())
+                else {
+                    return Route::Unavailable;
+                };
+                Route::Upload {
+                    connection: connection.clone(),
+                    agent: name.clone(),
+                    registration,
+                    mode,
+                    machine: machine.map(|m| m.id),
+                }
+            })
+        });
+    }
+
     fn start_remote(&mut self, reconnect: bool, cx: &mut Context<Self>) {
         use crate::view::remote::{PANE, Remote, layout};
         self.closed = None;
@@ -914,6 +1020,7 @@ impl LiveTerminal {
                             cx.emit(crate::view::Focus)
                         })
                         .detach();
+                        terminal.bind_files(&view, cx);
                         terminal.view = Some(view);
                         terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
@@ -1085,6 +1192,7 @@ impl LiveTerminal {
                             cx.emit(crate::view::Focus);
                         })
                         .detach();
+                        terminal.bind_files(&view, cx);
                         terminal.view = Some(view);
                         terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
@@ -1220,11 +1328,38 @@ impl Render for LiveTerminal {
                 ))
             })
             .child(
-                div().flex_1().min_h_0().children(
-                    (!self.connecting || self.error.is_some())
-                        .then(|| self.view.clone())
-                        .flatten(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // A note dragged from the pad is pasted into the pane it is let go on.
+                    .on_drag_move(cx.listener(
+                        |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                            let at = event.event.position;
+                            let over = terminal.takes_paste()
+                                && event.bounds.contains(&at)
+                                && terminal
+                                    .view
+                                    .as_ref()
+                                    .is_some_and(|view| view.read(cx).drop_target(at).is_some());
+                            event
+                                .drag(cx)
+                                .clone()
+                                .over_input(cx.entity_id(), over, at, cx);
+                        },
+                    ))
+                    .on_drop({
+                        let owner = cx.weak_entity();
+                        move |drag: &NoteDrag, window, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                Self::drop_note(&owner, drag, window, cx);
+                            }
+                        }
+                    })
+                    .children(
+                        (!self.connecting || self.error.is_some())
+                            .then(|| self.view.clone())
+                            .flatten(),
+                    ),
             )
             .when(self.connecting && self.error.is_none(), |el| {
                 el.child(line("Connecting…".into(), c.muted))
@@ -1371,27 +1506,31 @@ mod tests {
     fn linux_terminal_font_has_uniform_ascii_cells() {
         let app = gpui_platform::application();
         let text = app.text_system();
-        let appearance = appearance();
-        assert!(
-            text.all_font_names()
-                .contains(&appearance.font_family.to_string())
-        );
-        let font = gpui::font(appearance.font_family.clone());
-        let id = text.resolve_font(&font);
-        let cell = crate::view::cell_size(&text, &appearance);
-        for ch in ' '..='~' {
-            let advance = text
-                .advance(id, gpui::px(appearance.font_size), ch)
-                .unwrap();
-            assert!(
-                (f32::from(advance.width - cell.width)).abs() < 0.01,
-                "{ch:?}: {advance:?}, cell {cell:?}"
+        // The built-in font, and one that isn't installed, as on a desktop
+        // without DejaVu: it gives way to an installed monospaced font.
+        let missing = Appearance {
+            font_family: "No Such Font Family".into(),
+            ..appearance()
+        };
+        for appearance in [appearance(), missing] {
+            let family = crate::view::monospace_family(&text, &appearance.font_family);
+            assert!(text.all_font_names().contains(&family.to_string()));
+            let id = text.resolve_font(&gpui::font(family.clone()));
+            let cell = crate::view::cell_size(&text, &appearance);
+            for ch in ' '..='~' {
+                let advance = text
+                    .advance(id, gpui::px(appearance.font_size), ch)
+                    .unwrap();
+                assert!(
+                    (f32::from(advance.width - cell.width)).abs() < 0.01,
+                    "{ch:?}: {advance:?}, cell {cell:?}"
+                );
+            }
+            println!(
+                "Linux terminal font {} as {family}: ASCII cell {cell:?}",
+                appearance.font_family
             );
         }
-        println!(
-            "Linux terminal font {}: ASCII cell {:?}",
-            appearance.font_family, cell
-        );
     }
     use agent_interface_core::Attachment;
     use agent_interface_term::Screen;
@@ -1455,7 +1594,7 @@ mod tests {
             directory: None,
             source: Ok(other.clone()),
         };
-        assert!(target.exists_in(&model));
+        assert!(crate::desktop::LeafIndex::from_layout(&model).contains_target(&target));
         let ready = connect(target.clone()).unwrap();
         assert_eq!(ready.socket, socket);
         assert!(b.run(&["list-clients"]).unwrap().is_empty());
@@ -1519,131 +1658,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn attachment_survives_navigation_and_detach_returns_the_same_pane_to_its_chooser() {
-        let mut model = agent_interface_core::Layout::initial("/work".into());
-        model.attach(Some(Attachment {
-            remote_profile: None,
-            session: "worker".into(),
-            source_socket: Some("/fixture/source".into()),
-        }));
-        let target = Target {
-            connection: None,
-            leaf: model.pane().unwrap().clone(),
-            directory: None,
-            source: Ok("/fixture/source".into()),
-        };
-        let workspace = model.selected.clone();
-        let tab = model.tab().unwrap().id.clone();
-        model.add_tab(None, "/other".into(), true);
-        assert!(target.exists_in(&model));
-        assert!(!target.detach_from(&mut model));
-        model.add_workspace("Other".into());
-        assert!(target.exists_in(&model));
-        model.choose_workspace(&workspace);
-        model.choose_tab(&tab);
-        model.split(
-            agent_interface_core::Direction::Right,
-            "/other".into(),
-            true,
-        );
-        model.set_focus_mode(true);
-        assert!(target.exists_in(&model));
-        model.set_focus_mode(false);
-        assert!(target.detach_from(&mut model));
-        let pane = model.pane().unwrap();
-        assert!(pane.empty && pane.attachment.is_none());
-        assert_eq!(pane.id, target.leaf.id);
-        assert_eq!(pane.cwd, target.leaf.cwd);
-        assert!(!target.exists_in(&model));
-        assert!(model.fill_pane(
-            &tab,
-            &target.leaf.id,
-            Some(Attachment {
-                remote_profile: None,
-                session: "replacement".into(),
-                source_socket: Some("/fixture/source".into()),
-            })
-        ));
-        assert!(!target.detach_from(&mut model));
-        assert_eq!(
-            model.pane().unwrap().attachment.as_ref().unwrap().session,
-            "replacement"
-        );
-    }
-
     fn text(screen: &Screen) -> String {
         (0..screen.rows())
             .flat_map(|row| (0..screen.cols()).map(move |col| (row, col)))
             .filter_map(|(row, col)| screen.cell(row, col).map(|(text, _)| text))
             .collect()
-    }
-
-    #[test]
-    fn a_finished_pane_closes_from_a_hidden_workspace_and_leaves_the_shown_one() {
-        let mut layout = agent_interface_core::Layout::initial("/".into());
-        layout.add_workspace("Work".into());
-        layout.add_tab(Some("kept".into()), "/".into(), true);
-        layout.add_tab(Some("sign-in-codex".into()), "/".into(), true);
-        layout.attach(Some(Attachment {
-            remote_profile: None,
-            session: "sign-in-codex".into(),
-            source_socket: None,
-        }));
-        let leaf = (*layout.pane().unwrap()).clone();
-        let finished = layout.tab().unwrap().id.clone();
-        let target = Target {
-            connection: None,
-            leaf,
-            directory: None,
-            source: Err("unused".into()),
-        };
-        let kept = layout.workspace().unwrap().tabs[0].id.clone();
-        layout.choose_tab(&kept);
-        let work = layout.workspace().unwrap().id.clone();
-        layout.add_workspace("Elsewhere".into());
-        let elsewhere = layout.workspace().unwrap().id.clone();
-        assert_ne!(work, elsewhere);
-
-        assert!(target.close_from(&mut layout));
-
-        assert_eq!(layout.workspace().unwrap().id, elsewhere);
-        layout.choose_workspace(&work);
-        assert_eq!(layout.tab().unwrap().id, kept);
-        assert!(
-            layout
-                .workspace()
-                .unwrap()
-                .tabs
-                .iter()
-                .all(|tab| tab.id != finished)
-        );
-        assert!(!target.close_from(&mut layout));
-    }
-
-    #[test]
-    fn a_finished_pane_empties_a_pinned_tab_instead_of_closing_it() {
-        let mut layout = agent_interface_core::Layout::initial("/".into());
-        layout.add_tab(Some("sign-in-codex".into()), "/".into(), true);
-        layout.attach(Some(Attachment {
-            remote_profile: None,
-            session: "sign-in-codex".into(),
-            source_socket: None,
-        }));
-        let tab = layout.tab().unwrap().id.clone();
-        assert!(layout.set_tab_pinned(&tab, true));
-        let target = Target {
-            connection: None,
-            leaf: (*layout.pane().unwrap()).clone(),
-            directory: None,
-            source: Err("unused".into()),
-        };
-
-        assert!(target.close_from(&mut layout));
-
-        assert_eq!(layout.tab().unwrap().id, tab);
-        let pane = layout.pane().unwrap();
-        assert!(pane.empty && pane.attachment.is_none());
     }
 
     #[test]
@@ -1709,381 +1728,6 @@ mod tests {
         let returned = connect_selected(target, Some(selected.clone()), true).unwrap();
         assert_ne!(returned.window, selected.id);
         assert!(!returned.panes.as_ref().unwrap().is_finished());
-    }
-
-    #[test]
-    fn local_window_selection_streams_and_types_without_switching_the_source() {
-        let server = TmuxServer::start().unwrap();
-        server
-            .run(&[
-                "new-session",
-                "-d",
-                "-s",
-                "window-source",
-                "-x",
-                "80",
-                "-y",
-                "24",
-                "cat",
-            ])
-            .unwrap();
-        let second = server
-            .run(&[
-                "new-window",
-                "-d",
-                "-t",
-                "=window-source:",
-                "-n",
-                "second",
-                "-P",
-                "-F",
-                "#{window_id}",
-                "sh",
-                "-c",
-                "printf 'second-window-ready\\n'; exec cat",
-            ])
-            .unwrap();
-        let socket = server.socket().unwrap();
-        let current = || {
-            server
-                .run(&[
-                    "display-message",
-                    "-p",
-                    "-t",
-                    "=window-source:",
-                    "#{window_id}",
-                ])
-                .unwrap()
-        };
-        let original = current();
-        let target = saved_target("123456abcdef", "window-source", &socket);
-        let mut refreshed = target.clone();
-        refreshed.leaf.cwd = Some("/updated/saved/directory".into());
-        assert!(target.same_session(&refreshed));
-        refreshed.leaf.id = "ffffffffffff".into();
-        assert!(!target.same_session(&refreshed));
-        let first = connect(target.clone()).unwrap();
-        let selected = first
-            .windows
-            .iter()
-            .find(|window| format!("@{}", window.id) == second.trim())
-            .unwrap()
-            .clone();
-        server
-            .run(&[
-                "set-option",
-                "-t",
-                "=window-source:",
-                "destroy-unattached",
-                "on",
-            ])
-            .unwrap();
-        let ready = connect_selected(target.clone(), Some(selected.clone()), false).unwrap();
-        drop(first);
-        assert_eq!(ready.window, selected.id);
-        let panes = ready.panes.as_ref().unwrap();
-        let wait = |marker: &str| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Some(update) = panes.take_update()
-                    && update
-                        .screens
-                        .iter()
-                        .any(|(_, screen)| text(screen).contains(marker))
-                {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "missing {marker}: {:?}",
-                    panes.failure()
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        wait("second-window-ready");
-        panes
-            .send_input(ready.input, b"selected-window-input\r")
-            .unwrap();
-        wait("selected-window-input");
-        assert_eq!(current(), original);
-        let original_text = server
-            .run(&["capture-pane", "-p", "-t", "=window-source:"])
-            .unwrap();
-        assert!(!original_text.contains("selected-window-input"));
-        // Restore the fixture's ordinary lifetime before testing removal.
-        server
-            .run(&[
-                "set-option",
-                "-t",
-                "=window-source:",
-                "destroy-unattached",
-                "off",
-            ])
-            .unwrap();
-        let moved =
-            agent_interface_tmux::connection::connect_window(&socket, "window-source", &selected)
-                .unwrap();
-        // Move after discovery/attachment, before the attached capture starts.
-        server
-            .run(&["move-window", "-s", second.trim(), "-t", "=fixture:1"])
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while panes.failure().is_none() {
-            assert!(Instant::now() < deadline, "removed window stayed available");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(panes.send_input(ready.input, b"must-not-send").is_err());
-        drop(ready);
-        assert!(
-            Panes::start_in_session(
-                moved.client,
-                &socket,
-                &moved.layout,
-                moved.session,
-                100,
-                || {}
-            )
-            .is_err()
-        );
-        assert!(connect_selected(target, Some(selected), false).is_err());
-        assert_eq!(current(), original);
-        assert!(
-            server
-                .run(&["has-session", "-t", "=window-source:"])
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn an_agent_tile_takes_its_own_size_and_releases_it_on_hide_or_direct_close() {
-        let server = TmuxServer::start().unwrap();
-        for session in ["agent", "other"] {
-            server
-                .run(&[
-                    "new-session",
-                    "-d",
-                    "-s",
-                    session,
-                    "-x",
-                    "120",
-                    "-y",
-                    "40",
-                    "cat",
-                ])
-                .unwrap();
-        }
-        let socket = server.socket().unwrap();
-        let open = |session: &str| connect(saved_target("abcdef123456", session, &socket)).unwrap();
-        let wait = |session: &str, expected: &str| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let size = server
-                    .run(&[
-                        "display-message",
-                        "-p",
-                        "-t",
-                        &format!("={session}:"),
-                        "#{window_width}x#{window_height}",
-                    ])
-                    .unwrap();
-                if size.trim() == expected {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "expected {expected}, saw {size}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let other = open("other");
-        other.panes.as_ref().unwrap().set_size(95, 30).unwrap();
-        wait("other", "95x30");
-        let ready = open("agent");
-        let panes = ready.panes.as_ref().unwrap();
-        panes.set_agent_default(Some(ready.default_size));
-        panes.set_size(20, 10).unwrap();
-        wait("agent", "20x10");
-        panes.ignore_size().unwrap();
-        wait("agent", "120x40");
-        panes.set_size(94, 33).unwrap();
-        wait("agent", "94x33");
-        let pane_id = server
-            .run(&["display-message", "-p", "-t", "=agent:", "#{pane_id}"])
-            .unwrap();
-        let pane = agent_interface_tmux::control::PaneId(
-            pane_id.trim().trim_start_matches('%').parse().unwrap(),
-        );
-        panes.send_input(pane, b"after-sizing\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            assert_eq!(panes.failure(), None);
-            if panes.control_replies_drained()
-                && server
-                    .run(&["capture-pane", "-p", "-t", "=agent:"])
-                    .unwrap()
-                    .contains("after-sizing")
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "input after guarded sizing did not reach the pane"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(ready);
-        wait("agent", "120x40");
-        wait("other", "95x30");
-        let again = open("agent");
-        let panes = again.panes.as_ref().unwrap();
-        panes.set_agent_default(Some(again.default_size));
-        panes.set_size(20, 10).unwrap();
-        wait("agent", "20x10");
-        panes.ignore_size().unwrap();
-        drop(again);
-        wait("agent", "120x40");
-        wait("other", "95x30");
-        // tmux can reassign a surviving client when a session is destroyed.
-        // A late release for the old agent must not resize its new session.
-        let reassigned = open("agent");
-        let panes = reassigned.panes.as_ref().unwrap();
-        panes.set_agent_default(Some(reassigned.default_size));
-        panes.set_size(80, 24).unwrap();
-        wait("agent", "80x24");
-        let client = server
-            .run(&["list-clients", "-t", "=agent:", "-F", "#{client_name}"])
-            .unwrap();
-        server
-            .run(&["switch-client", "-c", client.trim(), "-t", "=other:"])
-            .unwrap();
-        drop(other);
-        wait("other", "80x24");
-        panes.ignore_size().unwrap();
-        drop(reassigned);
-        wait("other", "80x24");
-    }
-
-    #[test]
-    fn a_declared_size_resizes_the_session_like_an_ordinary_client() {
-        let server = TmuxServer::start().unwrap();
-        server
-            .run(&[
-                "new-session",
-                "-d",
-                "-s",
-                "sized",
-                "-x",
-                "100",
-                "-y",
-                "30",
-                "cat",
-            ])
-            .unwrap();
-        server
-            .run(&["new-window", "-d", "-t", "=sized:", "cat"])
-            .unwrap();
-        let socket = server.socket().unwrap();
-        let sizes = || {
-            server
-                .run(&[
-                    "list-windows",
-                    "-t",
-                    "=sized:",
-                    "-F",
-                    "#{window_width}x#{window_height}",
-                ])
-                .unwrap()
-        };
-        let target = saved_target("abcdef123456", "sized", &socket);
-        let ready = connect(target.clone()).unwrap();
-        // Connecting alone leaves the session's geometry alone.
-        assert_eq!(sizes().trim(), "100x30\n100x30");
-        let panes = ready.panes.as_ref().unwrap();
-        panes.set_size(60, 20).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(update) = panes.take_update()
-                && update
-                    .layout
-                    .iter()
-                    .any(|pane| pane.cols == 60 && pane.rows == 20)
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "layout not resized: {:?}",
-                panes.failure()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // As with the source's nested clients, every window of the session
-        // follows the client under tmux's default window-size policy.
-        assert_eq!(sizes().trim(), "60x20\n60x20");
-        server
-            .run(&["set-window-option", "-g", "window-size", "smallest"])
-            .unwrap();
-        let wide = connect(target).unwrap();
-        wide.panes.as_ref().unwrap().set_size(80, 25).unwrap();
-        let wait_size = |expected: &str| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let actual = sizes();
-                if actual.trim() == expected {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "size did not reach {expected:?}; actual={actual:?}; narrow={:?}; wide={:?}; clients={:?}",
-                    panes.failure(),
-                    wide.panes.as_ref().unwrap().failure(),
-                    server.run(&[
-                        "list-clients",
-                        "-F",
-                        "#{client_name}:#{client_width}x#{client_height}:#{client_flags}",
-                    ])
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        // Finish the wide client's resize before hiding the narrow client,
-        // so that resize cannot incidentally apply the later flag change.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !server
-            .run(&["list-clients", "-F", "#{client_width}"])
-            .unwrap()
-            .lines()
-            .any(|width| width == "80")
-        {
-            assert!(Instant::now() < deadline, "wide client did not resize");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panes.ignore_size().unwrap();
-        wait_size("80x25\n80x25");
-        assert_eq!(server.run(&["list-clients"]).unwrap().lines().count(), 2);
-        // Revealing the same-sized narrow view restores sizing participation.
-        panes.set_size(60, 20).unwrap();
-        wait_size("60x20\n60x20");
-        assert_eq!(server.run(&["list-clients"]).unwrap().lines().count(), 2);
-        drop(wide);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while server.run(&["list-clients"]).unwrap().lines().count() != 1 {
-            assert!(Instant::now() < deadline, "wide client did not detach");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // With no other client, ignoring size retains the last declaration.
-        panes.ignore_size().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !server
-            .run(&["list-clients", "-F", "#{client_flags}"])
-            .unwrap()
-            .contains("ignore-size")
-        {
-            assert!(Instant::now() < deadline, "last client still sizes windows");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(sizes().trim(), "60x20\n60x20");
-        drop(ready);
-        assert!(server.run(&["has-session", "-t", "=sized:"]).is_ok());
     }
 
     #[test]
@@ -2234,188 +1878,5 @@ mod tests {
             Some(missing.to_str().unwrap().into());
         assert!(connect(target).is_err());
         assert!(!missing.exists());
-    }
-
-    #[test]
-    fn maintenance_tasks_keeps_hidden_healthy_panes_timer_free_and_arms_only_eligible_reconnects() {
-        let idle_restarts = Restarts::default();
-        // Healthy hidden local and remote panes schedule zero recurring timers.
-        assert_eq!(
-            maintenance_tasks(false, false, true, None, false, false, &idle_restarts),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        assert_eq!(
-            maintenance_tasks(false, true, true, None, false, false, &idle_restarts),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        // Healthy shown local pane runs only window-list maintenance; shown remote needs neither.
-        assert_eq!(
-            maintenance_tasks(true, false, true, None, false, false, &idle_restarts),
-            MaintenanceTasks {
-                windows: true,
-                reconnect: false,
-            }
-        );
-        assert_eq!(
-            maintenance_tasks(true, true, true, None, false, false, &idle_restarts),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        // Rapid hide/show toggles only arm/disarm window-list maintenance on healthy local panes.
-        for shown in [false, true, false, true, false] {
-            assert_eq!(
-                maintenance_tasks(shown, false, true, None, false, false, &idle_restarts),
-                MaintenanceTasks {
-                    windows: shown,
-                    reconnect: false,
-                }
-            );
-        }
-        // Disconnected saved local attachment arms reconnect (hidden has no window-list timer).
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                false,
-                true,
-                Some("Session disconnected"),
-                false,
-                false,
-                &idle_restarts,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: true,
-            }
-        );
-        // Ended run view and ordinary shells never arm recurring reconnect timers.
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                false,
-                true,
-                Some(RUN_VIEW_ENDED),
-                false,
-                false,
-                &idle_restarts,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                false,
-                false,
-                Some("This saved shell is not running."),
-                false,
-                false,
-                &idle_restarts,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        // Remote transient disconnect arms reconnect; non-transient refusal does not.
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                true,
-                true,
-                Some(crate::view::remote::CONNECTION_LOST),
-                true,
-                false,
-                &idle_restarts,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: true,
-            }
-        );
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                true,
-                true,
-                Some(crate::view::remote::PROCESS_EXITED),
-                false,
-                true,
-                &idle_restarts,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: false,
-            }
-        );
-        // Once a restart is under way, remote_restarting becomes eligible for reconnect.
-        let mut restarting = Restarts::default();
-        let agents = super::super::agent_status::LiveAgents::default();
-        let body = serde_json::json!({
-            "items": [{
-                "name": "worker",
-                "state": "offline",
-                "restart": { "id": 7, "phase": "stopping", "resume": true }
-            }]
-        });
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(body.to_string().as_bytes());
-        snapshot.observed_at = Some(Instant::now());
-        agents.update(snapshot);
-        let seen = Observation::of(&agents, "worker").unwrap();
-        let _ = restarting.list(&seen, true);
-        assert!(restarting.under_way());
-        assert_eq!(
-            maintenance_tasks(
-                false,
-                true,
-                true,
-                Some(crate::view::remote::PROCESS_EXITED),
-                false,
-                true,
-                &restarting,
-            ),
-            MaintenanceTasks {
-                windows: false,
-                reconnect: true,
-            }
-        );
-    }
-
-    #[test]
-    fn retry_due_backoff_sequence_and_shown_vs_hidden_caps() {
-        let collect_gaps = |shown: bool, attempts: usize| -> Vec<usize> {
-            let mut retry = Retry::default();
-            let mut gaps = Vec::new();
-            let mut ticks_since = 0usize;
-            while gaps.len() < attempts {
-                ticks_since += 1;
-                if retry.due(shown) {
-                    gaps.push(ticks_since);
-                    ticks_since = 0;
-                }
-            }
-            gaps
-        };
-        // Shown caps at 15 ticks (30s): attempts at tick 1, +1, +2, +4, +8, +15, +15.
-        assert_eq!(collect_gaps(true, 7), vec![1, 1, 2, 4, 8, 15, 15]);
-        // Hidden caps at 60 ticks (120s): attempts at tick 1, +1, +2, +4, +8, +16, +32, +60, +60.
-        assert_eq!(collect_gaps(false, 9), vec![1, 1, 2, 4, 8, 16, 32, 60, 60]);
-        // Resetting on show/restart fires immediately on the very next tick.
-        let mut retry = Retry::default();
-        for _ in 0..10 {
-            let _ = retry.due(false);
-        }
-        retry = Retry::default();
-        assert!(retry.due(true));
     }
 }

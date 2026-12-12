@@ -314,40 +314,22 @@ impl Client {
         if !feedback.valid() {
             return Err(Error::Invalid);
         }
-        self.prepare(
-            format!("/api/sheets/{sheet}/feedback"),
-            feedback,
-            feedback.request_id.clone(),
-            METADATA_LIMIT,
-            Expected::Feedback {
-                sheet: sheet.clone(),
-                revision: feedback.observed_revision_id.clone(),
-            },
-        )
-    }
-    fn prepare(
-        &self,
-        path: String,
-        body: &impl Serialize,
-        request_id: Id,
-        limit: usize,
-        expected: Expected,
-    ) -> Result<Prepared, Error> {
-        let body = serde_json::to_vec(body).map_err(|_| Error::Invalid)?;
-        if body.len() > limit {
+        let body = serde_json::to_vec(feedback).map_err(|_| Error::Invalid)?;
+        if body.len() > METADATA_LIMIT {
             return Err(Error::Invalid);
         }
         Ok(Prepared {
             client: self.clone(),
-            path,
+            path: format!("/api/sheets/{sheet}/feedback"),
             body,
-            request_id,
-            expected,
+            request_id: feedback.request_id.clone(),
+            sheet: sheet.clone(),
+            revision: feedback.observed_revision_id.clone(),
         })
     }
     /// Send exactly once. An explicit retry calls this again with the same
     /// prepared value, not a freshly constructed edit or feedback key.
-    pub fn submit(&self, request: &Prepared) -> Result<Accepted, Error> {
+    pub fn submit(&self, request: &Prepared) -> Result<FeedbackReceipt, Error> {
         if self.identity() != request.client.identity() {
             return Err(Error::ProviderChanged);
         }
@@ -362,20 +344,15 @@ impl Client {
                 Some(&request.request_id),
             )?
             .body;
-        match &request.expected {
-            Expected::Feedback { sheet, revision } => {
-                let result: FeedbackReceipt =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::Unknown)?;
-                if &result.sheet_id != sheet
-                    || &result.observed_revision_id != revision
-                    || result.operation_id.len() > 512
-                    || result.delivery.outcome.len() > 100
-                {
-                    return Err(Error::Unknown);
-                }
-                Ok(Accepted::Feedback(result))
-            }
+        let result: FeedbackReceipt = serde_json::from_slice(&bytes).map_err(|_| Error::Unknown)?;
+        if result.sheet_id != request.sheet
+            || result.observed_revision_id != request.revision
+            || result.operation_id.len() > 512
+            || result.delivery.outcome.len() > 100
+        {
+            return Err(Error::Unknown);
         }
+        Ok(result)
     }
     /// Export one immutable revision. CSV/TSV require a specific tab and contain
     /// values only; JSON/XLSX cover the provider's supported workbook features.
@@ -453,10 +430,6 @@ pub struct RangeQuery {
     /// Canonical or saved-view order.
     pub order: Order,
 }
-#[derive(Clone, Debug)]
-enum Expected {
-    Feedback { sheet: Id, revision: Id },
-}
 /// Immutable request, retained while its outcome is uncertain. Bytes and route
 /// cannot be edited; a caller must explicitly prepare a different operation.
 #[derive(Clone, Debug)]
@@ -465,13 +438,8 @@ pub struct Prepared {
     path: String,
     body: Vec<u8>,
     request_id: Id,
-    expected: Expected,
-}
-/// A confirmed mutation response.
-#[derive(Clone, Debug)]
-pub enum Accepted {
-    /// Actual feedback routing receipt, not an agent answer.
-    Feedback(FeedbackReceipt),
+    sheet: Id,
+    revision: Id,
 }
 /// Bounded existing ordinary-message receipt; it does not prove an answer.
 #[derive(Clone, Debug, Deserialize, Serialize)]

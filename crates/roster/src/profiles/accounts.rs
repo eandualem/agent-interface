@@ -221,6 +221,10 @@ fn answer<T: DeserializeOwned>(response: &local::Response) -> Result<T, Failure>
     match super::added(response) {
         Ok(()) => parse(&response.body).map_err(|_| Error::Invalid.into()),
         Err(AddError::Refused(message)) => Err(Failure::Refused(response.status, message)),
+        Err(AddError::NeedsPro(feature)) => Err(Failure::Refused(
+            response.status,
+            feature.needs_pro().into(),
+        )),
         Err(AddError::Connection(error)) => Err(error.into()),
     }
 }

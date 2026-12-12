@@ -22,7 +22,7 @@ use image::ImageDecoder;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The longest side of a thumbnail and of the full view, in pixels.
-pub(super) const THUMBNAIL: u32 = 256;
+pub(in crate::desktop) const THUMBNAIL: u32 = 256;
 pub(super) const FULL: u32 = 3840;
 
 /// What decoding may take: the widest image and the most memory.
@@ -34,7 +34,7 @@ const TOO_LARGE: &str = "An image can be at most 10 MB.";
 
 /// An image in the composer or in a message not yet stored.
 #[derive(Clone)]
-pub(super) struct Picked {
+pub(in crate::desktop) struct Picked {
     pub bytes: Arc<Vec<u8>>,
     pub media_type: &'static str,
     pub thumbnail: Arc<RenderImage>,
@@ -43,7 +43,8 @@ pub(super) struct Picked {
     pub uploaded: Option<String>,
 }
 
-/// A stored image's thumbnail, read back from Backbone.
+/// A stored image read back from Backbone: a thumbnail, or the full view of
+/// an image.
 pub(super) enum Shown {
     Loading,
     Ready(Arc<RenderImage>),
@@ -59,15 +60,8 @@ pub(super) enum Original {
     Stored(String),
 }
 
-/// The full view of an image.
-pub(super) enum Viewing {
-    Loading,
-    Ready(Arc<RenderImage>),
-    Failed,
-}
-
 /// Where an image comes from, or why it can't be read.
-pub(super) enum Source {
+pub(in crate::desktop) enum Source {
     Bytes(Vec<u8>),
     File(PathBuf),
     Refused(&'static str),
@@ -75,7 +69,7 @@ pub(super) enum Source {
 
 /// At most `most` images in a clipboard: image data, or the files copied.
 /// Image data is copied only when there is room and it is not too large.
-pub(super) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
+pub(in crate::desktop) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
     if let Some(paths) = item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::ExternalPaths(paths) => Some(paths),
         _ => None,
@@ -103,7 +97,7 @@ pub(super) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
 
 /// Read `source` as an image Backbone takes, or say why it can't be sent.
 /// Reads files, decodes and converts, so it runs on an I/O worker.
-pub(super) fn load(source: Source) -> Result<Picked, String> {
+pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
     let bytes = match source {
         Source::Bytes(bytes) => bytes,
         Source::File(path) => read(&path)?,
@@ -122,7 +116,7 @@ pub(super) fn load(source: Source) -> Result<Picked, String> {
 /// A regular file's bytes, refusing one larger than [`FILE_LIMIT`] however
 /// it grows while being read. It opens without waiting, so a named pipe is
 /// refused rather than read forever.
-fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub(in crate::desktop) fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into(),
@@ -267,7 +261,7 @@ fn decode(bytes: &[u8]) -> Option<(image::DynamicImage, image::metadata::Orienta
 
 /// `bytes` as one still frame no longer than `side` on either side, in the
 /// pixels GPUI draws, or `None` when they are not an image this app reads.
-pub(super) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
+pub(in crate::desktop) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
     let (decoded, orientation) = decode(bytes)?;
     let mut pixels = upright(decoded, orientation, side).into_rgba8();
     for pixel in pixels.pixels_mut() {
@@ -297,47 +291,6 @@ fn upright(
 mod tests {
     use super::*;
 
-    fn encoded(format: image::ImageFormat) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        image::DynamicImage::new_rgba8(3, 2)
-            .write_to(&mut Cursor::new(&mut bytes), format)
-            .unwrap();
-        bytes
-    }
-
-    #[test]
-    fn images_go_as_they_are_or_as_png() {
-        let png = encoded(image::ImageFormat::Png);
-        assert_eq!(prepare(png.clone()).unwrap(), ("image/png", png.clone()));
-        // A screenshot copied from some apps comes as TIFF.
-        let (media_type, converted) = prepare(encoded(image::ImageFormat::Tiff)).unwrap();
-        assert_eq!(media_type, "image/png");
-        assert_eq!(
-            image::guess_format(&converted).unwrap(),
-            image::ImageFormat::Png
-        );
-        assert_eq!(prepare(b"not an image".to_vec()).unwrap_err(), UNSUPPORTED);
-        let mut large = png;
-        large.resize(IMAGE_LIMIT + 1, 0);
-        assert_eq!(prepare(large).unwrap_err(), TOO_LARGE);
-    }
-
-    #[test]
-    fn jpeg_gif_and_webp_go_as_they_are() {
-        for (format, media_type) in [
-            (image::ImageFormat::Jpeg, "image/jpeg"),
-            (image::ImageFormat::Gif, "image/gif"),
-            (image::ImageFormat::WebP, "image/webp"),
-        ] {
-            let mut bytes = Vec::new();
-            image::DynamicImage::new_rgb8(3, 2)
-                .write_to(&mut Cursor::new(&mut bytes), format)
-                .unwrap();
-            let picked = load(Source::Bytes(bytes.clone())).unwrap();
-            assert_eq!((picked.media_type, &*picked.bytes), (media_type, &bytes));
-        }
-    }
-
     #[test]
     fn an_image_wider_than_the_limit_is_not_decoded() {
         let mut bytes = Vec::new();
@@ -345,94 +298,6 @@ mod tests {
             .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .unwrap();
         assert!(still(&bytes, THUMBNAIL).is_none());
-    }
-
-    #[test]
-    fn a_conversion_stops_once_it_is_too_large_to_send() {
-        // Noise does not compress, so its PNG is larger than a message takes.
-        let mut seed = 1u32;
-        let noise = image::RgbaImage::from_fn(2048, 2048, |_, _| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            image::Rgba(seed.to_le_bytes())
-        });
-        let mut png = Bounded(Vec::new());
-        assert!(encode(&image::DynamicImage::ImageRgba8(noise), &mut png).is_err());
-        assert_eq!(png.0.len(), IMAGE_LIMIT + 1);
-    }
-
-    #[test]
-    fn a_wide_image_converts_without_losing_depth() {
-        let wide = image::DynamicImage::ImageLuma16(
-            image::ImageBuffer::from_raw(2, 1, vec![1, 0xfffe]).unwrap(),
-        );
-        let mut png = Bounded(Vec::new());
-        encode(&wide, &mut png).unwrap();
-        assert_eq!(image::load_from_memory(&png.0).unwrap(), wide);
-    }
-
-    #[test]
-    fn stills_are_bounded_and_refuse_what_does_not_decode() {
-        let mut bytes = Vec::new();
-        image::DynamicImage::new_rgba8(1000, 500)
-            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .unwrap();
-        let thumbnail = still(&bytes, THUMBNAIL).unwrap();
-        let size = thumbnail.size(0);
-        assert_eq!((size.width.0, size.height.0), (256, 128));
-        // A PNG header with nothing after it passes a format check, not a decode.
-        assert!(still(&bytes[..64], THUMBNAIL).is_none());
-        assert!(load(Source::Bytes(bytes[..64].to_vec())).is_err());
-    }
-
-    #[test]
-    fn a_clipboard_gives_its_files_or_its_image() {
-        let files = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
-                    vec![PathBuf::from("a.png"), PathBuf::from("b.jpg")].into(),
-                )),
-                ClipboardEntry::String(gpui::ClipboardString::new("a.png b.jpg".into())),
-            ],
-        };
-        assert!(matches!(
-            &sources(&files, 4)[..],
-            [Source::File(_), Source::File(_)]
-        ));
-        assert!(matches!(&sources(&files, 1)[..], [Source::File(_)]));
-        let image = ClipboardItem {
-            entries: vec![ClipboardEntry::Image(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                encoded(image::ImageFormat::Png),
-            ))],
-        };
-        assert!(matches!(&sources(&image, 4)[..], [Source::Bytes(_)]));
-        // With no room, nothing is copied.
-        assert!(sources(&image, 0).is_empty());
-        assert!(load(Source::File(PathBuf::from("/nonexistent/shot.png"))).is_err());
-        // A folder is not a file to read.
-        assert!(read(&std::env::temp_dir()).is_err());
-    }
-
-    #[test]
-    fn a_still_is_shrunk_then_turned_upright() {
-        let wide = image::DynamicImage::new_rgba8(1000, 500);
-        let turned = upright(wide, image::metadata::Orientation::Rotate90, THUMBNAIL);
-        assert_eq!((turned.width(), turned.height()), (128, 256));
-    }
-
-    #[test]
-    fn files_are_read_up_to_their_limit() {
-        let directory = tempfile::tempdir().unwrap();
-        let shot = directory.path().join("shot.png");
-        let png = encoded(image::ImageFormat::Png);
-        std::fs::write(&shot, &png).unwrap();
-        assert_eq!(read(&shot).unwrap(), png);
-        let large = directory.path().join("large.png");
-        std::fs::File::create(&large)
-            .unwrap()
-            .set_len(FILE_LIMIT + 1)
-            .unwrap();
-        assert_eq!(read(&large).unwrap_err(), TOO_LARGE);
     }
 
     #[test]

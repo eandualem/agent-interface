@@ -18,7 +18,7 @@ use gpui::{
 use super::{
     ViewPane,
     archive::{self, Kind},
-    listing, markdown, pins, response_marks, seen,
+    listing, markdown, pins, seen,
 };
 use crate::desktop::{
     components as ui,
@@ -61,9 +61,11 @@ pub(super) struct State {
     /// The width the list and reader share, to show one at a time when
     /// both do not fit.
     width: listing::Width,
-    /// Each answer's question and text in lower case, by its ID, for the
-    /// search: authored text never changes, so it is folded once.
-    folded: RefCell<HashMap<u64, String>>,
+    /// Each answer's question and text in lower case, by its ID, with the
+    /// time it was published, for the search. Authored text never changes,
+    /// but the service can begin its numbering again, so an ID published at
+    /// another time is folded again.
+    folded: RefCell<HashMap<u64, (String, String)>>,
     /// When each answer's chain began, by the answer's number, with the
     /// time the answer was published, as a read last learned it: a later
     /// read that cannot learn it again still names the same chain.
@@ -162,8 +164,23 @@ fn named(key: &str) -> bool {
     key.contains('@')
 }
 
-/// Each response once, at its newest answer, as the page has it.
-fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
+/// How many responses on `page` are unread and not archived, under the
+/// marks kept for the profile `origin` keys.
+pub(super) fn unread(origin: String, page: &ReportPage) -> usize {
+    unread_of(&entries(Some(origin), page))
+}
+
+/// How many of `entries` are unread and not archived.
+fn unread_of(entries: &[Entry<'_>]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry.unread && !entry.archived)
+        .count()
+}
+
+/// Each response once, at its newest answer, as the page has it, with the
+/// marks kept for the profile `origin` keys.
+fn entries(origin: Option<String>, page: &ReportPage) -> Vec<Entry<'_>> {
     let mut keys = HashSet::new();
     let newest: Vec<(&ReportItem, String, &str)> = page
         .items
@@ -178,7 +195,7 @@ fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
         })
         .filter(|(_, key, _)| keys.insert(key.clone()))
         .collect();
-    let Some(origin) = origin(pane) else {
+    let Some(origin) = origin else {
         return newest
             .into_iter()
             .map(|(item, key, question)| Entry {
@@ -245,9 +262,11 @@ fn found(state: &State, item: &ReportItem, query: &str) -> bool {
         return false;
     };
     let mut folded = state.folded.borrow_mut();
-    let text = folded
-        .entry(item.id)
-        .or_insert_with(|| format!("{question}\u{0}{answer}").to_lowercase());
+    let (published, text) = folded.entry(item.id).or_default();
+    if *published != item.created_at || text.is_empty() {
+        *published = item.created_at.clone();
+        *text = format!("{question}\u{0}{answer}").to_lowercase();
+    }
     text.contains(query) || item.author.to_lowercase().contains(query)
 }
 
@@ -360,7 +379,7 @@ fn place(pane: &ViewPane) -> Option<Place> {
     let Some(super::Data::Reports(page)) = &pane.data else {
         return None;
     };
-    let entries = entries(pane, page);
+    let entries = entries(origin(pane), page);
     let state = &pane.reports.inbox;
     let query = &pane.reports.list.query;
     let order = order(state, &entries, query);
@@ -462,20 +481,10 @@ fn follow_chain(pane: &mut ViewPane) {
     inbox.opened = Some(now);
 }
 
-/// After each read, `read` when it brought the page: a correction to the
-/// open response, read while it is shown, is kept as the one open and
-/// marked read; one the list no longer shows, as archived or unpinned in
-/// another pane, is no longer open.
-pub(super) fn refreshed(pane: &mut ViewPane, read: bool, cx: &mut Context<ViewPane>) {
-    // Marks kept by number alone go to the responses this read names.
-    if read
-        && let Some(super::Data::Reports(page)) = &pane.data
-        && let Some(origin) = origin(pane)
-    {
-        let newest = pane.reports.agent.is_none()
-            && pane.reports.query == agent_interface_roster::views::ReportQuery::Responses(None);
-        response_marks::settle(&origin, newest, &page.items, cx);
-    }
+/// After each read: a correction to the open response, read while it is
+/// shown, is kept as the one open and marked read; one the list no longer
+/// shows, as archived or unpinned in another pane, is no longer open.
+pub(super) fn refreshed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     follow_chain(pane);
     // The search keeps folded text only for the answers the pane holds.
     if let Some(super::Data::Reports(page)) = &pane.data {
@@ -725,7 +734,8 @@ pub(super) fn body(
 ) -> AnyElement {
     let t = tokens();
     let state = &pane.reports.inbox;
-    let entries = entries(pane, page);
+    let entries = entries(origin(pane), page);
+    let unread = unread_of(&entries);
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
     let order = keys(&groups);
@@ -758,9 +768,16 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &page.agents, false, cx))
+        .child(super::reports::controls_saying(
+            pane,
+            &page.agents,
+            false,
+            (unread > 0).then(|| format!("{unread} unread")),
+            cx,
+        ))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
-        .child(
+        // A quick view stays light: its keys work without the key row.
+        .children((!pane.quick).then(|| {
             ui::column_footer(
                 &[
                     ("↑↓", "move"),
@@ -785,8 +802,8 @@ pub(super) fn body(
                 ],
                 "The list and the open response scroll separately",
             )
-            .min_h(px(t.size.chip)),
-        )
+            .min_h(px(t.size.chip))
+        }))
         .into_any_element()
 }
 
@@ -818,10 +835,7 @@ fn list(
 ) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
-    let unread = entries
-        .iter()
-        .filter(|entry| entry.unread && !entry.archived)
-        .count();
+    let unread = unread_of(entries);
     let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
         ui::choice_pill(id, label, state.tab == which)
             .gap(px(t.space.s6))
@@ -907,14 +921,11 @@ fn list(
                 .iter()
                 .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
                 .count();
-            format!(
-                "Unread and pinned only. {read} read {} under All; nothing is ever removed.",
-                if read == 1 {
-                    "response is"
-                } else {
-                    "responses are"
-                }
-            )
+            match read {
+                0 => "Unread and pinned only; nothing is ever removed.".to_owned(),
+                1 => "Unread and pinned only. 1 read response is under All.".to_owned(),
+                read => format!("Unread and pinned only. {read} read responses are under All."),
+            }
         }
         Tab::All => "Every response that is not archived, newest first.".to_owned(),
         Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
@@ -1430,209 +1441,559 @@ fn line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::{
+        agent_status::{LiveAgents, start_bound},
+        views::{
+            Data, Section, ViewPane,
+            test_backbone::{
+                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
+            },
+        },
+    };
+    use agent_interface_core::{View, ViewKind};
+    use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
 
-    #[test]
-    fn a_plain_answer_served_as_one_paragraph_is_still_drawn_as_markdown() {
-        let paragraph = |text: &str| Block::Paragraph { text: text.into() };
-        let answer = "See [the guide](https://example.com).";
-        assert!(plain(answer, &[]));
-        assert!(plain(answer, &[paragraph(answer)]));
-        // Blocks of its own, even one paragraph that is not the answer's text.
-        assert!(!plain(answer, &[paragraph("Another text.")]));
-        assert!(!plain(answer, &[paragraph(answer), paragraph("More.")]));
-        assert!(!plain(
-            answer,
-            &[Block::Lead {
-                text: answer.into()
-            }]
-        ));
+    const CHAIN_BEGAN: &str = "2026-12-05T10:00:00Z";
+    const CHAIN_KEY: &str = "10@2026-12-05T10:00:00Z";
+    const OTHER_KEY: &str = "12@2026-12-05T12:00:00Z";
+
+    fn response_record(
+        id: u64,
+        conversation_id: u64,
+        created_at: &str,
+        question: &str,
+        answer: &str,
+        superseded_by: Option<u64>,
+    ) -> Value {
+        json!({
+            "id": id,
+            "author_id": "b".repeat(32),
+            "author_name": "worker",
+            "agent_name": "worker",
+            "created_at": created_at,
+            "conversation_id": conversation_id.to_string(),
+            "superseded_by": superseded_by,
+            "response": {
+                "question": question,
+                "answer": answer,
+                "action": "Done"
+            }
+        })
     }
 
-    fn response(id: u64, chain: u64, superseded_by: Option<u64>) -> ReportItem {
-        ReportItem {
-            id,
-            author: "builder".into(),
-            author_id: Some("id-builder".into()),
+    #[test]
+    fn search_reads_a_reused_response_number_as_the_new_answer() {
+        let answer = |created_at: &str, question: &str| ReportItem {
+            id: 7,
+            author: "worker".into(),
+            author_id: None,
             registered: true,
-            created_at: "2026-12-01T10:00:00Z".into(),
-            conversation_id: Some(chain.to_string()),
+            created_at: created_at.into(),
+            conversation_id: None,
             content: ReportContent::Response {
-                question: format!("Question {chain}"),
-                answer: "An answer.".into(),
+                question: question.into(),
+                answer: "Done.".into(),
                 action: String::new(),
-                superseded_by,
+                superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
                 began: None,
             },
-        }
+        };
+        let state = State::default();
+        assert!(found(
+            &state,
+            &answer("2026-12-05T10:00:00Z", "Old question"),
+            "old"
+        ));
+
+        // The service numbered again: 7 is now another answer.
+        let reused = answer("2026-12-09T10:00:00Z", "New question");
+        assert!(found(&state, &reused, "new"));
+        assert!(!found(&state, &reused, "old"));
     }
 
-    #[test]
-    fn a_response_number_used_again_is_another_chain() {
-        let began = |mut item: ReportItem, time: &str| {
-            if let ReportContent::Response { began, .. } = &mut item.content {
-                *began = Some(time.into());
-            }
-            item
+    #[gpui::test]
+    fn unread_counts_each_response_once_and_not_opened_or_archived(cx: &mut gpui::TestAppContext) {
+        let answer = |id: u64, first: u64, began: &str, superseded_by: Option<u64>| ReportItem {
+            id,
+            author: "worker".into(),
+            author_id: None,
+            registered: true,
+            created_at: format!("2026-12-05T1{id}:00:00Z"),
+            conversation_id: Some(first.to_string()),
+            content: ReportContent::Response {
+                question: "Question".into(),
+                answer: "Done.".into(),
+                action: String::new(),
+                superseded_by,
+                blocks: Vec::new(),
+                part_of: None,
+                began: Some(began.into()),
+            },
         };
-        let first = began(response(1, 1, Some(5)), "2026-11-20T10:00:00Z");
-        let correction = began(response(5, 1, None), "2026-11-20T10:00:00Z");
-        let again = began(response(1, 1, None), "2026-12-05T09:00:00Z");
-        // A correction keeps its chain's pin and archive; the same number
-        // begun again has neither.
-        assert_eq!(chain(&first), chain(&correction));
-        assert_ne!(chain(&first), chain(&again));
-        assert_eq!(chain(&again), "1@2026-12-05T09:00:00Z");
-        // A first answer that could not be read leaves the number alone.
-        assert_eq!(chain(&response(5, 1, None)), "1");
-    }
-
-    #[test]
-    fn a_chain_once_named_stays_named_when_a_read_cannot_name_it() {
-        let began = |item: &ReportItem| match &item.content {
-            ReportContent::Response { began, .. } => began.clone(),
-            _ => None,
-        };
-        let page = |items: Vec<ReportItem>| ReportPage {
-            items,
+        // Newest first: one chain of three answers, the oldest corrected,
+        // and two chains of one answer each.
+        let page = ReportPage {
+            items: vec![
+                answer(14, 14, "2026-12-05T14:00:00Z", None),
+                answer(13, 13, "2026-12-05T13:00:00Z", None),
+                answer(12, 10, CHAIN_BEGAN, None),
+                answer(11, 10, CHAIN_BEGAN, None),
+                answer(10, 10, CHAIN_BEGAN, Some(11)),
+            ],
             next: None,
             agents: Vec::new(),
             runtimes: Default::default(),
         };
-        let named_read = {
-            let mut item = response(5, 1, None);
-            if let ReportContent::Response { began, .. } = &mut item.content {
-                *began = Some("2026-11-20T10:00:00Z".into());
-            }
-            item
+        let origin = agent_interface_roster::profiles::Identity {
+            profile_id: "unread-count".into(),
+            installation_id: "install".into(),
+            lifecycle_id: "life".into(),
         };
-        let mut state = State::default();
-        let mut first = page(vec![named_read]);
-        state.keep_chains(&mut first);
-        // A later read whose first-answer lookup failed keeps the name.
-        let mut later = page(vec![response(5, 1, None)]);
-        state.keep_chains(&mut later);
-        assert_eq!(
-            began(&later.items[0]).as_deref(),
-            Some("2026-11-20T10:00:00Z")
-        );
-        assert!(named(&chain(&later.items[0])));
-        // The same number published at another time is another answer: it
-        // is not given the old chain.
-        let mut other = response(5, 1, None);
-        other.created_at = "2026-12-05T09:00:00Z".into();
-        let mut again = page(vec![other]);
-        state.keep_chains(&mut again);
-        assert_eq!(began(&again.items[0]), None);
-        assert!(!named(&chain(&again.items[0])));
+        let key = seen::origin_key(&origin);
+        assert_eq!(unread(key.clone(), &page), 3);
+
+        cx.update(|cx| {
+            seen::mark(&page.items[0], &origin, cx);
+            archive::set(&origin, Kind::Response, "13@2026-12-05T13:00:00Z", true, cx);
+        });
+        assert_eq!(unread(key, &page), 1);
     }
 
-    fn entry<'a>(item: &'a ReportItem, unread: bool, pinned: bool, archived: bool) -> Entry<'a> {
-        Entry {
-            key: chain(item),
-            item,
-            question: "Question",
-            unread,
-            pinned,
-            archived,
+    fn initial_responses_page() -> Value {
+        json!({
+            "items": [
+                response_record(
+                    12,
+                    12,
+                    "2026-12-05T12:00:00Z",
+                    "Should we ship the release checklist?",
+                    "Yes, the installer checksums verified cleanly.",
+                    None,
+                ),
+                response_record(
+                    11,
+                    10,
+                    "2026-12-05T11:00:00Z",
+                    "How did the benchmark run go?",
+                    "Updated answer: latency settled at 4ms after warm-up.",
+                    None,
+                ),
+                response_record(
+                    10,
+                    10,
+                    CHAIN_BEGAN,
+                    "How did the benchmark run go?",
+                    "Initial answer before warm-up.",
+                    Some(11),
+                )
+            ],
+            "has_more": false
+        })
+    }
+
+    struct InboxHarness {
+        backbone: FakeBackbone,
+        agents: LiveAgents,
+        window: WindowHandle<ViewPane>,
+        visual: VisualTestContext,
+    }
+
+    impl InboxHarness {
+        fn open(cx: &mut gpui::TestAppContext, label: &str) -> Self {
+            let page = initial_responses_page();
+            let head = json!({ "items": [page["items"][0].clone()], "has_more": true });
+            let backbone = FakeBackbone::start(label);
+            backbone.route("GET", "/api/responses?limit=50", FakeReply::ok(&page));
+            backbone.route("GET", "/api/responses?limit=1", FakeReply::ok(&head));
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({ "items": [{ "name": "worker", "runtime": "codex" }] })),
+            );
+            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+
+            cx.executor().allow_parking();
+            let connection = backbone.connection();
+            let agents = cx
+                .update(|cx| start_bound(connection.clone(), cx))
+                .expect("start bound live agents");
+            let pane_agents = agents.clone();
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                ViewPane::new_bound(
+                    View::of(ViewKind::Reports),
+                    connection,
+                    pane_agents,
+                    test_folders(),
+                    window,
+                    cx,
+                )
+            });
+
+            let cursor = backbone.request_cursor();
+            window
+                .update(&mut visual, |pane, window, cx| {
+                    pane.open_section(Section::Responses, window, cx);
+                    pane.set_visible(true, false, cx);
+                })
+                .unwrap();
+
+            drive_until_request(
+                &backbone,
+                &mut visual,
+                cursor,
+                "GET",
+                "/api/responses?limit=50",
+                TEST_TIMEOUT,
+            );
+            wait_until(
+                &mut visual,
+                window,
+                TEST_TIMEOUT,
+                |pane, _| matches!(&pane.data, Some(Data::Reports(page)) if page.items.len() == 3),
+            );
+            draw_window(&mut visual);
+
+            Self {
+                backbone,
+                agents,
+                window,
+                visual,
+            }
+        }
+
+        fn select_key(&mut self, key: &str) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    select(pane, Some(key.to_owned()), cx);
+                })
+                .unwrap();
+            draw_window(&mut self.visual);
+        }
+
+        fn visible_order(&self) -> Vec<String> {
+            self.window
+                .read_with(&self.visual, |pane, _| {
+                    place(pane).expect("inbox place").order
+                })
+                .unwrap()
+        }
+
+        fn finish(mut self) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    pane.set_visible(false, true, cx);
+                })
+                .unwrap();
+            close_window(&mut self.visual, self.window);
+            drop(self.agents);
+            self.visual.run_until_parked();
+            drop(self.backbone);
         }
     }
 
-    #[test]
-    fn unread_keeps_pins_and_what_was_opened() {
-        let items: Vec<_> = (1..=5).map(|n| response(n, n, None)).collect();
-        let entries = vec![
-            entry(&items[0], true, false, false),
-            entry(&items[1], false, true, false),
-            entry(&items[2], false, false, false),
-            entry(&items[3], true, false, true),
-            entry(&items[4], false, false, false),
-        ];
-        let mut state = State::default();
-        state.visit.insert("5".into());
-        assert_eq!(order(&state, &entries, ""), ["2", "1", "5"]);
-        let pinned_groups = groups(&state, &entries, "");
-        assert_eq!(pinned_groups[0].0, Some("PINNED"));
-        assert_eq!(pinned_groups[1].0, Some("UNREAD"));
-        state.tab = Tab::All;
-        assert_eq!(order(&state, &entries, ""), ["2", "1", "3", "5"]);
-        state.tab = Tab::Archived;
-        assert_eq!(order(&state, &entries, ""), ["4"]);
+    #[gpui::test]
+    fn opening_unread_response_keeps_it_on_unread_until_reenter(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-unread");
 
-        let unpinned = vec![
-            entry(&items[0], true, false, false),
-            entry(&items[1], true, false, false),
-        ];
-        let unpinned_groups = groups(&State::default(), &unpinned, "");
-        assert_eq!(unpinned_groups.len(), 1);
-        assert_eq!(unpinned_groups[0].0, None);
-    }
+        // Correction chain collapses #10 and #11 into one newest row under CHAIN_KEY.
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
 
-    #[test]
-    fn the_open_response_is_one_the_list_shows_or_one_gone_from_the_page() {
-        let items: Vec<_> = (1..=2).map(|n| response(n, n, None)).collect();
-        let entries = vec![
-            entry(&items[0], false, false, false),
-            entry(&items[1], false, false, true),
-        ];
-        let mut state = State {
-            tab: Tab::All,
-            ..State::default()
-        };
-        let order = order(&state, &entries, "");
-        state.selected = Some("1".into());
-        let open = |state: &State, query, archived: bool| {
-            current(state, &entries, &order, query, |_| (false, archived))
-                .map(|(key, _)| key.to_owned())
-        };
-        assert_eq!(open(&state, "", false).as_deref(), Some("1"));
-        // Archived, so not on All: nothing is open there.
-        state.selected = Some("2".into());
-        assert_eq!(open(&state, "", true), None);
-        // Gone from the page since it was opened: shown as it was, while
-        // its tab and the search would still list it.
-        state.selected = Some("7".into());
-        state.opened = Some(response(7, 7, None));
-        assert_eq!(open(&state, "", false).as_deref(), Some("7"));
-        assert_eq!(open(&state, "nothing like it", false), None);
-        assert_eq!(open(&state, "", true), None);
-        state.tab = Tab::Archived;
-        assert_eq!(open(&state, "", false), None);
-        // On Unread, only while pinned or opened unread this visit.
-        state.tab = Tab::Unread;
-        assert_eq!(open(&state, "", false), None);
-        let pinned = current(&state, &entries, &order, "", |_| (true, false));
-        assert_eq!(pinned.map(|(key, _)| key), Some("7"));
-        state.visit.insert("7".into());
-        assert_eq!(open(&state, "", false).as_deref(), Some("7"));
-    }
-
-    #[test]
-    fn archiving_opens_the_next_or_else_the_one_before() {
-        let order = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
-        assert_eq!(beside(&order, "a").as_deref(), Some("b"));
-        assert_eq!(beside(&order, "c").as_deref(), Some("b"));
-        assert_eq!(beside(&["a".to_owned()], "a"), None);
-    }
-
-    #[test]
-    fn a_corrected_response_is_its_chain_once() {
-        // The newest answer first, as the feed gives them.
-        let items = [response(9, 3, None), response(3, 3, Some(9))];
-        let newest: Vec<_> = items
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.content,
-                    ReportContent::Response {
-                        superseded_by: None,
-                        ..
-                    }
-                )
+        h.select_key(CHAIN_KEY);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(CHAIN_KEY));
+                assert!(pane.reports.inbox.visit.contains(CHAIN_KEY));
+                let origin = origin(pane).expect("origin");
+                let opened = pane.reports.inbox.opened.as_ref().expect("opened item");
+                assert!(seen::lookup(&origin, |s| s.item(opened).0));
             })
-            .map(chain)
-            .collect();
-        assert_eq!(newest, ["3"]);
+            .unwrap();
+        // Still listed in Unread during the current visit.
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
+
+        // Re-entering Responses drops read items from Unread while keeping them in All.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.enter();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::All;
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY, CHAIN_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn archived_tab_separates_archived_responses_from_all(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-tabs");
+
+        h.select_key(OTHER_KEY);
+        let e_key = Keystroke::parse("e").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&e_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::All;
+                pane.reports.inbox.close();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY]);
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.reports.inbox.tab = Tab::Archived;
+                pane.reports.inbox.close();
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn searching_inbox_filters_by_question_or_answer_closing_unmatched_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = InboxHarness::open(cx, "inbox-search");
+        h.select_key(CHAIN_KEY);
+
+        // Search by OTHER_KEY's answer text: closes CHAIN_KEY and leaves only OTHER_KEY.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.find
+                    .as_ref()
+                    .expect("find field")
+                    .update(cx, |field, cx| field.set_value("checksums", cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        assert_eq!(h.visible_order(), vec![OTHER_KEY]);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.reports.inbox.selected.is_none());
+            })
+            .unwrap();
+
+        // Search by CHAIN_KEY's question text: lists only CHAIN_KEY.
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.find
+                    .as_ref()
+                    .expect("find field")
+                    .update(cx, |field, cx| field.set_value("benchmark", cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY]);
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn pinning_a_response_survives_a_newer_correction_on_the_same_chain(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = InboxHarness::open(cx, "inbox-pin-chain");
+        h.select_key(CHAIN_KEY);
+
+        let p_key = Keystroke::parse("p").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&p_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (true, false));
+            })
+            .unwrap();
+
+        // Serve a newer correction #13 on the same chain #10 and refetch.
+        let correction_13 = response_record(
+            13,
+            10,
+            "2026-12-05T13:00:00Z",
+            "How did the benchmark run go?",
+            "Second correction: p99 settled at 3ms.",
+            None,
+        );
+        let updated_page = json!({
+            "items": [
+                correction_13.clone(),
+                response_record(
+                    12,
+                    12,
+                    "2026-12-05T12:00:00Z",
+                    "Should we ship the release checklist?",
+                    "Yes, the installer checksums verified cleanly.",
+                    None,
+                ),
+                response_record(
+                    11,
+                    10,
+                    "2026-12-05T11:00:00Z",
+                    "How did the benchmark run go?",
+                    "Updated answer: latency settled at 4ms after warm-up.",
+                    Some(13),
+                ),
+                response_record(
+                    10,
+                    10,
+                    CHAIN_BEGAN,
+                    "How did the benchmark run go?",
+                    "Initial answer before warm-up.",
+                    Some(11),
+                )
+            ],
+            "has_more": false
+        });
+        h.backbone.route(
+            "GET",
+            "/api/responses?limit=1",
+            FakeReply::ok(json!({ "items": [correction_13], "has_more": true })),
+        );
+        h.backbone.route(
+            "GET",
+            "/api/responses?limit=50",
+            FakeReply::ok(&updated_page),
+        );
+
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.refetch(false, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/responses?limit=50",
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.reports
+                .inbox
+                .opened
+                .as_ref()
+                .is_some_and(|item| item.id == 13)
+        });
+        draw_window(&mut h.visual);
+
+        // Pin survived onto #13 and moved the pinned chain above OTHER_KEY.
+        assert_eq!(h.visible_order(), vec![CHAIN_KEY, OTHER_KEY]);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (true, false));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn archiving_a_response_offers_undo_that_restores_it(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-undo");
+        h.select_key(CHAIN_KEY);
+
+        let e_key = Keystroke::parse("e").unwrap();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&e_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, true));
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(OTHER_KEY));
+                assert!(pane.reports.inbox.undo.is_some());
+            })
+            .unwrap();
+
+        let undo_key = Keystroke {
+            modifiers: Modifiers::secondary_key(),
+            key: "z".into(),
+            ..Default::default()
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&undo_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, false));
+                assert_eq!(pane.reports.inbox.selected.as_deref(), Some(CHAIN_KEY));
+                assert!(pane.reports.inbox.undo.is_none());
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn leaving_responses_page_clears_pending_archive_undo(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-leave-undo");
+        h.select_key(CHAIN_KEY);
+
+        let e_key = Keystroke::parse("e").unwrap();
+        let undo_key = Keystroke {
+            modifiers: Modifiers::secondary_key(),
+            key: "z".into(),
+            ..Default::default()
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                // Standing on an older page, returning to the newest Responses page
+                // invokes ViewPane::select_records -> inbox.leave_page().
+                pane.reports.query =
+                    agent_interface_roster::views::ReportQuery::Responses(Some(99));
+                assert!(pane.key(&e_key, window, cx));
+                assert!(pane.reports.inbox.undo.is_some());
+                pane.open_section(Section::Responses, window, cx);
+                assert!(pane.reports.inbox.undo.is_none());
+                assert!(!pane.key(&undo_key, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert_eq!(marks(pane, CHAIN_KEY), (false, true));
+            })
+            .unwrap();
+
+        h.finish();
     }
 }

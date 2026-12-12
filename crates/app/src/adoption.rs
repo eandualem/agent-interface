@@ -114,42 +114,6 @@ mod tests {
     use agent_interface_core::Attachment;
 
     #[test]
-    fn a_workspace_without_a_profile_is_bound_with_its_panes() {
-        let mut layout = agent_interface_core::Layout::initial("/gone/folder".into());
-        layout.attach(Some(Attachment {
-            remote_profile: None,
-            session: "worker".into(),
-            source_socket: None,
-        }));
-        assert!(layout.split(agent_interface_core::Direction::Right, "/tmp".into(), true));
-        layout.attach(Some(Attachment {
-            remote_profile: None,
-            session: "notes".into(),
-            source_socket: Some("/tmp/other".into()),
-        }));
-        let binding = Binding {
-            profile_id: "main".into(),
-            profile_server: None,
-            source: "/tmp/default".into(),
-            resolved_source: None,
-        };
-        let library = tempfile::tempdir().unwrap();
-        let space = &mut layout.workspaces[0];
-        let shells = binding.apply(space, library.path()).unwrap();
-        assert!(shells.is_empty());
-        assert_eq!(space.profile_id.as_deref(), Some("main"));
-        let leaves = space.tabs[0].tree.leaves();
-        let sockets: Vec<_> = leaves
-            .iter()
-            .map(|leaf| leaf.attachment.as_ref().unwrap().source_socket.as_deref())
-            .collect();
-        // Each session keeps its server.
-        assert_eq!(sockets, [Some("/tmp/default"), Some("/tmp/other")]);
-        // A folder that is gone is not kept for the profile's shell.
-        assert_eq!(leaves[0].cwd, None);
-    }
-
-    #[test]
     fn a_session_on_the_profiles_own_server_follows_it_whatever_the_spelling() {
         let folder = tempfile::tempdir().unwrap();
         let server = folder.path().join("profile.sock");

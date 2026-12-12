@@ -2072,97 +2072,113 @@ fn links(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_interface_roster::views::agent_plans::{Closed, NodeState};
+    use serde_json::json;
 
-    fn fixture<T: serde::de::DeserializeOwned>(name: &str) -> T {
-        let path = format!(
-            "{}/../roster/src/views/fixtures/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    fn node(id: &str, state: NodeState, shown_as: Shown, work: Option<Vec<Node>>) -> Node {
+        let mut n: Node = serde_json::from_value(json!({
+            "node_id": id,
+            "title": id,
+        }))
+        .unwrap();
+        n.state = state;
+        n.shown_as = shown_as;
+        n.work = work;
+        n
+    }
+
+    fn plan(author_id: &str, directions: Vec<Node>, closed: Vec<Node>) -> Plan {
+        Plan {
+            author_id: author_id.into(),
+            author_name: author_id.into(),
+            agent_name: Some(author_id.into()),
+            revision_id: "r1".into(),
+            updated_at: String::new(),
+            why: Vec::new(),
+            directions,
+            closed: Closed {
+                count: closed.len() as u64,
+                items: closed,
+                older: None,
+            },
+        }
     }
 
     #[test]
-    fn the_keyboard_moves_through_what_each_level_shows() {
-        let fleet: Fleet = fixture("agent-plans.json");
-        let plan: Plan = fixture("agent-plan.json");
-        let unfolded = Unfolded::default();
-        let ids = |focus: Option<&Focus>| -> Vec<String> {
-            keyable(&fleet, Some(&plan), focus, &unfolded)
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect()
+    fn kept_prunes_missing_agent_direction_and_work_while_preserving_unloaded_closed_direction() {
+        let w1 = node("w1", NodeState::Active, Shown::Now, None);
+        let d_open = node("d1", NodeState::Active, Shown::Now, Some(vec![w1]));
+        let d_closed_unloaded = node("d-closed", NodeState::Done, Shown::Done, None);
+        let full = plan("a1", vec![d_open], vec![d_closed_unloaded]);
+        let fleet = Fleet {
+            plans: vec![full.clone()],
         };
-        // The fleet: its agents.
-        let authors: Vec<String> = fleet.plans.iter().map(|p| p.author_id.clone()).collect();
-        assert_eq!(ids(None), authors);
-        // An agent's plan: its open directions, finished ones once shown.
-        let agent = Focus {
-            author: plan.author_id.clone(),
-            ..Focus::default()
-        };
-        let open: Vec<String> = plan.directions.iter().map(|d| d.node_id.clone()).collect();
-        assert_eq!(ids(Some(&agent)), open);
-        // A direction: its work, as grouped; Enter opens a work item.
-        let direction = &plan.directions[0];
-        let at = Focus {
-            direction: Some(direction.node_id.clone()),
-            ..agent.clone()
-        };
-        let work = keyable(&fleet, Some(&plan), Some(&at), &unfolded);
-        assert_eq!(work.len(), direction.below().len());
-        assert!(matches!(&work[0].1, Ok(focus) if focus.work.as_ref() == Some(&work[0].0)));
-        // A work item: its steps, which Enter opens in place.
-        let item = direction
-            .below()
-            .iter()
-            .find(|w| !w.below().is_empty())
-            .unwrap();
-        let deep = Focus {
-            work: Some(item.node_id.clone()),
-            ..at
-        };
-        let steps = keyable(&fleet, Some(&plan), Some(&deep), &unfolded);
-        assert_eq!(steps.len(), item.below().len());
-        assert_eq!(steps[0].1, Err(steps[0].0.clone()));
-    }
 
-    #[test]
-    fn a_focus_goes_out_to_the_level_the_plans_still_hold() {
-        let fleet: Fleet = fixture("agent-plans.json");
-        let plan: Plan = fixture("agent-plan.json");
-        let author = plan.author_id.clone();
-        let direction = plan.directions[0].node_id.clone();
-        let work = plan.directions[0].below()[0].node_id.clone();
-        let at = |direction: Option<&str>, work: Option<&str>| Focus {
-            author: author.clone(),
-            direction: direction.map(str::to_owned),
-            work: work.map(str::to_owned),
+        let focus_work = Focus {
+            author: "a1".into(),
+            direction: Some("d1".into()),
+            work: Some("w1".into()),
         };
-        let deep = at(Some(&direction), Some(&work));
-        assert_eq!(kept(deep.clone(), &fleet, Some(&plan)), Some(deep.clone()));
-        // Until the plan is read whole, only the agent is judged.
-        let gone = at(Some("gone"), Some("gone"));
-        assert_eq!(kept(gone.clone(), &fleet, None), Some(gone.clone()));
-        assert_eq!(kept(gone, &fleet, Some(&plan)), Some(at(None, None)));
-        assert_eq!(
-            kept(at(Some(&direction), Some("gone")), &fleet, Some(&plan)),
-            Some(at(Some(&direction), None))
-        );
-        // A work item under another direction is not this one's.
-        let other = plan.directions[1].node_id.clone();
-        assert_eq!(
-            kept(at(Some(&other), Some(&work)), &fleet, Some(&plan)),
-            Some(at(Some(&other), None))
-        );
-        // A step is not a direction.
-        let step = plan.directions[0].below()[0].below()[0].node_id.clone();
-        assert_eq!(
-            kept(at(Some(&step), None), &fleet, Some(&plan)),
-            Some(at(None, None))
-        );
-        let left = Fleet {
-            plans: fleet.plans[1..].to_vec(),
+
+        // Agent missing from fleet returns None.
+        let gone_agent = Focus {
+            author: "missing".into(),
+            direction: Some("d1".into()),
+            work: None,
         };
-        assert_eq!(kept(deep, &left, Some(&plan)), None);
+        assert_eq!(kept(gone_agent, &fleet, Some(&full)), None);
+
+        // Before the full plan is loaded, an existing agent's focus is kept intact.
+        assert_eq!(
+            kept(focus_work.clone(), &fleet, None),
+            Some(focus_work.clone())
+        );
+
+        // Existing direction + work stays at level 3.
+        assert_eq!(
+            kept(focus_work.clone(), &fleet, Some(&full)),
+            Some(focus_work)
+        );
+
+        // Missing work under a loaded direction steps back to level 2.
+        let missing_work = Focus {
+            author: "a1".into(),
+            direction: Some("d1".into()),
+            work: Some("w-gone".into()),
+        };
+        assert_eq!(
+            kept(missing_work, &fleet, Some(&full)),
+            Some(Focus {
+                author: "a1".into(),
+                direction: Some("d1".into()),
+                work: None,
+            })
+        );
+
+        // Closed direction whose work hasn't been fetched yet (`work: None`) preserves work focus.
+        let closed_focus = Focus {
+            author: "a1".into(),
+            direction: Some("d-closed".into()),
+            work: Some("w-closed".into()),
+        };
+        assert_eq!(
+            kept(closed_focus.clone(), &fleet, Some(&full)),
+            Some(closed_focus)
+        );
+
+        // Missing direction steps all the way back to level 1 (plan).
+        let missing_dir = Focus {
+            author: "a1".into(),
+            direction: Some("d-gone".into()),
+            work: Some("w1".into()),
+        };
+        assert_eq!(
+            kept(missing_dir, &fleet, Some(&full)),
+            Some(Focus {
+                author: "a1".into(),
+                direction: None,
+                work: None,
+            })
+        );
     }
 }

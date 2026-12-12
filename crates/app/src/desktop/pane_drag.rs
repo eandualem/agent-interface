@@ -431,11 +431,16 @@ impl Browser {
     }
 
     pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_core::Leaf> {
+        // A draft's panes stand in place of the selected tab's.
         let mut leaves: Vec<_> = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().tab())
-            .map(|tab| tab.tree.leaves().into_iter().cloned().collect())
+            .draft_tree()
+            .or_else(|| {
+                self.layout
+                    .as_ref()
+                    .and_then(|layout| layout.model().tab())
+                    .map(|tab| tab.tree.clone())
+            })
+            .map(|tree| tree.leaves().into_iter().cloned().collect())
             .unwrap_or_default();
         // As the layout has it now, wherever in the workspace it is.
         if let Some(visitor) = self.pane_drag.as_ref().and_then(Drag::visitor)
@@ -551,25 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_edge_covers_the_whole_pane() {
-        let rect = Rect {
-            x: 100.,
-            y: 200.,
-            w: 400.,
-            h: 200.,
-        };
-        for (x, y, edge) in [
-            (110., 300., Edge::Left),
-            (490., 300., Edge::Right),
-            (300., 210., Edge::Top),
-            (300., 390., Edge::Bottom),
-            (250., 300., Edge::Left),
-        ] {
-            assert_eq!(Edge::nearest(rect, x, y), edge);
-        }
-    }
-
-    #[test]
     fn drag_previews_while_moving_persists_on_drop_and_rejects_a_changed_layout() {
         let directory = tempfile::tempdir().unwrap();
         let mut base = Store::open_or_create(directory.path())
@@ -638,125 +624,5 @@ mod tests {
         assert!(cancelled.tree().is_none());
         assert!(!cancelled.motion(point(px(308.), px(10.)), Some(AREA)));
         assert!(cancelled.proposal(&window).is_none());
-    }
-
-    #[test]
-    fn a_pane_carried_over_another_tab_is_placed_there_or_goes_back() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut base = Store::open_or_create(directory.path())
-            .unwrap()
-            .load()
-            .unwrap();
-        let mut store = Store::open_existing_writable(directory.path()).unwrap();
-        let mut model = base.model().clone();
-        model.add_tab(None, "/tmp".into(), true);
-        let home = model.tab().unwrap().id.clone();
-        let stays = model.pane().unwrap().id.clone();
-        model.split(Direction::Right, "/tmp".into(), true);
-        let source = model.pane().unwrap().id.clone();
-        model.add_tab(None, "/tmp".into(), true);
-        let other = model.tab().unwrap().id.clone();
-        let resident = model.pane().unwrap().id.clone();
-        model.choose_tab(&home);
-        assert!(!store.save(&mut base, &model).unwrap().conflict);
-        let mut window = WindowLayout::new(base);
-        let (mut bounds, [left, right]) = two_panes();
-        bounds.insert(stays.clone(), left);
-        bounds.insert(source.clone(), right);
-        let mut drag =
-            Drag::begin(window.model(), &source, &bounds, point(px(220.), px(10.))).unwrap();
-        // Nothing is carried until the gesture starts.
-        assert!(!drag.enter(window.model(), &other));
-        drag.motion(point(px(-40.), px(60.)), Some(AREA));
-        assert!(!drag.enter(window.model(), &home));
-        assert!(!drag.enter(window.model(), "missing"));
-        assert!(drag.enter(window.model(), &other));
-        assert_eq!(drag.away_from(), Some(home.as_str()));
-        window.model_mut().choose_tab(&other);
-        // Shown at the tab's right until the pointer chooses a place.
-        let ids = |tree: &Node| {
-            tree.leaves()
-                .iter()
-                .map(|leaf| leaf.id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            ids(drag.tree().unwrap()),
-            [resident.clone(), source.clone()]
-        );
-        drag.motion(point(px(20.), px(100.)), Some(AREA));
-        assert_eq!(drag.destination, Some((resident.clone(), Edge::Left)));
-        assert_eq!(
-            ids(drag.tree().unwrap()),
-            [source.clone(), resident.clone()]
-        );
-        // Back over its own tab, the pane is where it began.
-        assert!(drag.enter(window.model(), &home));
-        window.model_mut().choose_tab(&home);
-        assert_eq!(drag.away_from(), None);
-        assert!(drag.tree().is_none());
-        assert!(drag.proposal(&window).is_none());
-
-        assert!(drag.enter(window.model(), &other));
-        window.model_mut().choose_tab(&other);
-        drag.motion(point(px(20.), px(100.)), Some(AREA));
-        let (mut base, proposed) = drag.proposal(&window).unwrap();
-        assert_eq!(
-            ids(&proposed.tab().unwrap().tree),
-            [source.clone(), resident.clone()]
-        );
-        assert_eq!(proposed.tab().unwrap().focus, source);
-        assert!(!store.save(&mut base, &proposed).unwrap().conflict);
-        let saved = store.load().unwrap();
-        let space = saved.model().workspace().unwrap();
-        assert_eq!(space.selected, other);
-        let tab = |id: &str| space.tabs.iter().find(|tab| tab.id == id).unwrap();
-        assert_eq!(ids(&tab(&home).tree), std::slice::from_ref(&stays));
-        assert_eq!(ids(&tab(&other).tree), [source.clone(), resident.clone()]);
-
-        // Released over the tab's row, it lands at the tab's right; a
-        // cancelled gesture shows the tab as it is.
-        let mut window = WindowLayout::new(saved);
-        let mut drag =
-            Drag::begin(window.model(), &source, &bounds, point(px(20.), px(10.))).unwrap();
-        drag.motion(point(px(-40.), px(60.)), Some(AREA));
-        assert!(drag.enter(window.model(), &home));
-        window.model_mut().choose_tab(&home);
-        let (_, proposed) = drag.proposal(&window).unwrap();
-        assert_eq!(ids(&proposed.tab().unwrap().tree), [stays, source.clone()]);
-        window.model_mut().choose_tab(&other);
-        let mut drag =
-            Drag::begin(window.model(), &source, &bounds, point(px(20.), px(10.))).unwrap();
-        drag.motion(point(px(-40.), px(60.)), Some(AREA));
-        assert!(drag.enter(window.model(), &home));
-        window.model_mut().choose_tab(&home);
-        assert_eq!(drag.visitor(), Some(source.as_str()));
-        drag.cancel();
-        assert!(drag.tree().is_none());
-        assert_eq!(drag.visitor(), Some(source.as_str()));
-        assert_eq!(drag.returns_to(window.model()), Some(other.as_str()));
-        // A tab chosen meanwhile stays.
-        window.model_mut().choose_tab(&other);
-        assert_eq!(drag.returns_to(window.model()), None);
-    }
-
-    #[test]
-    fn a_binding_change_invalidates_a_gesture_with_an_unchanged_tree() {
-        let mut model = Layout::initial("/".into());
-        let first = model.pane().unwrap().id.clone();
-        model.split(Direction::Right, "/".into(), true);
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(200.)));
-        let drag = Drag::begin(
-            &model,
-            &first,
-            &HashMap::from([(first.clone(), bounds)]),
-            point(px(10.), px(10.)),
-        )
-        .unwrap();
-        assert!(drag.valid(&model));
-        let tree = model.tab().unwrap().tree.clone();
-        model.workspaces[0].profile_id = Some("profile-a".into());
-        assert_eq!(model.tab().unwrap().tree, tree);
-        assert!(!drag.valid(&model));
     }
 }

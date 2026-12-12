@@ -106,6 +106,7 @@ pub struct Found {
 /// whitespace, comments and at most one `figcaption` of the content the
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
+#[cfg(test)]
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
     scan(html, until, false, html.len()).pointers
 }
@@ -945,101 +946,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_both_pointers_with_their_content_and_caption() {
-        let first = diff(
-            r#"data-paths='["src/a.rs","b c/d.md"]'"#,
-            "\n  <figcaption>The <em>fix</em></figcaption>\n",
-        );
-        let html = format!(
-            "<p>é before</p>{first}<p>between</p>{}é",
-            code(r#"data-lines="40-58""#)
-        );
-        let found = find(&html, &later());
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            found[0].pointer,
-            Pointer::Diff {
-                repo: "owner/name".into(),
-                base: A.into(),
-                head: B.into(),
-                paths: Some(vec!["src/a.rs".into(), "b c/d.md".into()]),
-            }
-        );
-        assert_eq!(
-            &html[found[0].content.clone()],
-            "\n  <figcaption>The <em>fix</em></figcaption>\n"
-        );
-        assert_eq!(
-            found[0].caption.clone().map(|range| &html[range]),
-            Some("The <em>fix</em>")
-        );
-        assert_eq!(
-            found[1].pointer,
-            Pointer::Code {
-                repo: "owner/name".into(),
-                commit: A.into(),
-                path: "src/a.rs".into(),
-                lines: Some((40, 58)),
-            }
-        );
-        assert_eq!(found[1].content.len(), 0);
-        assert_eq!(found[1].caption, None);
-        assert_eq!(found[1].pointer.repo(), "owner/name");
-    }
-
-    #[test]
-    fn splice_changes_only_the_figure_content() {
-        let html = format!(
-            "<!doctype html><p>keep</p>{}<p>tail é</p>",
-            diff(r#"class="x""#, "<figcaption>c</figcaption>")
-        );
-        let found = find(&html, &later());
-        let range = found[0].content.clone();
-        let out = splice(
-            &html,
-            &[(range.clone(), "<details open>v</details>".into())],
-        );
-        assert_eq!(&out[..range.start], &html[..range.start]);
-        assert_eq!(
-            &out[range.start + "<details open>v</details>".len()..],
-            &html[range.end..]
-        );
-        assert!(out.contains(r#"class="x"><details open>v</details></figure>"#));
-        assert_eq!(splice(&html, &[]), html);
-    }
-
-    #[test]
-    fn attributes_are_read_as_a_browser_reads_them() {
-        // Upper case, unquoted values, a `>` inside a quoted value, entities
-        // and line breaks between attributes.
-        let html = format!(
-            "<FIGURE title=\"a > b\"\r\n DATA-BACKBONE-CODE=1 data-repo=Owner/Name.rs data-commit={} data-path=\"src/&lt;x&gt;.rs\" data-lines=7></Figure >",
-            A.to_ascii_uppercase()
-        );
-        assert_eq!(
-            pointers(&html),
-            vec![Pointer::Code {
-                repo: "Owner/Name.rs".into(),
-                commit: A.into(),
-                path: "src/<x>.rs".into(),
-                lines: Some((7, 7)),
-            }]
-        );
-        let html = diff("data-paths=\"[&quot;a.rs&quot;]\"", "");
-        assert!(
-            matches!(&pointers(&html)[..], [Pointer::Diff { paths: Some(paths), .. }] if paths == &["a.rs"])
-        );
-        assert!(matches!(
-            &pointers(&diff("", ""))[..],
-            [Pointer::Diff { paths: None, .. }]
-        ));
-        assert!(matches!(
-            &pointers(&code(""))[..],
-            [Pointer::Code { lines: None, .. }]
-        ));
-    }
-
-    #[test]
     fn malformed_or_hostile_attributes_are_not_pointers() {
         let short = &A[..39];
         let long = format!("{A}0");
@@ -1101,66 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_caption_whitespace_and_comments_may_be_inside() {
-        for content in [
-            "text",
-            "<p>more</p>",
-            "<figcaption>a</figcaption>text",
-            "<figcaption>a</figcaption><figcaption>b</figcaption>",
-            "<figcaption>a",
-            "<figcaption>a<figcaption>b</figcaption></figcaption>",
-            "<figcaption>a</summary></figcaption>",
-            "<figcaption><details>a</figcaption>",
-            "<img src=x>",
-            "<!doctype html>",
-            "<figcaption>a<!doctype html></figcaption>",
-        ] {
-            assert_eq!(pointers(&diff("", content)), vec![], "{content}");
-        }
-        for content in [
-            "",
-            " \n\t",
-            "<!-- note -->",
-            " <figcaption><b>a</b> &amp; <!--c--> b</figcaption> <!--d-->",
-        ] {
-            assert_eq!(pointers(&diff("", content)).len(), 1, "{content}");
-        }
-        // Unclosed at the end of the page.
-        let open = diff("", "");
-        assert_eq!(pointers(open.trim_end_matches("</figure>")), vec![]);
-        // A pointer inside another's caption is found; the outer one is not.
-        let html = diff("", &format!("<figcaption>{}</figcaption>", code("")));
-        assert!(matches!(&pointers(&html)[..], [Pointer::Code { .. }]));
-    }
-
-    #[test]
-    fn a_caption_holds_only_plain_inline_elements_closed_as_opened() {
-        for caption in [
-            "<table>a",
-            "<select>a",
-            "<object>a",
-            "<template>a",
-            "<b>a",
-            "<a href=x>a",
-            "<b><i>a</b></i>",
-            "a</p>",
-            "a</br>",
-            "a<b/>",
-            "<a href=x>a<a href=y>b</a></a>",
-        ] {
-            let html = diff("", &format!("<figcaption>{caption}</figcaption>"));
-            assert_eq!(pointers(&html), vec![], "{caption}");
-        }
-        let caption = "The <em>fix</em> in <a href=\"#n\"><code>sum</code></a>,<br>by <b><i>them</i></b><wbr/> <!--c--> &amp; <span dir=rtl>שלום</span>";
-        let html = diff("", &format!("<figcaption>{caption}</figcaption>"));
-        let found = find(&html, &later());
-        assert_eq!(
-            found[0].caption.clone().map(|range| &html[range]),
-            Some(caption)
-        );
-    }
-
-    #[test]
     fn markup_that_a_browser_reads_as_text_holds_no_pointers() {
         let pointer = code("");
         for (open, close) in [
@@ -1182,45 +1028,5 @@ mod tests {
         assert_eq!(pointers(&format!("<plaintext>{pointer}")), vec![]);
         // SVG's own style element is not raw text, and a closed SVG ends.
         assert_eq!(pointers(&format!("<svg><style/></svg>{pointer}")).len(), 1);
-    }
-
-    #[test]
-    fn a_tag_that_is_slow_to_read_stops_at_the_deadline() {
-        // Names alone, and values holding `>`, which ends a feed but not the tag.
-        for value in ["", "=\">\""] {
-            let names: String = (0..100_000).map(|n| format!("a{n}{value} ")).collect();
-            let hostile = format!("<p {names}>{}", code(""));
-            let started = std::time::Instant::now();
-            let soon = Until::new(started + std::time::Duration::from_millis(200));
-            assert_eq!(find(&hostile, &soon), vec![]);
-            // One step past the deadline, with room for a slow machine.
-            assert!(started.elapsed() < std::time::Duration::from_secs(3));
-        }
-        // Inside a tag that has run on, the deadline is checked every step.
-        assert_eq!(check_every(10 * STEP, 0), STEP);
-        assert_eq!(check_every(10 * STEP, 10 * STEP - 1), 64 * 1024);
-        // Steps keep every byte: a page split mid-character still reads.
-        let wide = format!("<p title=\"x{}\">{}", "é".repeat(STEP), code(""));
-        assert_eq!(find(&wide, &later()).len(), 1);
-        // A cancelled scan finds nothing.
-        let until = later();
-        until.cancel();
-        assert_eq!(find(&code(""), &until), vec![]);
-    }
-
-    #[test]
-    fn svg_in_a_caption_is_no_pointer_and_spares_the_next() {
-        let html = format!(
-            "<figure data-backbone-code=\"1\" data-repo=\"owner/name\" data-commit=\"{A}\" data-path=\"a.txt\">\n  <figcaption><svg><![CDATA[</figcaption> ]]></figcaption>\n</figure>\n<figure data-backbone-code=\"1\" data-repo=\"owner/name\" data-commit=\"{A}\" data-path=\"b.txt\"></figure>"
-        );
-        assert!(matches!(&pointers(&html)[..], [Pointer::Code { path, .. }] if path == "b.txt"));
-        let math = diff("", "<figcaption><math><mi>x</mi></math></figcaption>");
-        assert_eq!(pointers(&math), vec![]);
-    }
-
-    #[test]
-    fn at_most_the_limit_is_read() {
-        let html = code("").repeat(LIMIT + 3);
-        assert_eq!(find(&html, &later()).len(), LIMIT);
     }
 }

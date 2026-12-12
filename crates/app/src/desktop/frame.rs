@@ -4,12 +4,11 @@
 use std::collections::HashMap;
 
 use agent_interface_core::Node;
-use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, Window, div, prelude::*, px};
 
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
-    layout_edit::Create,
     shortcuts::{self, Command},
     split_resize,
 };
@@ -21,12 +20,11 @@ impl Browser {
         let area = div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
             .overflow_hidden()
-            .bg(c.ground)
             .pt(px(t.size.window_inset))
             .pr(px(t.size.window_inset))
-            .pb(px(t.size.pane_gap))
+            .pb(px(t.space.s2))
             .pl(px(t.size.pane_gap));
         let Some(layout) = &self.layout else {
             if self.loading {
@@ -106,6 +104,15 @@ impl Browser {
                 )
                 .into_any_element();
         }
+        // A workspace without tabs shows its first tab's finder.
+        if self.first_tab()
+            && let Some((chooser, _)) = self
+                .draft
+                .as_ref()
+                .and_then(|draft| self.new_panes.get(&draft.leaf.id))
+        {
+            return area.child(chooser.clone()).into_any_element();
+        }
         let Some(tab) = model.tab() else {
             let creation = self.creation_target();
             let name = model
@@ -121,7 +128,7 @@ impl Browser {
                     .child(
                         ui::button("first-tab", "New tab", ui::Button::Primary)
                             .child(ui::key_hint(shortcuts::label(Command::NewTab)).text_color(c.on_accent))
-                            .on_click(cx.listener(move |browser, _, window, cx| browser.create_from(Create::Tab, creation.as_ref(), window, cx))),
+                            .on_click(cx.listener(move |browser, _, window, cx| browser.begin_draft(None, creation.as_ref(), window, cx))),
                     ),
                 )
                 .into_any_element();
@@ -135,51 +142,20 @@ impl Browser {
             .focus_mode()
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
-        let states = self.agent_states();
-        let leaf_states = leaves
-            .iter()
-            .filter_map(|leaf| {
-                let attachment = leaf.attachment.as_ref()?;
-                Some((
-                    leaf.id.clone(),
-                    self.attachment_state(attachment, states.as_deref())?,
-                ))
-            })
-            .collect::<HashMap<_, _>>();
-        // The CLI and confinement of each pane's agent, for its header; a
-        // pane kept from another profile names none.
-        let profile =
-            model
-                .workspace()
-                .and_then(|space| match self.workspace_profiles.route(space) {
-                    super::workspace_profiles::Route::Bound(connection) => {
-                        Some(connection.identity().profile_id.clone())
-                    }
-                    _ => None,
-                });
-        let leaf_agents = leaves
-            .iter()
-            .filter(|leaf| leaf_states.contains_key(&leaf.id))
-            .filter_map(|leaf| {
-                let attachment = leaf.attachment.as_ref()?;
-                if attachment
-                    .remote_profile
-                    .as_deref()
-                    .is_some_and(|remote| Some(remote) != profile.as_deref())
-                {
-                    return None;
-                }
-                let status = self.active_agents()?.get(&attachment.session);
-                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
-            })
-            .collect();
+        let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
+        // A new pane beside the selected one takes the focus from it.
+        let focus = self
+            .draft
+            .as_ref()
+            .filter(|draft| draft.split.is_some())
+            .map_or(&tab.focus, |draft| &draft.leaf.id);
         // Cached paint already contains inherited opacity. Repaint once
         // when pane focus changes so dimming follows the new selection.
-        let focus_changed = self.painted_pane_focus.as_ref() != Some(&tab.focus);
-        self.painted_pane_focus = Some(tab.focus.clone());
+        let focus_changed = self.painted_pane_focus.as_ref() != Some(focus);
+        self.painted_pane_focus = Some(focus.clone());
         let cards = super::pane_cards::Cards {
             origin: self.selected_navigation_origin(),
-            focus: &tab.focus,
+            focus,
             focus_changed,
             accessibility_active: window.is_a11y_active(),
             terminals: &self.terminals,
@@ -191,9 +167,20 @@ impl Browser {
             pane_bounds: &self.pane_bounds,
             leaf_states,
             leaf_agents,
+            draft: self.draft.as_ref().map(|draft| {
+                let label = if draft.split.is_some() {
+                    "New pane"
+                } else {
+                    "New tab"
+                };
+                (draft.leaf.id.as_str(), label)
+            }),
         };
-        let node = tree
+        // A draft's panes stand in place of the tab's.
+        let drafted = self.draft_tree();
+        let node = drafted
             .as_ref()
+            .or(tree.as_ref())
             .or_else(|| {
                 self.pane_drag
                     .as_ref()
@@ -224,6 +211,27 @@ impl Browser {
         area.child(element).into_any_element()
     }
 
+    /// Whether New profile's screens cover the selected workspace's content.
+    /// They belong to one workspace: the one bound to its profile, or before
+    /// that exists, the one it was opened from. Others show as they are.
+    pub(super) fn profile_flow_here(&self, cx: &App) -> bool {
+        let Some((flow, _)) = &self.profile_flow else {
+            return false;
+        };
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return false;
+        };
+        let flow = flow.read(cx);
+        match flow.profile_id() {
+            Some(profile) => space.profile_id.as_deref() == Some(profile),
+            None => flow.home.as_deref() == Some(space.id.as_str()),
+        }
+    }
+
     /// New profile's two screens, across the content area of the workspace
     /// it belongs to.
     pub(super) fn beside_profile_flow(
@@ -234,28 +242,14 @@ impl Browser {
         let Some((flow, _)) = &self.profile_flow else {
             return content;
         };
-        let flow_state = flow.read(cx);
-        let profile = flow_state.profile_id();
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return content;
-        };
-        // It belongs to one workspace: the one bound to its profile, or before
-        // that exists, the one it was opened from. Others show as they are.
-        let here = match profile {
-            Some(profile) => space.profile_id.as_deref() == Some(profile),
-            None => flow_state.home.as_deref() == Some(space.id.as_str()),
-        };
-        if !here {
+        if !self.profile_flow_here(cx) {
             return content;
         }
         div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .child(flow.clone())
             .into_any_element()
     }
@@ -278,6 +272,8 @@ impl Browser {
             self.tab_options(cx)
         } else if self.agent_menu.is_some() {
             self.agent_options(cx)
+        } else if let Some(target) = self.peer_menu.clone() {
+            self.peer_options(target, cx)?
         } else if let Some((workspace, connection)) = &self.presence_menu {
             // A picker whose workspace, profile or presence is no longer
             // shown closes.
@@ -324,5 +320,63 @@ impl Browser {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    /// Resolve per-leaf agent states plus `(runtime, mode)` for pane headers
+    /// on `leaves`; panes kept from another profile report no agent info.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn tab_leaf_agents(
+        &self,
+        model: &agent_interface_core::Layout,
+        leaves: &[&agent_interface_core::Leaf],
+    ) -> (
+        HashMap<String, ui::AgentState>,
+        HashMap<
+            String,
+            (
+                Option<String>,
+                Option<agent_interface_roster::profiles::access::Mode>,
+            ),
+        >,
+    ) {
+        let states = self.agent_states();
+        let leaf_states = leaves
+            .iter()
+            .filter_map(|leaf| {
+                let attachment = leaf.attachment.as_ref()?;
+                Some((
+                    leaf.id.clone(),
+                    self.attachment_state(attachment, states.as_deref())?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        // The CLI and confinement of each pane's agent, for its header; a
+        // pane kept from another profile names none.
+        let profile =
+            model
+                .workspace()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    super::workspace_profiles::Route::Bound(connection) => {
+                        Some(connection.identity().profile_id.clone())
+                    }
+                    _ => None,
+                });
+        let leaf_agents = leaves
+            .iter()
+            .filter(|leaf| leaf_states.contains_key(&leaf.id))
+            .filter_map(|leaf| {
+                let attachment = leaf.attachment.as_ref()?;
+                if attachment
+                    .remote_profile
+                    .as_deref()
+                    .is_some_and(|remote| Some(remote) != profile.as_deref())
+                {
+                    return None;
+                }
+                let status = self.active_agents()?.get(&attachment.session);
+                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
+            })
+            .collect();
+        (leaf_states, leaf_agents)
     }
 }

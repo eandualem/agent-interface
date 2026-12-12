@@ -32,9 +32,12 @@ pub(super) fn history(
             let subscription = cx.subscribe(&field, |pane, _, event: &NameEvent, cx| {
                 match event {
                     NameEvent::Changed(query) => pane.reports.waiting.query = query.clone(),
-                    // The field keeps Escape: it closes what is open over the list.
+                    // Escape closes what is open over the list, then gives
+                    // the keys back to it.
                     NameEvent::Cancel => {
-                        pane.reports.waiting.escape();
+                        if !pane.reports.waiting.escape() {
+                            cx.emit(super::super::ViewEvent::Focus);
+                        }
                     }
                     NameEvent::Save => {}
                 }
@@ -165,9 +168,9 @@ pub(super) fn history(
             _ => true,
         };
         if new_day {
-            let label = match (&closed, &now) {
-                (Some(closed), Some(now)) => closed.day_name(now),
-                _ => "Undated".into(),
+            let label = match &closed {
+                Some(closed) => closed.day_name(&now),
+                None => "Undated".into(),
             };
             list = list.child(
                 ui::text(
@@ -418,7 +421,7 @@ fn answered(
             })
             .unwrap_or_default();
         let unblocked = match &entry.event {
-            Event::DependencyResolved { node } => plan_of(node),
+            Event::DependencyResolved { node } => plan_of(node).map(|_| node.clone()),
             _ => None,
         };
         next = next.child(
@@ -445,10 +448,10 @@ fn answered(
                         } else {
                             c.text_2
                         })
-                        .when_some(unblocked, |el, plan| {
+                        .when_some(unblocked, |el, node| {
                             el.cursor_pointer()
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
+                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                    super::open_link(pane, &node, window, cx)
                                 }))
                         })
                         .child(text),

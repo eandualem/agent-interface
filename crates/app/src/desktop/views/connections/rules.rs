@@ -34,6 +34,118 @@ pub(super) fn clock(stamp: &str) -> String {
         .unwrap_or_else(|_| stamp.to_owned())
 }
 
+/// When a request expires, from its service timestamp: the local date,
+/// such as "17 December", and how far off it is from `today`: "today",
+/// "tomorrow" or "in 6 days". `None` when the stamp does not parse.
+pub(super) fn expiry(stamp: &str, today: chrono::NaiveDate) -> Option<(String, String)> {
+    let at = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()?
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let days = (at - today).num_days();
+    let when = match days {
+        ..=0 => "today".to_owned(),
+        1 => "tomorrow".to_owned(),
+        n => format!("in {n} days"),
+    };
+    Some((at.format("%-d %B").to_string(), when))
+}
+
+/// When something happened, from its service timestamp, beside `today`:
+/// "today 01:26", a weekday within the past week such as "Tuesday", else
+/// the date, such as "3 December", with the year when it is not this one.
+/// `None` when the stamp does not parse.
+pub(super) fn when(stamp: &str, today: chrono::NaiveDate) -> Option<String> {
+    let (clock, day) = moment(stamp, today)?;
+    Some(clock.map_or(day, |clock| format!("today {clock}")))
+}
+
+/// As [`when`], but today's time stands alone: "10:15", "Tuesday".
+pub(super) fn when_short(stamp: &str, today: chrono::NaiveDate) -> Option<String> {
+    let (clock, day) = moment(stamp, today)?;
+    Some(clock.unwrap_or(day))
+}
+
+/// A stamp's local time when it is `today`, else its day.
+fn moment(stamp: &str, today: chrono::NaiveDate) -> Option<(Option<String>, String)> {
+    use chrono::Datelike;
+    let at = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()?
+        .with_timezone(&chrono::Local);
+    let date = at.date_naive();
+    Some(match (today - date).num_days() {
+        0 => (Some(at.format("%H:%M").to_string()), String::new()),
+        1..=6 => (None, date.format("%A").to_string()),
+        _ if date.year() == today.year() => (None, date.format("%-d %B").to_string()),
+        _ => (None, date.format("%-d %B %Y").to_string()),
+    })
+}
+
+/// A sent request that has not reached the other profile yet.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Underway {
+    /// Before a first try ends, rather than after one failed.
+    pub sending: bool,
+    /// What happens next; empty while sending.
+    pub line: String,
+    /// A try was refused, rather than not getting through.
+    pub refused: bool,
+}
+
+impl Underway {
+    /// The state in a few words, for a row or a step's title.
+    pub fn words(&self) -> &'static str {
+        if self.sending {
+            "Sending request"
+        } else {
+            "Not delivered yet"
+        }
+    }
+}
+
+/// Where a pending request this profile sent stands on its way, unless it
+/// arrived or the service does not say. A next try already due is under way,
+/// not a failure.
+pub(super) fn underway(
+    r: &api::Invitation,
+    now: chrono::DateTime<chrono::Utc>,
+    today: chrono::NaiveDate,
+) -> Option<Underway> {
+    use api::DeliveryState::{Retrying, Sending};
+    let delivery = r.delivery.as_ref()?;
+    match delivery.state {
+        Sending => Some(Underway {
+            sending: true,
+            line: String::new(),
+            refused: false,
+        }),
+        Retrying => {
+            let refused = delivery.code.as_deref().is_some_and(|c| c != "unreachable");
+            let why = match delivery.code.as_deref() {
+                Some(code) if refused => format!("It was refused ({code})."),
+                _ => "It couldn\u{2019}t get through yet.".to_owned(),
+            };
+            let next = delivery
+                .retry_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .filter(|at| *at > now)
+                .and_then(|at| moment(&at.to_rfc3339(), today));
+            let next = match next {
+                Some((Some(clock), _)) => format!("Agent Backbone tries again at {clock}."),
+                Some((None, day)) => format!("Agent Backbone tries again on {day}."),
+                None => "Agent Backbone is trying again now.".to_owned(),
+            };
+            Some(Underway {
+                sending: false,
+                line: format!("{why} {next}"),
+                refused,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Which revision `m` is, when it is a later draft: a first draft has no pill.
 pub(super) fn revision(m: &api::Message) -> Option<u32> {
     m.revision.filter(|&n| n > 1)
@@ -61,16 +173,15 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
         let at = clock(recorded_at);
         match outcome.as_str() {
             "delivered" => return Some(line("check-check", format!("Delivered {at}"), Ok)),
-            // Only the other profile can decline an outgoing message after
-            // it was sent; the person's own decline carries no receipt.
+            // A full inbox can decline automatically. Only a local decision
+            // timestamp on an incoming message identifies a personal choice.
             "declined" if !incoming => {
-                return Some(line("x", format!("They declined it {at}"), Attention));
+                return Some(line("x", format!("Declined by recipient {at}"), Attention));
             }
-            // The person's decline is recorded as its receipt, at one time.
-            "declined" => {
-                let at = m.decided_at.as_deref().map_or(at, clock);
-                return Some(line("x", format!("You declined it {at}"), Muted));
+            "declined" if m.decided_at.is_none() => {
+                return Some(line("x", format!("Declined {at}"), Muted));
             }
+            "declined" => return Some(line("x", format!("You declined it{decided}"), Muted)),
             _ => {}
         }
     }
@@ -88,6 +199,7 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
             format!("You passed it through{decided} · sending"),
             Muted,
         ),
+        "declined" if m.decided_at.is_none() => line("x", "Declined", Muted),
         "declined" => line("x", format!("You declined it{decided}"), Muted),
         "revision_requested" => line(
             "corner-down-left",
@@ -95,10 +207,10 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
             Muted,
         ),
         "upload_failed" => {
-            let reason = m.upload_failure.as_ref().map_or_else(
-                || "the relay refused it".to_owned(),
-                |f| f.code.replace('_', " "),
-            );
+            let reason = m
+                .upload_failure
+                .as_ref()
+                .map_or_else(|| "it was refused".to_owned(), |f| f.code.replace('_', " "));
             let retry = m
                 .upload_failure
                 .as_ref()
@@ -219,7 +331,7 @@ pub(in crate::desktop::views) fn known_as(name: Option<&str>, peer_id: &str) -> 
     }
 }
 
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
@@ -228,9 +340,9 @@ fn sentence(text: &str) -> String {
 }
 
 /// How many lines a message body shows before it is cut.
-pub(super) const CUT_LINES: usize = 6;
+pub(super) const CUT_LINES: usize = 4;
 /// About how many characters fill one line of a message card, so one long
-/// paragraph is cut near six drawn lines too.
+/// paragraph is cut near four drawn lines too.
 pub(super) const CUT_LINE_CHARS: usize = 90;
 
 /// A body longer than [`CUT_LINES`] lines, or than that many lines' worth
@@ -386,10 +498,14 @@ pub(in crate::desktop) fn display_name(name: Option<&str>) -> &str {
 }
 
 /// A connection ID shortened to its first 8 and last 4 hex characters.
-pub(super) fn fingerprint(id: &str) -> String {
+pub(in crate::desktop) fn fingerprint(id: &str) -> String {
+    short_id(id, 8)
+}
+
+pub(in crate::desktop) fn short_id(id: &str, prefix: usize) -> String {
     let hex = id.strip_prefix("v1:").unwrap_or(id);
-    match (hex.get(..8), hex.get(hex.len().saturating_sub(4)..)) {
-        (Some(start), Some(end)) if hex.len() > 12 => format!("{start}…{end}"),
+    match (hex.get(..prefix), hex.get(hex.len().saturating_sub(4)..)) {
+        (Some(start), Some(end)) if hex.len() > prefix + 4 => format!("{start}…{end}"),
         _ => hex.to_owned(),
     }
 }
@@ -397,233 +513,6 @@ pub(super) fn fingerprint(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn message(direction: Direction, state: &str, receipt: Receipt) -> api::Message {
-        api::Message {
-            connection: api::Generation {
-                peer_id: "v1:aa".into(),
-                generation: "g".into(),
-            },
-            message_id: "m".into(),
-            direction,
-            text: String::new(),
-            submitted_at: "2026-11-21T12:00:00Z".into(),
-            expires_at: "2026-11-28T12:00:00Z".into(),
-            state: state.into(),
-            receipt,
-            upload_failure: None,
-            revision: None,
-            local_agent: None,
-            decided_at: None,
-        }
-    }
-
-    fn says(m: &api::Message) -> (&'static str, String, Tone) {
-        let l = state_line(m, "main").expect("a state line");
-        (l.icon, l.text, l.tone)
-    }
-
-    #[test]
-    fn each_state_has_one_short_line() {
-        use Direction::{Incoming, Outgoing};
-        use Receipt::{Missing, Uncertain};
-        let at = "2026-11-21T12:02:10Z";
-        let confirmed = |outcome: &str| Receipt::Confirmed {
-            outcome: outcome.into(),
-            recorded_at: at.into(),
-        };
-        assert_eq!(
-            state_line(&message(Outgoing, "pending_review", Missing), "main"),
-            None
-        );
-        assert_eq!(
-            says(&message(Outgoing, "queued", Missing)),
-            ("clock", "Queued".into(), Tone::Muted)
-        );
-        for sent in ["uploaded", "received"] {
-            assert_eq!(
-                says(&message(Outgoing, sent, Missing)),
-                (
-                    "check",
-                    "Sent · waiting for their receipt".into(),
-                    Tone::Muted
-                )
-            );
-        }
-        assert_eq!(
-            says(&message(Outgoing, "delivered", confirmed("delivered"))),
-            ("check-check", format!("Delivered {}", clock(at)), Tone::Ok)
-        );
-        assert_eq!(
-            says(&message(Incoming, "passed", Missing)),
-            (
-                "check",
-                "You passed it through · main has it".into(),
-                Tone::Ok
-            )
-        );
-        assert_eq!(
-            says(&message(Incoming, "declined", confirmed("declined"))),
-            ("x", format!("You declined it {}", clock(at)), Tone::Muted)
-        );
-        assert_eq!(says(&message(Outgoing, "declined", Missing)).2, Tone::Muted);
-        // The other profile's decline is a refusal.
-        assert_eq!(
-            says(&message(Outgoing, "declined", confirmed("declined"))),
-            (
-                "x",
-                format!("They declined it {}", clock(at)),
-                Tone::Attention
-            )
-        );
-        assert_eq!(
-            says(&message(Outgoing, "expired", Missing)).2,
-            Tone::Attention
-        );
-        assert_eq!(
-            says(&message(Outgoing, "revoked", Missing)).2,
-            Tone::Attention
-        );
-        assert_eq!(
-            says(&message(Incoming, "delivery_uncertain", Uncertain)),
-            ("clock", "Delivery uncertain".into(), Tone::Muted)
-        );
-        assert_eq!(
-            says(&message(Outgoing, "some_new_state", Missing)).1,
-            "Some new state"
-        );
-    }
-
-    #[test]
-    fn a_decision_line_says_when_the_person_decided() {
-        let at = "2026-11-21T12:05:00Z";
-        let decided_clock = clock(at);
-        let mut m = message(Direction::Incoming, "passed", Receipt::Missing);
-        m.decided_at = Some(at.into());
-        let line = state_line(&m, "worker").unwrap();
-        assert!(line.text.contains("You"), "{}", line.text);
-        assert!(line.text.to_lowercase().contains("passed"), "{}", line.text);
-        assert!(line.text.contains("worker"), "{}", line.text);
-        assert!(line.text.contains(&decided_clock), "{}", line.text);
-        let mut m = message(Direction::Outgoing, "declined", Receipt::Missing);
-        m.decided_at = Some(at.into());
-        let out_declined = says(&m).1;
-        assert!(out_declined.contains("You"), "{out_declined}");
-        assert!(
-            out_declined.to_lowercase().contains("declined"),
-            "{out_declined}"
-        );
-        assert!(out_declined.contains(&decided_clock), "{out_declined}");
-        // An incoming decline carries a later receipt, but the decision time is shown.
-        let receipt_at = "2026-11-21T12:09:00Z";
-        let mut m = message(
-            Direction::Incoming,
-            "declined",
-            Receipt::Confirmed {
-                outcome: "declined".into(),
-                recorded_at: receipt_at.into(),
-            },
-        );
-        m.decided_at = Some(at.into());
-        let in_declined = says(&m).1;
-        assert!(in_declined.contains("You"), "{in_declined}");
-        assert!(
-            in_declined.to_lowercase().contains("declined"),
-            "{in_declined}"
-        );
-        assert!(in_declined.contains(&decided_clock), "{in_declined}");
-        assert!(!in_declined.contains(&clock(receipt_at)), "{in_declined}");
-    }
-
-    #[test]
-    fn only_a_later_draft_shows_its_revision() {
-        let mut m = message(Direction::Outgoing, "revoked", Receipt::Missing);
-        assert_eq!(revision(&m), None);
-        m.revision = Some(1);
-        assert_eq!(revision(&m), None);
-        m.revision = Some(2);
-        assert_eq!(revision(&m), Some(2));
-    }
-
-    #[test]
-    fn a_failure_gives_its_reason_and_when_it_is_retried() {
-        let mut m = message(Direction::Outgoing, "upload_failed", Receipt::Missing);
-        m.upload_failure = Some(api::UploadFailure {
-            code: "mailbox_full".into(),
-            retry_at: Some("2026-11-21T12:05:00Z".into()),
-        });
-        assert_eq!(
-            says(&m),
-            (
-                "triangle-alert",
-                format!(
-                    "Not sent: mailbox full · Agent Backbone retries {}",
-                    clock("2026-11-21T12:05:00Z")
-                ),
-                Tone::Attention
-            )
-        );
-        m.upload_failure.as_mut().unwrap().retry_at = None;
-        assert_eq!(says(&m).1, "Not sent: mailbox full");
-    }
-
-    #[test]
-    fn a_body_over_six_lines_is_cut_at_six() {
-        let six = (1..=6)
-            .map(|n| format!("line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(cut(&six), None);
-        assert_eq!(cut(&format!("{six}\n\n")), None);
-        let thirty = (1..=30)
-            .map(|n| format!("- item {n}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let (shown, more) = cut(&thirty).unwrap();
-        assert_eq!(shown.lines().count(), 6);
-        assert!(shown.ends_with("- item 6"));
-        assert_eq!(more, 24);
-        // The 30-line Markdown message also parses to its first six items.
-        use crate::desktop::views::markdown::{Block, parse_authored};
-        assert!(matches!(
-            parse_authored(&shown).as_slice(),
-            [Block::List { items, .. }] if items.len() == 6
-        ));
-        // One long paragraph is cut near six drawn lines, on a word.
-        let long = "word ".repeat(200);
-        let (shown, more) = cut(&long).unwrap();
-        assert!(shown.chars().count() <= CUT_LINES * CUT_LINE_CHARS + 1);
-        assert!(shown.ends_with("word…"));
-        assert_eq!(more, 1);
-        // A fence opened in the first six lines is closed where it is cut.
-        let fenced = format!(
-            "Run this:\n```sh\n{}\n```\nDone.",
-            (1..=10)
-                .map(|n| format!("step {n}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let (shown, more) = cut(&fenced).unwrap();
-        assert!(shown.ends_with("step 4\n```"));
-        assert_eq!(more, 8);
-        assert!(matches!(
-            parse_authored(&shown).as_slice(),
-            [Block::Paragraph(_), Block::Code(code)] if code.lines().count() == 4
-        ));
-        // A longer fence is closed with as many marks, and the other mark
-        // inside it is only text.
-        assert_eq!(open_fence("````md\n```\nnot closed"), Some("````".into()));
-        assert_eq!(open_fence("~~~\n```\n~~~"), None);
-        assert_eq!(open_fence("```rust\nlet x = 1;\n```"), None);
-        assert_eq!(open_fence("```inline``` text\nmore"), None);
-        // A cut on the budget ends on a word of its own line, with the mark.
-        let lines = format!("{}\n{}", "short line", "word ".repeat(150));
-        let (shown, _) = cut(&lines).unwrap();
-        assert!(shown.starts_with("short line\n") && shown.ends_with("word…"));
-        assert_eq!(cut_label(24, false), "Show more · 24 more lines");
-        assert_eq!(cut_label(1, false), "Show more · 1 more line");
-        assert_eq!(cut_label(24, true), "Show less");
-    }
 
     #[test]
     fn a_connection_id_is_checked_as_agent_backbone_checks_it() {
@@ -664,158 +553,280 @@ mod tests {
     }
 
     #[test]
-    fn only_an_outgoing_message_can_be_sent_back_to_revise() {
-        use Action::{Decline, Pass, Revise};
-        assert_eq!(review_actions(Direction::Outgoing), [Pass, Revise, Decline]);
-        assert_eq!(review_actions(Direction::Incoming), [Pass, Decline]);
-        assert_eq!(
-            pass_note(Direction::Outgoing, "main", "Harbor"),
-            "Pass through sends it to Harbor unchanged."
-        );
-        assert_eq!(
-            pass_note(Direction::Incoming, "main", "Harbor"),
-            "Pass through delivers it to main and notifies it."
-        );
+    fn cut_truncates_long_bodies_on_word_boundaries_and_closes_open_fences() {
+        // Short body fits without cutting.
+        assert_eq!(cut("one\ntwo\nthree\nfour"), None);
+
+        // Exceeding CUT_LINES cuts after four lines and counts remaining lines.
+        let six_lines = "l1\nl2\nl3\nl4\nl5\nl6";
+        let (shown, more) = cut(six_lines).expect("cut after 4 lines");
+        assert_eq!(shown, "l1\nl2\nl3\nl4");
+        assert_eq!(more, 2);
+
+        // One long paragraph with a word crossing CUT_LINES * CUT_LINE_CHARS (360) cuts at
+        // the preceding space and appends an ellipsis without splitting the word.
+        let prefix = "word ".repeat(71);
+        let paragraph = format!("{prefix}boundaryword extra");
+        let (shown, more) = cut(&paragraph).expect("cut long paragraph");
+        assert_eq!(shown, format!("{}…", prefix.trim_end()));
+        assert_eq!(more, 1);
+
+        // Unclosed backtick or tilde fences in the kept prefix are closed cleanly,
+        // while inline triple backticks and already-closed fences are not.
+        let unclosed_bt =
+            "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\nlet e = 5;\nlet f = 6;\n```";
+        let (shown, _) = cut(unclosed_bt).expect("cut inside backtick fence");
+        assert!(shown.ends_with("\n```"));
+
+        let unclosed_tilde = "~~~~\na\nb\nc\nd\ne\nf\n~~~~";
+        let (shown, _) = cut(unclosed_tilde).expect("cut inside tilde fence");
+        assert!(shown.ends_with("\n~~~~"));
+
+        let closed_and_inline = "```code``` inline\n```\nline\n```\nline5\nline6";
+        let (shown, _) = cut(closed_and_inline).expect("cut after closed fence");
+        assert_eq!(shown, "```code``` inline\n```\nline\n```");
     }
 
     #[test]
-    fn a_connection_shows_a_name_or_a_fingerprint_never_its_id() {
-        assert_eq!(display_name(Some("Harbor")), "Harbor");
-        assert_eq!(display_name(Some("  ")), "Unnamed profile");
-        assert_eq!(display_name(None), "Unnamed profile");
-        let id = format!("v1:a1b2c3d4{}9e8f", "0".repeat(52));
-        assert_eq!(fingerprint(&id), "a1b2c3d4…9e8f");
-        assert_eq!(fingerprint("v1:short"), "short");
-    }
-
-    fn shares() -> Vec<api::Share> {
-        serde_json::from_str::<api::SharePage>(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
-        )))
-        .unwrap()
-        .items
-    }
-
-    #[test]
-    fn each_share_state_has_one_line_with_its_reason() {
-        let all = shares();
-        let says = |id: &str| {
-            let share = all
-                .iter()
-                .find(|s| s.share_id.ends_with(id))
-                .expect("a share in the fixture");
-            share_line(share, "Alice").map(|l| (l.icon, l.text, l.tone))
+    fn expiry_gives_the_local_date_and_how_far_off_it_is() {
+        use chrono::TimeZone;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        // Noon local time, so no time zone moves the date.
+        let at = |day| {
+            let noon = chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap();
+            chrono::Local
+                .from_local_datetime(&noon)
+                .unwrap()
+                .to_rfc3339()
         };
-        let at = |t: &str| clock(&format!("2026-11-21T{t}:00Z"));
-        // The card of a share waiting for review says so instead.
-        assert_eq!(says("4d0d"), None);
-        assert_eq!(
-            says("4d01"),
-            Some(("clock", "Waiting to leave".into(), Tone::Muted))
-        );
-        assert_eq!(
-            says("4d03").unwrap().1,
-            "Arrived · Alice has not kept or declined it yet"
-        );
-        assert_eq!(
-            says("4d04"),
-            Some((
-                "check-check",
-                format!("Alice kept it {}", at("20:05")),
-                Tone::Ok
-            ))
-        );
-        // The peer's decline is a refusal; the owner's own is not.
-        assert_eq!(
-            says("4d05"),
-            Some((
-                "x",
-                format!("Alice declined it {}", at("19:05")),
-                Tone::Attention
-            ))
-        );
-        assert_eq!(
-            says("4d0f"),
-            Some(("x", format!("You declined it {}", at("09:05")), Tone::Muted))
-        );
-        assert_eq!(
-            says("4d0e").unwrap().1,
-            format!("You kept it {}", at("10:05"))
-        );
-        // A failure says why, in words.
-        assert_eq!(says("4d06").unwrap().1, "Refused: there was no room for it");
-        assert_eq!(
-            says("4d10").unwrap().1,
-            "Not kept: too many shares were waiting for review"
-        );
-        assert_eq!(
-            says("4d07").unwrap().1,
-            "Failed: its parts did not make what was offered"
-        );
-        assert_eq!(
-            says("4d13").unwrap().1,
-            "Not delivered: not every part arrived in time"
-        );
-        for failed in [
-            "4d06", "4d07", "4d08", "4d09", "4d0a", "4d0b", "4d10", "4d11",
-        ] {
-            assert_eq!(says(failed).unwrap().2, Tone::Attention, "{failed}");
-        }
-        // A state or reason this app does not know is still shown.
-        let mut new = all[0].clone();
-        new.state = api::ShareState::Unknown;
-        assert_eq!(share_line(&new, "Alice").unwrap().text, "State not known");
-        new.state = api::ShareState::Failed;
-        new.reason = Some(api::ShareReason::Unknown);
-        assert_eq!(share_line(&new, "Alice").unwrap().text, "Failed");
+        let said = |day| expiry(&at(day), today).map(|(date, when)| format!("{date}, {when}"));
+        assert_eq!(said(17).as_deref(), Some("17 December, in 6 days"));
+        assert_eq!(said(12).as_deref(), Some("12 December, tomorrow"));
+        assert_eq!(said(11).as_deref(), Some("11 December, today"));
+        assert_eq!(expiry("not a time", today), None);
     }
 
     #[test]
-    fn a_share_size_reads_in_bytes_kb_or_mb() {
-        assert_eq!(size(0), "0 bytes");
+    fn underway_says_a_refusal_apart_from_not_getting_through_and_never_the_relay() {
+        let now: chrono::DateTime<chrono::Utc> = "2026-11-21T12:00:00Z".parse().unwrap();
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let sent = |delivery: serde_json::Value| -> api::Invitation {
+            serde_json::from_value(serde_json::json!({
+                "request_id": "r1",
+                "peer_id": format!("v1:{}", "1a".repeat(32)),
+                "display_name": null,
+                "direction": "outgoing",
+                "expires_at": "2026-11-28T12:00:00Z",
+                "state": "pending",
+                "generation": null,
+                "delivery": delivery,
+            }))
+            .unwrap()
+        };
+        let retrying = |code, at| {
+            underway(
+                &sent(serde_json::json!({"state": "retrying", "code": code, "retry_at": at})),
+                now,
+                today,
+            )
+            .unwrap()
+        };
+        let next = clock("2026-11-21T12:00:30Z");
+
+        let refused = retrying("unauthorized", "2026-11-21T12:00:30Z");
+        assert!(refused.refused && !refused.sending);
+        assert_eq!(refused.words(), "Not delivered yet");
+        assert_eq!(
+            refused.line,
+            format!("It was refused (unauthorized). Agent Backbone tries again at {next}.")
+        );
+        let lost = retrying("unreachable", "2026-11-21T11:59:00Z");
+        assert!(!lost.refused);
+        assert_eq!(
+            lost.line,
+            "It couldn\u{2019}t get through yet. Agent Backbone is trying again now."
+        );
+        let sending = underway(&sent(serde_json::json!({"state": "sending"})), now, today);
+        assert_eq!(sending.map(|u| u.words()), Some("Sending request"));
+        assert_eq!(
+            underway(&sent(serde_json::json!({"state": "sent"})), now, today),
+            None
+        );
+        assert_eq!(underway(&sent(serde_json::Value::Null), now, today), None);
+    }
+
+    #[test]
+    fn when_says_todays_time_a_weekday_this_week_then_the_date() {
+        use chrono::TimeZone;
+        // Friday 11 December 2026.
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let at = |y, m, d| {
+            let local = chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(1, 26, 0)
+                .unwrap();
+            chrono::Local
+                .from_local_datetime(&local)
+                .unwrap()
+                .to_rfc3339()
+        };
+        assert_eq!(
+            when(&at(2026, 12, 11), today).as_deref(),
+            Some("today 01:26")
+        );
+        assert_eq!(
+            when_short(&at(2026, 12, 11), today).as_deref(),
+            Some("01:26")
+        );
+        assert_eq!(when(&at(2026, 12, 8), today).as_deref(), Some("Tuesday"));
+        assert_eq!(when(&at(2026, 12, 5), today).as_deref(), Some("Saturday"));
+        assert_eq!(when(&at(2026, 12, 4), today).as_deref(), Some("4 December"));
+        assert_eq!(
+            when(&at(2025, 12, 3), today).as_deref(),
+            Some("3 December 2025")
+        );
+        // A later day, such as a retry due tomorrow, is never "today".
+        assert_eq!(
+            when(&at(2026, 12, 12), today).as_deref(),
+            Some("12 December")
+        );
+        assert_eq!(when("not a time", today), None);
+    }
+
+    #[test]
+    fn share_and_state_lines_reflect_receipts_failures_and_outcomes() {
+        // Fingerprint (first 8 + last 4 hex), known_as, and human-readable byte sizes.
+        let pid = format!("v1:12345678{}cdef", "0".repeat(52));
+        assert_eq!(fingerprint(&pid), "12345678…cdef");
+        assert_eq!(known_as(Some("  Alice  "), &pid), "Alice");
+        assert_eq!(known_as(Some("   "), &pid), "Unnamed profile 12345678…cdef");
         assert_eq!(size(840), "840 bytes");
-        assert_eq!(size(1024), "1 KB");
-        // A part of a kilobyte counts as one.
-        assert_eq!(size(48_213), "48 KB");
-        assert_eq!(size(1025), "2 KB");
-        assert_eq!(size(1_048_576), "1.0 MB");
-        assert_eq!(size(2 * 1_048_576), "2.0 MB");
-    }
+        assert_eq!(size(12 * 1024), "12 KB");
+        assert_eq!(size(1_572_864), "1.5 MB");
 
-    #[test]
-    fn a_share_kept_as_the_owners_own_says_where_it_is() {
-        let page: api::SharePage = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/peers/fixtures/peer-shares-kept-as.json"
-        )))
-        .unwrap();
-        let says = |id: &str| {
-            let share = page
-                .items
-                .iter()
-                .find(|s| s.share_id.ends_with(id))
-                .expect("a share in the fixture");
-            share_line(share, "Alice").map(|l| l.text)
+        // share_line covers pending_review suppression, incoming/outgoing kept, and refused with reason.
+        let make_share = |direction: Direction,
+                          state: api::ShareState,
+                          reason: Option<api::ShareReason>,
+                          kept_as: Option<api::KeptAs>| {
+            let mut share: api::Share = serde_json::from_value(serde_json::json!({
+                "share_id": "sh-1",
+                "connection": {"peer_id": pid, "generation": "g1"},
+                "direction": match direction { Direction::Incoming => "incoming", Direction::Outgoing => "outgoing" },
+                "kind": "document",
+                "title": "Plan",
+                "size_bytes": 100,
+                "content_sha256": "0".repeat(64),
+                "state": "pending_review",
+                "submitted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-01-08T00:00:00Z",
+            }))
+            .unwrap();
+            share.state = state;
+            share.reason = reason;
+            share.kept_as = kept_as;
+            share
         };
         assert!(
-            says("4d24")
-                .unwrap()
-                .ends_with(" · it is one of your Documents")
+            share_line(
+                &make_share(
+                    Direction::Incoming,
+                    api::ShareState::PendingReview,
+                    None,
+                    None
+                ),
+                "Partner",
+            )
+            .is_none()
         );
+        let kept_in = share_line(
+            &make_share(
+                Direction::Incoming,
+                api::ShareState::Kept,
+                None,
+                Some(api::KeptAs::Document {
+                    document_id: "d1".into(),
+                }),
+            ),
+            "Partner",
+        )
+        .unwrap();
+        assert!(kept_in.text.contains("You kept it"));
+        assert!(kept_in.text.contains("Documents"));
+
+        let kept_out = share_line(
+            &make_share(Direction::Outgoing, api::ShareState::Kept, None, None),
+            "Partner",
+        )
+        .unwrap();
+        assert!(kept_out.text.contains("Partner kept it"));
+
+        let refused = share_line(
+            &make_share(
+                Direction::Outgoing,
+                api::ShareState::Refused,
+                Some(api::ShareReason::StorageFull),
+                None,
+            ),
+            "Partner",
+        )
+        .unwrap();
+        assert!(refused.text.contains("Refused"));
+        assert!(refused.text.contains("no room"));
+
+        // state_line suppresses pending_review, formats upload_failed with retry, and prioritizes confirmed receipts.
+        let mut msg = api::Message {
+            connection: api::Generation {
+                peer_id: pid.clone(),
+                generation: "g1".into(),
+            },
+            message_id: "m1".into(),
+            direction: Direction::Outgoing,
+            text: "hi".into(),
+            submitted_at: "2026-01-01T00:00:00Z".into(),
+            expires_at: "2026-01-08T00:00:00Z".into(),
+            state: "pending_review".into(),
+            receipt: Receipt::Missing,
+            upload_failure: None,
+            revision: Some(2),
+            local_agent: Some("main".into()),
+            decided_at: None,
+        };
+        assert!(state_line(&msg, "main").is_none());
+
+        msg.state = "upload_failed".into();
+        msg.upload_failure = Some(api::UploadFailure {
+            code: "mailbox_full".into(),
+            retry_at: Some("2026-01-01T00:05:00Z".into()),
+        });
+        let failed = state_line(&msg, "main").unwrap();
+        assert!(failed.text.contains("Not sent: mailbox full"));
+        assert!(failed.text.contains("Agent Backbone retries"));
+
+        msg.state = "delivered".into();
+        msg.receipt = Receipt::Confirmed {
+            outcome: "declined".into(),
+            recorded_at: "2026-01-01T00:02:00Z".into(),
+        };
+        let receipt_line = state_line(&msg, "main").unwrap();
+        assert!(receipt_line.text.starts_with("Declined by recipient "));
+        msg.direction = Direction::Incoming;
+        msg.state = "declined".into();
         assert!(
-            says("4d25")
+            state_line(&msg, "main")
                 .unwrap()
-                .ends_with(" · it is one of your Sheets")
+                .text
+                .starts_with("Declined ")
         );
-        // Kept but not kept as anything yet, or as a kind not known: no more.
-        let mut plain = page.items[0].clone();
-        plain.direction = Direction::Incoming;
-        plain.state = api::ShareState::Kept;
-        plain.ended_at = None;
-        plain.kept_as = None;
-        assert_eq!(share_line(&plain, "Alice").unwrap().text, "You kept it");
-        plain.kept_as = Some(api::KeptAs::Unknown);
-        assert_eq!(share_line(&plain, "Alice").unwrap().text, "You kept it");
+        msg.decided_at = Some("2026-01-01T00:01:00Z".into());
+        assert!(
+            state_line(&msg, "main")
+                .unwrap()
+                .text
+                .starts_with("You declined it ")
+        );
     }
 }

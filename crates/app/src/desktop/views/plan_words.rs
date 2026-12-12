@@ -417,167 +417,180 @@ pub(super) fn ties(fleet: &Fleet, at_work: &AtWork) -> (Vec<Tie>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_interface_roster::views::agent_plans::{Closed, Dependency, Progress};
+    use serde_json::json;
 
-    #[test]
-    fn a_state_this_version_does_not_know_has_no_mark_or_words() {
-        let plan = plan();
-        let mut node = plan.directions[0].below()[0].clone();
-        node.shown_as = Shown::Unknown;
-        assert_eq!(mark(&node, true), Step::Unmarked);
-        assert_eq!(step_state(&node, true), "");
-        assert_eq!(state_at(Level::Work, &node, true), None);
-        assert_eq!(state_at(Level::Unknown, &plan.directions[0], true), None);
-        node.shown_as = Shown::WaitingOnAgent;
-        assert_eq!(step_state(&node, true), "Waits on other work");
+    fn node(id: &str, title: &str, state: NodeState, shown_as: Shown) -> Node {
+        let mut n: Node = serde_json::from_value(json!({
+            "node_id": id,
+            "title": title,
+        }))
+        .unwrap();
+        n.state = state;
+        n.shown_as = shown_as;
+        n
     }
 
-    #[test]
-    fn what_is_on_now_is_worked_on_only_while_its_agent_runs() {
-        let fleet = fleet();
-        let mut release = fleet.plans[0].directions[0].clone();
-        release.shown_as = Shown::Now;
-        // The work item keeps the step it is on: "step 3 of 4".
-        let mut installer = release.below()[0].clone();
-        installer.shown_as = Shown::Now;
-        release.work = Some(vec![installer.clone()]);
-        let mut step = installer.clone();
-        step.current_step = None;
-        for (working, mark_is, work, bare, direction, on_step) in [
-            (
-                true,
-                Step::Now,
-                "Working · step 3 of 4",
-                "Working",
-                "Working · 0 of 1 done",
-                "Working on this now",
-            ),
-            (
-                false,
-                Step::Current,
-                "Current · step 3 of 4",
-                "Current",
-                "Current · 0 of 1 done",
-                "The current step",
-            ),
-        ] {
-            assert_eq!(mark(&installer, working), mark_is);
-            assert_eq!(work_state(&installer, working), work);
-            assert_eq!(work_state(&step, working), bare);
-            assert_eq!(direction_state(&release, working), direction);
-            assert_eq!(step_state(&step, working), on_step);
+    fn plan(author_id: &str, agent_name: Option<&str>, directions: Vec<Node>) -> Plan {
+        Plan {
+            author_id: author_id.into(),
+            author_name: author_id.into(),
+            agent_name: agent_name.map(str::to_owned),
+            revision_id: "r1".into(),
+            updated_at: String::new(),
+            why: Vec::new(),
+            directions,
+            closed: Closed::default(),
         }
-        // Two things open at once are worked on at once only while it runs.
-        release.work = Some(vec![installer.clone(), installer.clone()]);
-        assert_eq!(
-            direction_state(&release, true),
-            "Working on 2 things at once · 0 of 2 done"
-        );
-        assert_eq!(
-            direction_state(&release, false),
-            "Current, with 2 things open · 0 of 2 done"
-        );
-        // Anything else reads the same whether its agent runs or not.
-        installer.shown_as = Shown::Next;
-        assert_eq!(mark(&installer, true), mark(&installer, false));
-        assert_eq!(work_state(&installer, true), work_state(&installer, false));
     }
 
     #[test]
-    fn an_agent_is_at_work_when_the_roster_says_the_one_its_plan_names_runs() {
-        let fleet = fleet();
-        let (first, second) = (&fleet.plans[0], &fleet.plans[1]);
-        assert_ne!(first.name(), second.name());
-        let at_work = AtWork::among(&fleet.plans, |name| name == first.name());
-        assert!(at_work.is(&first.author_id));
-        assert!(!at_work.is(&second.author_id));
-        assert!(!AtWork::default().is(&first.author_id));
-        // Its agent no longer registered, a plan is not at work, though an
-        // agent that runs now has the name it had.
-        let mut retired = first.clone();
-        retired.agent_name = None;
-        retired.author_name = first.name().to_owned();
-        let at_work = AtWork::among([&retired], |name| name == first.name());
-        assert!(!at_work.is(&retired.author_id));
-    }
+    fn ahead_current_direction_find_and_at_work_select_active_registered_plan_nodes() {
+        let s1 = node("s1", "First step", NodeState::Active, Shown::Now);
+        let s2 = node("s2", "Dropped step", NodeState::Dropped, Shown::Dropped);
+        let mut w_now = node("w1", "Build API", NodeState::Active, Shown::Now);
+        w_now.steps = Some(vec![s1, s2]);
+        let mut w_wait = node("w2", "Wait work", NodeState::Queued, Shown::WaitingOnYou);
+        w_wait.progress = Some(Progress { done: 0, of: 3 });
+        let w_next = node("w3", "Next work", NodeState::Queued, Shown::Next);
+        let w_done = node("w4", "Done work", NodeState::Done, Shown::Done);
 
-    fn fleet() -> Fleet {
-        serde_json::from_str(include_str!(
-            "../../../../roster/src/views/fixtures/agent-plans.json"
-        ))
-        .unwrap()
-    }
+        let mut d_active = node("d1", "Ship v1", NodeState::Active, Shown::Now);
+        d_active.work = Some(vec![w_now, w_wait.clone(), w_next.clone(), w_done]);
 
-    fn plan() -> Plan {
-        serde_json::from_str(include_str!(
-            "../../../../roster/src/views/fixtures/agent-plan.json"
-        ))
-        .unwrap()
+        // Ahead::first prefers Now -> Waiting -> Next.
+        let ahead = Ahead::of(&d_active);
+        assert_eq!(ahead.first().unwrap().node_id, "w1");
+        let mut d_wait_next = node("d2", "Later", NodeState::Queued, Shown::Next);
+        d_wait_next.work = Some(vec![w_wait, w_next]);
+        assert_eq!(Ahead::of(&d_wait_next).first().unwrap().node_id, "w2");
+
+        // current_direction picks the first Active direction, falling back to first open direction.
+        let p = plan("a1", Some("alpha"), vec![d_wait_next, d_active]);
+        assert_eq!(current_direction(&p).unwrap().node_id, "d1");
+
+        // find locates directions, work items, and steps with their enclosing Place.
+        let (_, place) = find(&p, "s1").expect("find step");
+        assert_eq!(
+            place,
+            Place {
+                author_id: "a1".into(),
+                direction: "d1".into(),
+                work: Some("w1".into()),
+            }
+        );
+
+        // AtWork only marks plans whose registered agent_name currently runs (unregistered former agents never run).
+        let former = plan("a2", None, Vec::new());
+        let at_work = AtWork::among([&p, &former], |name| name == "alpha");
+        assert!(at_work.is("a1"));
+        assert!(!at_work.is("a2"));
     }
 
     #[test]
-    fn states_read_in_words_from_progress_or_steps() {
-        let fleet = fleet();
-        let release = &fleet.plans[0].directions[0];
-        let installer = &release.below()[0];
-        // The fleet leaves out steps; progress counts them.
-        assert_eq!(work_state(installer, true), "Needs your decision first");
-        assert_eq!(
-            direction_state(release, true),
-            "Needs your decision first · 0 of 2 done"
-        );
-        assert_eq!(work_state(&release.below()[1], true), "Outline only");
-        assert_eq!(
-            direction_state(&fleet.plans[0].directions[1], true),
-            "Direction only"
-        );
-        assert_eq!(
-            current_step(installer).as_deref(),
-            Some("Step 3 of 4: Sign and notarize the installer")
-        );
-        let plan = plan();
-        let steps = plan.directions[0].below()[0].below();
-        assert_eq!(step_state(&steps[0], true), "Done");
-    }
+    fn tags_and_ties_capture_cross_agent_waits_omit_closed_waits_and_count_decisions_once_per_node()
+    {
+        let target_work = node("w-target", "Schema ready", NodeState::Active, Shown::Now);
+        let mut d_beta = node("d-beta", "Backend", NodeState::Active, Shown::Now);
+        d_beta.work = Some(vec![target_work]);
+        let beta = plan("b1", Some("beta"), vec![d_beta]);
 
-    #[test]
-    fn the_current_direction_is_the_active_one() {
-        let plan = &fleet().plans[0];
-        assert_eq!(current_direction(plan).unwrap().title, "Release 0.5");
-        let ahead = Ahead::of(current_direction(plan).unwrap());
-        assert!(ahead.now.is_empty());
-        assert_eq!(ahead.waiting[0].title, "Signed installer");
-        // The outline item is not next: only one Agent Backbone marks so.
-        assert!(ahead.next.is_none());
-        assert_eq!(ahead.first().unwrap().title, "Signed installer");
-    }
+        // Open work waits on TWO decisions (must count as 1 in `on_you`),
+        // one self-plan dependency (must be excluded from cross-agent `ties`),
+        // and one cross-agent dependency on beta's w-target.
+        let mut w_alpha = node(
+            "w-alpha",
+            "Client UI",
+            NodeState::Queued,
+            Shown::WaitingOnYou,
+        );
+        w_alpha.waits_on = vec![
+            Dependency {
+                on: On::Decision {
+                    decision_id: "dec-1".into(),
+                },
+                title: "Pick colour".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::Decision {
+                    decision_id: "dec-2".into(),
+                },
+                title: "Pick font".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "a1".into(),
+                    node_id: "d-alpha".into(),
+                    agent_name: Some("alpha".into()),
+                    level: Level::Direction,
+                },
+                title: "Own direction".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "b1".into(),
+                    node_id: "w-target".into(),
+                    agent_name: Some("beta".into()),
+                    level: Level::Work,
+                },
+                title: "Schema ready".into(),
+                state: DependencyState::Open,
+            },
+            Dependency {
+                on: On::PlanNode {
+                    author_id: "b1".into(),
+                    node_id: "w-target".into(),
+                    agent_name: Some("beta".into()),
+                    level: Level::Work,
+                },
+                title: "Already resolved".into(),
+                state: DependencyState::Resolved,
+            },
+        ];
 
-    #[test]
-    fn ties_name_both_agents_and_decisions_are_counted() {
-        let fleet = fleet();
-        let at_work = AtWork::default();
-        let (ties, on_you) = ties(&fleet, &at_work);
+        // A closed node with a stale open `waits_on` still omits waits_on in `tags` and `ties`,
+        // while keeping open `unblocks` tags.
+        let mut w_closed = node("w-closed", "Finished", NodeState::Done, Shown::Done);
+        w_closed.waits_on = vec![Dependency {
+            on: On::Decision {
+                decision_id: "dec-old".into(),
+            },
+            title: "Stale".into(),
+            state: DependencyState::Open,
+        }];
+        w_closed.unblocks = vec![Dependency {
+            on: On::Decision {
+                decision_id: "dec-next".into(),
+            },
+            title: "Next decision".into(),
+            state: DependencyState::Open,
+        }];
+
+        let mut d_alpha = node("d-alpha", "Frontend", NodeState::Active, Shown::Now);
+        d_alpha.work = Some(vec![w_alpha, w_closed.clone()]);
+        let alpha = plan("a1", Some("alpha"), vec![d_alpha]);
+
+        let fleet = Fleet {
+            plans: vec![alpha, beta],
+        };
+        let at_work = AtWork::among(&fleet.plans, |name| name == "beta");
+
+        let (found_ties, on_you) = ties(&fleet, &at_work);
         assert_eq!(on_you, 1);
-        assert!(
-            ties.iter()
-                .all(|tie| !tie.from.is_empty() && !tie.to.is_empty())
-        );
-        let installer = &fleet.plans[0].directions[0].below()[0];
-        let tags = tags(&fleet, installer, &at_work);
+        assert_eq!(found_ties.len(), 1);
+        assert_eq!(found_ties[0].from, "alpha · Client UI");
+        assert_eq!(found_ties[0].to, "beta · Schema ready");
+        assert_eq!(found_ties[0].status.as_deref(), Some("Working"));
+
+        let closed_tags = tags(&fleet, &w_closed, &at_work);
+        assert_eq!(closed_tags.len(), 1);
         assert_eq!(
-            tags[0].text,
-            "Waiting on you · Resume the paused builds tonight?"
+            closed_tags[0].text,
+            "Unblocks your decision · Next decision"
         );
-        // The resolved dependency is not shown; what it unblocks is.
-        assert!(tags.iter().all(|tag| !tag.text.contains("First run")));
-        assert!(
-            tags.iter()
-                .any(|tag| tag.text == "Unblocks packager · Publish the download page")
-        );
-        // Finished, it waits on nothing; what it unblocks still shows.
-        let mut done = installer.clone();
-        done.shown_as = Shown::Done;
-        let tags = super::tags(&fleet, &done, &at_work);
-        assert!(tags.iter().all(|tag| !tag.text.starts_with("Waiting on")));
-        assert!(tags.iter().any(|tag| tag.text.starts_with("Unblocks")));
+        assert_eq!(closed_tags[0].to, To::Decision("dec-next".into()));
     }
 }

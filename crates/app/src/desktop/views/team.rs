@@ -1,4 +1,4 @@
-//! Team: who works where. Agents grouped by repository, tag or swarm, with
+//! Team: who works where. Agents grouped by folder, tag, swarm or machine, with
 //! their states; ⌥-click opens an agent's card beside this pane.
 
 use std::collections::{BTreeMap, HashSet};
@@ -90,8 +90,14 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = super::header("bot", "Team", cx)
-        .child(format!("{} agents · {online} online", team.members.len()))
+    let header = super::view_header(pane, "bot", "Team", cx)
+        .child(format!(
+            "{} · {online} online",
+            match team.members.len() {
+                1 => "1 agent".to_string(),
+                n => format!("{n} agents"),
+            }
+        ))
         .child(div().flex_1())
         .child(grouping);
 
@@ -184,14 +190,28 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .size_full()
         .flex()
         .flex_col()
-        .child(ui::grouped_header(header))
+        // A quick view's header spans the panel, clear of its buttons.
+        .child(if pane.quick {
+            header
+        } else {
+            ui::grouped_header(header)
+        })
         .child(ui::grouped_strip(summary))
         .children(notice.map(ui::grouped_strip))
         .child(ui::grouped_page("team-rows", column))
-        .child(ui::grouped_strip(ui::view_footer(
-            &[("⌥ click", "agent card beside")],
-            "updates every 3 s",
-        )))
+        .when(!pane.quick, |el| {
+            el.child(ui::grouped_strip(ui::view_footer(
+                &[(
+                    if cfg!(target_os = "macos") {
+                        "⌥ click"
+                    } else {
+                        "Alt click"
+                    },
+                    "agent card beside",
+                )],
+                "updates every 3 s",
+            )))
+        })
         .into_any_element()
 }
 
@@ -360,15 +380,17 @@ fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
             .iter()
             .filter(|member| swarm_members.contains(member.name.as_str()))
             .collect();
-        let issue = swarm
-            .issue
-            .map(|n| format!(" · issue #{n}"))
-            .unwrap_or_default();
+        let note = [
+            (!swarm.repo.is_empty()).then(|| swarm.repo.clone()),
+            swarm.issue.map(|n| format!("issue #{n}")),
+            Some(plural(members.len())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         column = column
-            .child(ui::group_title(
-                swarm.name.clone(),
-                format!("{}{issue} · {}", swarm.repo, plural(members.len())),
-            ))
+            .child(ui::group_title(swarm.name.clone(), note))
             .child(card(pane, &members, &swarm.name, None, cx));
     }
     let outside: Vec<&Member> = team
@@ -588,10 +610,12 @@ pub(super) fn agent_row(
             )
             .child(member.tags.join(" · ")),
         )
-        // What it waits on and its run counts give way before its state.
+        // What it waits on and its run counts give way well before its
+        // state, which gives way last so the row's buttons stay in sight.
         .children(status.line.as_deref().map(|text| {
             ui::text(
                 div()
+                    .flex_shrink(100.0)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -605,10 +629,7 @@ pub(super) fn agent_row(
             )
             .child(line(text))
         }))
-        .child(ui::text(
-            ui::agent_status_text(&status).flex_shrink_0(),
-            &t.text.meta,
-        ))
+        .child(ui::text(ui::agent_status_text(&status), &t.text.meta))
         .when(can_act, |el| {
             let mut controls = div()
                 .flex()
@@ -629,19 +650,19 @@ pub(super) fn agent_row(
                     ));
             } else {
                 controls = controls
-                    .child(action_btn(
-                        "Restart",
-                        "restart",
-                        TeamAgentAction::Restart { resume: false },
-                    ))
+                    .child(action_btn("Restart", "restart", TeamAgentAction::Restart))
                     .child(action_btn("Stop", "stop", TeamAgentAction::Stop));
             }
             el.child(controls)
         })
         .child(
             ui::text(
+                // Blank for a live agent, its column gives way first.
                 div()
-                    .flex_shrink_0()
+                    .flex_shrink(100.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .w(px(t.size.pane_header + t.space.s8))
                     .text_right()
                     .text_color(c.muted),
@@ -677,41 +698,165 @@ fn row_event(name: &str, registration: Option<&str>, card: bool) -> Option<ViewE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::ViewKind;
+    use serde_json::json;
 
-    #[test]
-    fn rows_open_only_a_registered_card_on_alt_click() {
-        let registration = "1234567890abcdef1234567890abcdef";
-        for card in [false, true] {
-            assert!(row_event("worker", None, card).is_none());
-        }
-        assert!(row_event("worker", Some(registration), false).is_none());
-        assert!(row_event("worker", Some("bad"), true).is_none());
-        let Some(ViewEvent::OpenBeside(view)) = row_event("worker", Some(registration), true)
-        else {
-            panic!("missing registered card")
-        };
-        assert_eq!(view.registration_id.as_deref(), Some(registration));
+    const REG_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+
+    fn agents_payload() -> serde_json::Value {
+        let list = json!([
+            {
+                "name": "coord",
+                "registration_id": REG_ID,
+                "runtime": "claude",
+                "dir": "/repo/coordinator",
+                "tags": ["web", "review"],
+                "swarm": "alpha",
+                "machine": { "id": "m-1", "name": "macbook" },
+                "online": true,
+                "state": "idle"
+            },
+            {
+                "name": "worker",
+                "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+                "runtime": "codex",
+                "dir": "/repo/worker",
+                "tags": ["web"],
+                "swarm": "alpha",
+                "machine": { "id": "m-2", "name": "linux-box" },
+                "online": false,
+                "state": "offline"
+            }
+        ]);
+        json!({ "items": list, "agents": list })
     }
 
-    #[test]
-    fn folders_and_coordinators_come_from_the_workspace_path() {
-        assert_eq!(parent("/home/me/ws/product/desk"), "/home/me/ws/product");
-        assert_eq!(name_of("/home/me/ws/product/"), "product");
-        let lead = Member {
-            dir: "/home/me/ws/product/coordinator".into(),
-            ..Member::default()
-        };
-        assert!(coordinates(&lead));
-        assert!(!coordinates(&Member::default()));
-        let lead = Member {
-            name: "lead".into(),
-            ..lead
-        };
-        let leads = BTreeMap::from([("/home/me/ws/docs", &lead)]);
-        assert_eq!(
-            led_from(&leads, "/home/me/ws/docs/rust").map(|m| m.name.as_str()),
-            Some("lead")
+    fn open_team(
+        label: &str,
+        setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open(
+            label,
+            View::of(ViewKind::Team),
+            move |backbone| {
+                backbone.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
+                backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+                setup(backbone);
+            },
+            cx,
         );
-        assert!(led_from(&leads, "/home/me/ws/product").is_none());
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Team(_))));
+        harness.draw();
+        harness
+    }
+
+    #[gpui::test]
+    fn team_start_action_posts_start_route_with_starting_notice(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_team(
+            "team-start",
+            |backbone| {
+                backbone.route(
+                    "POST",
+                    "/api/agents/worker/start",
+                    FakeReply::ok(json!({
+                        "ok": true,
+                        "session": "worker",
+                        "already_existed": false,
+                        "ready": "ready",
+                        "reason": null
+                    })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action(
+                "worker".into(),
+                None,
+                TeamAgentAction::Start { resume: false },
+                cx,
+            );
+        });
+        let req = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
+        assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Starting…".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_stop_action_posts_expected_registration_with_stopped_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stop_path = format!("/api/agents/coord/stop?expected_registration_id={REG_ID}");
+        let route_path = stop_path.clone();
+        let mut harness = open_team(
+            "team-stop",
+            move |backbone| {
+                backbone.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action(
+                "coord".into(),
+                Some(REG_ID.into()),
+                TeamAgentAction::Stop,
+                cx,
+            );
+        });
+        let req = harness.drive_until_request(since, "POST", &stop_path);
+        assert!(req.body.is_empty());
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Stopped coord.".into())
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn team_restart_action_posts_restart_body_with_restarting_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_team(
+            "team-restart",
+            |backbone| {
+                backbone.route(
+                    "POST",
+                    "/api/agents/coord/restart",
+                    FakeReply::ok(json!({ "ok": true })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
+        });
+        let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+        assert_eq!(req.json(), json!({ "resume": false, "start": true }));
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| pane.team_notice.clone()),
+            Some("Restarting coord…".into())
+        );
+        harness.finish();
     }
 }

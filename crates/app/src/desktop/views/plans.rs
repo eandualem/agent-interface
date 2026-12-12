@@ -1,4 +1,4 @@
-//! Plans in Reports & updates: the plans agents publish to Agent Backbone,
+//! Plans in the Workspace view: the plans agents publish to Agent Backbone,
 //! one per agent, read from `/api/agent-plans`. The section opens on every
 //! agent's direction side by side and zooms into one agent's plan, a
 //! direction and a work item (`plan_tree`). This view only reads them.
@@ -173,6 +173,9 @@ pub(super) struct Plans {
     since: u64,
     /// Counts changes of focus, so a lookup lands only where it was asked.
     moves: u64,
+    /// Held while a link's search should go on: replaced by a new search or
+    /// a change of focus, and dropped with the section, it stops the last.
+    search: Arc<()>,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -200,6 +203,8 @@ struct Frame {
     /// Finished directions of the plan in focus read with their work, as
     /// its pages hold them without: by author.
     details: Option<Arc<(String, Vec<Node>)>>,
+    /// Why a link's node looked for in the plan in focus is not shown.
+    lost: Option<Lost>,
     /// The item the keyboard is on where the plans are.
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
@@ -218,6 +223,45 @@ struct Older {
 }
 
 impl Frame {
+    /// Add a page of `author`'s older finished directions, read after
+    /// `before`, to the plan in focus: only onto the pages it was asked
+    /// after, not once another agent is in focus or the pages have moved.
+    /// Says whether it was added.
+    fn add_older(
+        &mut self,
+        author: &str,
+        before: String,
+        page: Vec<Node>,
+        next: Option<String>,
+    ) -> bool {
+        let Some(plan) = self
+            .plan
+            .as_deref()
+            .filter(|plan| plan.author_id == author && plan.closed.older.as_ref() == Some(&before))
+        else {
+            return false;
+        };
+        let (from, mut items) = match self.older.as_deref() {
+            Some(older) if older.author == author => (older.from.clone(), older.items.clone()),
+            _ => (before, Vec::new()),
+        };
+        items.extend(page.iter().cloned());
+        let mut plan = plan.clone();
+        plan.closed.items.extend(page);
+        plan.closed.older = next.clone();
+        if let Some((_, details)) = self.details.as_deref().filter(|(kept, _)| kept == author) {
+            fill(&mut plan, details);
+        }
+        self.older = Some(Arc::new(Older {
+            author: author.to_owned(),
+            from,
+            items,
+            next,
+        }));
+        self.plan = Some(Arc::new(plan));
+        true
+    }
+
     /// The plans as the section draws them.
     fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
         Tree {
@@ -272,16 +316,26 @@ impl Frame {
             }
             plan.closed.older = older.next.clone();
         }
-        // A direction finished since moved the pages: they are read again,
-        // but one open from them stays in sight until then.
+        // A direction finished since moved the pages, or the pages were not
+        // read again: one open from them stays in sight, carried from the
+        // pages read before or from the plan shown until now.
         if older.is_none()
-            && let Some(taken) = taken.filter(|taken| taken.author == plan.author_id)
             && let Some(id) = self
                 .focus
                 .as_ref()
                 .and_then(|focus| focus.direction.as_ref())
             && !plan.closed.items.iter().any(|kept| &kept.node_id == id)
-            && let Some(node) = taken.items.iter().find(|node| &node.node_id == id)
+            && let Some(node) = taken
+                .iter()
+                .filter(|taken| taken.author == plan.author_id)
+                .flat_map(|taken| &taken.items)
+                .chain(
+                    self.plan
+                        .iter()
+                        .filter(|shown| shown.author_id == plan.author_id)
+                        .flat_map(|shown| &shown.closed.items),
+                )
+                .find(|node| &node.node_id == id)
         {
             plan.closed.items.push(node.clone());
         }
@@ -409,6 +463,7 @@ impl Plans {
             reading_older: false,
             since: 0,
             moves: 0,
+            search: Arc::new(()),
             visible,
             _poll: poll,
         }
@@ -430,10 +485,46 @@ impl Plans {
             self.reveal = None;
             self.pending = None;
             self.moves += 1;
+            self.frame.lost = None;
+            self.search = Arc::new(());
         }
         if returning {
             self.refresh(cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_read(&self) -> bool {
+        self.frame.read
+    }
+
+    #[cfg(test)]
+    pub(super) fn zoom_work_for_test(
+        &mut self,
+        author: &str,
+        direction: &str,
+        work: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus(
+            Some(Focus {
+                author: author.to_owned(),
+                direction: Some(direction.to_owned()),
+                work: Some(work.to_owned()),
+            }),
+            cx,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn focused_place(&self) -> Option<(String, Option<String>, Option<String>)> {
+        let f = self.frame.focus.as_ref()?;
+        Some((f.author.clone(), f.direction.clone(), f.work.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_plan_loaded(&self) -> bool {
+        self.frame.plan.is_some()
     }
 
     /// Focus an agent's plan, a direction or a work item, or go back to the
@@ -469,12 +560,25 @@ impl Plans {
                 1 => from.direction.clone(),
                 _ => from.work.clone(),
             });
+        let entered = focus.as_ref().and_then(|f| f.direction.as_ref())
+            != self.frame.focus.as_ref().and_then(|f| f.direction.as_ref());
         self.frame.focus = focus;
+        self.frame.lost = None;
+        self.search = Arc::new(());
         self.moves += 1;
+        // Copies read for directions left could be older than their pages.
+        if entered {
+            self.frame.details = None;
+        }
         // Each place in the plans starts at its top.
         self.frame.sight.to_top();
-        let unread = self.frame.unread_detail().is_some();
-        if other || unread {
+        // A finished direction entered is read again: the copy kept from an
+        // earlier visit may be older than its page.
+        let read = self
+            .frame
+            .closed_in_focus()
+            .is_some_and(|(_, unread)| unread || entered);
+        if other || read {
             // Another read may be under way for the earlier focus; this one
             // is numbered after it, so it is the one kept.
             self.reading = false;
@@ -557,93 +661,71 @@ impl Plans {
                         return;
                     }
                 };
-                let frame = &mut plans.frame;
-                // Only onto the pages it was asked after: not once another
-                // agent is in focus, or the pages have moved.
-                let Some(plan) = frame.plan.as_deref().filter(|plan| {
-                    plan.author_id == author && plan.closed.older.as_ref() == Some(&before)
-                }) else {
-                    return;
-                };
-                let (from, mut items) = match frame.older.as_deref() {
-                    Some(older) if older.author == author => {
-                        (older.from.clone(), older.items.clone())
-                    }
-                    _ => (before, Vec::new()),
-                };
-                items.extend(page.closed.items.iter().cloned());
-                let mut plan = plan.clone();
-                plan.closed.items.extend(page.closed.items);
-                plan.closed.older = page.closed.older.clone();
-                if let Some((_, details)) =
-                    frame.details.as_deref().filter(|(kept, _)| *kept == author)
+                if plans
+                    .frame
+                    .add_older(&author, before, page.closed.items, page.closed.older)
                 {
-                    fill(&mut plan, details);
+                    cx.notify();
                 }
-                frame.older = Some(Arc::new(Older {
-                    author,
-                    from,
-                    items,
-                    next: page.closed.older,
-                }));
-                frame.plan = Some(Arc::new(plan));
-                cx.notify();
             });
         })
         .detach();
     }
 
     /// Find `node` in the work of the focused plan's finished directions,
-    /// which its pages hold without, and focus it there.
-    fn find_finished(&mut self, node: String, cx: &mut Context<Self>) {
+    /// which its pages hold without, reading older pages of them as needed
+    /// and keeping those read, and focus it there; say so when it is not
+    /// found.
+    /// `again` is a search made once more, as the pages moved under the
+    /// first.
+    fn find_finished(&mut self, node: String, again: bool, cx: &mut Context<Self>) {
         let Some(plan) = self.frame.plan.clone() else {
             return;
         };
-        let directions: Vec<String> = plan
-            .closed
-            .items
-            .iter()
-            .filter(|direction| direction.work.is_none())
-            .map(|direction| direction.node_id.clone())
-            .collect();
-        if directions.is_empty() {
-            return;
-        }
+        self.search = Arc::new(());
+        let going = Arc::downgrade(&self.search);
+        let ended = going.clone();
         let (connection, author, moves) =
             (self.source.0.clone(), plan.author_id.clone(), self.moves);
+        let first = without_work(&plan.closed.items);
+        let older = plan.closed.older.clone();
         let find = cx.background_executor().spawn({
             let (author, node) = (author.clone(), node.clone());
-            async move {
-                for direction in directions {
-                    match content::plan_node(&connection, &author, &direction) {
-                        Ok(Some(detail)) if holds(&detail.node, &node) => {
-                            return Ok(Some(detail.node));
-                        }
-                        // A refused profile stops the search; another
-                        // failure only skips that direction.
-                        Err(error) if Error::refused(&error) => return Err(Error::Refused),
-                        _ => {}
-                    }
-                }
-                Ok(None)
-            }
+            async move { search(&connection, &author, &node, first, older, &going) }
         });
         cx.spawn(async move |this, cx| {
             let found = find.await;
             let _ = this.update(cx, |plans, cx| {
-                // Only where it was asked: the person has not moved since.
-                if plans.moves != moves {
+                // Only where it was asked: the person has not moved since, nor
+                // another search taken its place.
+                if plans.moves != moves || ended.strong_count() == 0 {
                     return;
                 }
-                let detail = match found {
-                    Ok(Some(detail)) => detail,
-                    Ok(None) => return,
+                let Search {
+                    node: found,
+                    pages,
+                    failed,
+                    further,
+                } = match found {
+                    Ok(search) => search,
                     Err(error) => {
-                        if plans.fail(error) {
-                            cx.notify();
-                        }
+                        plans.fail(error);
+                        plans.frame.lost = Some(Lost::Failed(error));
+                        cx.notify();
                         return;
                     }
+                };
+                for (before, items, next) in pages {
+                    plans.frame.add_older(&author, before, items, next);
+                }
+                let Some(detail) = found else {
+                    plans.frame.lost = Some(match failed {
+                        Some(error) => Lost::Failed(error),
+                        None if further => Lost::Further,
+                        None => Lost::Missing,
+                    });
+                    cx.notify();
+                    return;
                 };
                 plans.frame.keep_detail(&author, detail);
                 let Some(mut plan) = plans
@@ -660,8 +742,11 @@ impl Plans {
                 }
                 let place = place_of(&plan, &node);
                 plans.frame.plan = Some(Arc::new(plan));
-                if let Some((focus, step)) = place {
-                    plans.land(focus, step, cx);
+                match place {
+                    Some((focus, step)) => plans.land(focus, step, cx),
+                    // A refresh moved the pages the search read past: once more.
+                    None if !again => plans.find_finished(node, true, cx),
+                    None => plans.frame.lost = Some(Lost::Missing),
                 }
                 cx.notify();
             });
@@ -810,7 +895,16 @@ impl Plans {
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
-                let changed = self.frame.apply(read);
+                let before = self.frame.focus.clone();
+                let mut changed = self.frame.apply(read);
+                // A plan gone from under the focus moved it: a link's search
+                // for there ends, and what it said goes.
+                if self.frame.focus != before {
+                    changed = true;
+                    self.moves += 1;
+                    self.search = Arc::new(());
+                    self.frame.lost = None;
+                }
                 // A node asked for before this read: one that cannot be
                 // placed now is dropped, not kept for a later read to jump
                 // to. Taken first, as a reveal below may ask for another.
@@ -830,7 +924,7 @@ impl Plans {
                         Some((focus, step)) => {
                             self.land(focus, step, cx);
                         }
-                        None => self.find_finished(node, cx),
+                        None => self.find_finished(node, false, cx),
                     }
                 }
                 // A direction that finished while in focus is read with its
@@ -938,6 +1032,135 @@ fn holds(direction: &Node, node: &str) -> bool {
         || direction.below().iter().any(|work| {
             work.node_id == node || work.below().iter().any(|step| step.node_id == node)
         })
+}
+
+/// The most older pages of finished directions a link's search reads.
+const SEARCH_PAGES: usize = 20;
+
+/// What a search for a link's node in finished directions came to.
+struct Search {
+    /// The direction holding it, read with its work.
+    node: Option<Node>,
+    /// The older pages read on the way: where each starts, its directions
+    /// and where the next starts.
+    pages: Vec<(String, Vec<Node>, Option<String>)>,
+    /// Why part of the search could not be read.
+    failed: Option<Error>,
+    /// Older pages are left past the most it reads.
+    further: bool,
+}
+
+/// Why a link's node is not shown in the plan in focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// Not in any of its finished directions.
+    Missing,
+    /// Not in the newest [`SEARCH_PAGES`] older pages read for it, with
+    /// older ones left.
+    Further,
+    /// Part of the plan could not be read.
+    Failed(Error),
+}
+
+impl Lost {
+    fn message(self) -> String {
+        match self {
+            Self::Missing => "The part of this plan the link points to was not found. \
+                              It may have been removed."
+                .to_owned(),
+            Self::Further => format!(
+                "The part of this plan the link points to was not found in the \
+                 {SEARCH_PAGES} older pages of finished directions read for it. \
+                 Older finished directions remain."
+            ),
+            Self::Failed(error) => format!(
+                "The part of this plan the link points to could not be read. {}",
+                error.message()
+            ),
+        }
+    }
+}
+
+/// The IDs of `directions` whose pages hold them without their work.
+fn without_work(directions: &[Node]) -> Vec<String> {
+    directions
+        .iter()
+        .filter(|direction| direction.work.is_none())
+        .map(|direction| direction.node_id.clone())
+        .collect()
+}
+
+/// Search the finished `directions` of `author`'s plan for `node`, then the
+/// older pages from `older` on, while `going` is held. A refused profile
+/// stops it; another failure skips that direction, or ends the search at
+/// that page, and is said.
+fn search(
+    connection: &Connection,
+    author: &str,
+    node: &str,
+    mut directions: Vec<String>,
+    mut older: Option<String>,
+    going: &std::sync::Weak<()>,
+) -> Result<Search, Error> {
+    let mut searched = Search {
+        node: None,
+        pages: Vec::new(),
+        failed: None,
+        further: false,
+    };
+    let failed = |searched: &mut Search, error: content::Error| {
+        if Error::refused(&error) {
+            return Err(Error::Refused);
+        }
+        searched.failed = Some(Error::of(error));
+        Ok(())
+    };
+    loop {
+        for direction in directions {
+            if going.strong_count() == 0 {
+                return Ok(searched);
+            }
+            match content::plan_node(connection, author, &direction) {
+                Ok(Some(detail)) if holds(&detail.node, node) => {
+                    searched.node = Some(detail.node);
+                    return Ok(searched);
+                }
+                Err(error) => failed(&mut searched, error)?,
+                _ => {}
+            }
+        }
+        if searched.pages.len() == SEARCH_PAGES {
+            searched.further = older.is_some();
+            return Ok(searched);
+        }
+        let Some(before) = older.take().filter(|_| going.strong_count() > 0) else {
+            return Ok(searched);
+        };
+        match content::agent_plan(connection, author, Some(&before)) {
+            Ok(Some(page)) => {
+                // One read with its work on the page needs no other read.
+                if let Some(direction) = page.closed.items.iter().find(|d| holds(d, node)) {
+                    searched.node = Some(direction.clone());
+                }
+                directions = without_work(&page.closed.items);
+                // A page that leads back to one read ends the search.
+                older = page.closed.older.clone().filter(|next| {
+                    *next != before && searched.pages.iter().all(|(read, ..)| read != next)
+                });
+                searched
+                    .pages
+                    .push((before, page.closed.items, older.clone()));
+                if searched.node.is_some() {
+                    return Ok(searched);
+                }
+            }
+            Ok(None) => return Ok(searched),
+            Err(error) => {
+                failed(&mut searched, error)?;
+                return Ok(searched);
+            }
+        }
+    }
 }
 
 /// Give `plan`'s finished directions the work read for them.
@@ -1084,6 +1307,10 @@ pub(super) fn body(
             None,
         ))
     });
+    // A link's node that is not shown in the plan, and why.
+    let lost = frame
+        .lost
+        .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
     // A link chosen here that could not be opened.
     let link = pane
         .reports
@@ -1095,6 +1322,7 @@ pub(super) fn body(
         .flex_col()
         .size_full()
         .children(stale)
+        .children(lost)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::plain_frame(
@@ -1109,155 +1337,546 @@ pub(super) fn body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::{
+        agent_status::{LiveAgents, start_bound},
+        views::{
+            Section, ViewPane,
+            test_backbone::{
+                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
+            },
+        },
+    };
+    use agent_interface_core::{View, ViewKind};
+    use gpui::{Keystroke, VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
 
-    fn fixture<T: serde::de::DeserializeOwned>(name: &str) -> T {
-        let path = format!(
-            "{}/../roster/src/views/fixtures/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    const AGENT_PLANS_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
+    const AGENT_PLAN_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plan.json");
+    const AGENT_PLAN_NODE_FIXTURE: &str =
+        include_str!("../../../../roster/src/views/fixtures/agent-plan-node.json");
+
+    const BUILDER_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const DIRECTION_RELEASE: &str = "019b0d4e000001017a108b203c40d5e6";
+    const WORK_INSTALLER: &str = "019b0d4e000001027a108b203c40d5e6";
+    const STEP_BUILD: &str = "019b0d4e000001117a108b203c40d5e6";
+    const DIRECTION_CLOSED_FIRST_RUN: &str = "019b0d4e000001317a108b203c40d5e6";
+    const WORK_GUIDED_SETUP: &str = "019b0d4e000001327a108b203c40d5e6";
+
+    struct PlansHarness {
+        backbone: FakeBackbone,
+        agents: LiveAgents,
+        window: WindowHandle<ViewPane>,
+        visual: VisualTestContext,
     }
 
-    fn read(fleet: &Fleet, plan: Option<&Plan>, agents: &[&str]) -> Read {
-        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-        Read {
-            origin: connection.identity().clone(),
-            author: plan.map(|plan| plan.author_id.clone()),
-            closed: None,
-            fleet: fleet.clone(),
-            plan: plan.cloned(),
-            plan_failed: false,
-            detail: None,
-            partial: None,
-            agents: agents.iter().map(|agent| agent.to_string()).collect(),
+    impl PlansHarness {
+        fn open(
+            cx: &mut gpui::TestAppContext,
+            label: &str,
+            configure: impl FnOnce(&FakeBackbone),
+        ) -> Self {
+            let backbone = FakeBackbone::start(label);
+            backbone.route(
+                "GET",
+                "/api/agent-plans",
+                FakeReply::raw(200, AGENT_PLANS_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::raw(200, AGENT_PLAN_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}"),
+                FakeReply::raw(200, AGENT_PLAN_NODE_FIXTURE),
+            );
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({
+                    "items": [
+                        { "name": "builder", "runtime": "codex" },
+                        { "name": "packager", "runtime": "claude" },
+                        { "name": "reviewer", "runtime": "claude" }
+                    ]
+                })),
+            );
+            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+            configure(&backbone);
+
+            cx.executor().allow_parking();
+            let connection = backbone.connection();
+            let agents = cx
+                .update(|cx| start_bound(connection.clone(), cx))
+                .expect("start bound live agents");
+            let pane_agents = agents.clone();
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                ViewPane::new_bound(
+                    View::of(ViewKind::Reports),
+                    connection,
+                    pane_agents,
+                    test_folders(),
+                    window,
+                    cx,
+                )
+            });
+
+            let cursor = backbone.request_cursor();
+            window
+                .update(&mut visual, |pane, window, cx| {
+                    pane.open_section(Section::Plans, window, cx);
+                    pane.set_visible(true, false, cx);
+                })
+                .unwrap();
+
+            drive_until_request(
+                &backbone,
+                &mut visual,
+                cursor,
+                "GET",
+                "/api/agent-plans",
+                TEST_TIMEOUT,
+            );
+            wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+                pane.plans
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).frame.read || p.read(cx).frame.error.is_some())
+            });
+            draw_window(&mut visual);
+
+            Self {
+                backbone,
+                agents,
+                window,
+                visual,
+            }
+        }
+
+        fn focus_builder_plan(&mut self) {
+            let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+            let cursor = self.backbone.request_cursor();
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.focus(
+                            Some(Focus {
+                                author: BUILDER_ID.into(),
+                                ..Focus::default()
+                            }),
+                            cx,
+                        );
+                    });
+                })
+                .unwrap();
+            drive_until_request(
+                &self.backbone,
+                &mut self.visual,
+                cursor,
+                "GET",
+                &path,
+                TEST_TIMEOUT,
+            );
+            wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, cx| {
+                pane.plans
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).frame.plan.is_some())
+            });
+            draw_window(&mut self.visual);
+        }
+
+        fn finish(mut self) {
+            self.window
+                .update(&mut self.visual, |pane, _, cx| {
+                    pane.set_visible(false, true, cx);
+                })
+                .unwrap();
+            close_window(&mut self.visual, self.window);
+            drop(self.agents);
+            self.visual.run_until_parked();
+            drop(self.backbone);
         }
     }
 
     #[test]
-    fn a_read_keeps_the_plan_read_for_its_focus_and_names_agents_without_one() {
-        let fleet: Fleet = fixture("agent-plans.json");
-        let plan: Plan = fixture("agent-plan.json");
-        let mut frame = Frame::default();
-        assert!(frame.apply(read(&fleet, Some(&plan), &["builder", "tester"])));
-        // Read for no focus: not kept.
-        assert!(frame.plan.is_none());
-        assert_eq!(frame.without_plan(), ["tester"]);
-        // The same read again changes nothing drawn.
-        assert!(!frame.apply(read(&fleet, None, &["builder", "tester"])));
-        frame.focus = Some(Focus {
-            author: plan.author_id.clone(),
-            direction: Some("gone".into()),
-            work: None,
-        });
-        assert!(frame.apply(read(&fleet, Some(&plan), &[])));
-        assert!(frame.plan.is_some());
-        // A direction the plan no longer holds goes out to the plan.
-        assert_eq!(frame.focus.as_ref().unwrap().direction, None);
-        // An agent gone from the fleet goes back to the fleet.
-        let rest = Fleet {
-            plans: fleet.plans[1..].to_vec(),
-        };
-        frame.apply(read(&rest, Some(&plan), &[]));
-        assert!(frame.focus.is_none());
-    }
-
-    #[test]
-    fn older_pages_and_work_read_for_finished_directions_are_kept_while_the_pages_hold() {
-        let plan: Plan = fixture("agent-plan.json");
-        let first = plan.closed.items[0].clone();
-        let mut older = first.clone();
-        older.node_id = "older".into();
-        older.work = None;
+    fn a_finished_direction_open_from_older_pages_stays_across_refreshes() {
+        let shown: Plan = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
+        let mut first_page = shown.clone();
+        first_page.closed.items.clear();
         let mut frame = Frame {
-            older: Some(Arc::new(Older {
-                author: plan.author_id.clone(),
-                from: "page-2".into(),
-                items: vec![older],
-                next: Some("page-3".into()),
-            })),
-            details: Some(Arc::new((plan.author_id.clone(), vec![first.clone()]))),
-            ..Frame::default()
-        };
-        // A first page that still ends where the older pages began.
-        let mut page = plan.clone();
-        page.closed.items[0].work = None;
-        page.closed.older = Some("page-2".into());
-        frame.keep_read(&mut page);
-        assert_eq!(page.closed.items.len(), plan.closed.items.len() + 1);
-        assert_eq!(page.closed.items.last().unwrap().node_id, "older");
-        assert_eq!(page.closed.older.as_deref(), Some("page-3"));
-        // The work read for a finished direction stays with it.
-        assert_eq!(page.closed.items[0].work, first.work);
-        // A direction finished since moves the pages: they are read again.
-        let mut moved = plan.clone();
-        moved.closed.older = Some("page-2b".into());
-        frame.keep_read(&mut moved);
-        assert_eq!(moved.closed.items.len(), plan.closed.items.len());
-        assert_eq!(moved.closed.older.as_deref(), Some("page-2b"));
-        assert!(frame.older.is_none());
-        // A direction read on its own replaces the pages' copy, even one
-        // that holds its work.
-        let mut fresher = first.clone();
-        fresher.title = "Read again".into();
-        frame.details = Some(Arc::new((plan.author_id.clone(), vec![fresher])));
-        let mut again = plan.clone();
-        frame.keep_read(&mut again);
-        assert_eq!(again.closed.items[0].title, "Read again");
-    }
-
-    #[test]
-    fn a_direction_open_from_older_pages_stays_when_the_pages_move() {
-        let plan: Plan = fixture("agent-plan.json");
-        let mut older = plan.closed.items[0].clone();
-        older.node_id = "older".into();
-        let mut frame = Frame {
+            plan: Some(Arc::new(shown)),
             focus: Some(Focus {
-                author: plan.author_id.clone(),
-                direction: Some("older".into()),
+                author: BUILDER_ID.into(),
+                direction: Some(DIRECTION_CLOSED_FIRST_RUN.into()),
                 work: None,
             }),
-            older: Some(Arc::new(Older {
-                author: plan.author_id.clone(),
-                from: "page-2".into(),
-                items: vec![older],
-                next: None,
-            })),
             ..Frame::default()
         };
-        // A direction finished since: the first page now ends elsewhere.
-        let mut moved = plan.clone();
-        moved.closed.older = Some("page-2b".into());
-        frame.keep_read(&mut moved);
-        assert!(frame.older.is_none());
-        assert_eq!(moved.closed.items.last().unwrap().node_id, "older");
-        assert_eq!(moved.closed.older.as_deref(), Some("page-2b"));
+        // Each poll reads only the first page, which no longer holds it.
+        for _ in 0..2 {
+            let mut plan = first_page.clone();
+            frame.keep_read(&mut plan);
+            assert_eq!(plan.closed.items.len(), 1);
+            assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
+            frame.plan = Some(Arc::new(plan));
+        }
     }
 
-    #[test]
-    fn an_agent_without_a_plan_is_named_by_its_current_name() {
-        let mut fleet: Fleet = fixture("agent-plans.json");
-        // A former agent's plan, under the name a new agent now has.
-        fleet.plans[0].agent_name = None;
-        fleet.plans[0].author_name = "tester".into();
-        let frame = Frame {
-            fleet: Arc::new(fleet),
-            agents: Arc::new(vec!["tester".into()]),
-            ..Frame::default()
+    #[gpui::test]
+    fn opening_plans_section_loads_fleet_listing_agents_without_plans(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let h = PlansHarness::open(cx, "plans-fleet", |_| {});
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(plans.frame.without_plan(), vec!["reviewer"]);
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn focusing_a_finished_direction_fetches_node_detail_with_work(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-closed-node", |_| {});
+        h.focus_builder_plan();
+
+        let node_path = format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}");
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_CLOSED_FIRST_RUN.into()),
+                            work: None,
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &node_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans.as_ref().is_some_and(|p| {
+                p.read(cx)
+                    .frame
+                    .plan
+                    .as_deref()
+                    .and_then(|plan| plan.closed.items.first())
+                    .is_some_and(|dir| dir.work.is_some())
+            })
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                let closed = &plans.frame.plan.as_deref().unwrap().closed.items[0];
+                assert_eq!(closed.below().len(), 1);
+                assert_eq!(closed.below()[0].node_id, WORK_GUIDED_SETUP);
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn a_link_into_an_older_page_of_finished_directions_is_found_or_said_missing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // The first page holds no finished direction; the next holds the one
+        // whose work the link names.
+        let plan: Value = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
+        let mut first = plan.clone();
+        first["closed"]["items"] = json!([]);
+        first["closed"]["older"] = json!("c1");
+        let mut h = PlansHarness::open(cx, "plans-older-link", |backbone| {
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::ok(&first),
+            );
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20&before=c1"),
+                FakeReply::ok(&plan),
+            );
+        });
+        let reveal = |h: &mut PlansHarness, node: &str| {
+            let node = node.to_owned();
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.reveal(BUILDER_ID.into(), Some(node), cx)
+                    });
+                })
+                .unwrap();
         };
-        assert_eq!(frame.without_plan(), ["tester"]);
+        reveal(&mut h, WORK_GUIDED_SETUP);
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans.as_ref().is_some_and(|p| {
+                p.read(cx).frame.focus.as_ref().is_some_and(|focus| {
+                    focus.direction.as_deref() == Some(DIRECTION_CLOSED_FIRST_RUN)
+                })
+            })
+        });
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().unwrap().read(cx);
+                let plan = plans.frame.plan.as_deref().unwrap();
+                assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
+                assert_eq!(plans.frame.lost, None);
+            })
+            .unwrap();
+
+        reveal(&mut h, "019b0d4e0000ffff7a108b203c40d5e6");
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans
+                .as_ref()
+                .is_some_and(|p| p.read(cx).frame.lost == Some(Lost::Missing))
+        });
+        h.finish();
     }
 
-    #[test]
-    fn errors_say_what_failed_in_fixed_words() {
-        use agent_interface_roster::profiles::Error as Profile;
-        assert_eq!(
-            Error::of(content::Error::Connection(Profile::BindingMismatch)),
-            Error::Refused
+    #[gpui::test]
+    fn keyboard_open_on_work_item_toggles_step_unfolding(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-steps", |_| {});
+        h.focus_builder_plan();
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_RELEASE.into()),
+                            work: Some(WORK_INSTALLER.into()),
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let down = Keystroke::parse("down").unwrap();
+        let enter = Keystroke::parse("enter").unwrap();
+
+        // Down selects the first step, Enter unfolds it, second Enter folds it back.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&down, window, cx));
+                assert!(pane.key(&enter, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(plans.frame.unfolded.step.as_deref(), Some(STEP_BUILD));
+            })
+            .unwrap();
+
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&enter, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.unfolded.step.is_none());
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn escape_zooms_out_from_work_item_through_plan_to_fleet(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-zoom-out", |_| {});
+        h.focus_builder_plan();
+
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            direction: Some(DIRECTION_RELEASE.into()),
+                            work: Some(WORK_INSTALLER.into()),
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let escape = Keystroke::parse("escape").unwrap();
+
+        // Level 3 (work) -> Level 2 (direction), landing keyboard on the work item.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(
+                    plans.frame.focus,
+                    Some(Focus {
+                        author: BUILDER_ID.into(),
+                        direction: Some(DIRECTION_RELEASE.into()),
+                        work: None,
+                    })
+                );
+                assert_eq!(plans.frame.key.as_deref(), Some(WORK_INSTALLER));
+            })
+            .unwrap();
+
+        // Level 2 (direction) -> Level 1 (agent plan), landing keyboard on the direction.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert_eq!(
+                    plans.frame.focus,
+                    Some(Focus {
+                        author: BUILDER_ID.into(),
+                        direction: None,
+                        work: None,
+                    })
+                );
+                assert_eq!(plans.frame.key.as_deref(), Some(DIRECTION_RELEASE));
+            })
+            .unwrap();
+
+        // Level 1 (agent plan) -> Level 0 (fleet), landing keyboard on the author.
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                assert!(pane.key(&escape, window, cx));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.focus.is_none());
+                assert_eq!(plans.frame.key.as_deref(), Some(BUILDER_ID));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn partial_plan_read_failure_keeps_retained_fleet_with_unavailable_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, "plans-partial-err", |backbone| {
+            backbone.route(
+                "GET",
+                &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
+                FakeReply::raw(500, ""),
+            );
+        });
+
+        let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    plans.focus(
+                        Some(Focus {
+                            author: BUILDER_ID.into(),
+                            ..Focus::default()
+                        }),
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            &path,
+            TEST_TIMEOUT,
         );
-        assert_eq!(
-            Error::of(content::Error::Connection(Profile::Unavailable)),
-            Error::Unreachable
-        );
-        assert_eq!(Error::of(content::Error::Content("x")), Error::Unavailable);
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            pane.plans
+                .as_ref()
+                .is_some_and(|p| p.read(cx).frame.error.is_some())
+        });
+        draw_window(&mut h.visual);
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(plans.frame.read);
+                assert_eq!(plans.frame.fleet.plans.len(), 2);
+                assert_eq!(plans.frame.error, Some(Error::Unavailable));
+            })
+            .unwrap();
+
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn binding_refusal_on_agents_refuses_whole_plan_read_even_when_fleet_succeeds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let h = PlansHarness::open(cx, "plans-refused", |backbone| {
+            backbone.route(
+                "GET",
+                "/api/agents",
+                FakeReply::refused(409, "binding_mismatch", "Binding refused."),
+            );
+        });
+
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
+                assert!(!plans.frame.read);
+                assert!(plans.frame.fleet.plans.is_empty());
+                assert_eq!(plans.frame.error, Some(Error::Refused));
+            })
+            .unwrap();
+
+        h.finish();
     }
 }

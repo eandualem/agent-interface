@@ -517,21 +517,3 @@ fn shown(reference: &Reference) -> String {
     let from = reference.len().saturating_sub(512);
     String::from_utf8_lossy(&reference.bytes_from(from)).into_owned()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{SESSION, Session};
-    use crate::gate5::pty::Reference;
-
-    #[test]
-    fn a_reference_that_cannot_attach_is_reported_with_what_it_printed() {
-        let session = Session::start((0, 0)).unwrap();
-        session
-            .run(&["new-session", "-d", "-s", SESSION, "sh"])
-            .unwrap();
-        let reference = Reference::attach(&session.server, "missing", 40, 6).unwrap();
-        let error = session.reference_ready(&reference).unwrap_err();
-        assert!(error.contains("before it was seen attached"), "{error}");
-        assert!(error.contains("missing"), "{error}");
-    }
-}

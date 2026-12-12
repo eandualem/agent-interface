@@ -248,117 +248,163 @@ mod tests {
     }
 
     #[test]
-    fn start_new_reports_acceptance_and_an_already_running_agent() {
-        let reply = |existed: bool| {
-            Ok(serde_json::json!({
-                "ok": true, "session": "worker", "already_existed": existed, "ready": "not_waited"
-            })
-            .to_string()
-            .into_bytes())
-        };
-        assert!(matches!(
-            start_outcome("worker", false, reply(false)),
-            Outcome::Accepted(_)
-        ));
-        assert_eq!(
-            start_outcome("worker", false, reply(true)),
-            Outcome::AlreadyRunning
+    fn start_response_decodes_accepted_already_running_inbox_only_and_session_mismatch() {
+        let accepted = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": false,
+                    "ready": "not_waited",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
         );
+        assert!(matches!(accepted, Outcome::Accepted(_)));
+
+        let running = start_response(
+            "coder",
+            true,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": true,
+                    "ready": "ready",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(running, Outcome::AlreadyRunning);
+
+        let inbox_only = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "coder",
+                    "already_existed": false,
+                    "ready": "inbox_only",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert!(matches!(inbox_only, Outcome::Refused(_)));
+
+        let wrong_session = start_response(
+            "coder",
+            false,
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "session": "other",
+                    "already_existed": false,
+                    "ready": "ready",
+                    "reason": null,
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(wrong_session, Outcome::Unknown);
     }
 
     #[test]
-    fn start_and_resume_show_the_reason_from_a_refused_launch() {
-        let mut reply: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "profiles/setup/fixtures/agent-started-refused.json"
-        ))
-        .unwrap();
-        reply["evidence"]
-            .as_array_mut()
-            .unwrap()
-            .push("later observation".into());
-        for resume in [false, true] {
-            assert_eq!(
-                start_outcome("builder", resume, Ok(serde_json::to_vec(&reply).unwrap())),
-                Outcome::Refused("the brief could not be written: no space left on device".into())
-            );
-        }
-    }
-
-    #[test]
-    fn an_unreadable_reply_is_unknown() {
-        assert_eq!(
-            start_outcome("worker", false, Ok(b"not json".to_vec())),
-            Outcome::Unknown
-        );
-    }
-
-    #[test]
-    fn unreachable_remote_machine_reports_the_services_reason_for_start_stop_and_restart() {
-        let unreachable =
-            br#"{"detail":{"code":"machine_unreachable","message":"Machine build-linux is offline."}}"#
-                .to_vec();
-        assert_eq!(
-            start_response("worker", false, Ok((503, unreachable.clone()))),
-            Outcome::Refused("Machine build-linux is offline.".into())
-        );
-        assert_eq!(
-            stop_response("worker", Ok((503, unreachable.clone()))),
-            ActionOutcome::Refused("Machine build-linux is offline.".into())
-        );
-        assert_eq!(
-            restart_response("worker", Ok((503, unreachable))),
-            ActionOutcome::Refused("Machine build-linux is offline.".into())
-        );
-        assert_eq!(
-            stop_response("worker", Ok((200, br#"{"ok":true}"#.to_vec()))),
-            ActionOutcome::Done("Stopped worker.".into())
-        );
-        assert_eq!(
-            restart_response(
-                "worker",
-                Ok((200, br#"{"id":7,"status":"pending"}"#.to_vec()))
+    fn start_response_extracts_refusal_reasons_and_marks_ambiguous_5xx_unknown() {
+        for (body, expected) in [
+            (
+                r#"{"detail":{"message":"Line one\nLine two"}}"#,
+                "Line one Line two",
             ),
-            ActionOutcome::Done("Restarting worker…".into())
-        );
-        assert_eq!(stop_response("worker", Err(())), ActionOutcome::Unknown);
-        assert_eq!(restart_response("worker", Err(())), ActionOutcome::Unknown);
-        // Bodyless / code-only 503 still reports an unreachable machine on all three routes.
-        let code_only = br#"{"detail":{"code":"machine_unreachable"}}"#.to_vec();
-        assert_eq!(
-            start_response("worker", false, Ok((503, code_only.clone()))),
-            Outcome::Refused("The agent's machine could not be reached.".into())
-        );
-        assert_eq!(
-            stop_response("worker", Ok((503, code_only.clone()))),
-            ActionOutcome::Refused("The agent's machine could not be reached.".into())
-        );
-        assert_eq!(
-            restart_response("worker", Ok((503, code_only))),
-            ActionOutcome::Refused("The agent's machine could not be reached.".into())
-        );
-        // Ambiguous 500/502/504 errors stay Unknown even with a JSON detail body.
-        let server_err =
-            br#"{"detail":{"code":"internal","message":"timeout after write"}}"#.to_vec();
-        for status in [500, 502, 504] {
+            (r#"{"detail":"Profile locked"}"#, "Profile locked"),
+            (r#"{"reason":"Folder missing"}"#, "Folder missing"),
+        ] {
             assert_eq!(
-                start_response("worker", false, Ok((status, server_err.clone()))),
-                Outcome::Unknown
-            );
-            assert_eq!(
-                stop_response("worker", Ok((status, server_err.clone()))),
-                ActionOutcome::Unknown
-            );
-            assert_eq!(
-                restart_response("worker", Ok((status, server_err.clone()))),
-                ActionOutcome::Unknown
+                start_response("coder", false, Ok((503, body.as_bytes().to_vec()))),
+                Outcome::Refused(expected.into())
             );
         }
-        // Roster messages never claim a terminal is connecting.
+
+        // Empty refusal bodies fall back to Outcome::Refused rather than Unknown.
+        assert!(matches!(
+            start_response("coder", false, Ok((422, Vec::new()))),
+            Outcome::Refused(_)
+        ));
+        assert!(matches!(
+            start_response("coder", false, Ok((503, Vec::new()))),
+            Outcome::Refused(_)
+        ));
+
+        // Ambiguous 5xx and transport failures never look like refusals.
+        for reply in [
+            Ok((500, b"{\"detail\":\"boom\"}".to_vec())),
+            Ok((502, Vec::new())),
+            Ok((504, Vec::new())),
+            Err(()),
+        ] {
+            assert_eq!(start_response("coder", false, reply), Outcome::Unknown);
+        }
+    }
+
+    #[test]
+    fn stop_and_restart_responses_distinguish_done_refusals_and_ambiguous_5xx() {
+        assert!(matches!(
+            stop_response("coder", Ok((200, b"{}".to_vec()))),
+            ActionOutcome::Done(_)
+        ));
+        assert!(matches!(
+            restart_response("coder", Ok((202, b"{}".to_vec()))),
+            ActionOutcome::Done(_)
+        ));
+
         assert_eq!(
-            Outcome::Accepted("Starting. Connecting once its terminal is ready.".into())
-                .roster_message(),
-            "Starting…"
+            stop_response(
+                "coder",
+                Ok((
+                    409,
+                    b"{\"detail\":{\"message\":\"Registration changed\"}}".to_vec()
+                ))
+            ),
+            ActionOutcome::Refused("Registration changed".into())
         );
-        assert_eq!(Outcome::AlreadyRunning.roster_message(), "Already running.");
+        assert!(matches!(
+            stop_response("coder", Ok((404, Vec::new()))),
+            ActionOutcome::Refused(_)
+        ));
+        assert!(matches!(
+            restart_response("coder", Ok((409, Vec::new()))),
+            ActionOutcome::Refused(_)
+        ));
+
+        for reply in [
+            Ok((500, Vec::new())),
+            Ok((502, Vec::new())),
+            Ok((504, Vec::new())),
+            Err(()),
+        ] {
+            assert_eq!(
+                stop_response("coder", reply.clone()),
+                ActionOutcome::Unknown
+            );
+            assert_eq!(restart_response("coder", reply), ActionOutcome::Unknown);
+        }
+    }
+
+    #[test]
+    fn service_reason_rejects_body_exceeding_response_limit() {
+        let oversized = format!(
+            "{{\"detail\":\"{}\"}}",
+            "x".repeat(crate::RESPONSE_LIMIT + 1)
+        );
+        assert_eq!(service_reason(oversized.as_bytes()), None);
     }
 }

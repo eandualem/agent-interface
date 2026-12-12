@@ -1,4 +1,4 @@
-# Wry 0.57.1 Linux embedding patches
+# Wry 0.57.1 embedding patches
 
 This is the crates.io Wry 0.57.1 source under MIT OR Apache-2.0, with both
 licences retained; trailing whitespace in SECURITY.md is normalized. The patches:
@@ -10,7 +10,15 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
 - Preserve GTK ownership of its realized GdkWindow and reparent it beneath the
   X11 container instead of replacing it with an unregistered foreign window.
   Destroy GTK synchronously before its owned container, including construction
-  failures; never destroy a borrowed non-child container.
+  failures; never destroy a borrowed non-child container. Disable its frame
+  synchronisation, which a compositing window manager stops answering once the
+  window is a child.
+- Add `WebView::set_hole` (macOS and X11 child views): cut a rectangle out of
+  the view so a native panel drawn beneath shows and takes the pointer there.
+  macOS masks the view's layer and returns no view from `hitTest:` inside it;
+  X11 sets the container window's bounding and input shapes through XFixes.
+- On macOS, let document views decline file and image drags in WebKit’s
+  separate drag hit test. Other drag types still use the WebKit implementation.
 - Hold a weak WebView reference in its content manager's IPC handler, avoiding a
   reference cycle after a document is closed or its revision changes.
 
@@ -19,5 +27,5 @@ any web process exists. The app also verifies the setting before loading HTML.
 
 The workspace patches crates.io to this source because Wry does not expose the
 native context before constructing a view. Remove the corresponding patches when
-upstream Wry provides these sandbox, focus and teardown guarantees.
+upstream Wry provides these sandbox, focus, teardown and cut-out guarantees.
 See [WebKitGTK's sandbox setter](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebContext.set_sandbox_enabled.html).

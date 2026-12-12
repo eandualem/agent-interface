@@ -5,6 +5,10 @@ use crate::panes::Update;
 use std::{io, ops::Range, sync::Arc};
 
 pub(crate) trait Backend: Send + Sync {
+    /// Whether it refuses keys and pastes.
+    fn read_only(&self) -> bool {
+        false
+    }
     fn set_visible(&self, _visible: bool) {}
     fn set_agent_default(&self, _size: Option<(u16, u16)>) -> bool {
         false
@@ -90,6 +94,9 @@ pub(crate) struct ReadOnly(pub Arc<Panes>);
 pub(crate) const READ_ONLY: &str = "This view is read-only.";
 
 impl Backend for ReadOnly {
+    fn read_only(&self) -> bool {
+        true
+    }
     fn set_visible(&self, visible: bool) {
         self.0.set_visible(visible);
     }
@@ -114,7 +121,9 @@ impl Backend for ReadOnly {
             Input::Scroll(scroll) => scroll,
             Input::Wheel(_, rows) => Scroll::Lines(rows),
             Input::Mouse(..) | Input::Click(..) => return Ok(()),
-            Input::Key(_) | Input::Paste(_) => return Err(io::Error::other(READ_ONLY)),
+            Input::Key(_) | Input::Paste(_) | Input::Place(_) => {
+                return Err(io::Error::other(READ_ONLY));
+            }
         };
         self.0
             .send_reserved_input(pane, Input::Scroll(scroll), reservation)

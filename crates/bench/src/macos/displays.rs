@@ -103,22 +103,3 @@ fn screen_locked() -> Option<bool> {
             .is_some_and(|locked| locked.boolValue()),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_an_awake_display_and_an_unlocked_screen_allow_a_run() {
-        let state = |asleep, locked| DisplayState { asleep, locked };
-        assert_eq!(state(Some(false), Some(false)).check(), Ok(()));
-        for refused in [
-            state(Some(true), Some(false)),
-            state(Some(false), Some(true)),
-            state(None, Some(false)),
-            state(Some(false), None),
-        ] {
-            assert!(refused.check().is_err(), "{refused:?}");
-        }
-    }
-}

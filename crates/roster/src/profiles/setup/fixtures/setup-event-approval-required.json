@@ -6,12 +6,12 @@
   "action": "join_profile",
   "status": "action_required",
   "code": "approval_required",
-  "message": "approve the request on a machine of Team once it shows the number 042137, then send this request again; it lapses at 2026-11-17T12:05:00Z",
+  "message": "approve the request on a machine of Team once it shows the fingerprint SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57, then send this request again; it lapses at 2026-11-17T12:05:00Z",
   "data": {
     "join_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72",
     "profile_id": "1a2b3c4d5e6f",
     "profile_name": "Team",
-    "number": "042137",
+    "fingerprint": "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57",
     "exchange": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90",
     "expires_at": "2026-11-17T12:05:00Z"
   },

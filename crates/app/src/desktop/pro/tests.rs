@@ -1,0 +1,392 @@
+use super::*;
+use crate::desktop::tests::{allow_external_wakes, write_test_script};
+use agent_interface_roster::pro::Feature;
+use gpui::TestAppContext;
+use std::{path::Path, rc::Rc};
+
+const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"email":"alice@example.com","account_id":"acct-1","limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+const PENDING: &str =
+    r#"printf '{"login_id":"%s","state":"pending","status":null,"error":null}\n' "$5""#;
+
+/// A fake `backbone` logging each call in `dir/calls.log`; `poll` answers
+/// `login status` with the login's ID in `$5`; `dir/done` makes `status`
+/// report the trial.
+fn script(dir: &Path, poll: &str) -> String {
+    let dir = dir.display();
+    format!(
+        "#!/bin/sh\necho \"$*\" >> '{dir}/calls.log'\ncase \"$2 $3\" in\n\
+         \x20 'status --json') if [ -f '{dir}/done' ]; then printf '%s\\n' '{TRIAL}'; \
+         else printf '%s\\n' '{FREE}'; fi ;;\n\
+         \x20 'login start') n=$(( $(cat '{dir}/n' 2>/dev/null || echo 0) + 1 )); echo $n > '{dir}/n'; \
+         printf '{{\"login_id\":\"login-%s\",\"authorize_url\":\"https://example.com/sign-in/%s\"}}\\n' $n $n ;;\n\
+         \x20 'login status') {poll} ;;\n\
+         \x20 'login cancel') printf '{{\"cancelled\":true}}\\n' ;;\n\
+         \x20 'login complete') cat > '{dir}/stdin'; touch '{dir}/done'; printf '%s\\n' '{TRIAL}' ;;\n\
+         \x20 *) exit 1 ;;\nesac\n"
+    )
+}
+
+fn calls(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn polls(dir: &Path) -> usize {
+    calls(dir)
+        .iter()
+        .filter(|c| c.starts_with("pro login status"))
+        .count()
+}
+
+fn mount(dir: &Path, poll: &str, cx: &mut TestAppContext) -> Entity<Session> {
+    allow_external_wakes(cx);
+    let path = write_test_script(dir, "backbone", &script(dir, poll));
+    let client = Client::for_test(
+        path,
+        dir.to_path_buf(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+    );
+    let session = cx.new(|cx| Session::new(Some(client), cx));
+    cx.run_until_parked();
+    session
+}
+
+fn tick(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+fn gate() -> Gate {
+    Gate::new("v1:mira", Feature::Connections).holding(
+        "Your request to Mira is sent as soon as you are signed in.",
+        "Sending your request to Mira…",
+        "Your request to Mira is still here.",
+        ("Your request to Mira is ready.", "Send request"),
+    )
+}
+
+fn completes_on_second_poll(dir: &Path) -> String {
+    let d = dir.display();
+    format!(
+        "if [ -f '{d}/polled' ]; then touch '{d}/done'; \
+         printf '{{\"login_id\":\"%s\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' \"$5\" '{TRIAL}'; \
+         else touch '{d}/polled'; {PENDING}; fi"
+    )
+}
+
+#[gpui::test]
+fn a_sign_in_with_pro_on_resumes_the_held_action_on_its_surface(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), &completes_on_second_poll(dir.path()), cx);
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _listen = cx.update(|cx| {
+        let heard = heard.clone();
+        cx.subscribe(&session, move |session, Resume(key), cx| {
+            heard.borrow_mut().push(key.clone());
+            session.update(cx, |s, cx| s.resuming(cx));
+        })
+    });
+
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/sign-in/1")
+    );
+    tick(cx);
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+    tick(cx);
+
+    assert_eq!(heard.borrow().as_slice(), ["v1:mira"]);
+    session.read_with(cx, |s, _| {
+        assert!(matches!(s.step, Step::Resuming));
+        assert!(s.is_pro());
+    });
+    session.update(cx, |s, cx| s.resumed(Ok(()), cx));
+    session.read_with(cx, |s, _| {
+        assert!(matches!(s.step, Step::Idle));
+        assert!(s.pending.is_none());
+    });
+    tick(cx);
+    assert_eq!(polls(dir.path()), 2);
+    assert!(
+        !calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("pro login cancel"))
+    );
+}
+
+#[gpui::test]
+fn a_held_action_no_surface_claims_waits_one_click_away(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), &completes_on_second_poll(dir.path()), cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    tick(cx);
+    session.read_with(cx, |s, _| {
+        assert!(matches!(s.step, Step::Ready));
+        assert!(s.holds("v1:mira"));
+    });
+}
+
+#[gpui::test]
+fn cancel_cancels_the_login_stops_polling_and_keeps_the_held_action(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    session.update(cx, |s, cx| s.cancel(cx));
+    cx.run_until_parked();
+    tick(cx);
+    tick(cx);
+    assert_eq!(polls(dir.path()), 1);
+    assert!(calls(dir.path()).contains(&"pro login cancel --json login-1".to_owned()));
+    session.read_with(cx, |s, _| {
+        assert!(matches!(s.step, Step::Idle));
+        assert!(s.holds("v1:mira"));
+    });
+}
+
+#[gpui::test]
+fn a_sign_in_cancelled_while_it_starts_opens_no_browser(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+        s.cancel(cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(polls(dir.path()), 0);
+    assert!(calls(dir.path()).contains(&"pro login cancel --json login-1".to_owned()));
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Idle)));
+}
+
+#[gpui::test]
+fn a_sign_in_started_again_after_a_cancelled_start_goes_on(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+        s.cancel(cx);
+        s.start(cx);
+        assert!(matches!(s.step, Step::Starting));
+    });
+    cx.run_until_parked();
+    // The browser opens on the second start; the first's login is let go.
+    assert!(cx.opened_url().is_some());
+    let cancels = calls(dir.path())
+        .iter()
+        .filter(|c| c.starts_with("pro login cancel"))
+        .count();
+    assert_eq!(cancels, 1);
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+}
+
+#[gpui::test]
+fn a_dropped_surface_lets_its_hold_go_but_not_the_sign_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    cx.update(|cx| cx.set_global(Shared(session.clone())));
+    session.update(cx, |s, cx| {
+        s.hold(gate(), cx);
+        s.start(cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+
+    cx.update(|cx| super::drop_held(|key| key == "v1:mira", cx));
+    session.read_with(cx, |s, _| {
+        assert!(s.pending.is_none());
+        assert!(matches!(s.step, Step::Waiting(_)));
+    });
+    assert!(
+        !calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("pro login cancel"))
+    );
+}
+
+#[gpui::test]
+fn a_poll_that_fails_for_a_moment_keeps_the_sign_in_going(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), "exit 3", cx);
+    session.update(cx, |s, cx| s.start(cx));
+    cx.run_until_parked();
+    tick(cx);
+    tick(cx);
+    session.read_with(cx, |s, _| assert!(matches!(s.step, Step::Waiting(_))));
+    assert_eq!(polls(dir.path()), 2);
+}
+
+#[gpui::test]
+fn a_failed_cancelled_expired_or_refused_login_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let poll = r#"case "$5" in
+  login-1) printf '{"login_id":"login-1","state":"failed","status":null,"error":{"code":"access_denied","message":"Sign-in was declined in the browser."}}\n' ;;
+  login-2) printf '{"login_id":"login-2","state":"cancelled","status":null,"error":null}\n' ;;
+  login-3) printf '{"login_id":"login-3","state":"expired","status":null,"error":null}\n' ;;
+  *) printf '{"detail":{"code":"rate_limited","message":"Slow down."}}\n'; exit 1 ;;
+esac"#;
+    let session = mount(dir.path(), poll, cx);
+    for expected in [
+        "Sign-in was declined in the browser.",
+        "The sign-in was cancelled in the browser.",
+        "The browser sign-in timed out.",
+        "Too many tries. Try again later.",
+    ] {
+        session.update(cx, |s, cx| {
+            s.cancel(cx);
+            s.start(cx);
+        });
+        cx.run_until_parked();
+        tick(cx);
+        session.read_with(cx, |s, _| {
+            assert!(
+                matches!(&s.step, Step::Failed(why) if why.as_ref() == expected),
+                "expected {expected}"
+            );
+        });
+    }
+    assert!(
+        !calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("pro login cancel"))
+    );
+}
+
+#[gpui::test]
+fn a_failed_read_keeps_the_plan_shown_and_says_it_may_be_old(cx: &mut TestAppContext) {
+    allow_external_wakes(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let body = format!(
+        "#!/bin/sh\nif [ -f '{seen}' ]; then exit 3; fi\ntouch '{seen}'\nprintf '%s\\n' '{TRIAL}'\n",
+        seen = seen.display()
+    );
+    let path = write_test_script(dir.path(), "backbone", &body);
+    let client = Client::for_test(
+        path,
+        dir.path().to_path_buf(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+    );
+    let session = cx.new(|cx| Session::new(Some(client), cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert!(s.is_pro() && s.stale.is_none()));
+
+    session.update(cx, |s, cx| s.refresh(cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.is_pro());
+        assert!(s.stale.is_some());
+    });
+}
+
+#[gpui::test]
+fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, status) = (dir.path(), dir.path().join("status"));
+    allow_external_wakes(cx);
+    let path = write_test_script(
+        d,
+        "backbone",
+        &format!("#!/bin/sh\ncat '{}'\n", status.display()),
+    );
+    let client = Client::for_test(path, d.to_path_buf(), vec![]);
+    let plan = |state: &str, days: u32| {
+        format!(
+            r#"{{"plan":"pro_trial","state":"{state}","expires_at":"2099-03-10T10:00:00Z","days_left":{days},"limits":{{}},"lapsed":{}}}"#,
+            if state == "expired" {
+                r#"{"locked_profiles":2}"#
+            } else {
+                "null"
+            }
+        )
+    };
+    let read = |body: String, session: &Entity<Session>, cx: &mut TestAppContext| {
+        std::fs::write(&status, body).unwrap();
+        session.update(cx, |s, cx| s.refresh(cx));
+        cx.run_until_parked();
+    };
+    let shown = |session: &Entity<Session>, cx: &mut TestAppContext| {
+        session.read_with(cx, |s, _| {
+            banner::shown(s, false, chrono::Utc::now()).map(|shown| shown.sentence)
+        })
+    };
+    std::fs::write(&status, plan("expiring", 3)).unwrap();
+    let session = cx.new(|cx| Session::new(Some(client), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        shown(&session, cx).as_deref(),
+        Some(format!("Pro ends in 3 days. {}", copy::WHEN_ENDS).as_str())
+    );
+
+    // Closed, it stays closed until the day count moves.
+    session.update(cx, |s, cx| s.dismiss(cx));
+    read(plan("expiring", 3), &session, cx);
+    assert_eq!(shown(&session, cx), None);
+    read(plan("expiring", 2), &session, cx);
+    assert!(
+        shown(&session, cx)
+            .unwrap()
+            .starts_with("Pro ends in 2 days.")
+    );
+
+    // Kept: it says until when for a few seconds, then leaves.
+    read(plan("active", 20), &session, cx);
+    let kept = format!(
+        "Pro continues. Ends on {}.",
+        copy::day("2099-03-10T10:00:00Z")
+    );
+    assert_eq!(shown(&session, cx), Some(kept));
+    cx.executor().advance_clock(FLASH);
+    cx.run_until_parked();
+    assert_eq!(shown(&session, cx), None);
+
+    // Ended while the app ran: said once, with what is locked.
+    read(plan("expired", 0), &session, cx);
+    let ended = shown(&session, cx).unwrap();
+    assert!(ended.starts_with("Pro ended on "), "{ended}");
+    assert!(
+        ended.contains(" 2 profiles are locked and signed out"),
+        "{ended}"
+    );
+    session.update(cx, |s, cx| s.dismiss(cx));
+    read(plan("expired", 0), &session, cx);
+    assert_eq!(shown(&session, cx), None);
+
+    // Back: the profiles that were locked are open again.
+    read(plan("active", 30), &session, cx);
+    assert_eq!(
+        shown(&session, cx).as_deref(),
+        Some("Pro is back. 2 profiles are unlocked. Machines and Connections are running again.")
+    );
+}
+
+#[test]
+fn a_founding_trial_in_force_offers_to_keep_pro() {
+    let trial = TRIAL.replace(
+        r#""founding_member":true"#,
+        r#""founding_member":true,"offer":{"kind":"founding","closes_on":"2026-12-31","days_left":31,"trial_days":30}"#,
+    );
+    let status: Status = serde_json::from_str(&trial).unwrap();
+    assert_eq!(start_label(Some(&status)), "Keep Pro");
+}

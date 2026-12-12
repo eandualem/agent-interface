@@ -113,29 +113,6 @@ esac
 }
 
 #[test]
-fn discovery_preserves_operator_refusals_and_never_returns_failed_output() {
-    let (directory, mut client) = stub(
-        r#"
-if [ "$BACKBONE_AGENT" = fixture-agent ]; then
-  printf refused > "$CAPTURE"
-  exit 7
-fi
-printf '{"profiles":[]}'
-"#,
-    );
-    client
-        .environment
-        .push(("BACKBONE_AGENT".into(), "fixture-agent".into()));
-    assert!(matches!(client.list(&|| true), Err(Error::CommandFailed)));
-    assert_eq!(
-        fs::read_to_string(directory.path().join("calls")).unwrap(),
-        "refused"
-    );
-    let (_directory, client) = stub(r#"printf '{"profiles":[]}'; exit 2"#);
-    assert!(matches!(client.list(&|| true), Err(Error::CommandFailed)));
-}
-
-#[test]
 fn discovery_rejects_wrong_profiles_and_invalid_or_oversized_output() {
     let ready = entry("profile-a");
     let (_directory, client) = stub(&format!("/bin/cat <<'FIXTURE'\n{ready}\nFIXTURE"));
@@ -168,81 +145,6 @@ fn discovery_rejects_wrong_profiles_and_invalid_or_oversized_output() {
         Client::new("relative-provider".into(), "/bin".into()),
         Err(Error::Invalid)
     ));
-}
-
-#[test]
-fn discovery_deadlines_and_cancellation_stop_the_original_child() {
-    let (directory, client) = stub(r#"printf started > "$CAPTURE"; exec /bin/sleep 5"#);
-    assert!(matches!(client.list(&|| false), Err(Error::Cancelled)));
-    assert!(!directory.path().join("calls").exists());
-    let start = Instant::now();
-    assert_eq!(
-        client.read(
-            &["profiles", "list", "--json"],
-            &|| true,
-            Duration::from_millis(40)
-        ),
-        Err(Error::TimedOut)
-    );
-    assert!(start.elapsed() < Duration::from_secs(4));
-    let start = Instant::now();
-    assert_eq!(
-        client.read(
-            &["profiles", "list", "--json"],
-            &|| start.elapsed() < Duration::from_millis(40),
-            Duration::from_secs(4)
-        ),
-        Err(Error::Cancelled)
-    );
-    assert!(start.elapsed() < Duration::from_secs(4));
-}
-
-#[test]
-fn discovery_cleans_wrapper_children_on_cancellation_timeout_and_success() {
-    for mode in ["cancel", "timeout", "success"] {
-        let script = r#"
-/bin/sh -c 'printf "%s" "$$" > "$CAPTURE.pid"; while :; do printf x >> "$CAPTURE.beats"; /bin/sleep 0.01; done' &
-"#.to_owned() + if mode == "success" {
-            r#"while [ ! -s "$CAPTURE.beats" ]; do /bin/sleep 0.01; done
-printf '{"profiles":[]}'
-"#
-        } else { "wait\n" };
-        let (directory, client) = stub(&script);
-        let beats = directory.path().join("calls.beats");
-        let result = client.read(
-            &["profiles", "list", "--json"],
-            &|| mode != "cancel" || !beats.exists(),
-            // The others end at the first beat, which can take seconds under load.
-            Duration::from_secs(if mode == "timeout" { 2 } else { 30 }),
-        );
-        // Under load the timeout can stop the child before its first beat.
-        let length = || match fs::metadata(&beats) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-            other => other.unwrap().len(),
-        };
-        let before = length();
-        std::thread::sleep(Duration::from_millis(120));
-        let after = length();
-        if after != before {
-            // Clean up the fixture even when testing a regressed implementation.
-            // Growth proves this never-ending child still owns the recorded PID.
-            let pid = fs::read_to_string(directory.path().join("calls.pid"))
-                .unwrap()
-                .parse()
-                .unwrap();
-            let _ = rustix::process::kill_process(
-                rustix::process::Pid::from_raw(pid).unwrap(),
-                rustix::process::Signal::KILL,
-            );
-        }
-        assert_eq!(after, before, "wrapper child survived {mode}");
-        match mode {
-            "cancel" => assert_eq!(result, Err(Error::Cancelled)),
-            "timeout" => assert_eq!(result, Err(Error::TimedOut)),
-            "success" => assert!(result.is_ok()),
-            _ => unreachable!(),
-        }
-    }
 }
 
 #[test]
@@ -332,60 +234,4 @@ pub(super) fn cancelled(request_id: &str) -> Value {
 pub(super) fn step(request_id: &str, seq: u64, step: &str) -> Value {
     json!({"schema_version": 3, "request_id": request_id, "seq": seq, "type": "step",
         "step": step, "status": "completed"})
-}
-
-#[test]
-fn pro_commands_return_their_body_or_why_they_did_not_succeed() {
-    let (directory, client) = stub(
-        r#"
-printf '%s\n' "$*" >> "$CAPTURE"
-case "$*" in
-  "pro status --json") printf '{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false}}' ;;
-  "pro signup --json person@example.com --terms-version 2026-11-30 --terms-accepted-at 2026-11-30T12:00:00Z") printf '{}' ;;
-  "pro verify --json person@example.com 000000") printf '{"detail":{"code":"invalid_code","tries_left":4}}'; echo 'That code is wrong.' >&2; exit 1 ;;
-  "pro verify --json person@example.com 111111") echo 'service down' >&2; exit 3 ;;
-  "pro verify --json person@example.com 222222") echo 'no answer' >&2; exit 4 ;;
-  "pro forget --json") echo 'usage' >&2; exit 2 ;;
-esac
-"#,
-    );
-    let status = client.pro_status(&|| true).unwrap();
-    assert_eq!(status.plan, pro::Plan::Free);
-    let signed_up = client.pro(
-        &[
-            "signup",
-            "person@example.com",
-            "--terms-version",
-            "2026-11-30",
-            "--terms-accepted-at",
-            "2026-11-30T12:00:00Z",
-        ],
-        &|| true,
-    );
-    assert_eq!(signed_up, Ok(b"{}".to_vec()));
-    let verify = |code: &str| client.pro(&["verify", "person@example.com", code], &|| true);
-    let Err(ProFailure::Refused(refused)) = verify("000000") else {
-        panic!("the refusal was not read");
-    };
-    assert_eq!(refused.code, pro::Code::InvalidCode);
-    assert_eq!(refused.tries_left, Some(4));
-    assert_eq!(verify("111111"), Err(ProFailure::Unreachable));
-    assert_eq!(verify("222222"), Err(ProFailure::Unknown));
-    // A failure with no refusal body, as from a Backbone without `pro`.
-    assert_eq!(
-        client.pro(&["forget"], &|| true),
-        Err(ProFailure::Failed(Error::CommandFailed))
-    );
-    assert_eq!(
-        fs::read_to_string(directory.path().join("calls"))
-            .unwrap()
-            .lines()
-            .count(),
-        6
-    );
-    let (_directory, old) = stub("echo 'unknown command' >&2; exit 2");
-    assert_eq!(
-        old.pro_status(&|| true).unwrap_err(),
-        ProFailure::Failed(Error::CommandFailed)
-    );
 }

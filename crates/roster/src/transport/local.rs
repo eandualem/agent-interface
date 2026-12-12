@@ -71,16 +71,6 @@ impl Cancel {
             id: None,
         }
     }
-
-    #[cfg(test)]
-    fn waiter_count(&self) -> usize {
-        self.0
-            .waiters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .len()
-    }
 }
 
 struct Cancelled<'a> {
@@ -212,9 +202,7 @@ pub(crate) fn profile_read(
         profile_id: Some(profile_id),
         request_id: None,
     };
-    exchange_if(
-        socket, "GET", path, auth, None, JSON, live, live, limit, timeout,
-    )
+    exchange_if(socket, "GET", path, auth, None, JSON, live, limit, timeout)
 }
 
 /// Read a route of the service itself, such as `/health`, which names no profile.
@@ -229,50 +217,6 @@ pub(crate) fn service_response(
         request_id: None,
     };
     exchange(socket, "GET", path, auth, None, limit, timeout)
-}
-
-/// Change a route of this machine's own service, which names no profile,
-/// under `request_id` when one is given. An empty body sends no content.
-/// Nothing is sent unless `go` still holds once the connection is open.
-pub(crate) fn machine_write(
-    socket: &str,
-    path: &str,
-    request_id: Option<&str>,
-    go: &dyn Fn() -> bool,
-    limit: usize,
-    timeout: Duration,
-) -> Result<Response, Option<u16>> {
-    let auth = Authentication {
-        profile_id: None,
-        request_id,
-    };
-    exchange_if(
-        socket,
-        "POST",
-        path,
-        auth,
-        None,
-        JSON,
-        go,
-        &|| true,
-        limit,
-        timeout,
-    )
-}
-
-/// Remove a resource on a verified profile connection.
-pub(crate) fn profile_delete(
-    socket: &str,
-    path: &str,
-    profile_id: &str,
-    limit: usize,
-    timeout: Duration,
-) -> Result<Response, Option<u16>> {
-    let auth = Authentication {
-        profile_id: Some(profile_id),
-        request_id: None,
-    };
-    exchange(socket, "DELETE", path, auth, None, limit, timeout)
 }
 
 /// Change a resource on a verified profile connection with `method`, under
@@ -297,20 +241,21 @@ pub(crate) fn profile_write(
 
 /// Post `body`, a file of type `content_type` such as `image/png`, on a
 /// verified profile connection.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn profile_upload(
     socket: &str,
     path: &str,
     profile_id: &str,
-    body: Vec<u8>,
+    body: Bytes,
+    request_id: Option<&str>,
     content_type: &str,
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
     let auth = Authentication {
         profile_id: Some(profile_id),
-        request_id: None,
+        request_id,
     };
-    let go = || true;
     exchange_if(
         socket,
         "POST",
@@ -318,7 +263,6 @@ pub(crate) fn profile_upload(
         auth,
         Some(body),
         content_type,
-        &go,
         &|| true,
         limit,
         timeout,
@@ -372,18 +316,17 @@ fn exchange(
         method,
         path,
         auth,
-        body,
+        body.map(Bytes::from),
         JSON,
-        &|| true,
         &|| true,
         limit,
         timeout,
     )
 }
 
-/// As [`exchange`], sending the request only if `go` still holds once the
+/// As [`exchange`], sending the request only if `live` still holds once the
 /// connection is open and its peer checked, and giving up, unanswered, once
-/// `live` is false. Only a read may give up early: a write stopped in flight
+/// it is false. Only a read may give up early: a write stopped in flight
 /// would leave its outcome unknown.
 #[allow(clippy::too_many_arguments)]
 fn exchange_if(
@@ -391,9 +334,8 @@ fn exchange_if(
     method: &'static str,
     path: &str,
     auth: Authentication<'_>,
-    body: Option<Vec<u8>>,
+    body: Option<Bytes>,
     content_type: &str,
-    go: &dyn Fn() -> bool,
     live: &dyn Fn() -> bool,
     limit: usize,
     timeout: Duration,
@@ -432,14 +374,14 @@ fn exchange_if(
                 request = request.header("X-Backbone-Request-ID", id);
             }
             let request = request
-                .body(Full::new(Bytes::from(body.unwrap_or_default())))
+                .body(Full::new(body.unwrap_or_default()))
                 .map_err(|_| None)?;
             let (mut sender, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(|_| None)?;
             let connection = tokio::spawn(connection);
-            if !go() {
+            if !live() {
                 connection.abort();
                 return Err(None);
             }
@@ -492,6 +434,48 @@ fn exchange_if(
 /// How long a stopped reader may take to notice.
 const STEP: Duration = Duration::from_millis(250);
 
+/// Connect to `socket`, check that its peer is `uid`, and ask for the event
+/// stream at `path`. The sender is returned with the response, to keep the
+/// connection open while the body is read.
+async fn open_stream(
+    socket: &Path,
+    uid: u32,
+    path: &str,
+    profile_id: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<
+    (
+        hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+        hyper::Response<hyper::body::Incoming>,
+    ),
+    Option<u16>,
+> {
+    let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
+    if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+        return Err(None);
+    }
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("Host", "localhost")
+        .header("Accept", "text/event-stream");
+    if let Some(id) = profile_id {
+        request = request.header("X-Backbone-Profile-ID", id);
+    }
+    let request = if let Some(cursor) = cursor {
+        request.header("Last-Event-ID", cursor)
+    } else {
+        request
+    };
+    let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| None)?;
+    tokio::spawn(connection);
+    let response = sender.send_request(request).await.map_err(|_| None)?;
+    Ok((sender, response))
+}
+
 /// Read a response body that never ends, such as Server-Sent Events, until
 /// `live` is false, handing each chunk to `chunk` as it arrives. An error is a
 /// refusal's status, or none when the stream broke, `chunk` returned false or
@@ -514,33 +498,7 @@ pub(crate) fn stream(
         .build()
         .map_err(|_| None)?;
     runtime.block_on(async {
-        let open = async {
-            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                return Err(None);
-            }
-            let mut request = Request::builder()
-                .method("GET")
-                .uri(path)
-                .header("Host", "localhost")
-                .header("Accept", "text/event-stream");
-            if let Some(id) = profile_id {
-                request = request.header("X-Backbone-Profile-ID", id);
-            }
-            let request = if let Some(cursor) = cursor {
-                request.header("Last-Event-ID", cursor)
-            } else {
-                request
-            };
-            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-            let (mut sender, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(|_| None)?;
-            tokio::spawn(connection);
-            let response = sender.send_request(request).await.map_err(|_| None)?;
-            Ok((sender, response))
-        };
+        let open = open_stream(socket, uid, path, profile_id, cursor);
         // A peer that accepts and then says nothing must not hold a stopped
         // reader for the whole deadline.
         let mut open = std::pin::pin!(open);
@@ -607,33 +565,7 @@ pub(crate) fn stream_with_cancel(
         .build()
         .map_err(|_| None)?;
     runtime.block_on(async {
-        let open = async {
-            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                return Err(None);
-            }
-            let mut request = Request::builder()
-                .method("GET")
-                .uri(path)
-                .header("Host", "localhost")
-                .header("Accept", "text/event-stream");
-            if let Some(id) = profile_id {
-                request = request.header("X-Backbone-Profile-ID", id);
-            }
-            let request = if let Some(cursor) = cursor {
-                request.header("Last-Event-ID", cursor)
-            } else {
-                request
-            };
-            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-            let (mut sender, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(|_| None)?;
-            tokio::spawn(connection);
-            let response = sender.send_request(request).await.map_err(|_| None)?;
-            Ok((sender, response))
-        };
+        let open = open_stream(socket, uid, path, profile_id, cursor);
         let (_sender, response) =
             match or_cancel(cancel, tokio::time::timeout(Duration::from_secs(15), open)).await {
                 Select::Cancelled => return Ok(()),
@@ -663,129 +595,221 @@ pub(crate) fn stream_with_cancel(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
-        io::{BufRead, BufReader, Write},
-        os::unix::{fs::PermissionsExt, net::UnixListener},
+        io::Write,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        task::{Context, Poll, Wake, Waker},
         thread,
-        time::Instant,
+        time::Duration,
     };
 
+    use agent_interface_test_support::unix_http;
+
+    use super::*;
+
+    struct CountWake(AtomicUsize);
+    impl Wake for CountWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     #[test]
-    fn stream_with_cancel_exits_promptly_and_closes_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let sock = dir.path().join("sse.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
-        let (eof_tx, eof_rx) = std::sync::mpsc::channel();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                line.clear();
-            }
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: hello\ndata: {}\n\n")
-                .unwrap();
-            stream.flush().unwrap();
-            // Wait for client socket close (EOF on read).
-            let mut buf = [0u8; 16];
-            let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
-            let _ = eof_tx.send(n);
-        });
-
+    fn cancel_stop_wakes_live_waiter_and_never_wakes_dropped_waiter() {
         let cancel = Cancel::new();
-        let cancel_worker = cancel.clone();
-        let (hello_tx, hello_rx) = std::sync::mpsc::channel();
-        let path = sock.to_str().unwrap().to_owned();
-        let client = thread::spawn(move || {
-            stream_with_cancel(
-                &path,
-                "/api/stream",
-                Some("5e7e55000438"),
-                None,
-                Duration::from_secs(30),
-                &cancel_worker,
-                &mut |chunk| {
-                    if chunk.windows(5).any(|w| w == b"hello") {
-                        let _ = hello_tx.send(());
-                    }
-                    true
-                },
-            )
+        let dropped_wakes = Arc::new(CountWake(AtomicUsize::new(0)));
+        let dropped_waker = Waker::from(Arc::clone(&dropped_wakes));
+        let mut dropped_cx = Context::from_waker(&dropped_waker);
+
+        // Register a waiter and drop it before stop().
+        {
+            let mut dropped = std::pin::pin!(cancel.cancelled());
+            assert_eq!(dropped.as_mut().poll(&mut dropped_cx), Poll::Pending);
+        }
+
+        // Register a second waiter that stays alive across stop().
+        let live_wakes = Arc::new(CountWake(AtomicUsize::new(0)));
+        let live_waker = Waker::from(Arc::clone(&live_wakes));
+        let mut live_cx = Context::from_waker(&live_waker);
+        let mut waiter = std::pin::pin!(cancel.cancelled());
+        assert_eq!(waiter.as_mut().poll(&mut live_cx), Poll::Pending);
+        assert_eq!(live_wakes.0.load(Ordering::SeqCst), 0);
+
+        cancel.stop();
+        assert_eq!(dropped_wakes.0.load(Ordering::SeqCst), 0);
+        assert_eq!(live_wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(waiter.as_mut().poll(&mut live_cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn service_response_omits_profile_id_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "local.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+
+        let server = thread::spawn(move || {
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "service request").unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let headers = unix_http::read_headers(&mut stream).unwrap();
+            unix_http::write_response(&mut stream, 200, "{}").unwrap();
+            headers.to_ascii_lowercase()
         });
 
-        hello_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let t0 = Instant::now();
-        cancel.stop();
-        assert_eq!(client.join().unwrap(), Ok(()));
-        assert!(
-            t0.elapsed() < Duration::from_millis(150),
-            "cancellation should wake immediately without 250ms polling"
-        );
-        assert_eq!(eof_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
-        assert_eq!(cancel.waiter_count(), 0);
+        let unbound = service_response(&socket, "/health", 1024, Duration::from_secs(5)).unwrap();
+        assert_eq!(unbound.status, 200);
+
+        let headers = server.join().unwrap();
+        assert!(!headers.contains("x-backbone-profile-id:"));
+    }
+
+    #[test]
+    fn profile_response_returns_err_none_when_peer_disconnects_without_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "closed.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+        let server = thread::spawn(move || {
+            let stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "closed request").unwrap();
+            drop(stream);
+        });
+
+        assert!(matches!(
+            profile_response(
+                &socket,
+                "/api/example",
+                "0a1b2c3d4e5f",
+                None,
+                1024,
+                Duration::from_secs(2),
+            ),
+            Err(None)
+        ));
         server.join().unwrap();
     }
 
     #[test]
-    fn stream_with_cancel_releases_waiters_across_reconnects() {
+    fn stream_with_cancel_sends_sse_profile_and_cursor_headers() {
         let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let sock = dir.path().join("sse-reconnect.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "sse-hdr.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
         let server = thread::spawn(move || {
-            for round in 0..3 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                    if line == "\r\n" || line == "\n" {
-                        break;
-                    }
-                    line.clear();
-                }
-                let payload = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: tick\ndata: {round}\n\n"
-                );
-                stream.write_all(payload.as_bytes()).unwrap();
-                stream.flush().unwrap();
-                // Close after one event to trigger a client reconnect cycle.
-            }
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "sse headers").unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let headers = unix_http::read_headers(&mut stream).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: hello\n\n",
+                )
+                .unwrap();
+            stream.flush().unwrap();
+            // Keep the peer socket open until the client finishes cancelling.
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            headers.to_ascii_lowercase()
         });
 
         let cancel = Cancel::new();
-        let path = sock.to_str().unwrap().to_owned();
-        let mut received = 0usize;
-        for _ in 0..3 {
-            let result = stream_with_cancel(
-                &path,
-                "/api/stream",
-                Some("5e7e55000438"),
-                None,
-                Duration::from_secs(5),
-                &cancel,
-                &mut |chunk| {
-                    if chunk.windows(4).any(|w| w == b"tick") {
-                        received += 1;
-                    }
-                    true
-                },
-            );
-            assert_eq!(result, Err(None));
-            assert_eq!(
-                cancel.waiter_count(),
-                0,
-                "finished stream_with_cancel must drop its waker so runtime handles do not leak"
-            );
-        }
-        assert_eq!(received, 3);
+        let mut received = Vec::new();
+        let result = stream_with_cancel(
+            &socket,
+            "/api/stream",
+            Some("0a1b2c3d4e5f"),
+            Some("cursor-7"),
+            Duration::from_secs(5),
+            &cancel,
+            &mut |chunk| {
+                received.extend_from_slice(chunk);
+                if received.ends_with(b"\n\n") {
+                    cancel.stop();
+                }
+                true
+            },
+        );
+        let _ = done_tx.send(());
+        let headers = server.join().unwrap();
+
+        assert!(result.is_ok());
+        assert_eq!(received, b"data: hello\n\n");
+        assert!(headers.contains("accept: text/event-stream\r\n"));
+        assert!(headers.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(headers.contains("last-event-id: cursor-7\r\n"));
+    }
+
+    #[test]
+    fn stream_with_cancel_wakes_idle_reader_when_stopped_from_another_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "sse-wake.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let server = thread::spawn(move || {
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "sse wake").unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let _ = unix_http::read_headers(&mut stream).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ping\n\n",
+                )
+                .unwrap();
+            stream.flush().unwrap();
+            // Hold the connection open so only Cancel::stop() can wake the client before quiet timeout.
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let cancel = Cancel::new();
+        let stopper = cancel.clone();
+        let (event_tx, event_rx) = mpsc::channel::<()>();
+        let stop_thread = thread::spawn(move || {
+            event_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Wait until the stream loop has registered its waker on the idle next-frame poll.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while stopper.0.waiters.lock().unwrap().entries.is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "stream never parked on idle frame read"
+                );
+                thread::yield_now();
+            }
+            stopper.stop();
+        });
+
+        let mut received = Vec::new();
+        let mut signaled = false;
+        let result = stream_with_cancel(
+            &socket,
+            "/api/stream",
+            Some("0a1b2c3d4e5f"),
+            None,
+            Duration::from_secs(30),
+            &cancel,
+            &mut |chunk| {
+                received.extend_from_slice(chunk);
+                if !signaled && received.ends_with(b"\n\n") {
+                    signaled = true;
+                    let _ = event_tx.send(());
+                }
+                true
+            },
+        );
+        let _ = done_tx.send(());
+        stop_thread.join().unwrap();
         server.join().unwrap();
+
+        assert!(result.is_ok());
+        assert_eq!(received, b"data: ping\n\n");
     }
 }

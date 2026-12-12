@@ -4,10 +4,13 @@ Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
-Backbone; a workspace without a profile holds terminals and existing
-**Artifacts** panes.
+Backbone; a workspace without a profile holds terminals.
 
-Before anything else, the first launch asks you to accept the
+The opening animation leads to **Before you start**. Click or press a key to
+skip the animation. **Replay the opening** plays it again. You can adjust
+**Interface size** at the bottom right throughout setup.
+
+Before you open a workspace, the app asks you to accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
 [Privacy Policy](https://agentinterface.dev/privacy/). The screen sums them up:
 agents run on your own machines under your own CLIs, accounts and permissions;
@@ -33,10 +36,14 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
-The first time the app opens, a short opening scene plays; any key, a click or
-**Skip** (bottom left) goes straight to setup, and **Interface size** stays at
-the bottom right throughout first run. When the system asks for reduced
-motion, the scene and screen fades are left out. On WSL, and whenever the
+The first profile uses this computer’s Git name and email. Choose **Add** to
+fill in missing values. Existing values stay unchanged. When creating a
+separate profile, choose **Change** to use another identity.
+You can choose **Skip for now** on the Profile or Orchestrator step to
+open the workspace without starting an agent.
+
+When the system asks for reduced motion, the scene and screen fades are
+left out. On WSL, and whenever the
 app is drawn in software, the scene and fades are left out and spinners also
 hold still, so the app stays responsive.
 
@@ -47,8 +54,8 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 ## Navigate and use terminals
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
-**panes**. Each pane holds a terminal session, a native view such as Skills,
-or an experimental HTML artifact.
+**panes**. Each pane holds a terminal session or a native view such as
+Skills.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -62,11 +69,24 @@ restores the selected pane, and Command-B focuses the sidebar. Navigation focuse
 an already connected destination; if it is still connecting, click it when ready.
 Command-V pastes clipboard text or copied file paths (Control-Shift-V on Linux),
 using bracketed paste when the pane requests it. Drag files onto a terminal to
-insert their full paths; spaces and quotes in names are preserved. On macOS,
+insert their full paths; spaces and quotes in names are preserved. A drop on a
+terminal's edge or on the line between its panes goes to the pane you were
+typing in. On macOS,
 you can also drag the floating screenshot thumbnail into a terminal. Temporary
 screenshots and image-only drops are received as private temporary PNG files,
-so the program in that terminal can read them. Keys follow the destination pane's
-application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
+so the program in that terminal can read them.
+
+For a sandboxed agent or an agent on another machine, drop files or paste
+copied files or image data into its terminal. Agent Backbone gives that
+agent a private, read-only copy of each file, up to 32 MiB per file. Wait
+for the quoted paths to appear before sending your message. The terminal
+names any files it could not transfer and inserts only successful paths.
+Copies expire when the agent’s current launch ends. A watch-only terminal
+cannot receive files. Plain terminals and local unsandboxed agents continue
+to use local paths. If the app can’t confirm the agent’s destination,
+check the profile and machine, then drop or paste again.
+
+Keys follow the destination pane's application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
@@ -107,13 +127,14 @@ for an agent's terminal, its view shows how many; when Agent Backbone holds
 them, hovering the agent's row says why. Agent Backbone reports a change
 within about a minute.
 
-The navigation panel on the left shows the current workspace (click it for the
-workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
+The navigation panel on the left stands on the window, the full height of it. It
+shows the current workspace (click it for the workspace menu) with its tab count
+and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Pinned tabs come first, above a line with **+** for a new tab;
-drag a tab above the line to pin it, or below to unpin it; dropping a tab on
-the line itself pins it, or unpins a pinned one. Hover a tab below
-the line and click its **×** to close it; a pinned tab shows a pin that unpins
+every workspace. Pinned tabs come first, above a row with a faint pin and **+**
+for a new tab; drag a tab above that row to pin it, or below to unpin it;
+dropping a tab on the row itself pins it, or unpins a pinned one. Hover a tab
+below the row and click its **×** to close it; a pinned tab shows a pin that unpins
 it instead and is never closed. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
@@ -147,14 +168,82 @@ The tab closes by itself when the swarm finishes, unless you renamed it,
 pinned it or added a pane of your own. A swarm stays grouped under the agent that started it
 while that agent is offline, for example during a restart.
 The bottom row switches workspaces with one click (right-click for options,
-including **Choose icon…**) and opens Settings. Drag the panel's right edge to
-resize it. Panes are cards with a header naming what runs there; the focused
-pane has an accent ring and the others are slightly dimmed. The status row
-names the workspace, tab and pane, shows the keys for the current mode and the
-saved state, and **agents shown** hides the agents section.
+including **Choose icon…**, which also offers **Show number instead**) and opens Settings. Drag the panel's right edge to
+resize it. The button beside the workspace name collapses the panel to a
+narrow rail: the workspace tile (click it for the workspace menu), the tabs by
+number, the agents that need you or are at work and how many others there are,
+Connections and the workspace switcher. The button under the tile expands it
+again, and the app keeps the choice. Panes are cards; a terminal pane's header
+names what runs there (Settings shows headers always, on hover or not at all)
+and a view draws its own. The focused pane has an accent ring and the others
+are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the saved state, the keys while you
+rename or attach (those that don't fit give way, the last first), and the
+**Agents** switch, which shows or hides the agents section.
 
-In a workspace with a profile, the status row also shows your presence after
-the pane: **Active** (green dot) when you are at the desk, **Reachable** (amber
+In a workspace with a profile, the status row also opens quick views over the
+panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**, and
+**Team** once you switch it on. **Settings → Status row** chooses which views
+the row shows and in what order (drag one to move it), and whether it shows your
+presence, the **Agents** switch and **Saved**; saving and its problems always
+show. A view switched off there still opens in a pane, except **Notes**, which
+opens only from the row.
+Beside **Decisions** is how many decisions and machine join requests wait on
+you, and beside **Responses** how many responses you have not read; both are
+read about every half minute while the window shows. Click one to open it and
+again, the down arrow in its corner or Escape to close it. It stays open while
+you work beside it: click a pane, the sidebar or a note and that takes your
+typing, with the view still on top, across workspaces and tabs, until you close
+it or the workspace's profile changes; click in the view to type there again.
+It opens again where you left it, except **Access**, which is read afresh each
+time. The arrow beside the
+down arrow moves it into a pane: the selected pane when it is empty, or a new
+one beside it. Drag a quick view or the notes pad by its header to move it, or
+by an edge or corner to size it; it stays where you put it until you quit.
+
+**Notes** opens the notes pad, in any workspace, with or without a profile.
+Notes are kept on this computer as you type, beside the settings, and the
+newest edited comes first. Search the list, start a note with **+** (or, when
+no note matches, press Enter in the search to start one named as you typed),
+and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
+**Notes** hides the list, leaving the open note's name as a chip to drag. To
+send a note to an agent, drag it from the list (or the chip) onto the agent in
+the Agents section: it goes through Agent Backbone as a message from the app,
+the list then says which agent it was sent to, and the note stays in the pad.
+When the agent can't be reached, or it is unclear whether the note arrived, the
+pad says so under the list until something else happens there. To give a
+note as context instead, drag it into a terminal or a Document's conversation:
+its name and text are pasted where you let go, and nothing is sent until you
+send it yourself. A terminal accepts a multiline note only when the program
+at the prompt takes pasted text as a whole. Otherwise the first line could
+run immediately, so the pane refuses the note and explains why.
+
+To add a screenshot or other image, paste it or drop its file on the note’s
+text. You can add up to 10 images at once. On Linux, drop files instead of
+pasting copied files. A marker such as **[Image #1]** appears at the caret.
+When the app saves the image, a thumbnail appears below the text. If the
+save fails, the marker disappears and the pad explains why. Delete the
+marker to remove the image from the note.
+
+In an ordinary shell or with an unsandboxed agent on this computer, each
+image in a dropped note becomes a quoted file path. If the agent is
+sandboxed, runs elsewhere, or its mode or location is unknown, the terminal
+or Agents list refuses the whole note. Paste or drop the images directly
+into the agent’s terminal instead. For a tmux session you attach to in a
+profile, the app needs a recent agent list to check where image paths can
+be used. If that list is unavailable, try again after the profile reconnects.
+
+A Document conversation that accepts images attaches them in order if
+they all fit (up to four per message). Otherwise the draft includes their
+file paths.
+
+If a note fails to save, the pad shows **Not saved** and the reason under
+the list until a save succeeds.
+When another copy of the app has written the notes file since, that file is
+kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added
+when that name is taken) before this copy saves.
+Escape closes the pad; a search with text in it is cleared first.
+
+In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
 channel, or **Do not disturb** (moon) when you are unavailable. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one
@@ -163,20 +252,34 @@ elsewhere, such as with `backbone presence`. The app never guesses your
 presence from what you do, and what each state changes is up to Agent
 Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
-A pane's header shows who is in it on the left and what it runs on at the
-right: the mark the agent's CLI shows in its own terminal, named on hover, and
+A terminal pane's header shows who is in it on the left and, for an agent,
+what it runs on at the right: the mark the agent's CLI shows in its own terminal, named on hover, and
 a shield, with a check when the agent is set to start sandboxed and a cross when
 it is not. A change to that setting applies from the agent's next start.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
-Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
-and Pro pages. It offers a theme, the interface size,
-the terminal text size, whether panes show headers (always, on hover or never) and editable shortcuts;
+Settings (Command-comma) opens lifted over the window, as tall as the page it
+shows, with General, Appearance, Status row, Shortcuts, Agents, Profiles and
+Pro pages; in a narrow window its pages are a rail of icons. Escape, its close
+button or a click beside it closes it. It offers a theme, the interface size,
+the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **On hover** or **Off**) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+
+In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
+application menu) to create a profile, or open a profile to manage it. A
+profile's page shows its **Connection identity** (when supported), **Sign-in**
+rows for Claude Code, Codex and Antigravity (showing login status with **Sign
+in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
+shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
+secrets, whose values are never shown back), **Machines**, and **Add agent**
+for local and online remote machines. **Add agent** lists installed tools that
+Agent Backbone can launch on the selected machine, including **OpenCode**
+even though it isn't a choice for the first orchestrator. The profile's **⋯**
+menu opens **Earlier agent setups** to inspect or clear unfinished starts.
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
@@ -187,8 +290,13 @@ has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
 Backbone, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
-GitHub appears as yours, they read what your token reads, GitHub can't narrow
-your token to each agent, and searches and notifications don't work for them.
+GitHub appears as yours, and their searches, notifications and granted
+repositories read with your token, so they read what it reads. Agent Backbone
+refuses their writes to repositories granted **Read** or not granted, pushes to
+repositories granted **Read + issues**, and writes naming no repository. Other
+writes carry your token, so **Read + issues** doesn't stop code changes through
+GitHub's API: your token's own scope is the only limit there, and a
+fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
 token is stored. The row says which one agents act as now and whether that
 credential is missing. Only the profile's owner can change it. When a
@@ -198,28 +306,33 @@ shows why under that secret.
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
 small or too large, such as a 4K display under WSL. **Themes.** Settings ›
-Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
+Appearance groups themes into dark and light previews. It includes the two
+defaults, twelve popular themes (Dracula, One Dark,
 Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
 your own. Click one to use it everywhere at once. **Customize…** copies the
-chosen theme into a JSON file of your own and opens it in the editor, where
+chosen theme into a JSON file of your own and opens it in the editor (for your
+own themes, **Edit JSON** opens it in the editor), where
 you can change any colour, the interface and terminal fonts, type sizes and
-spacing; Command-S (Control-S on Linux) saves and applies it, and the editor
-shows a mistake, marking its line when it can. When VS Code is installed,
-**Import "…" from VS Code** brings in the colour theme you use there in one
-click; **Import VS Code theme file…** does the same for any colour theme file
-you choose. Your themes are files in `agent-interface/themes/` beside the
+spacing; Command-S (Control-S on Linux) saves and applies it, **Revert**
+restores the editor's last saved text, and the editor
+shows a mistake, marking its line when it can. Choose **Import → From VS Code**
+to bring in the active theme when the app can find it, or **Import → VS Code
+theme file…** to choose a file. Your themes are files in `agent-interface/themes/` beside the
 settings file; [Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their
 colours remain from the previous theme, finish the current work and restart
 that program when convenient; changing the app theme does not restart running
 sessions. In **Settings → Shortcuts**, commands are grouped by Workspaces, Tabs
 and Panes, with separate Navigation, Terminal and Application groups. Click
-**Change** beside a shortcut and press the new keys. Changes apply and save
-immediately; Escape or **Cancel** stops editing. A conflict is shown beside
-the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
+a shortcut's keys and press the new ones. Changes apply and save
+immediately; Escape or a second click stops editing. A conflict is shown beside
+the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
+at the bottom resets them all. Dimmed rows (**Fixed** on hover) cannot be changed in this editor. If a new
 Close or Detach default conflicts with a saved shortcut after an upgrade, your
 saved shortcut wins; the new command shows **Not assigned** until you choose
-keys for it.
+keys for it. **Settings → Agents** holds the **Show agents in the panel**
+toggle (the same library setting as the **Agents** switch in the status row) and a
+legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
 **Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
@@ -264,26 +377,51 @@ retain their own tmux lifetime policy. In a profile's workspace, closing a pane 
 tab ends the shell the profile opened for each pane, and asks first while a command
 is still running in one.
 
-Policies lists the whole policy library by whom each policy is given to: the
-policies for every agent, for a role, for the agents of a swarm and for a tag,
-then the amendments, those given to no one, and last the base brief every
-agent's policies are placed in. A policy given in several ways is listed under each and
-says the others. An amendment is not a policy: it is a short text added after
+Policies lists the whole policy library, each policy once with every scope it
+is given to on its row: **Universal** (every agent or every agent outside a
+swarm, whatever else it names, or more than one role with no tag), **Core
+roles** (one role with no tag, with or without swarm agents), **Swarms** (swarm
+agents only) and **Coding & domains** (a tag, with any role or swarm scope),
+then the amendments,
+those given to no one, and last the base brief every agent's policies are placed
+in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `backbone templates amend`.
-Opening a policy or an amendment reads its text. Opening the base brief shows its own words
-with the place where an agent's policies go marked between them; a base brief
-with no words of its own says so on its row, and opened, that an agent's brief
-is then its policies alone. Tags
+Opening a policy or an amendment reads its text. An opened policy of your own
+has **Delete**: once you confirm, it is given to no one and leaves the list,
+and its earlier versions stay readable. A built-in policy whose text you
+changed has **Restore default** instead, which brings back Agent Backbone's
+text.
+A built-in policy still at its default has neither. Opening the base brief shows its own words
+with the place where an agent's policies go marked between them. A tag's pill
+says how many agents carry it. In an agent's Policies section, a base brief with
+no words of its own says so when opened: that agent's brief is then its policies
+alone. Tags
 shows what `all` and each tag bring, and an agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
 
+Other **Configure & monitor** views show the rest of a profile's state in
+a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
+profiles) machine, where an offline row offers **Resume** and **Start** while
+other states offer **Restart** and **Stop**, and Option-click (Alt-click on
+Linux) opens a registered agent's card beside the pane;
+**Activity** shows a timeline of the last hour above recent deliveries and
+events, filtered by **All**, **Deliveries**, **GitHub** or **Held or
+expired**; **Usage** summarizes recorded token counts by agent,
+model or CLI and expands a row to show its session totals; **Skills** lists the
+shared skill catalog plus repository and user-level skills sampled from agent
+previews (up to 32 agents; plugin skills are not listed), opens shared skills
+that have a provider snapshot in the reader, and offers **Add skill…**;
+**Tags** shows what `all` and each tag deliver, with a list of the agents
+carrying a tag; and **Agent** opens one agent's card with its status,
+background runs, connections, skills, next-start policies and usage.
+
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
-workspace window can be seen (a Settings window does not count). Team, Activity
+workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
@@ -297,7 +435,8 @@ When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads its record lists only while one of them shows, not under Sheets, Plans
-or Interactions, and reads again at once when you return to them.
+or Interactions, and reads again at once when you return to them. It reopens
+on the section it last showed, such as Sheets, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -316,7 +455,9 @@ polled observations, so changes appear after the next successful response.
 
 ## Organize workspaces and tabs
 
-Open the workspace menu by clicking or right-clicking the workspace block.
+Open the workspace menu by clicking the workspace block, which drops it below
+the block, or by right-clicking it, which opens it where you clicked. Opening
+Settings closes any menu, Jump or New workspace popover that is open.
 Choose **New workspace**, or press Command-Shift-N, and enter a name. Enter
 saves it; Escape cancels. New workspaces have no tabs or shells.
 Choose **Delete** to remove an empty workspace; the last workspace and
@@ -337,21 +478,28 @@ keeps running in tmux. Ordinary shells become
 shells of the profile; the shells they showed keep running, and the app says
 how to list them when their panes close.
 
-Click **+** under the pinned tabs or press Command-T to add an empty tab.
-Command-D splits right; Command-Shift-D splits below.
+Click **+** under the pinned tabs or press Command-T for a new tab.
+Command-D splits right; Command-Shift-D splits below. Each opens the finder in a
+tab or pane that is not made yet: the panel ends with a dashed **New tab ·
+choosing** row, or a dashed pane stands beside the one you were in. Choosing
+makes the tab or pane and opens your choice in it. Escape with nothing typed,
+Close pane, or going to another tab or pane drops it and leaves your tabs as they were.
+A workspace without tabs shows its first tab's finder straight away: press
+Enter for a terminal.
 Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
 selection stays where it was.
-The existing pane remains intact and the new pane asks what it should run,
-with one prompt over one list. Enter alone opens a terminal, the first row.
+The finder, in a new tab or pane and in any empty pane, is one prompt over one
+list on a card. Enter alone opens a terminal, the first row.
 Type to search everything the pane can open at once: a view, an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five rows of a kind (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
-the prompt. The end of the prompt says what Enter will do. Nothing is created
+the prompt; with nothing typed it drops a new tab or pane, as the card's last
+key says. The end of the prompt says what Enter will do. Nothing is created
 until you choose. New tabs
 use the launch directory, or your home folder when the app was opened from the
 Dock or Finder; splits inherit the ordinary shell’s remembered directory.
@@ -362,7 +510,7 @@ Drag the divider between native panes to adjust their relative sizes. Release
 saves the ratio; Escape or switching to another window during a drag cancels it.
 This declares the native viewport's size to tmux. Its `window-size` policy
 can change the shared window geometry seen by other clients. A changed tab or
-split tree cancels the gesture. Save errors offer the usual Retry or Discard.
+split tree cancels the gesture. Save errors offer **Retry saving** or **Discard**.
 
 To rearrange panes within a tab, drag a pane by its header. The pane comes
 with the pointer, and the other panes rearrange as you move to show where it
@@ -375,27 +523,28 @@ sidebar. The tab opens with the pane at its right, and you place it there in
 the same way; a release anywhere leaves it in that tab, and Escape takes it
 back. The last pane of a tab stays in it. Restore an
 expanded pane before rearranging it. Terminal headers must be set to Always
-or On hover in Settings. Saving uses the same Retry and Discard controls.
+or On hover in Settings. Saving uses the same **Retry saving** and **Discard** controls.
 
 ## Open a shell or attach a session
 
-Choose **Open terminal** in an empty pane or tab options to start its
+Choose **Open terminal** in an empty pane (or in tab options, in a workspace
+without a profile) to start its
 login shell, or reuse it if already running. The pane is saved before its shell
-starts; a save error offers Retry or Discard. The new shell uses its saved directory
+starts; a save error offers **Retry saving** or **Discard**. The new shell uses its saved directory
 and the creating window's allowed environment. Existing shells retain their process
 and environment. Navigating away before saving finishes cancels pending startup;
 choose Open terminal again when returning. Exited shells retain their output and
 are not restarted by this action.
 
 In a zsh, bash or fish terminal of a workspace without a profile, typing
-`claude`, `codex` or `agy` first asks
+`claude`, `codex`, `opencode` or `agy` first asks
 whether to start an Agent Backbone agent instead, since a session started by hand has
 no Agent Backbone skills, policies or messaging. Press Enter (or Y) and give the
 agent a name, by default the folder's, to start it with `backbone agent start`
 in that folder; it starts in the background, without the arguments you typed,
 and appears among the agents. Answer n to run the program as typed. Shells
 started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Backbone are
-never asked, and a `claude`, `codex` or `agy` function of your own is kept.
+never asked, and a `claude`, `codex`, `opencode` or `agy` function of your own is kept.
 
 Ordinary shells use the library's persistent tmux shell server; attachments use
 their saved source socket, or the source resolved from the launch environment.
@@ -433,8 +582,9 @@ chosen again. Confirmation saves before replacing the terminal. Empty panes keep
 their identity and saved directory when filled. Replacing an ordinary terminal
 leaves its shell on the library server. Saves refresh the current tab’s nonempty
 ordinary-shell directories, including parked shells, without copying external
-session directories. Failed reads retain saved paths. Return to shell in tab options restores the existing ordinary shell
-after saving; choose Open terminal if that shell is absent. The chooser lists tmux sessions
+session directories. Failed reads retain saved paths. In a workspace without a
+profile, **Return to shell** in tab options restores the existing ordinary shell
+after saving; choose **Open terminal** if that shell is absent. The chooser lists tmux sessions
 without optional agent metadata. In a profile's workspace it leaves out run views,
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
@@ -542,38 +692,44 @@ minutes. Then, on this machine, choose **Settings → Profiles → Join a profil
 It lists the profiles open for joining on the local network; **Look again**
 searches again.
 
-Choose the profile. Both machines then show the same six-digit number. Check
-that a machine of the profile shows this number for this machine, then choose
-**The numbers match**. The owner approves the request on a machine of the
-profile after comparing the number there too. Nothing joins until both sides
-have checked it.
+Choose the profile. This machine then shows its fingerprint, which starts with
+`SHA256:`, and waits for approval. On a machine of the profile, check that the
+request shows the same fingerprint before approving it. Nothing joins until it
+is approved there.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
-**Back**, gives a join in progress up. Adding a machine needs Pro on the
-profile's home, and a machine that serves a profile already needs Pro to join
-another.
+**Back**, gives a join in progress up, as closing Settings with its close
+button or closing the window does. Esc or a click outside Settings leaves a
+join in progress alone. Adding a machine needs Pro on the
+profile's home: when the home has none, the page lists the steps to take there
+and offers **Check again**, keeping a join code you used. A machine that serves
+a profile already needs Pro to join another, and the page shows the Pro card;
+the join goes on once you are signed in.
 
 ### Approve a machine that asks to join
 
-While a machine asks to join the profile of the current workspace, the sidebar
-shows a **JOIN REQUESTS** section above **CONNECTIONS**, and the workspace's
-slot is marked as needing you. Each request names the machine, the time it
-lapses and its six-digit number. Check that the asking machine shows the same
-number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
-profile shows the request, and it goes away on all of them once it is answered,
-lapses or the machine gives it up. The section then says briefly how it ended,
-unless the app was out of touch with Agent Backbone at the time.
-The oldest two requests show at a time, with a count of the rest. Agent
-Backbone shows join requests only to an app you opened yourself, not one
-started from an agent's terminal; such an app says so instead.
+While a machine asks to join a workspace's profile, the workspace's slot in
+the sidebar is marked as needing you, and **Waiting on You** lists the request
+above the decisions. Each request names the machine, the time it lapses, its
+fingerprint (`SHA256:` and groups of four characters) and, when an agent
+started the join, that agent. Check that the asking machine shows the same
+fingerprint, then choose **Approve**, or **Deny** to refuse it. A request this
+app may not answer says that only an approver with the Machines capability
+can, and has no buttons. Every machine of the profile shows the request, and it
+goes away on all of them once it is answered, lapses or the machine gives it
+up. Waiting on You then says briefly how it ended, unless the app was out of
+touch with Agent Backbone at the time. Agent Backbone lists join requests to
+the owner and the profile's agents, and only the owner or an agent with the
+Machines capability may answer them. If it refuses this app the list, Waiting
+on You says so instead.
 
 On another network, use a join code instead. On a machine of the profile,
 choose **Get a join code** under **Machines** and copy the code; it works once,
 for 15 minutes, and also opens the profile for joining on that machine's
 network for as long. On this machine, choose **Join with a code** on the **Join
 a profile** page, enter the code and choose **Join**. The code approves the
-join, so there is no number to compare. The **Machines** section also lists
+join, so there is no fingerprint to compare. The **Machines** section also lists
 the profile's machines, which is home and whether each is online;
 **Refresh** reads them again.
 
@@ -653,21 +809,77 @@ header says **Couldn't close it**, and pointing at that gives the reason. When t
 **Connections** shows a profile's links with other Agent Backbone profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
 by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
-section lists each connection and request by name with what waits on you.
-Clicking one shows it in the workspace's Connections pane; with none open,
+section lists connections and requests by name with what waits on you.
+When a profile is connected, earlier ended requests and connections for
+the same ID stay in the pane under **Ended**. Pending requests and reviews
+remain in the sidebar.
+Clicking one opens it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
-pane you are in, and Option-click opens it in a new tab instead. It shows
-this profile's connection ID with **Copy ID**, **Connect a profile** to send a
-request, incoming and outgoing requests to accept or decline, and a review gate
-for each direction of a connection.
+pane you are in, and Option-click opens it in a new tab instead.
 
-A connection the relay stopped knowing, because it went unused too long or the
-relay changed, ends by itself: its thread says **The relay forgot this
-connection**, the section marks it **ended**, and the pane shows Agent
-Backbone's note on what to do. Nothing reconnects by itself. **Connect
-again…** opens **Connect a profile** with that profile's ID filled in, for you
-to send. Messages that never reached the relay say **Not sent**, and those
-that may have reached it **Delivery outcome unknown**.
+Unnamed sidebar rows show a link icon and the first and last four characters
+of the ID. Double-click a connected profile or a pending request you sent
+to rename it right in the sidebar. You can also right-click the row or click
+**⋯** and choose **Rename…**. Press Enter to save or Escape to cancel.
+If saving fails, the field keeps your text and shows the reason. Choose
+**Try again** to retry the save. If the name changed elsewhere, press
+Escape and reopen **Rename…** to edit the current name instead.
+The same menu lets you copy the full connection ID. For a connected profile,
+**Disconnect…** opens a confirmation in the pane.
+
+The pane opens on a list of every connection and request, grouped as **Needs
+you** (a request to answer, or messages waiting for your review), **Connected**,
+**Waiting for them** and **Ended**; a group with nothing in it is left out.
+Each row says where it stands and when, such as **Request sent today 01:26 ·
+expires in 6 days**, **Connected · last message 10:15** or **They disconnected ·
+3 December**, or how many messages wait for review. A request that hasn't
+reached the other profile yet says **Sending request** or **Not delivered yet**;
+its page says why and when Agent Backbone tries again. A row shows the name
+you gave that profile, else the name it gives itself, else **Unnamed profile**
+with the start and end of its connection ID. From five rows on, **All** and
+**Needs you** narrow the list and **Filter connections** searches names and
+connection IDs. Up and Down move through the rows and Enter opens one; a row's
+**More** menu copies its connection ID and offers **Rename…**, **Open request**,
+**Decline**, **Withdraw request…**, **Disconnect…**, **Connect again…** or
+**Remove from list…** as its state allows. **Copy my ID** copies this profile's
+connection ID to send to someone.
+
+**Rename…** turns the name into a field where it is: Enter saves, Escape
+cancels, and an empty field shows the profile's own name again. Only you see
+this name. The other profile keeps its own. If you rename the same profile
+in another window, the Connections pane shows the latest name when it
+refreshes, even if you switched tabs while saving.
+
+**Connect a profile** opens a popover to paste another profile's ID. It is
+checked as you type, an optional name gives the profile a name in your list,
+and **Send request** sends it; the popover then closes and
+the new request waits under **Waiting for them**. A profile you already asked,
+are connected with, or that already asked you is shown with **Show request**,
+**Open** and its name, or **Review their request** in place of asking again. A request that
+wasn't sent says why and keeps what you entered, with **Try again**.
+
+An opened row is a page: its bar leads back to **Connections** (or Escape)
+and says where it sits in its group, and `[` and `]` step to the previous and
+next row. A request you sent shows its steps, when it was sent and when it
+expires, with **Withdraw request**, which asks first: once withdrawn, they can
+no longer accept it. One sent to you shows the profile's connection ID to
+check, an optional name for your list, and **Accept** and **Decline**.
+A connection shows its thread and a review gate for each direction, set to
+**Review** or **Auto**; **Disconnect…** in its **More** menu asks first, and
+**Stay connected** keeps it. A message longer than four lines shows its first
+four with **Show more**.
+
+A connection that ended by itself, because it went unused too long or its
+relay changed, says **This connection is no longer active**, and the list
+puts it under **Ended**. Nothing reconnects by itself. **Connect again…** opens
+**Connect a profile** with that profile's ID filled in, for you to send.
+Messages that never reached the relay say **Not sent**, and those that may
+have reached it **Delivery outcome unknown**.
+
+A request that was declined, expired or withdrawn, and a connection once it
+shows **Disconnected** or **Ended**, can be taken off the list with **Remove
+from list…**, which asks first. A connection goes with its messages and history; Documents and Sheets you kept
+from it stay. Nothing changes for the other profile.
 
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such
@@ -685,7 +897,9 @@ sheet…** asks which of your agents owns the new Sheet (Escape or **Cancel**
 closes the list). The card then says it is one of your Documents or Sheets,
 and **Open document** or **Open sheet** opens it in a Workspace pane beside
 Connections. That Document's or Sheet's bar says **From** and the name the connection
-had when you kept it, or **From a connected profile** when it had none. If
+had when you kept it, or **From a connected profile** when it had none. A
+kept Document runs none of its own scripts, and its Git diffs and code excerpts
+are not looked up in your checkouts. If
 Agent Backbone can't keep it, the pane says why: it has no room for another
 Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that
@@ -693,89 +907,227 @@ has passed.
 
 To share a Document or Sheet, open it and choose **Share** in its bar, then
 the connected profile to send it to. The revision you are reading is the one
-sent, at most 2 MB. The bar then says it was shared and waits for their
+sent, at most 2 MiB. The bar then says it was shared and waits for their
 review, or why it wasn't, in Agent Backbone's words: too large, its title
 can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
-and never makes a second share. **Share** shows only where the profile has
-Connections; with no profile connected its menu says so. Escape closes the menu.
+and never makes a second share. **Share** shows where the profile has
+Connections; with no profile connected its menu says so. Without Pro it shows
+too: its menu offers **Share with a profile**, which opens the Pro card beside
+it, and once you are signed in, **Connect a profile** if none is connected yet. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
-records that change nothing. Delivering messages between profiles needs a later
-Agent Backbone release.
+records that change nothing until **Exit preview**. While Agent Backbone isn't
+sending updates, the pane says so at its foot and sending waits until it
+answers.
 
 ## Access and named browsers
 
-**Access** shows what each agent in a profile may reach, who it answers to,
-and what it has asked for. Open it from Jump (type `access` or `browsers`) or
+**Access** shows what each agent in a profile may reach and who it answers
+to. Open it from Jump (type `access` or `browsers`) or
 in an empty pane, by typing its name or under **Configure & monitor**. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
-between **Agents**, **Requests** (with how many wait) and **Browsers**.
+between **Agents** and **Browsers**.
 
-Under **MAIN AGENTS**, agents that are asking for something come first, then
-those running, so neither is folded away under **Show N more agents**. Choose an agent to see and change its role, place,
-confinement, GitHub repositories, browsers, folders and secrets. Its
-**BROWSERS** section lists the browser requests it is waiting on, with
-**Review**, or **Make it** when the browser asked for doesn't exist yet on this
-computer, and a switch for each named browser. A named browser is a Chrome profile of its
-own that you sign in to once; an agent given it opens those sites signed in,
-in tabs of its own, and never sees a password. Make one under **Browsers**
-with **New browser**.
+The agent list, under a find field, shows one line per agent, grouped with
+counts under **ORCHESTRATORS**, **COORDINATORS**,
+**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
+with an unrecognized role, or swarm agents with neither a usable swarm tag nor
+a matching swarm membership entry appear under **MAIN AGENTS**
+so none are hidden). Under **MAIN AGENTS**, agents
+that are running come first, so none of them is folded away under **and N
+more**. Choose an agent to see its access as one row per kind: **Runs**,
+**GitHub**, **Folders**, **Browsers**, **Secrets**, **Other** (only when it
+holds grants this version can't change), **Manages** and **Role**, each saying
+what it holds in one line. Click a row to open its controls in place, closing
+the one open before. Role and **Answers to**
+are offered for change only while the agents read is fresh, and **Answers to**
+requires a role first. Machine badges
+throughout Access use the machine name or ID reported by Agent Backbone rather
+than assuming the local host.
 
-The agent's **GITHUB** section starts with **Acts as** once the profile has a
+**Role** changes its role (including **Reviewer**) and place. Choosing a role
+first shows what an agent of that role manages and the capabilities it starts
+with; **Make it ROLE** confirms it.
+
+The rows from **Runs** to **Secrets** are what the agent itself may reach:
+
+- **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
+  grants; **Unsandboxed** runs it without OS confinement. Choosing the other
+  mode first checks what switching does: it lists why it can't switch, or says
+  when switching starts a fresh CLI session or turns **Skip prompts** off,
+  with Agent Backbone's warning, before **Switch to MODE** confirms it.
+  **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
+  Agent Backbone), lets its CLI run commands
+  without asking for permission; a warning below it says that, with it on,
+  neither OS confinement nor permission prompts protect the machine it runs on.
+- **GitHub**: who it acts as, and its repositories at **Read**, **Read +
+  issues** or **Write**. **Read + issues** is chosen first when adding one,
+  as recommended for collaboration, and a granted repository moves to
+  another level in one click. When the agent reaches more on it through its
+  role, as its own repository or through profile-wide reach, the row says so
+  beside the grant's level.
+- **Browsers**, **Folders** and **Secrets** (with Docker): a folder is granted
+  **Read**, **Write**, or **External, read-only** (root-owner-only) for one
+  outside the profile's Dedicated Workspace Root; no agent has authority
+  outside a Dedicated Workspace Root. **Add a secret** takes a name, a value and the
+  machine it is kept on; if one of that name exists there, **Replace** offers
+  to overwrite it. The value is never kept after it is sent: a failed add
+  keeps the name and machine and asks for the value again. **Grant an
+  existing secret** lists the variables and files other agents hold with a
+  recorded machine ID that this agent does not already hold, with their
+  machines, and gives the chosen one to this agent without its value being
+  typed again.
+
+Each grant shows its status badge: **Active in launch**, **Configured (next
+launch)** (for launch-carried grants such as folders, secrets and Docker,
+recorded and enforced from the agent's next launch when the agent is offline or
+the grant was added after its current launch started), **Path missing**,
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Backbone can't complete at once shows
+**Revocation pending** with its reason, and one it hasn't said is done shows
+**Revocation not confirmed yet**.
+
+**Manages** is what the agent may do for others:
+whether it manages no agents, a team of named agents (added and removed
+there), or the whole profile, and the eleven capabilities, each with Agent
+Backbone's sentence on what it lets this agent do. A capability can be switched
+only once that sentence has been read.
+
+**Bulk edit**, in the agent list's toolbar of the Access pane (not the quick
+view, which also leaves out the filter chips), makes one change to several agents:
+choose them in the list, then add a repository, folder or Docker grant, revoke
+one grant or, chosen as such, every grant of a kind, or set a capability.
+**Apply** shows each agent's result, and lists any chosen agent it was not
+sent to, with why. Agents this version can't change can't be chosen.
+
+Its **Browsers** row has a switch for each named browser. A named browser is a separate
+Chrome profile that you sign in to once; an agent holding a browser can act in
+its signed-in sessions. Make one under **Browsers** with **New browser**.
+
+**Browsers** is one column of cards, one per browser, each naming its sites
+and who is using it now (**Take it back** ends an agent's hold and closes its
+tabs at once; on the open card, **Watch** shows while it runs on this machine
+with a supported DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+Only one agent drives a browser at a time. Click a card to open it in place,
+closing the one open before; click it again to close it. An open card shows
+**SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
+another site**), **AGENTS** (who may use it, with **Let an agent use it**),
+**GIVEN OUT BY** (the agents with the profile-wide **Named browsers**
+capability, with **Let an agent give named browsers out**), **LIMITS**
+(**Keep agents on these sites**, and **Stop before the last button**, which
+asks the agent's browser tool to wait for you before posting, sending or
+paying), **RECENT USE**, and **Remove browser**, which asks before it signs
+out and deletes that Chrome. If another window or client changed a browser's
+limits after its card was drawn, a switch there is not made: the card shows
+the limits as they are now and says so, and you switch again if you still
+want to.
+
+**New browser** adds a card at the top: name it, say where it opens and
+**Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
+(**Show the window** brings it back), choose the agents that may use it and
+whether to keep them on its sites, and **Save browser**. **Discard** signs out
+and deletes that Chrome, and a browser left signing in offers **Finish signing
+in** on its card later.
+
+The agent's **GitHub** row starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
-**You** set this agent apart from it. Only you, or the top orchestrator for an
-agent below it, can change it; an agent never sets its own, and agents below it
-don't inherit it.
+**You** set this agent apart from it. Agent Backbone enforces who may change it
+and shows its refusal if a change isn't allowed; agents below it don't inherit
+an override.
+
+When a form submission fails — adding a grant or secret, a bulk edit,
+creating, saving or cancelling a new browser, adding a browser user or giver,
+or confirming a browser deletion — the form or selection stays intact with the
+refusal shown inline (and open repository and folder drafts are preserved
+across navigation until confirmed or cancelled). Refusals say why in plain
+words: which capability is missing, that the agent is outside the scope, that
+an agent can't change its own access or manage one of its own role or above,
+that only the profile's owner can change it,
+that a folder is outside the Dedicated Workspace Root, that a machine is
+unreachable or gone, or that the agent changed underneath the edit, with what
+changed; the agent is then shown as it is now. If Agent Backbone reports an access record of an unsupported schema version,
+with an unknown confinement mode, or missing required fields or capabilities,
+Access displays the whole record read-only rather than hiding it or letting you
+overwrite it. An unrecognized role, scope, repository reach, extra capability,
+grant, status, access level or GitHub identity locks only the affected control,
+row or section read-only (with unrecognized grants, and browser grants not in
+the currently read browsers list, listed under **Other**). If an
+access-record read returns an unreadable success reply or wrong-agent reply, or
+an access-record or bulk change returns an unreadable success reply,
+wrong-agent reply, omitted bulk result or uncertain (`outcome_unknown` /
+`internal`) refusal, Access keeps the affected agent read-only until a fresh
+read replaces it (an HTTP refusal with an unreadable error body reports its
+status without locking the record).
 
 ## Pro
 
 Without signing up, one profile on one machine has every feature but
 Connections. Pro adds more profiles on a machine, more machines in a profile,
-and Connections with other people's profiles. Signing up needs only an email
-and gives a month of Pro free.
+and sharing and Connections with other people's profiles. Pro starts with a
+7-day free trial; Founding Members who start by December 31, 2026 get one
+month. No credit card is needed.
 Agent Backbone keeps the licence and decides what is allowed; Agent Interface
-shows the plan and asks Agent Backbone to sign up.
+shows the plan and asks Agent Backbone to sign in.
 
-**Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
-allows, when it ends and the account's email. To sign up, choose **Sign up**,
-type your email and choose **Send code**, then type the 6-digit code from the
-email and choose **Verify**. Until Pro sign-up opens, Agent Backbone answers
-that it isn't open yet, and the page says so. The code works for 10 minutes; **New code** goes
-back to the email to send another. Sign-up sends the terms version you accepted and when. **Forget
-this account**, chosen twice, deletes the account and removes Pro from this
-machine.
+**Settings → Pro** shows the plan (Free, Pro Trial, Pro or Owner), what it
+allows next to what Pro adds, when it ends and the account's email. On Free it
+offers **Start free trial**, or **Claim your free month** while the Founding
+Member offer is open, and **Sign in** for an account that already has Pro; in
+Pro's last days and after it ends the button reads **Keep Pro** or **Renew
+Pro**. The website opens in your browser, and the app waits while you finish
+there, then shows your plan. **Open browser again** reopens the website, and
+**Cancel** stops signing in. If the browser can't hand the sign-in back, the
+website shows a one-time code: choose **Paste a one-time code**, paste it and
+choose **Verify**. If signing in fails or times out, the app says why and
+offers **Try again**. Until Pro sign-up opens, the page says so and offers
+**Check again**. **Forget this account**, confirmed with **Forget account**,
+takes the account off this machine, which goes back to Free; Pro stays with
+your account, and nothing is deleted.
 
-When Agent Backbone refuses a new profile for want of Pro, **New profile** says
-so and its button becomes **Sign up for Pro**, which opens Settings → Pro;
-afterwards, **Continue** asks again. Other actions Agent Backbone refuses for
-want of Pro, such as a Connections request, say which feature needs Pro and to
-sign up in Settings → Pro. In Pro's last 7 days a quiet banner in
-each workspace window says when it ends; **×** hides it.
+A **Pro** tag marks the places Pro adds to: the Connections header, **New
+profile** in the profile picker and Settings → Profiles, a profile's
+**Machines**, and **Share with a profile** in a Document's or Sheet's
+**Share** menu. Reaching one without Pro opens a Pro card in that place, not a
+refusal: it says what Pro adds, with the same start button, **Sign in** and
+**Not now**. What you were doing is held while you sign in, such as a
+connection request, a new profile's name, a join code or the Document to
+share, and goes on by itself once Pro is on. Signing in carries on if you
+close the card; the place you left then waits for one click to go on.
+
+In Pro's last 7 days a banner in each workspace window says when it ends, with
+**Keep Pro** and **Plan details**. **Keep Pro** signs in right in the banner,
+which says "Pro continues" for a few seconds once it's done; **×** hides the
+banner until the days left change. When Pro ends while the app is open, or on
+the day it ends, the banner says so, with **Renew Pro** and **See what's
+locked**, which opens Settings → Profiles. When Pro comes back, it says how
+many profiles are unlocked. In a narrow window the banner keeps a shorter
+sentence and its button.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
-**Locked · Pro** in Settings → Profiles and in the profile picker. Machine links
-stop, and Connections stop. Nothing is deleted, and signing up again unlocks
-them.
+**Locked** in Settings → Profiles, under a **Renew Pro** card, and in the
+profile picker, where choosing one opens its card with **Renew Pro** and an
+action that uses your main profile instead. Machine links stop, and Connections
+stop. Nothing is deleted, and renewing unlocks them.
 
 ## Rename and save changes
 
 Changes saved to the library elsewhere refresh automatically. Double-click the workspace
 name or the active tab's name to rename it. An inactive tab must first be selected.
 Command-R renames the active tab; Command-Shift-R renames the workspace.
-Right-clicking any tab opens options to rename it, pin or unpin it, move its
+Right-clicking any tab opens options to rename it, pin or unpin it, attach
+another session to its focused pane when that pane is occupied, move its
 complete layout to another workspace or close it; drag a tab to reorder it. Workspace options also offer
 **Rename**. A tab changed by another window must have its options
 opened again before editing it.
 
 The original name starts selected; Enter saves it, Escape or
 clicking elsewhere cancels, and Ctrl-U clears the field. Names are limited to 80
-characters. A failed save retains the edit and offers **Retry saving changes** or
-**Discard unsaved changes**. Discard restores the last shared arrangement and
+characters. A failed save retains the edit and offers **Retry saving** or
+**Discard**. Discard restores the last shared arrangement and
 resumes polling with surviving local navigation. Panes that remain displayed keep
 their connections.
 A conflicting peer edit refreshes the saved arrangement and asks you to repeat
@@ -791,7 +1143,7 @@ The list follows tmux within a few seconds of a change. Custom tmux
 prefix bindings, terminal input methods
 and key-release events are not yet wired into the product UI.
 
-## Read answers and interactive artifacts
+## Read answers and documents
 
 In a workspace with a profile, choose a workspace view in an empty pane to read
 what Agent Backbone keeps for you. A bar at the top of every workspace view
@@ -826,9 +1178,7 @@ says so and **Read the correction** opens the correction itself. A wide table sc
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this
-computer; nothing leaves Agent Backbone. Pins and marks kept by an earlier
-version stay with their answers, unless Agent Backbone has begun numbering
-its answers again since. A correction whose first answer cannot be read yet
+computer; nothing leaves Agent Backbone. A correction whose first answer cannot be read yet
 cannot be pinned or archived until it can. Up and Down move through the list, P
 pins or unpins and E archives. The list reads the newest 500 answers; **Older
 responses** reads further back.
@@ -836,8 +1186,10 @@ responses** reads further back.
 ### Waiting on You
 
 **Waiting on You** holds the decisions your orchestrators put to you, oldest
-first, as one queue. Each card says who asks and what it is about, the
-question and a short outline, and the options; the recommended one says so.
+first, as one queue, under any machines asking to join the profile (see
+[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join)).
+Each card says who asks and what it is about, the question and a short
+outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan
@@ -871,15 +1223,20 @@ put to you, what happened next, and its trace: the links the agent had when it
 asked. Escape closes the agent list or the open decision first. An answer
 cannot be edited; to change your mind, tell the agent.
 
+### Documents
+
 **Documents** shows lasting rich documents stored by Agent Backbone: pinned
 documents as cards at the top, and every other document in one table, the
 newest revision of each, newest first. A document's summary, when its author
 gave one, shows under its title on a card and after it in the table. Type in
 **Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
-**New or updated** for what you have not opened since it changed. Choose a
+**New or updated** for what you have not opened since it changed. Choose **Add
+document…** to upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from
+this computer; the title is the first 240 characters of the filename without its
+extension. Choose a
 column heading to sort by it; choose it again to reverse, and a third time to
 return to newest first. The list holds the newest 500 documents; **Older
-documents** shows the next 500. Open a document and choose **More from** its author to
+documents** and **Newer documents** step through pages of up to 500. Open a document and choose **More from** its author to
 follow that stable author even after an agent is renamed or removed. A document
 an agent publishes appears within a few seconds, without leaving the list.
 
@@ -888,14 +1245,15 @@ archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
 goes to the search; Escape there returns to the list. In a narrow pane the
 table leaves out its author column. A pinned card stays at the top until you unpin it, and
 follows the document through its revisions. Archiving a document takes it out
-of the list at once; choose **Undo**, or press **⌘Z** (Ctrl+Z on Linux), to
-bring it back. **N archived** shows what you archived, each with **Restore**.
+of the list at once; choose **Undo**, or press **⌘Z** (Ctrl-Z on Linux), to
+bring it back (Undo stays for 10 seconds or until you open a document). **N archived** shows what you archived, each with **Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
-you open the document. Until then it says **Not opened yet**. When the
+you open the document. Until then it says **Not opened yet** (or **No picture
+of this page yet** if it was opened without one being saved). When the
 document has been corrected since, the card keeps the picture and marks it
 **Picture of the version you last opened**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
@@ -903,34 +1261,42 @@ the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
 An open Document, or a Response opened from a link, has a
-conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
-as a card beside the record; choose the card's minimize button, or press **C**
-or Esc in the message field, to close it again, keeping the draft. Enter sends
+conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
+as a card lifted beside the record, headed with who it is with and what it is
+about; choose **Chat** again, the card's minimize button, press **C**
+outside the message field, or press Esc in the message field, to close it again, keeping the draft. Enter sends
 (as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
 its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
 sent**: with Agent Backbone's reason when it keeps the conversation, otherwise with
 "Agent Backbone refused this feedback. Your text is kept here." Each message includes a
-reference to the exact record being read, and the app checks that the author
-is still registered before sending. A message shows **Sending…** until Agent
+reference to the exact record being read. In a stored conversation, if no
+active responsible agent is named (for example, after an author retires), the
+composer lets you pick an active recipient; one-way feedback checks that the
+author is still registered before sending. A message shows **Sending…** until Agent
 Backbone answers, then the time it was sent; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field.
 When Agent Backbone knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
-revisions, in order, with a **new** divider before what arrived since you last
+revisions, in order, with an **N new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
-closed, when its pill counts what is new. **Earlier messages** loads older
-ones. Retrying a message Agent Backbone did not confirm is safe: it is stored once.
+closed, when **Chat** counts what is new. **Earlier messages** loads older
+ones. In a stored conversation, retrying an unconfirmed message with **Retry
+the same request** is safe (it is stored once, waiting while any earlier
+message's images finish uploading); for unconfirmed one-way feedback, the app
+asks you to check with the author before sending again.
 A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
 In a Document's conversation you can add up to four images to a message, such
 as screenshots: paste them with **⌘V**, either copied image data or copied
-image files, or choose them with the image button beside **Send**. On Linux,
-Ctrl-V pastes copied image data; choose image files with the button. When
+image files, drop image files on the conversation, or choose them with the
+image button beside **Send**. Drop on the conversation itself: on macOS, a file
+let go over the document's page is refused and goes back. On Linux, Ctrl-V pastes copied image data; drop
+image files or choose them with the button. When
 what you copied holds text as well as a picture, ⌘V pastes the text; save the
 picture and choose it with the button instead. Each shows as a thumbnail in the message box until you send it, with
 a button that removes it. PNG, JPEG, GIF and WebP images go as they are, up to
-10 MB each; another image the app can read, such as a TIFF, goes as PNG. A
+10 MiB each; another image the app can read, such as a TIFF, goes as PNG. A
 message still needs text, and **Send** waits while images are being added or
 an earlier message's images are still going up, in any pane showing that
 conversation. Images go up first and the message then names them,
@@ -955,15 +1321,17 @@ its snapshot has been read from the profile, so you can work on it with an
 agent. Agent Backbone names a maintainer only when one has been set; until then,
 choose who to ask from the agents the skill reaches, the conversation's
 participants or the team. Skills kept in a repository or a CLI's own folder,
-the base brief, and policies opened from an agent's brief have no
-conversation.
+the base brief, the setup brief, amendments, and policies opened from an
+agent's brief have no conversation.
 
-Opening a document loads that exact revision. While it is open and in view, the
+Opening a document loads that exact revision. The reader toolbar shows a
+revision stepper (`< rev #N >`) to move between older and newer revisions in
+its chain. While it is open and in view, the
 app checks every three seconds whether a newer revision is published, reading
 only revision metadata; the notice that a newer one is published then offers
 **Open newer revision**, which opens the linked correction, or the newest
 revision when no correction is linked yet. Its refresh button rereads the
-revision and its correction information.
+revision, its correction information and any local Git figures.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -994,6 +1362,26 @@ to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
 block within 1 MiB and use text only. Invalid blocks and blocks beyond the
 reader’s limits retain their original content.
 
+Documents can also embed read-only Git diffs and code excerpts resolved from
+local, non-partial SHA-1 Git checkouts with a matching GitHub `origin` remote
+and the named commits available, starting with saved workspace folders and then
+agent folders (up to 64 candidate folders), with up to 64 pointers per Document,
+up to 100 optional path filters per diff, 4 MiB output per Git command and
+20,000 rendered rows:
+
+```html
+<figure data-backbone-diff="1" data-repo="owner/name"
+        data-base="<40 hex>" data-head="<40 hex>" data-paths='["src/a.rs"]'>
+  <figcaption>optional caption</figcaption>
+</figure>
+<figure data-backbone-code="1" data-repo="owner/name"
+        data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
+```
+
+Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
+commits arrive, the reader's refresh button reads them from Git again;
+unresolved, partial-clone or over-limit figures are left as authored.
+
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
@@ -1003,45 +1391,9 @@ to update the app. Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
-Existing **Artifacts** panes hold agent-created HTML documents in the current
-library and work without Agent Backbone. This legacy view uses the same system renderer as Documents but is no longer
-offered in the new-pane chooser.
-To publish a document, run the installed binary. On macOS it is inside the
-app bundle:
-
-```sh
-"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" \
-  artifact publish report.html --title "Architecture report" --author "worker"
-```
-
-On Linux the installer links it at `~/.local/bin/agent-interface`; the full
-path works even when that folder is not on your `PATH`:
-
-```sh
-"$HOME/.local/bin/agent-interface" \
-  artifact publish report.html --title "Architecture report" --author "worker"
-```
-
-A source build takes the same arguments after
-`cargo run -p agent-interface-app --`. Add
-`--data-dir PATH` to select another library, using the same path as its window.
-Publication prints JSON containing the new document's ID, title, author and
-time. It copies the file, so the source can subsequently move or change.
-The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
-not a verified identity. The open Artifacts list discovers publications within
-its next two-second refresh. Choose a document to open it in that pane.
-
-Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
-Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
-External scripts, styles, images and network requests do not load. Links cannot
-leave the document; downloads, popups, frames and form submissions are disabled.
-The document cannot call terminal commands or the Agent Backbone API. Store any
-results that must survive as part of the published HTML: document state resets
-when it is reloaded, closed or hidden by switching tabs or expanding another
-pane. Publication persists until its local artifact directory is removed.
-
 Documents follow the app’s active light or dark theme. The reader supplies text,
-surface, link and control colours. Authored layout, images, SVG and canvas remain
+surface, link and control colours. Translucent backgrounds keep their opacity
+when the theme changes, including over photos and charts. Authored layout, images, SVG and canvas remain
 intact; graphics should provide readable contrast in both themes. Stored HTML is unchanged. For themed graphics and standalone exports,
 consume these host CSS variables with fallback colours:
 `--ai-background`, `--ai-surface`, `--ai-text`, `--ai-muted`, `--ai-accent` and
@@ -1091,7 +1443,7 @@ Control keys such as Ctrl-C, Ctrl-D and Ctrl-R still reach the terminal.
 | Previous / next workspace | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down |
 | Focus panel / Jump | Ctrl+Shift+B / Ctrl+Shift+K |
 | Select tab / workspace 1–9 | Alt+1–9 / Ctrl+Alt+1–9 |
-| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Close pane / close tab | Ctrl+Shift+W / Ctrl+Alt+Shift+W |
 | Detach pane contents | Ctrl+Shift+X |
 | New window | Ctrl+Shift+N |
@@ -1138,7 +1490,10 @@ until you choose it. Choose a step to read its note and links. A direction or
 work item still in outline says so, and when its steps will be written. Choose a tag such as **Waits on** to open the other agent's
 work, or a decision to open it in Waiting on You. **Look back** shows an
 agent's finished directions, each with its work once opened, and **Older
-finished directions** reads further back. The path in the bar and **Esc** go
+finished directions** reads further back. A link to work under an older
+finished direction reads back through up to 20 more pages of finished
+directions until it finds it, and says so if it is no longer in the plan,
+was not found in those pages while older ones remain, or could not be read. The path in the bar and **Esc** go
 back out one level at a time. On the keyboard, the arrow keys move through
 what is shown (agents, directions, work items or steps) and **Enter** opens
 it.
@@ -1160,7 +1515,7 @@ several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
 Agent Backbone supports discussing it. Choose a message to read it. When Agent
-Backbone supports a discussion for that message, **Discuss** and **Ask about
+Backbone supports a discussion for that message, **Chat** and **Ask about
 this message** open the conversation panel to discuss it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
@@ -1206,8 +1561,8 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes the export menu, then returns from its history
-to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share** or **Export** menu first, then
+returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status

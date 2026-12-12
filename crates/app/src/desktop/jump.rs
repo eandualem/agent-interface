@@ -17,7 +17,7 @@ use ui::AgentState;
 
 /// The open jump popover.
 pub(super) struct Jump {
-    field: Entity<NameField>,
+    pub(super) field: Entity<NameField>,
     query: String,
     index: usize,
     displayed: Vec<Hit>,
@@ -259,7 +259,7 @@ impl Browser {
             let hit = Hit {
                 group: "COMMANDS",
                 label: "Access".into(),
-                meta: "agents, requests and browsers".into(),
+                meta: "agents and browsers".into(),
                 agent: None,
                 target: Target::Access(target),
             };
@@ -329,7 +329,11 @@ impl Browser {
             }
             Target::Agent(target) => self.go_to_agent_target(&target, window, cx),
             Target::Command(action, target) => {
-                self.create_from(action, target.as_ref(), window, cx)
+                let split = match action {
+                    Create::Tab => None,
+                    Create::Split(direction) => Some(direction),
+                };
+                self.begin_draft(split, target.as_ref(), window, cx);
             }
             Target::Connections(target) => {
                 self.open_connections(Some(&target), None, false, window, cx);
@@ -348,11 +352,14 @@ impl Browser {
         let jump = self.jump.as_ref()?;
         let (t, c) = (tokens(), colors());
         let field = jump.field.clone();
-        let index = jump.index;
         let ticket = jump.ticket.clone();
         let scroll = jump.scroll.clone();
         let hits = self.jump_hits();
-        self.jump.as_mut()?.displayed = hits.clone();
+        // The results can shrink under the highlight: keep it on the last.
+        let jump = self.jump.as_mut()?;
+        jump.index = jump.index.min(hits.len().saturating_sub(1));
+        let index = jump.index;
+        jump.displayed = hits.clone();
         let mut list = div()
             .id("jump-results")
             .p(px(t.size.popover_padding))

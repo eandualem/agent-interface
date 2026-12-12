@@ -12,7 +12,7 @@ use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design,
-    earlier_folders, icons, layout_edit, onboarding, pro_banner, profile_join, settings,
+    earlier_folders, icons, layout_edit, notes, onboarding, pro, profile_join, settings,
     settings_window, shortcuts, terms, workspace_profiles, zoom,
 };
 
@@ -71,6 +71,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 // deadline. These workers finish without a foreground update.
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
+                notes::flush();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
                 drop(quit_logging.borrow_mut().take());
@@ -150,7 +151,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 }
             });
             cx.on_action(|_: &Quit, cx| {
-                // Deferred: the action may have come from the Settings window.
+                // Deferred: the action may have come from Settings.
                 // Termination by the system (the Dock's Quit, logging out)
                 // does not pass here and cannot be refused; edits not yet
                 // saved in the theme editor are then lost, as the editor's
@@ -167,7 +168,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 }
                 // Dispatch currently borrows the originating window. Open after it
                 // returns, retaining that window's identity even if focus changes.
-                // With only Settings open, start a window on the default library.
+                // With no workspace window open, start one on the default library.
                 match browser_window(cx) {
                     Some(window) => cx.defer(move |cx| {
                         let _ = window.update(cx, |browser, _, cx| browser.open_another(cx));
@@ -190,6 +191,11 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // A fresh install opens with first run over the window; an explicit
             // library never does.
+            let play_intro = !has_folder_step
+                && directory.is_none()
+                && onboarding::first_run(&preferences)
+                && !preferences.intro_seen
+                && preferences.setup_profile.is_none();
             let deferred_logging = has_folder_step;
             let launch = move |cx: &mut App| {
                 let preferences = settings::Settings::current();
@@ -212,14 +218,14 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
                     return;
                 }
-                pro_banner::start(cx);
+                pro::start(cx);
                 cx.activate(true);
             };
             // Nothing opens or starts until the terms in force are accepted:
             // a fresh install, an upgrade and a changed version all ask once.
             if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(earlier, launch, cx) {
+            } else if let Err(error) = terms::show(earlier, play_intro, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {
@@ -379,6 +385,41 @@ pub(super) fn open_browser(
     )
 }
 
+/// The options every window opens with: centred at `initial`, no smaller
+/// than `min`, titled `title`, with its window controls `controls_y` from the
+/// top. On Linux the app draws the window's decorations itself.
+pub(super) fn window_options(
+    title: &'static str,
+    initial: gpui::Size<gpui::Pixels>,
+    min: gpui::Size<gpui::Pixels>,
+    controls_y: f32,
+    cx: &App,
+) -> WindowOptions {
+    WindowOptions {
+        app_id: Some(APP_ID.into()),
+        // A tiling window manager frames its windows itself where it can.
+        window_decorations: cfg!(target_os = "linux").then_some(
+            if super::window_controls::tiling_window_manager() {
+                gpui::WindowDecorations::Server
+            } else {
+                gpui::WindowDecorations::Client
+            },
+        ),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+        window_min_size: Some(min),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            // The window controls sit in the panel's top strip.
+            appears_transparent: true,
+            traffic_light_position: Some(point(
+                px(design::tokens().size.window_controls_x),
+                px(controls_y),
+            )),
+        }),
+        ..Default::default()
+    }
+}
+
 /// Open a native window. Another window takes the originating window's verified
 /// profile connections and profile client, without resolving a different
 /// provider during creation.
@@ -389,32 +430,14 @@ pub(super) fn open_browser_with_status(
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     cx: &mut App,
 ) -> Result<(), String> {
-    let options = WindowOptions {
-        app_id: Some(APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(
-                px(design::tokens().size.window_width),
-                px(design::tokens().size.window_height),
-            ),
-            cx,
-        ))),
-        window_min_size: Some(size(
-            px(design::tokens().size.window_min_width),
-            px(design::tokens().size.window_min_height),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Agent Interface".into()),
-            // The window controls sit in the panel's top strip.
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(design::tokens().size.window_controls_x),
-                px(design::tokens().size.controls_row_y),
-            )),
-        }),
-        ..Default::default()
-    };
+    let t = design::tokens();
+    let options = window_options(
+        "Agent Interface",
+        size(px(t.size.window_width), px(t.size.window_height)),
+        size(px(t.size.window_min_width), px(t.size.window_min_height)),
+        t.size.controls_row_y,
+        cx,
+    );
     cx.open_window(options, |window, cx| {
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
@@ -438,6 +461,22 @@ pub(super) fn open_browser_with_status(
             browser.watch_agent_browsers(cx);
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;
+            // A clicked card or row that goes away takes the focus with it, and
+            // GPUI then sends keys to the window's root view, above every key
+            // handler. Give the keyboard back to what still holds the element.
+            cx.on_focus_lost(window, |browser, window, cx| {
+                if let Some(focus) = window
+                    .focus_lost_restore_target(cx)
+                    .filter(|focus| !browser.quick.is_panel(focus))
+                    .or_else(|| browser.navigation.clone())
+                {
+                    window.focus(&focus, cx);
+                    // Told while the window draws, the new focus would not be
+                    // drawn, and a second loss before the next frame would go unseen.
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
+            })
+            .detach();
             // Stopping the library joins its storage worker, which can wait on
             // a locked database; keep that off the UI thread when the window closes.
             cx.on_release(|browser, cx| {

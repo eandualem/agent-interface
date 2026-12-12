@@ -55,8 +55,7 @@ use semver::Version;
 /// The release key's public half, the base64 line of its minisign `.pub`
 /// file (key ID 7BE270324422E708), or `None` for a build that trusts no
 /// release and installs no Backbone.
-pub const RELEASE_KEY: Option<&str> =
-    Some("RWQI5yJEMnDieyjjynCH+HnNmcBujqcE05G39/vwSN8l6UvVFkEBR5UU");
+const RELEASE_KEY: Option<&str> = Some("RWQI5yJEMnDieyjjynCH+HnNmcBujqcE05G39/vwSN8l6UvVFkEBR5UU");
 
 /// The exit statuses the installer tells apart.
 pub mod status {
@@ -1045,6 +1044,9 @@ fn refused(refusal: Refusal) -> Failure {
 /// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     create_synced(places, &places.bin)?;
+    // Opened before anything is replaced, so a folder that cannot be
+    // synced, as one its owner can write but not read, changes nothing.
+    let bin = File::open(&places.bin).map_err(Failure::failed)?;
     let (staged, texts) = stage(places, archive, version)?;
     write_texts(places, &texts)?;
     let first = !places.program().exists();
@@ -1056,9 +1058,7 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         }
         return Err(Failure::failed(error));
     }
-    File::open(&places.bin)
-        .and_then(|directory| directory.sync_all())
-        .map_err(Failure::failed)
+    bin.sync_all().map_err(Failure::failed)
 }
 
 /// Unpacks `backbone` from `archive` as `backbone` in a new folder beside

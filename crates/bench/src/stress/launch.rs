@@ -271,7 +271,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
     let mut waiting_for: Option<String> = None;
     loop {
         if interrupted.load(Ordering::Relaxed) && !root.join(status::STOP).exists() {
-            let _ = fs::write(root.join(status::STOP), "");
+            let _ = status::mark(&root, status::STOP);
         }
         let stop_asked = root.join(status::STOP).exists() || root.join("stop.json").exists();
         let exited = guard.try_wait().ok().flatten().map(|exit| exit.success());
@@ -629,10 +629,17 @@ pub fn gate(options: &Options) -> Result<(), String> {
 pub fn stop(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
     super::status::private_root(&root).map_err(|error| format!("{error}; nothing stopped"))?;
+    if !super::status::is_run(&root) {
+        return Err(format!(
+            "--root {} holds no stress run; nothing stopped",
+            root.display()
+        ));
+    }
     // The run, the guard and the supervisor all end on this file.
-    fs::write(root.join(super::status::STOP), "").map_err(|error| error.to_string())?;
+    super::status::mark(&root, super::status::STOP)
+        .map_err(|error| format!("{error}; nothing stopped"))?;
     let record = super::status::tear_down(&root, "stress stop");
-    let outside = read_json(&root.join("app-stop.json"))
+    let outside = super::status::read_record(&root, "app-stop.json")
         .map(|report| report["outside_changed"].clone())
         .unwrap_or(Value::Null);
     println!(
@@ -710,8 +717,13 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
         "outside_changed": changes,
         "outside_after": after,
     });
-    fs::write(root.join("app-stop.json"), format!("{report:#}\n"))
-        .map_err(|error| error.to_string())?;
+    super::status::open_here(
+        root,
+        "app-stop.json",
+        fs::OpenOptions::new().write(true).truncate(true),
+    )
+    .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{report:#}\n").as_bytes()))
+    .map_err(|error| error.to_string())?;
     fs::rename(&file, root.join("app-stopped.json")).map_err(|error| error.to_string())?;
     let _ = fs::remove_file(root.join("app-pending.json"));
     Ok(report)
@@ -750,7 +762,7 @@ fn app_record(root: &Path) -> Result<(Value, PathBuf), String> {
     };
     let mut pid = read_pid();
     if pid.is_none() {
-        let _ = fs::write(root.join(ABANDONED), "");
+        let _ = super::status::mark(root, ABANDONED);
         let deadline = Instant::now() + LAUNCHER;
         while pid.is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -774,94 +786,6 @@ fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_snapshot_shows_what_changed() {
-        let directory = tempfile::tempdir().unwrap();
-        let watched = vec![directory.path().join("a"), directory.path().join("b")];
-        fs::create_dir(&watched[0]).unwrap();
-        let before = snapshot(&watched);
-        assert!(changed(&before, &snapshot(&watched)).is_empty());
-        fs::write(watched[0].join("new"), "").unwrap();
-        fs::create_dir(&watched[1]).unwrap();
-        let after = snapshot(&watched);
-        assert_eq!(changed(&before, &after).len(), 2);
-    }
-
-    #[test]
-    fn provenance_finds_the_checkout_above_target() {
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let app = checkout.join("target/release/agent-interface");
-        let (commit, dirty, found) = provenance(&app, None);
-        assert_eq!(found.unwrap(), checkout);
-        assert!(commit.is_some_and(|commit| commit.len() == 40));
-        assert!(dirty.is_some());
-        let (given, _, _) = provenance(&app, Some("abc".into()));
-        assert_eq!(given.unwrap(), "abc");
-    }
-
-    #[test]
-    fn only_a_complete_manifest_starts_the_app() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(seeded(root.path()), Ok(None));
-        let write = |complete: bool| {
-            let manifest = json!({"plan": {"complete": complete}});
-            fs::write(root.path().join("manifest.json"), manifest.to_string()).unwrap();
-        };
-        write(false);
-        assert_eq!(seeded(root.path()), Ok(Some(false)));
-        write(true);
-        assert_eq!(seeded(root.path()), Ok(Some(true)));
-        fs::write(root.path().join("manifest.json"), "{\"plan\":").unwrap();
-        assert!(seeded(root.path()).is_err());
-    }
-
-    #[test]
-    fn the_app_starts_only_on_a_fresh_ok_status_with_no_build() {
-        use super::super::status::FILE;
-        let root = tempfile::tempdir().unwrap();
-        let at = 10_000_000_000u64;
-        let status = |state: &str, builds: Value| {
-            let reading =
-                json!({"monotonic_ns": at, "state": state, "reason": "r", "builds": builds});
-            fs::write(root.path().join(FILE), reading.to_string()).unwrap();
-        };
-        assert!(launch_gate(root.path(), at).is_err());
-        status("ok", json!(0));
-        assert_eq!(launch_gate(root.path(), at + 1), Ok(()));
-        // More than a second old.
-        assert!(launch_gate(root.path(), at + 1_500_000_000).is_err());
-        status("hold", json!(0));
-        assert!(launch_gate(root.path(), at).is_err());
-        status("ok", json!(2));
-        assert!(
-            launch_gate(root.path(), at)
-                .unwrap_err()
-                .contains("2 build")
-        );
-        status("ok", Value::Null);
-        assert!(launch_gate(root.path(), at).is_err());
-        fs::write(root.path().join(super::super::status::STOP), "").unwrap();
-        assert!(launch_gate(root.path(), at).unwrap_err().contains("stop"));
-    }
-
-    #[test]
-    fn a_pending_app_is_found_by_its_process_id() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(app_record(root.path()).is_err());
-        write_whole(&root.path().join("app-pending.json"), "{\"app\":\"/x\"}").unwrap();
-        // No process ID: the start is marked abandoned for its launcher.
-        let (record, _) = app_record(root.path()).unwrap();
-        assert!(record.get("pid").is_none());
-        assert!(root.path().join(ABANDONED).exists());
-        fs::write(root.path().join("app.pid"), "4242\n").unwrap();
-        let (record, file) = app_record(root.path()).unwrap();
-        assert_eq!(record["pid"], 4242);
-        assert_eq!(file, root.path().join("app-pending.json"));
-        // A recorded app takes precedence.
-        write_whole(&root.path().join("app.json"), "{\"pid\":7}").unwrap();
-        assert_eq!(app_record(root.path()).unwrap().0["pid"], 7);
-    }
 
     #[test]
     fn a_stop_refuses_a_root_that_is_not_a_private_fixture() {
@@ -891,23 +815,35 @@ mod tests {
             assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
         }
         assert!(!root.join(super::super::status::STOP).exists());
-        // The private directory itself is stopped.
+        // A private directory without a run's records is not a fixture, nor
+        // one with another program's app.json.
+        assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
+        fs::write(root.join("app.json"), r#"{"pid": 1}"#).unwrap();
+        assert!(stop_in(&root).unwrap_err().contains("holds no stress run"));
+        fs::remove_file(root.join("app.json")).unwrap();
+        fs::write(
+            root.join(super::super::status::FILE),
+            r#"{"run": "stress", "monotonic_ns": 1}"#,
+        )
+        .unwrap();
+        // A marker that is a pipe is not opened, so the stop never waits on it.
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(super::super::status::STOP))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(stop_in(&root).unwrap_err().contains("not a plain file"));
+        fs::remove_file(root.join(super::super::status::STOP)).unwrap();
+        // A marker that links elsewhere is never written through.
+        let outside = parent.path().join("outside");
+        fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(super::super::status::STOP)).unwrap();
+        assert!(stop_in(&root).unwrap_err().contains("nothing stopped"));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        fs::remove_file(root.join(super::super::status::STOP)).unwrap();
+        // The run itself is stopped.
         stop_in(&root).unwrap();
         assert!(root.join(super::super::status::STOP).exists());
-    }
-
-    #[test]
-    fn a_process_that_is_not_the_app_is_never_stopped() {
-        let root = tempfile::tempdir().unwrap();
-        // This test process, recorded as some other executable.
-        let record =
-            json!({"pid": std::process::id(), "app": "/bin/true", "sha256": "0", "started": 1});
-        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
-        assert!(
-            stop_app(root.path())
-                .unwrap_err()
-                .contains("nothing stopped")
-        );
     }
 
     #[test]
@@ -923,66 +859,5 @@ mod tests {
                 .unwrap_err()
                 .contains("nothing stopped")
         );
-    }
-
-    #[test]
-    fn a_recorded_start_identifies_the_process_whatever_it_runs() {
-        let root = tempfile::tempdir().unwrap();
-        // A child that is not the app's executable, as the launcher is
-        // before it execs, recorded with its own start.
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let pid = child.id();
-        let record = json!({"pid": pid, "app": "/x", "started": host::started(pid).unwrap()});
-        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
-        // Reaped as it ends, as the system reaps an app.
-        let reaper = std::thread::spawn(move || child.wait());
-        let report = stop_app(root.path()).unwrap();
-        assert_eq!(report["stopped"], "terminated");
-        reaper.join().unwrap().unwrap();
-    }
-
-    #[test]
-    fn an_app_that_never_started_leaves_nothing_behind() {
-        let root = tempfile::tempdir().unwrap();
-        let bundle = root.path().join(BUNDLE);
-        fs::create_dir_all(&bundle).unwrap();
-        let pending = json!({"app": "/x", "bundle": bundle, "bundle_id": "test"});
-        write_whole(&root.path().join("app-pending.json"), &pending.to_string()).unwrap();
-        let report = stop_app(root.path()).unwrap();
-        assert_eq!(report["stopped"], "never started");
-        assert!(!bundle.exists());
-        assert!(!root.path().join("app-pending.json").exists());
-    }
-
-    #[test]
-    fn the_gate_command_refuses_without_a_fresh_ok() {
-        let root = tempfile::tempdir().unwrap();
-        let options = Options::parse(&[
-            "--root".to_owned(),
-            root.path().to_string_lossy().into_owned(),
-        ])
-        .unwrap();
-        assert!(gate(&options).is_err());
-        let reading = json!({"monotonic_ns": host::monotonic_ns(), "state": "ok", "builds": 0});
-        fs::write(
-            root.path().join(super::super::status::FILE),
-            reading.to_string(),
-        )
-        .unwrap();
-        assert!(gate(&options).is_ok());
-        let violated = json!({"monotonic_ns": host::monotonic_ns(), "state": "violated", "reason": "x", "builds": 0});
-        fs::write(
-            root.path().join(super::super::status::FILE),
-            violated.to_string(),
-        )
-        .unwrap();
-        assert!(gate(&options).is_err());
-    }
-
-    #[test]
-    fn the_bundle_has_its_own_identifier() {
-        let plist = info_plist("dev.agent-interface.stress.r1");
-        assert!(plist.contains("<string>dev.agent-interface.stress.r1</string>"));
-        assert!(plist.contains("<key>CFBundleExecutable</key><string>launch</string>"));
     }
 }

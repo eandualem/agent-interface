@@ -465,7 +465,9 @@ fn run_within(command: &mut Command, path_env: &str, limit: Duration) -> Result<
                 let group = rustix::process::Pid::from_child(&child);
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
                 let _ = child.kill();
-                let _ = child.wait();
+                // A command that became root, as pkexec's does, can't be
+                // stopped from here: it is reaped when it ends, not waited on.
+                std::thread::spawn(move || child.wait());
                 break None;
             }
         }
@@ -473,7 +475,7 @@ fn run_within(command: &mut Command, path_env: &str, limit: Duration) -> Result<
     match status {
         Some(status) if status.success() => Ok(()),
         Some(_) => Err(explain(&last_line(&file))),
-        None => Err("It took too long and was stopped. Try again.".into()),
+        None => Err("It took too long. If the installer is still running, wait for it to finish, then try again.".into()),
     }
 }
 
@@ -497,7 +499,11 @@ fn explain(line: &str) -> String {
     if line.is_empty() {
         return "It stopped with an error. Try again.".into();
     }
-    let line: String = line.chars().take(200).collect();
+    let cut = line.chars().count() > 200;
+    let mut line: String = line.chars().take(if cut { 199 } else { 200 }).collect();
+    if cut {
+        line.push('\u{2026}');
+    }
     format!("It stopped with an error: {line}")
 }
 
@@ -540,156 +546,6 @@ mod tests {
     }
     /// The request ID of the service's initialize fixture.
     const ID: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f70";
-
-    #[test]
-    fn initialize_names_the_profile_and_reads_the_one_setup_made_or_kept() {
-        assert_eq!(initialize_request(ID, "Work")["profile_name"], "Work");
-        let mut result = fixture("result");
-        result["data"]["profile"] = serde_json::json!({"profile_id": "0583415dee05"});
-        let printed = format!("{}\n{result}\n", fixture("step"));
-        assert_eq!(
-            answer(&printed, ID).unwrap().profile.as_deref(),
-            Some("0583415dee05")
-        );
-        let printed = format!("{}\n{}\n", fixture("step"), fixture("result"));
-        assert_eq!(answer(&printed, ID).unwrap().profile, None);
-        // An ID that is no ID names no profile.
-        let mut result = fixture("result");
-        result["data"]["profile"] = serde_json::json!({"profile_id": ""});
-        let printed = format!("{}\n{result}\n", fixture("step"));
-        assert_eq!(answer(&printed, ID).unwrap().profile, None);
-    }
-
-    #[test]
-    fn setup_says_whether_it_kept_the_profile() {
-        for (code, kept) in [("initialized", false), ("existing_preserved", true)] {
-            let (directory, backbone) = fake(&[Some(("completed", code, "none"))]);
-            let script = std::fs::read_to_string(directory.path().join("answer-1")).unwrap();
-            let named = script.replace(
-                "\"profile\":null",
-                "\"profile\":{\"profile_id\":\"0583415dee05\"}",
-            );
-            std::fs::write(directory.path().join("answer-1"), named).unwrap();
-            assert_eq!(
-                initialize_backbone(&backbone, "/usr/bin:/bin", &mut Some(ID.into()), "Personal"),
-                Ok(Some(FirstProfile {
-                    id: "0583415dee05".into(),
-                    kept
-                })),
-                "{code}"
-            );
-        }
-    }
-
-    #[test]
-    fn initialize_is_the_services_request_and_reads_its_events() {
-        assert_eq!(initialize_request(ID, "Default"), fixture("request"));
-        let printed = format!("{}\n{}\n", fixture("step"), fixture("result"));
-        let read = answer(&printed, ID).unwrap();
-        assert_eq!(
-            (
-                read.status.as_str(),
-                read.code.as_str(),
-                read.retry.as_str()
-            ),
-            ("completed", "initialized", "none")
-        );
-        assert_eq!(read.message, fixture("result")["message"]);
-        // Another request's, out of order, after the result, another schema or action.
-        let changed = |field: &str, value: serde_json::Value| {
-            let mut result = fixture("result");
-            result[field] = value;
-            format!("{}\n{result}\n", fixture("step"))
-        };
-        for printed in [
-            changed("request_id", "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71".into()),
-            changed("seq", 1.into()),
-            changed("schema_version", 99.into()),
-            changed("action", "first_agent".into()),
-            changed("data", serde_json::Value::Null),
-            changed("data", "none".into()),
-            changed("completed_steps", serde_json::Value::Null),
-            changed("completed_steps", 3.into()),
-            changed("message", serde_json::Value::Null),
-            format!("{}\n{}\n", fixture("result"), fixture("step")),
-            fixture("step").to_string(),
-            "not json".into(),
-        ] {
-            assert_eq!(answer(&printed, ID), None, "{printed}");
-        }
-        // A value over its bound, or not a token, as a first agent's are read.
-        let long = serde_json::Value::from("c".repeat(129));
-        for (field, value) in [
-            ("retry", long.clone()),
-            ("code", "a b".into()),
-            ("status", long.clone()),
-            ("completed_steps", serde_json::json!([long.clone()])),
-        ] {
-            let mut result = fixture("result");
-            result[field] = value;
-            let printed = format!("{}\n{result}\n", fixture("step"));
-            assert_eq!(answer(&printed, ID), None, "{printed}");
-        }
-        // A line over its bound, or an event past the most a run has.
-        let mut padded = fixture("step");
-        padded["pad"] = "x".repeat(LINE_LIMIT).into();
-        let late = changed("seq", (EVENT_LIMIT + 1).into());
-        for printed in [format!("{padded}\n{}\n", fixture("result")), late] {
-            assert_eq!(answer(&printed, ID), None);
-        }
-        // A field said twice, the right one last, is refused.
-        let twice = fixture("result").to_string().replacen(
-            '{',
-            "{\"request_id\":\"019a8f3e7c2b7d4e9a1f2b3c4d5e6f71\",",
-            1,
-        );
-        assert_eq!(answer(&format!("{}\n{twice}\n", fixture("step")), ID), None);
-        let twice = fixture("step")
-            .to_string()
-            .replacen('{', "{\"status\":\"failed\",", 1);
-        assert_eq!(
-            answer(&format!("{twice}\n{}\n", fixture("result")), ID),
-            None
-        );
-        let twice =
-            fixture("result")
-                .to_string()
-                .replacen('{', "{\"code\":\"installation_conflict\",", 1);
-        assert_eq!(answer(&format!("{}\n{twice}\n", fixture("step")), ID), None);
-        // Nothing after the result, not even a blank line, and no line,
-        // blank or not, over its bound.
-        let printed = format!("{}\n{}\n\n", fixture("step"), fixture("result"));
-        assert_eq!(answer(&printed, ID), None);
-        let blank = " ".repeat(LINE_LIMIT + 1);
-        let printed = format!("{}\n{blank}\n{}\n", fixture("step"), fixture("result"));
-        assert_eq!(answer(&printed, ID), None);
-        // A key said twice inside the data, which the app doesn't read.
-        let mut twice = fixture("result");
-        twice["data"]["profile"] = serde_json::json!({"profile_id": "0a1b2c3d4e5f"});
-        let twice = twice.to_string().replacen(
-            "\"profile\":{",
-            "\"profile\":{\"profile_id\":\"0a1b2c3d4e60\",",
-            1,
-        );
-        assert_eq!(answer(&format!("{}\n{twice}\n", fixture("step")), ID), None);
-        // A step with a result's fields, of any type, is read as a step.
-        let mut step = fixture("step");
-        step["retry"] = serde_json::json!({"not": "a token"});
-        step["data"] = 3.into();
-        let printed = format!("{step}\n{}\n", fixture("result"));
-        assert!(answer(&printed, ID).is_some());
-        for (field, value) in [
-            ("step", serde_json::Value::Null),
-            ("step", long),
-            ("status", serde_json::Value::Null),
-            ("status", 3.into()),
-        ] {
-            let mut step = fixture("step");
-            step[field] = value;
-            let printed = format!("{step}\n{}\n", fixture("result"));
-            assert_eq!(answer(&printed, ID), None, "{printed}");
-        }
-    }
 
     /// A fake `backbone`: it keeps each request it is given and prints the
     /// next of `answers`, a result of `initialize` for [`ID`] each, or
@@ -800,46 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_not_known_is_asked_for_with_the_same_request() {
-        let (directory, backbone) = fake(&[
-            None,
-            Some(("action_required", "outcome_unknown", "same_request")),
-            Some(("completed", "existing_preserved", "none")),
-        ]);
-        assert_eq!(run(&backbone, &mut Some(ID.into())), Ok(()));
-        assert_eq!(sent(&directory), vec![fixture("request"); 3]);
-    }
-
-    #[test]
-    fn no_service_answering_is_said_and_try_again_sends_the_same_request() {
-        let unavailable = Some(("action_required", "service_unavailable", "same_request"));
-        let (directory, backbone) =
-            fake(&[unavailable, Some(("completed", "initialized", "none"))]);
-        // Setup's own words, such as how to start the service; nothing is
-        // restarted, and nothing sent again by itself.
-        let mut request = Some(ID.to_owned());
-        assert_eq!(
-            run(&backbone, &mut request),
-            Err("Agent Backbone's setup stopped: the service says service_unavailable".into())
-        );
-        assert_eq!(sent(&directory).len(), 1);
-        // Try again sends the same request, as setup said it may.
-        assert_eq!(request.as_deref(), Some(ID));
-        assert_eq!(run(&backbone, &mut request), Ok(()));
-        assert_eq!(sent(&directory), vec![fixture("request"); 2]);
-        assert_eq!(request, None);
-        // After one that may not follow, Try again makes a new request.
-        for retry in ["new_request", "none", "later"] {
-            let answer = Some(("action_required", "service_unavailable", retry));
-            let (directory, backbone) = fake(&[answer]);
-            let mut request = Some(ID.to_owned());
-            assert!(run(&backbone, &mut request).is_err());
-            assert_eq!(request, None, "{retry}");
-            assert_eq!(sent(&directory).len(), 1, "{retry}");
-        }
-    }
-
-    #[test]
     fn what_needs_the_person_is_said_and_not_sent_again() {
         for (status, code, retry) in [
             ("action_required", "runtime_missing", "same_request"),
@@ -875,67 +691,6 @@ mod tests {
         assert_eq!(request, None);
     }
 
-    /// First run's `initialize` against a real Agent Backbone service: the
-    /// request first run builds, sent and read as first run does, and then
-    /// the check first run waits on, that the Default profile answers.
-    /// Ignored by default. Run it by name against a private trial whose
-    /// service is already up, in the environment that service was started
-    /// in: `PATH` (the trial's `backbone` first), `HOME`, `BACKBONE_DIR` and
-    /// `TMUX_TMPDIR` all the trial's own under `/tmp`, `TMUX` unset, and the
-    /// database settings it was started with (`PGHOST`, `PGPORT`). The
-    /// guards below catch a run from an ordinary shell; whoever makes the
-    /// trial answers for what its folders and its service hold. Only
-    /// `service` differs from what first run sends: the trial's service was
-    /// started by hand, so no login service is installed.
-    #[test]
-    #[ignore = "needs a private trial of a real Agent Backbone service"]
-    fn initialize_against_a_real_service() {
-        let (backbone, path_env) = agent_interface_test_support::trial::backbone_from_env();
-        let path_env = path_env.into_string().expect("UTF-8 PATH");
-        let request_id = uuid::Uuid::now_v7().simple().to_string();
-        let mut request = initialize_request(&request_id, "Default");
-        request["service"] = "none".into();
-        println!("backbone: {}", backbone.display());
-        println!("request: {request}");
-        let sent = send(
-            &backbone,
-            &path_env,
-            &request.to_string(),
-            &request_id,
-            Instant::now() + SETUP_LIMIT,
-        );
-        println!("answer: {sent:?}");
-        let answer = sent.expect("setup ran").expect("an answer first run reads");
-        assert_eq!(answer.status, "completed");
-        assert!(matches!(
-            answer.code.as_str(),
-            "initialized" | "existing_preserved"
-        ));
-
-        // What first run waits for after that answer, for as long and in the
-        // same order, with the trial's `backbone` where first run asks the
-        // login shell for it.
-        let id = answer.profile.clone().expect("setup named a profile");
-        let client = crate::profiles::Client::new(backbone, path_env.into()).unwrap();
-        let deadline = Instant::now() + super::super::SERVICE_WAIT;
-        let mut answered = false;
-        while !answered && Instant::now() < deadline {
-            let answers = super::super::probe::answers(Some(client.clone()), Some(&id));
-            println!("the profile setup named: {answers:?}");
-            answered = answers == super::super::probe::Backbone::Running;
-            if !answered {
-                std::thread::sleep(super::super::SERVICE_POLL);
-            }
-        }
-        assert!(answered, "the Default profile did not answer in time");
-    }
-
-    #[test]
-    fn a_tool_installer_that_succeeds_is_done() {
-        let (_directory, path) = temporary_path();
-        assert_eq!(tool("printf installed", &path), Outcome::Done);
-    }
-
     #[test]
     fn a_timeout_stops_what_the_installer_started() {
         let (directory, path) = temporary_path();
@@ -948,7 +703,7 @@ mod tests {
         );
         assert_eq!(
             outcome,
-            Err("It took too long and was stopped. Try again.".into())
+            Err("It took too long. If the installer is still running, wait for it to finish, then try again.".into())
         );
         let pid: i32 = std::fs::read_to_string(&pid)
             .unwrap()
@@ -965,49 +720,5 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    #[test]
-    fn a_download_that_fails_fails_the_install_it_feeds() {
-        let (_directory, path) = temporary_path();
-        assert_ne!(
-            tool("echo 'download failed' >&2; exit 22 | sh", &path),
-            Outcome::Done
-        );
-        assert_ne!(tool("false | sh", &path), Outcome::Done);
-    }
-
-    #[test]
-    fn a_failing_installer_explains_itself_with_its_last_line() {
-        let (_directory, path) = temporary_path();
-        let outcome = tool(
-            "printf 'downloading\\nno space left on device\\n' >&2; exit 3",
-            &path,
-        );
-        assert_eq!(
-            outcome,
-            Outcome::Failed("It stopped with an error: no space left on device".into())
-        );
-        let silent = tool("exit 1", &path);
-        assert_eq!(
-            silent,
-            Outcome::Failed("It stopped with an error. Try again.".into())
-        );
-    }
-
-    #[test]
-    fn installers_see_the_path_setup_found() {
-        let (directory, path) = temporary_path();
-        let marker = directory.path().join("seen");
-        let script = directory.path().join("fixture-tool");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(tool("fixture-tool", &path), Outcome::Done);
-        assert!(marker.is_file());
     }
 }

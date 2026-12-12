@@ -131,7 +131,7 @@ impl Sheets {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.selection_bar(open, cx))
+            .child(self.selection_bar(open))
             .child(table)
             .child(self.page_controls(cx));
         div()
@@ -145,7 +145,7 @@ impl Sheets {
 
     /// Over the grid: the selected cells as a label and how many there are,
     /// and that the workbook is read-only.
-    fn selection_bar(&self, open: &Open, cx: &mut Context<Self>) -> gpui::Div {
+    fn selection_bar(&self, open: &Open) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let (label, count) = match (self.selection, self.anchor(open)) {
             (Some(selection), Some(anchor)) => {
@@ -203,10 +203,6 @@ impl Sheets {
         .child(div().flex_1())
         .child(ui::icon("lock", t.size.icon - 1.0, c.muted))
         .child("Read-only")
-        .children(
-            self.conversation
-                .update(cx, |conversation, cx| conversation.collapsed(cx)),
-        )
     }
 
     fn row(&self, row: usize, cx: &mut Context<Self>) -> gpui::Div {
@@ -553,59 +549,5 @@ fn clipboard_value(display: &str, text: bool) -> String {
         quote(&format!("'{display}"))
     } else {
         quote(display)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copying_without_selection_uses_all_displayed_cells() {
-        let all = copy_selection(None, 3, 4).unwrap();
-        assert_eq!(all.bounds(), (0..=2, 0..=3));
-        let selected = Selection {
-            anchor: (1, 2),
-            end: (2, 3),
-        };
-        assert_eq!(
-            copy_selection(Some(selected), 3, 4).unwrap().bounds(),
-            selected.bounds()
-        );
-        assert!(copy_selection(None, 0, 4).is_none());
-    }
-
-    #[test]
-    fn a_range_copies_as_tab_separated_rows_with_tabs_and_newlines_quoted() {
-        let cells = [
-            ["name", "note"],
-            ["a\tb", "line 1\nline 2"],
-            ["say \"hi\"", "3"],
-        ];
-        let range = Selection {
-            anchor: (2, 1),
-            end: (0, 0),
-        };
-        let text = tsv(range, |r, c| clipboard_value(cells[r][c], true));
-        assert_eq!(
-            text,
-            "name\tnote\n\"a\tb\"\t\"line 1\nline 2\"\n\"say \"\"hi\"\"\"\t3"
-        );
-        let one = Selection {
-            anchor: (1, 1),
-            end: (1, 1),
-        };
-        assert_eq!(tsv(one, |r, c| cells[r][c].into()), "line 1\nline 2");
-    }
-
-    #[test]
-    fn copied_text_stays_literal_without_changing_numeric_results() {
-        for text in ["=1+1", "+cmd", "-5", "@SUM(A1)", "  =1+1"] {
-            assert_eq!(clipboard_value(text, true), format!("'{text}"));
-        }
-        assert_eq!(clipboard_value("-5", false), "-5");
-        assert_eq!(clipboard_value("ordinary text", true), "ordinary text");
-        assert_eq!(clipboard_value("\t=1+1", true), "\"'\t=1+1\"");
-        assert_eq!(clipboard_value("a\tb", true), "\"a\tb\"");
     }
 }

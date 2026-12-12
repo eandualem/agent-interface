@@ -18,39 +18,57 @@ impl Browser {
         let Some(ticket) = self.tab_menu.as_ref().map(|menu| menu.ticket.clone()) else {
             return menu;
         };
+        let (t, c) = (tokens(), colors());
+        let mark = |icon: &str| Some(ui::icon(icon, t.size.icon, c.muted));
         let bindings = shortcuts::current();
         let key = |command| bindings.chord(command).map(shortcuts::Chord::label);
         // Naming and pinning; returning to a shell, which nothing else
-        // offers; then moving elsewhere and closing, last.
-        let mut items: Vec<Option<(String, TabAction, Option<String>)>> = vec![Some((
+        // offers; another session for the pane; then moving elsewhere and
+        // closing, last.
+        let mut items: Vec<(String, TabAction, Option<String>)> = vec![(
             "Rename tab".into(),
             TabAction::Rename,
             key(Command::RenameTab),
-        ))];
+        )];
         let mut destinations = Vec::new();
         let mut pinned = false;
         if let (Some(tab_menu), Some(layout)) = (&self.tab_menu, &self.layout) {
             let model = layout.model();
             pinned = tab_menu.tab.pinned;
-            items.push(Some(if pinned {
+            menu = menu
+                .child(ui::menu_subject(
+                    tab_menu.tab.name.clone(),
+                    if pinned { "pinned" } else { "active" },
+                ))
+                .child(ui::menu_rule());
+            items.push(if pinned {
                 ("Unpin tab".into(), TabAction::Pin(false), None)
             } else {
                 ("Pin tab".into(), TabAction::Pin(true), None)
-            }));
+            });
             if model
                 .workspace()
                 .is_some_and(|space| space.profile_id.is_none())
             {
-                items.push(Some(if tab_menu.shell.is_some() {
+                items.push(if tab_menu.shell.is_some() {
                     ("Return to shell".into(), TabAction::ReturnToShell, None)
                 } else {
                     ("Open terminal".into(), TabAction::OpenTerminal, None)
-                }));
+                });
+            }
+            // The session picker for an occupied pane; an empty one offers
+            // it in its own chooser.
+            if model.pane().is_some_and(|pane| !pane.empty) {
+                items.push((
+                    "Attach session".into(),
+                    TabAction::Attach,
+                    key(Command::Attach),
+                ));
             }
             // Detach has a shortcut and an application menu item; with no
             // shortcut, where no application menu is drawn, it is offered here.
             if key(Command::Detach).is_none() && model.pane().is_some_and(|pane| !pane.empty) {
-                items.push(Some(("Detach".into(), TabAction::Detach, None)));
+                items.push(("Detach".into(), TabAction::Detach, None));
             }
             destinations = model
                 .workspaces
@@ -64,16 +82,21 @@ impl Browser {
                 .map(|space| (space.name.clone(), space.id.clone()))
                 .collect();
         }
-        for (index, item) in items.into_iter().enumerate() {
-            let Some((label, action, key)) = item else {
-                menu = menu.child(ui::menu_rule());
-                continue;
-            };
+        for (index, (label, action, key)) in items.into_iter().enumerate() {
             let ticket = ticket.clone();
             menu = menu.child(
                 ui::menu_item(
                     SharedString::from(format!("tab-action-{index}")),
-                    None,
+                    mark(match action {
+                        TabAction::Rename => "pencil",
+                        TabAction::Pin(true) => "pin",
+                        TabAction::Pin(false) => "pin-off",
+                        TabAction::ReturnToShell | TabAction::OpenTerminal => "terminal",
+                        TabAction::Attach => "link-2",
+                        TabAction::Detach => "link-2-off",
+                        TabAction::Transfer(_) => "arrow-right",
+                        TabAction::Close => "x",
+                    }),
                     label,
                     key,
                 )
@@ -91,7 +114,7 @@ impl Browser {
                 menu = menu.child(
                     ui::menu_item(
                         SharedString::from(format!("tab-move-{id}")),
-                        None,
+                        mark("arrow-right"),
                         name,
                         None,
                     )
@@ -104,7 +127,11 @@ impl Browser {
         // A pinned tab is not closed; unpin it first.
         let close = ui::menu_item(
             "tab-action-close",
-            None,
+            Some(ui::icon(
+                "x",
+                t.size.icon,
+                if pinned { c.faint } else { c.muted },
+            )),
             "Close tab",
             key(Command::CloseTab),
         );
@@ -130,7 +157,17 @@ impl Browser {
             Some(machine) => format!("{} · on {machine}", agent.name),
             None => agent.name.clone(),
         };
-        menu = menu.child(ui::menu_heading(heading));
+        let state = ui::shown_state(agent.state, agent.stale);
+        menu = menu.child(ui::menu_subject(
+            heading,
+            div()
+                .text_color(if agent.stale {
+                    c.attention_text
+                } else {
+                    ui::agent_color(state)
+                })
+                .child(if agent.stale { "stale" } else { state.word() }),
+        ));
         if agent.stale {
             let note = agent
                 .stale_reason
@@ -147,6 +184,7 @@ impl Browser {
                 .child(note),
             );
         }
+        menu = menu.child(ui::menu_rule());
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));
         let add = |menu: Div,
                    id: &'static str,
@@ -461,11 +499,16 @@ impl Browser {
             .child(grid)
             .child(ui::menu_rule())
             .child(
-                ui::menu_item("icon-number", None, "Show number instead", None)
-                    .child(number)
-                    .on_click(cx.listener(move |browser, _, _, cx| {
-                        browser.set_symbol(&ticket, origin.as_ref(), None, cx)
-                    })),
+                ui::menu_item(
+                    "icon-number",
+                    Some(ui::icon("hash", t.size.icon, c.muted)),
+                    "Show number instead",
+                    None,
+                )
+                .child(number)
+                .on_click(cx.listener(move |browser, _, _, cx| {
+                    browser.set_symbol(&ticket, origin.as_ref(), None, cx)
+                })),
             )
     }
 }

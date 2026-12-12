@@ -1,7 +1,7 @@
 //! The navigation panel: workspace block, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*, px};
 
@@ -10,10 +10,10 @@ use super::{
     design::{colors, tokens},
     icons, settings,
 };
-use crate::desktop::layout_edit::Create;
 use ui::AgentState;
 
 mod agents;
+mod rail;
 mod sections;
 #[cfg(test)]
 mod tests;
@@ -56,7 +56,7 @@ impl Render for WorkspaceDrag {
 
 /// What follows the pointer: see-through, so the line under it shows where
 /// the item will land.
-fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpui::Div> {
+pub(super) fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpui::Div> {
     ui::row(id, true)
         .bg(colors().panel)
         .text_color(colors().text)
@@ -79,8 +79,8 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
-    /// A tab dropped on the line under the pinned tabs: pin it, or unpin a
-    /// pinned one.
+    /// A tab dropped on the pin row under the pinned tabs: pin it, or unpin
+    /// a pinned one.
     Pin {
         origin: Option<super::navigation_origin::Origin>,
         workspace: String,
@@ -88,12 +88,12 @@ pub(super) enum Reorder {
     },
 }
 
-/// What the tab list's line under the pinned tabs is called while a drag
-/// would land on it.
+/// What the tab list's pin row, under the pinned tabs, is called while a
+/// drag would land on it.
 const PIN_LINE: &str = "pin-line";
 
-/// Where tab `index` of `tabs` sits among the tab list's children: the line
-/// under the pinned tabs comes before the first tab that is not pinned.
+/// Where tab `index` of `tabs` sits among the tab list's children: the pin
+/// row comes before the first tab that is not pinned.
 pub(super) fn tab_row(tabs: &[agent_interface_core::Tab], index: usize) -> usize {
     index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
 }
@@ -167,7 +167,7 @@ fn pin_tab_proposal(
     agent_interface_core::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
-    // Onto the line, an unpinned tab joins the pinned ones above it and a
+    // Onto the pin row, an unpinned tab joins the pinned ones above it and a
     // pinned tab leaves them for the first place below it.
     let pinned = proposed
         .workspace()
@@ -221,7 +221,7 @@ fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::
             .gap(px(t.space.s4))
             .cursor_pointer()
             .text_color(c.muted)
-            .hover(|el| el.bg(colors().hover)),
+            .hover(|el| el.bg(ui::wash(false))),
         &t.text.label,
     )
     .child(ui::icon(
@@ -268,9 +268,6 @@ fn landing_at(
         }
     })
 }
-
-/// How many join requests the panel shows at once.
-const JOIN_REQUESTS_SHOWN: usize = 2;
 
 impl Browser {
     /// Apply a drop now, or once the save that is running finishes.
@@ -350,16 +347,19 @@ impl Browser {
     }
 
     /// Where a drag over `target` would land: before it, or after it when the
-    /// pointer is past its middle. Shown only while the pointer is over it.
+    /// pointer is past its middle. Shown only while the pointer is over it
+    /// and over the tabs (or, for a workspace `slot`, the slots) shown;
+    /// `vertical` for items side by side, whose middle is across.
     fn track_landing(
         &mut self,
         target: &str,
         bounds: gpui::Bounds<gpui::Pixels>,
         position: gpui::Point<gpui::Pixels>,
+        slot: bool,
         vertical: bool,
         cx: &mut Context<Self>,
     ) {
-        let visible = if vertical {
+        let visible = if slot {
             self.workspaces_scroll.bounds()
         } else {
             self.tabs_scroll.bounds()
@@ -434,24 +434,6 @@ impl Browser {
         self.active_agents()?.active()
     }
 
-    /// Whether `socket` is the selected workspace's profile's tmux server,
-    /// where its agents run. A workspace without a profile has none.
-    pub(super) fn is_profile_server(&self, socket: Option<&str>) -> bool {
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return false;
-        };
-        match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => {
-                socket.is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket())
-            }
-            _ => false,
-        }
-    }
-
     /// The state of the agent an attachment shows. A profile's agents run on
     /// its tmux server, so a same-name session on another server is not that
     /// agent.
@@ -461,8 +443,13 @@ impl Browser {
         states: Option<&HashMap<String, AgentState>>,
     ) -> Option<AgentState> {
         let state = states?.get(&attachment.session).copied()?;
-        self.is_profile_server(attachment.source_socket.as_deref())
-            .then_some(state)
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => {
+                shows_agent_of(attachment, connection).then_some(state)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn attachment_state_in(
@@ -472,10 +459,9 @@ impl Browser {
     ) -> Option<AgentState> {
         let states = self.workspace_agents(space)?.active()?;
         let matches = match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => attachment
-                .source_socket
-                .as_deref()
-                .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
+            super::workspace_profiles::Route::Bound(connection) => {
+                shows_agent_of(attachment, connection)
+            }
             super::workspace_profiles::Route::Standalone
             | super::workspace_profiles::Route::Unavailable => false,
         };
@@ -489,66 +475,114 @@ impl Browser {
         space: &agent_interface_core::Workspace,
     ) -> Option<(
         std::rc::Rc<HashMap<String, AgentState>>,
-        &'a std::path::Path,
+        &'a agent_interface_roster::profiles::Connection,
     )> {
         let states = self.workspace_agents(space)?.active()?;
-        let socket = match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Bound(connection) => connection.tmux_socket(),
+        let connection = match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => connection,
             super::workspace_profiles::Route::Standalone
             | super::workspace_profiles::Route::Unavailable => return None,
         };
-        Some((states, socket))
+        Some((states, connection))
     }
 
     pub(super) fn workspace_needs_you(&self, space: &agent_interface_core::Workspace) -> bool {
-        let Some((states, socket)) = self.workspace_attention_context(space) else {
+        let Some((states, connection)) = self.workspace_attention_context(space) else {
             return false;
         };
         space
             .tabs
             .iter()
-            .any(|tab| tab_needs_you_in(tab, &states, socket))
+            .any(|tab| tab_needs_you_in(tab, &states, connection))
     }
 
-    /// The panel's width: the dragged width, else the design's default.
+    /// The panel's width: the rail's when collapsed, else the dragged
+    /// width, else the design's default.
     pub(super) fn sidebar_width(&self, window: &Window) -> gpui::Pixels {
         let t = tokens();
+        if self.railed() {
+            return px(t.size.rail);
+        }
         let width = settings::sidebar_width().map_or(t.size.panel_width, |width| width as f32);
         px(width)
             .min((window.viewport_size().width - px(t.size.panel_width)).max(px(t.size.panel_min)))
     }
 
-    /// One row for the window controls while they are visible; in full
-    /// screen only the space above the workspace block.
+    /// Whether the panel shows as its rail: collapsed, and not naming a
+    /// workspace or tab, which takes the whole panel until it ends.
+    pub(super) fn railed(&self) -> bool {
+        settings::sidebar_collapsed() && self.editing.is_none()
+    }
+
+    /// One row for macOS's window controls while they are visible; in full
+    /// screen, and on Linux, whose window buttons are never in the panel,
+    /// only the space above the workspace block.
     pub(super) fn sidebar_top(&self, window: &Window) -> f32 {
         let t = tokens();
-        if window.is_fullscreen() {
-            t.space.s8
-        } else {
+        if cfg!(target_os = "macos") && !window.is_fullscreen() {
             t.size.controls_row
+        } else {
+            t.space.s8
         }
     }
 
     pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (tokens(), colors());
+        if self.railed() {
+            return self.rail(window, cx);
+        }
+        let t = tokens();
         let width = self.sidebar_width(window);
+        self.panel_card(width, window)
+            .child(self.workspace_block(cx))
+            .child(self.tab_list(cx))
+            .children(self.agents_block(window, cx))
+            .children(self.connections_block(cx))
+            .child(self.switcher(width, false, cx))
+            .when(!settings::sidebar_collapsed(), |el| {
+                el.child(
+                    // The right edge resizes the panel, unless it is open only
+                    // while a name is edited.
+                    div()
+                        .id("sidebar-resize")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-t.space.s2))
+                        .w(px(t.space.s4))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |browser, event: &gpui::MouseDownEvent, _, cx| {
+                                browser.sidebar_drag =
+                                    Some((event.position.x, width, settings::sidebar_width()));
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The panel, straight on the window the whole height of the window,
+    /// with the row for the window controls at its top.
+    fn panel_card(&self, width: gpui::Pixels, window: &Window) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
         div()
             .id("sidebar")
             .relative()
             .w(width)
             .flex_shrink_0()
-            .h_full()
+            .m(px(t.size.window_inset))
+            .mr_0()
             .flex()
             .flex_col()
-            .bg(c.panel)
-            .border_r(px(t.size.hairline))
-            .border_color(c.line)
             .font_family(t.font.ui.clone())
             .text_color(c.text)
             // The window controls sit here; the strip moves the window.
             .child(
                 div()
                     .id("titlebar")
+                    .w_full()
                     .h(px(self.sidebar_top(window)))
                     .flex_shrink_0()
                     .on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
@@ -559,35 +593,36 @@ impl Browser {
                         }
                     }),
             )
-            .child(self.workspace_block(cx))
-            .child(self.tab_list(cx))
-            .children(self.agents_block(window, cx))
-            .children(self.join_requests_block(cx))
-            .children(self.connections_block(cx))
-            .child(self.switcher(width, cx))
-            .child(
-                // The right edge resizes the panel.
-                div()
-                    .id("sidebar-resize")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-t.space.s2))
-                    .w(px(t.space.s4))
-                    .cursor(gpui::CursorStyle::ResizeLeftRight)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |browser, event: &gpui::MouseDownEvent, _, cx| {
-                            browser.sidebar_drag =
-                                Some((event.position.x, width, settings::sidebar_width()));
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
-            .into_any_element()
     }
 
-    /// The current workspace: icon tile, name and tab count, and a chooser.
+    /// Collapse the panel to its rail, or expand it again, and keep that.
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        settings::set_sidebar_collapsed(!settings::sidebar_collapsed());
+        self.close_menus();
+        self.save_panel_settings("Navigation panel not saved", cx);
+    }
+
+    /// Save the panel's settings, saying so if that fails, and repaint every
+    /// window, which share them.
+    pub(super) fn save_panel_settings(&self, failed: &'static str, cx: &mut Context<Self>) {
+        let (done, saved) = futures::channel::oneshot::channel();
+        settings::save_in_background(settings::Settings::current(), move |result| {
+            let _ = done.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = saved.await {
+                let _ = this.update(cx, |browser, cx| {
+                    browser.save_notice = Some(format!("{failed}: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.refresh_windows();
+    }
+
+    /// The current workspace: icon tile, name, tab count and profile, and the
+    /// button that collapses the panel.
     fn workspace_block(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let origin = self.selected_navigation_origin();
         let menu_origin = origin.clone();
@@ -597,37 +632,30 @@ impl Browser {
             .as_ref()
             .and_then(|layout| layout.model().workspace());
         let name = space.map_or("Workspaces".to_owned(), |space| space.name.clone());
-        let symbol = space
-            .and_then(|space| icons::workspace(space.symbol.as_deref(), space.icon.as_deref()));
-        let number = self.layout.as_ref().and_then(|layout| {
-            let model = layout.model();
-            model
-                .workspaces
-                .iter()
-                .position(|space| space.id == model.selected)
-        });
-        let detail = space.map(|space| match space.tabs.len() {
-            0 => "no tabs".to_owned(),
-            1 => "1 tab".to_owned(),
-            count => format!("{count} tabs"),
+        // The tab count, and the profile the workspace belongs to, which the
+        // status row no longer says.
+        let detail = space.map(|space| {
+            let tabs = match space.tabs.len() {
+                0 => "no tabs".to_owned(),
+                1 => "1 tab".to_owned(),
+                count => format!("{count} tabs"),
+            };
+            match self.workspace_profiles.profile_name(space) {
+                Some(profile) if profile != space.name => format!("{tabs} · {profile}"),
+                _ => tabs,
+            }
         });
         let editing = self.editing.as_ref().is_some_and(|edit| !edit.tab);
-        let tile = div()
-            .size(px(t.size.workspace_tile))
-            .flex_shrink_0()
-            .rounded(px(t.radius.slot))
-            .bg(c.accent_soft)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(c.accent);
-        let tile = match symbol {
-            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent)),
-            None => ui::text(tile, &t.text.row_selected)
-                .child(number.map_or(String::new(), |n| (n + 1).to_string())),
-        };
+        let tile = self.workspace_tile();
+        let bounds = Rc::clone(&self.workspace_block_bounds);
         div()
             .id("workspace-block")
+            .relative()
+            .child(
+                gpui::canvas(|_, _, _| (), move |drawn, (), _, _| bounds.set(Some(drawn)))
+                    .absolute()
+                    .inset_0(),
+            )
             .mx(px(t.space.s8))
             .p(px(t.size.workspace_block_padding))
             .flex()
@@ -636,7 +664,7 @@ impl Browser {
             .gap(px(t.space.s10))
             .rounded(px(t.radius.slot))
             .when(!editing, |el| {
-                el.cursor_pointer().hover(|el| el.bg(colors().hover))
+                el.cursor_pointer().hover(|el| el.bg(ui::wash(false)))
             })
             .child(tile)
             .child(if editing {
@@ -659,10 +687,28 @@ impl Browser {
                         .child(name),
                     )
                     .children(detail.map(|detail| {
-                        ui::text(div().text_color(c.muted).whitespace_nowrap(), &t.text.meta)
-                            .child(detail)
+                        ui::text(
+                            div()
+                                .text_color(c.muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                            &t.text.meta,
+                        )
+                        .child(detail)
                     }))
                     .into_any_element()
+            })
+            // Not while a name is edited: the panel may be open only for that.
+            .when(self.editing.is_none(), |el| {
+                el.pr(px(t.space.s4)).child(
+                    ui::nav_icon_button("collapse-navigation", "panel-left-close", true)
+                        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Collapse navigation")).into())
+                        .on_click(cx.listener(|browser, _, _, cx| {
+                            cx.stop_propagation();
+                            browser.toggle_sidebar(cx);
+                        })),
+                )
             })
             .on_mouse_down(
                 gpui::MouseButton::Right,
@@ -688,7 +734,15 @@ impl Browser {
                     } else if browser.workspace_menu {
                         browser.close_menus();
                     } else {
-                        browser.open_workspace_menu(event.position(), window, cx);
+                        // Below the block, aligned with it, so the name stays
+                        // in sight; a press at the keyboard has no position.
+                        let at = browser
+                            .workspace_block_bounds
+                            .get()
+                            .map_or(event.position(), |drawn| {
+                                gpui::point(drawn.left(), drawn.bottom() + px(t.space.s4))
+                            });
+                        browser.open_workspace_menu(at, window, cx);
                     }
                     cx.notify();
                 }),
@@ -696,8 +750,41 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The line under the pinned tabs, with the plus for a new tab at its
-    /// end. An unpinned tab dropped on it is pinned, a pinned one unpinned.
+    /// The current workspace's tile: its icon, else its number.
+    fn workspace_tile(&self) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let space = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace());
+        let symbol = space
+            .and_then(|space| icons::workspace(space.symbol.as_deref(), space.icon.as_deref()));
+        let number = self.layout.as_ref().and_then(|layout| {
+            let model = layout.model();
+            model
+                .workspaces
+                .iter()
+                .position(|space| space.id == model.selected)
+        });
+        let tile = div()
+            .size(px(t.size.workspace_tile))
+            .flex_shrink_0()
+            .rounded(px(t.radius.slot))
+            .bg(c.accent_soft)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(c.accent);
+        match symbol {
+            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent)),
+            None => ui::text(tile, &t.text.row_selected)
+                .child(number.map_or(String::new(), |n| (n + 1).to_string())),
+        }
+    }
+
+    /// Where the pinned tabs end: a quiet pin, with the plus for a new tab
+    /// at the other end. An unpinned tab dropped on it is pinned, a pinned
+    /// one unpinned.
     fn pin_line(&self, workspace: &str, cx: &mut Context<Self>) -> AnyElement {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
@@ -708,14 +795,15 @@ impl Browser {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s4))
+            .justify_between()
             .h(px(t.size.icon_button))
-            .child(div().flex_1().h(px(t.size.hairline)).bg(c.line_strong))
+            .pl(px(t.space.s8))
+            .child(ui::icon("pin", t.size.icon - t.space.s4, c.faint))
             .child(
-                ui::icon_button("new-tab", "plus")
+                ui::nav_icon_button("new-tab", "plus", false)
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New tab")).into())
                     .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                        browser.begin_draft(None, creation.as_ref(), window, cx)
                     })),
             )
             .children(
@@ -734,7 +822,7 @@ impl Browser {
                         )
                     {
                         let position = event.event.position;
-                        browser.track_landing(PIN_LINE, event.bounds, position, false, cx);
+                        browser.track_landing(PIN_LINE, event.bounds, position, false, false, cx);
                     }
                 },
             ))
@@ -798,13 +886,20 @@ impl Browser {
         let origin = self.navigation_origin(&space.id);
         let attention = self.workspace_attention_context(space);
         let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
+        // A new tab's draft stands at the list's end, selected in place of
+        // the tab it was begun from.
+        let drafting = !space.tabs.is_empty()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.split.is_none());
         for (index, tab) in space.tabs.iter().enumerate() {
             if index == pinned_count {
                 list = list.child(self.pin_line(&space.id, cx));
             }
             let origin = origin.clone();
             let id = tab.id.clone();
-            let selected = space.selected == id;
+            let selected = space.selected == id && !drafting;
             let editing = selected && self.editing.as_ref().is_some_and(|edit| edit.tab);
             let group: SharedString = format!("tab-group-{id}").into();
             let name: AnyElement = if editing {
@@ -877,7 +972,7 @@ impl Browser {
             let target = id.clone();
             let landing = self.landing(&id, cx);
             list = list.child(
-                ui::row(SharedString::from(format!("tab-{id}")), selected)
+                ui::nav_row(SharedString::from(format!("tab-{id}")), selected)
                     .relative()
                     .group(group.clone())
                     .when(tab_row_draggable(editing, self.save_failed), |el| {
@@ -897,6 +992,7 @@ impl Browser {
                                             &target,
                                             event.bounds,
                                             position,
+                                            false,
                                             false,
                                             cx,
                                         );
@@ -950,9 +1046,9 @@ impl Browser {
                     )
                     .child(name)
                     .when(
-                        attention
-                            .as_ref()
-                            .is_some_and(|(states, socket)| tab_needs_you_in(tab, states, socket)),
+                        attention.as_ref().is_some_and(|(states, connection)| {
+                            tab_needs_you_in(tab, states, connection)
+                        }),
                         |el| el.child(ui::dot(c.attention)),
                     )
                     .when(!editing, |el| {
@@ -960,9 +1056,17 @@ impl Browser {
                         let hover_id = id.clone();
                         let pinned = tab.pinned;
                         let button = if pinned {
-                            ui::icon_button(SharedString::from(format!("tab-unpin-{id}")), "pin")
+                            ui::nav_icon_button(
+                                SharedString::from(format!("tab-unpin-{id}")),
+                                "pin",
+                                false,
+                            )
                         } else {
-                            ui::icon_button(SharedString::from(format!("tab-close-{id}")), "x")
+                            ui::nav_icon_button(
+                                SharedString::from(format!("tab-close-{id}")),
+                                "x",
+                                false,
+                            )
                         };
                         el.child(
                             button
@@ -1010,19 +1114,46 @@ impl Browser {
         if pinned_count == space.tabs.len() {
             list = list.child(self.pin_line(&space.id, cx));
         }
-        if space.tabs.is_empty() {
+        if drafting {
             list = list.child(
-                ui::row("no-tabs", false)
+                ui::nav_row("draft-tab", false)
                     .border(px(t.size.hairline))
                     .border_dashed()
-                    .border_color(c.line_strong)
+                    .border_color(ui::rule_strong())
+                    .child(
+                        ui::text(
+                            div()
+                                .w(px(t.size.pane_number_width))
+                                .flex_shrink_0()
+                                .font_family(t.font.mono.clone())
+                                .text_color(c.muted),
+                            &t.text.key,
+                        )
+                        .child((space.tabs.len() + 1).to_string()),
+                    )
+                    .child(
+                        ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
+                            .child("New tab"),
+                    )
+                    .child(
+                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                            .child("choosing"),
+                    ),
+            );
+        }
+        if space.tabs.is_empty() {
+            list = list.child(
+                ui::nav_row("no-tabs", false)
+                    .border(px(t.size.hairline))
+                    .border_dashed()
+                    .border_color(ui::rule_strong())
                     .text_color(c.muted)
                     .child(div().flex_1().child("No tabs yet"))
                     .child(ui::key_hint(super::shortcuts::label(
                         super::shortcuts::Command::NewTab,
                     )))
                     .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                        browser.begin_draft(None, creation.as_ref(), window, cx)
                     })),
             );
         }
@@ -1033,17 +1164,30 @@ impl Browser {
 /// Whether any pane in `tab` attaches to an agent needing attention on
 /// `tmux_socket`, using a pre-resolved active state map without scanning
 /// workspaces or allocating leaf vectors.
+/// Whether `attachment` shows one of `connection`'s agents: a remote
+/// attachment names its profile, any other runs on the profile's tmux server
+/// (saved without a server, it is on that one).
+fn shows_agent_of(
+    attachment: &agent_interface_core::Attachment,
+    connection: &agent_interface_roster::profiles::Connection,
+) -> bool {
+    match attachment.remote_profile.as_deref() {
+        Some(profile) => profile == connection.identity().profile_id,
+        None => attachment
+            .source_socket
+            .as_deref()
+            .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
+    }
+}
+
 pub(super) fn tab_needs_you_in(
     tab: &agent_interface_core::Tab,
     states: &HashMap<String, AgentState>,
-    tmux_socket: &std::path::Path,
+    connection: &agent_interface_roster::profiles::Connection,
 ) -> bool {
     tab.tree.any_leaf(&mut |leaf| {
         leaf.attachment.as_ref().is_some_and(|attachment| {
-            attachment
-                .source_socket
-                .as_deref()
-                .is_none_or(|path| std::path::Path::new(path) == tmux_socket)
+            shows_agent_of(attachment, connection)
                 && states
                     .get(&attachment.session)
                     .is_some_and(|state| state.needs_you())

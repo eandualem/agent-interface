@@ -7,7 +7,7 @@ mod outcome;
 mod recovery;
 pub mod start;
 
-use super::{Error, Profile, valid_id};
+use super::{Error, Profile, present, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -293,21 +293,13 @@ pub fn unique_keys(bytes: &[u8]) -> bool {
     Unique::deserialize(&mut json).is_ok() && json.end().is_ok()
 }
 
-/// A field that may be left out, but when it is there is of its type: a
-/// string said as null is refused; a field that may be null says so in
-/// its type.
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    json: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(json).map(Some)
-}
-
 /// The most characters of setup's message the app keeps.
-const MESSAGE_LIMIT: usize = 300;
+const MESSAGE_LIMIT: usize = 600;
 
 /// Setup's `message` as the app keeps it: plain text on one line, with
 /// control characters, Unicode's direction controls and zero-width
-/// characters taken out, at most 300 characters.
+/// characters taken out, at most 600 characters, ending in an ellipsis
+/// after its last whole word when it was cut.
 pub fn one_line(message: &str) -> String {
     let plain: String = message
         .chars()
@@ -327,11 +319,20 @@ pub fn one_line(message: &str) -> String {
         })
         .collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars()
-        .take(MESSAGE_LIMIT)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    if line.chars().count() <= MESSAGE_LIMIT {
+        return line;
+    }
+    let mut cut = line.chars().take(MESSAGE_LIMIT).collect::<String>();
+    // The character after the cut says whether it ends a word: then the
+    // last word stays, otherwise it goes, unless it is the only one.
+    cut.pop();
+    let ends_word = line.chars().nth(MESSAGE_LIMIT - 1) == Some(' ');
+    if !ends_word && let Some(space) = cut.rfind(' ') {
+        cut.truncate(space);
+    }
+    cut.truncate(cut.trim_end().len());
+    cut.push('\u{2026}');
+    cut
 }
 
 /// Validated progress or terminal outcome. Of setup's own words only its

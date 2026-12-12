@@ -297,54 +297,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comments_and_trailing_commas_are_read_and_positions_are_kept() {
-        let text = "{\n  // a comment é\n  \"a\": [1, 2,], /* b */\n  \"b\": true,\n}\n";
-        let stripped = strip(text);
-        assert_eq!(stripped.len(), text.len());
-        assert_eq!(stripped.lines().count(), text.lines().count());
-        let value = parse(text).unwrap();
-        assert_eq!(value["a"][1], 2);
-        assert_eq!(value["b"], true);
+    fn jsonc_strips_comments_and_trailing_commas_preserves_strings_and_reports_exact_positions() {
+        let source = "{\n  // line comment\n  \"url\": \"https://example.com/*not-a-comment*/\",\n  /* multi\n     line */\n  \"items\": [1, 2, ],\n  \"nested\": {\"key\": true,},\n}\n";
+        let stripped = strip(source);
+        // Line count is preserved so parser errors map back to original lines.
+        assert_eq!(stripped.matches('\n').count(), source.matches('\n').count());
+        let parsed = parse(source).expect("valid jsonc");
+        assert_eq!(parsed["url"], "https://example.com/*not-a-comment*/");
+        assert_eq!(parsed["items"], serde_json::json!([1, 2]));
+        assert_eq!(parsed["nested"]["key"], true);
 
-        let error = parse("{\n  \"a\": 1\n  \"b\": 2\n}").unwrap_err();
-        assert_eq!(error.line, Some(3));
-        assert!(error.message.contains("expected"), "{}", error.message);
-        assert!(!error.message.contains(" at line "));
-    }
+        // Lexer marks object member strings (even with a comment before `:`) as Key,
+        // and marks unterminated strings / block comments / unknown words as Invalid.
+        let tokens = lex("{\"a\" /* c */: \"val\", /* unterminated");
+        assert_eq!(tokens[1].kind, Kind::Key);
+        assert_eq!(tokens[4].kind, Kind::String);
+        assert_eq!(tokens.last().unwrap().kind, Kind::Invalid);
 
-    #[test]
-    fn the_lexer_names_keys_strings_numbers_and_mistakes() {
-        let text = "{\"k\" : \"v\", \"n\": -1.5e3, \"t\": true, \"x\": nope, \"u\": \"open\n}";
-        let kinds: Vec<_> = lex(text)
-            .into_iter()
-            .map(|token| (token.kind, text[token.range].to_owned()))
-            .collect();
-        assert!(kinds.contains(&(Kind::Key, "\"k\"".into())));
-        assert!(kinds.contains(&(Kind::String, "\"v\"".into())));
-        assert!(kinds.contains(&(Kind::Number, "-1.5e3".into())));
-        assert!(kinds.contains(&(Kind::Literal, "true".into())));
-        assert!(kinds.contains(&(Kind::Invalid, "nope".into())));
-        assert!(kinds.contains(&(Kind::Invalid, "\"open".into())));
-    }
+        // Parse error carries original 1-based line and column even with a removed comment on the same line.
+        let bad = "{\n  // comment\n  \"ok\": 1,\n  /* pad */ \"bad\": @\n}";
+        let err = parse(bad).unwrap_err();
+        assert_eq!(err.line, Some(4));
+        assert_eq!(err.column, Some(20));
+        assert!(err.to_string().starts_with("Line 4, column 20:"));
 
-    #[test]
-    fn a_member_is_found_by_its_path() {
-        let text = "{\n  \"color\": {\n    \"ground\": \"#000\"\n  },\n  \"terminal\": {\n    \"palette\": [\n      \"#1\",\n      \"#2\"\n    ]\n  }\n}";
-        assert_eq!(locate(text, &["color", "ground"]), Some((3, 5)));
-        assert_eq!(locate(text, &["terminal", "palette"]), Some((6, 5)));
-        // A missing member points at its nearest parent.
-        assert_eq!(locate(text, &["color", "panel"]), Some((2, 3)));
-        assert_eq!(locate(text, &["nothing"]), None);
-    }
+        // locate finds nested object keys, array elements, and falls back to nearest parent.
+        let doc = "{\n  \"colors\": {\n    \"surface\": \"#000\",\n    \"arr\": [{\"x\": 1}, {\"y\": 2}]\n  }\n}";
+        assert_eq!(locate(doc, &["colors", "surface"]), Some((3, 5)));
+        assert_eq!(locate(doc, &["colors", "arr", "1"]), Some((4, 23)));
+        assert_eq!(locate(doc, &["colors", "missing"]), Some((2, 3)));
 
-    #[test]
-    fn positions_and_offsets_agree() {
-        let text = "ab\ncdé\nf";
-        assert_eq!(position(text, 0), (1, 1));
-        assert_eq!(position(text, 5), (2, 3));
-        assert_eq!(position(text, 7), (2, 5));
-        assert_eq!(offset(text, 2, 3), 5);
-        assert_eq!(offset(text, 2, 99), 7);
-        assert_eq!(offset(text, 3, 1), 8);
+        // position/offset round-trip and snap mid-codepoint bytes back to the UTF-8 boundary.
+        let utf8 = "a\n€b";
+        assert_eq!(offset(utf8, 2, 2), 2);
+        assert_eq!(position(utf8, offset(utf8, 2, 1)), (2, 1));
     }
 }

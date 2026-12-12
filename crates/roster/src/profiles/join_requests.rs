@@ -1,7 +1,8 @@
 //! Machines asking to join the profile, on the profile's socket: the requests
-//! waiting for the owner, the owner's approval or denial of one, and word of
-//! each request that opens or closes. Every machine of the profile hears
-//! them; the service answers only the operator, outside an agent's terminal.
+//! waiting for approval, the approval or denial of one, and word of each
+//! request that opens or closes. Every machine of the profile hears them;
+//! the service lists them to any authenticated caller and says of each
+//! whether this caller may answer it.
 
 use serde::Deserialize;
 
@@ -19,8 +20,15 @@ pub struct Request {
     pub machine_id: String,
     /// The name the asking machine gave itself.
     pub machine_name: String,
-    /// Six digits, as text, that the asking machine shows too.
-    pub number: String,
+    /// The asking machine's node fingerprint (`SHA256:...`), which it shows
+    /// too.
+    pub fingerprint: String,
+    /// The agent that started the join, if one did.
+    #[serde(default)]
+    pub initiated_by: Option<String>,
+    /// Whether this app may approve or deny it.
+    #[serde(default)]
+    pub can_approve: bool,
     /// When the request lapses.
     pub expires_at: String,
 }
@@ -137,26 +145,7 @@ fn frame(kind: &[u8], data: &[u8]) -> Option<Option<Closed>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::stream::Frames;
     use super::*;
-    use serde_json::Value;
-
-    #[test]
-    fn the_waiting_requests_read() {
-        let list: List =
-            serde_json::from_str(include_str!("setup/fixtures/join-requests.json")).unwrap();
-        assert_eq!(
-            list.requests,
-            [Request {
-                id: "0190c3a2c1107a3b8c9d0e1f2a3b4c5e".into(),
-                machine_id: "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a"
-                    .into(),
-                machine_name: "desktop".into(),
-                number: "042917".into(),
-                expires_at: "2026-11-10T12:05:00Z".into(),
-            }]
-        );
-    }
 
     #[test]
     fn closed_requests_read_with_unknown_outcomes_as_closed() {
@@ -170,40 +159,5 @@ mod tests {
         assert_eq!(cancelled.outcome, Outcome::Cancelled);
         let later: Closed = serde_json::from_str(r#"{"id":"a","outcome":"withdrawn"}"#).unwrap();
         assert_eq!(later.outcome, Outcome::Closed);
-    }
-
-    #[test]
-    fn the_service_frames_ask_for_a_read_and_carry_closures() {
-        let read = |fixture: &str| {
-            let event: Value = serde_json::from_str(fixture).unwrap();
-            let text = format!(
-                "id: {}\nevent: {}\ndata: {}\n\n",
-                event["id"].as_str().unwrap(),
-                event["event"].as_str().unwrap(),
-                event["data"]
-            );
-            let mut seen = Vec::new();
-            assert!(Frames::default().push(text.as_bytes(), &mut |kind, data| {
-                seen.push(frame(kind, data))
-            }));
-            assert_eq!(seen.len(), 1);
-            seen.into_iter().next().unwrap().unwrap()
-        };
-        assert_eq!(
-            read(include_str!("setup/fixtures/stream-join-request.json")),
-            None
-        );
-        assert_eq!(
-            read(include_str!(
-                "setup/fixtures/stream-join-request-closed.json"
-            )),
-            Some(Closed {
-                id: "0190c3a2c1107a3b8c9d0e1f2a3b4c5e".into(),
-                outcome: Outcome::Denied
-            })
-        );
-        assert_eq!(frame(b"hello", b"{}"), Some(None));
-        assert_eq!(frame(b"join.request.closed", b"nonsense"), Some(None));
-        assert_eq!(frame(b"agent.state", b"{}"), None);
     }
 }

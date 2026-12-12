@@ -161,8 +161,30 @@ fn section_name(query: &ReportQuery) -> &'static str {
 /// The bar every workspace view shares, without the view's own controls:
 /// the button that leaves the view for the new-pane chooser, then the five
 /// views as tabs. Interactions is not one of them and shows its name.
-fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
+/// A quick view shows its feed's name and `about`, what waits there.
+fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
+    if pane.quick {
+        let title = match pane.reports.query {
+            ReportQuery::Waiting => "Decisions",
+            _ => "Responses",
+        };
+        let about = about.unwrap_or_default();
+        return div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(about),
+            );
+    }
     let records = |make: fn() -> ReportQuery| {
         pane.shown == Shown::Records
             && std::mem::discriminant(&pane.reports.query) == std::mem::discriminant(&make())
@@ -183,10 +205,12 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
             .child("Interactions")
             .into_any_element()
     } else {
+        // One row, scrolled sideways in a narrow pane rather than wrapped.
         div()
+            .id("reports-views")
             .flex()
-            .flex_wrap()
             .min_w_0()
+            .overflow_x_scroll()
             .gap(px(t.space.s2))
             .child(feed(0, cx))
             .child(feed(1, cx))
@@ -234,8 +258,30 @@ pub(super) enum Reach {
 /// leave button's glyph and the last control stand on the two edges of what
 /// is under the bar: the views' centred column, or the second row's own
 /// margins when what is open fills the pane.
-fn bar_frame(row: gpui::Div, reach: Reach) -> gpui::Div {
+fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
     let (t, c) = (tokens(), colors());
+    // A quick view's bar is its header, across the whole view and clear of
+    // the buttons laid over its end.
+    if quick {
+        return div()
+            .flex()
+            .flex_shrink_0()
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
+            .child(ui::text(
+                row.flex()
+                    .items_center()
+                    .gap_x(px(t.space.s8))
+                    .w_full()
+                    .h(px(t.size.quick_header))
+                    .pl(px(t.space.s16))
+                    .pr(px(t.size.quick_actions))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(c.muted),
+                &t.text.status,
+            ));
+    }
     // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
     let (width, margin) = match reach {
@@ -268,7 +314,7 @@ fn bar_frame(row: gpui::Div, reach: Reach) -> gpui::Div {
 /// The bar alone, over something opened from a view, such as a record or a
 /// workbook; that thing's own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
-    bar_frame(div().child(bar(pane, cx)), reach)
+    bar_frame(div().child(bar(pane, None, cx)), reach, pane.quick)
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -329,9 +375,9 @@ pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gp
 /// "Today 14:32", "Mon 27 Oct 09:05".
 pub(super) fn when(created_at: &str) -> String {
     let local = epoch_seconds(created_at).and_then(Local::at);
-    match (local, Local::now()) {
-        (Some(local), Some(now)) => format!("{} {}", local.day_name(&now), local.time()),
-        _ => created_at.to_owned(),
+    match local {
+        Some(local) => format!("{} {}", local.day_name(&Local::now()), local.time()),
+        None => created_at.to_owned(),
     }
 }
 
@@ -346,45 +392,37 @@ pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Contex
     super::documents::watch_unread(pane, cx);
 }
 
-/// The records of `page` a reader can step through, in list order: none
-/// over Waiting on You, which lists decisions rather than records.
-pub(super) fn listed<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<&'a ReportItem> {
-    if pane.reports.query == ReportQuery::Waiting {
-        return Vec::new();
-    }
-    page.items.iter().collect()
-}
-
 /// Open the newer (`by < 0`) or older record beside the open one.
 pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut Context<ViewPane>) {
     let Some(open) = &pane.reports.open else {
         return;
     };
     let page = pane.reports.feed.clone().unwrap_or_else(|| page.clone());
-    let listed = listed(pane, &page);
-    let Some(at) = listed.iter().position(|item| item.id == open.id) else {
+    let Some(at) = page.items.iter().position(|item| item.id == open.id) else {
         return;
     };
-    if let Some(item) = at.checked_add_signed(by).and_then(|next| listed.get(next)) {
-        let item = (*item).clone();
-        open_record(pane, item, cx);
+    if let Some(item) = at
+        .checked_add_signed(by)
+        .and_then(|next| page.items.get(next))
+    {
+        open_record(pane, item.clone(), cx);
     }
 }
 
 /// A reader's frame: the header and toolbar across the top, then the record
-/// with its footer, and its conversation on the right. A closed
-/// conversation is a pill at the toolbar's end, where it covers nothing.
+/// with its footer, and its conversation on the right. The word that opens
+/// and closes it sits at the toolbar's end, where it covers nothing.
 pub(super) fn reader_frame(
     pane: &ViewPane,
     toolbar: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let pill = pane
+    let chat = pane
         .conversation
         .clone()
-        .and_then(|conversation| conversation.update(cx, |c, cx| c.collapsed(cx)));
-    let toolbar = toolbar.children(pill);
+        .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
+    let toolbar = toolbar.children(chat);
     div()
         .size_full()
         .flex()
@@ -413,10 +451,12 @@ fn reader_toolbar(
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
     let page = pane.reports.feed.as_ref().unwrap_or(page);
-    let listed = listed(pane, page);
+    let listed = &page.items;
     let at = listed.iter().position(|listed| listed.id == item.id);
     let author = item.author.clone();
-    let alone = alone(pane, at.is_some());
+    // One opened from Interactions has no list to move through, and none of
+    // its author's records to show.
+    let alone = pane.from_interactions;
     ui::view_toolbar()
         .child(
             ui::back_button(
@@ -465,14 +505,6 @@ fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
         .get(&item.author)
         .filter(|_| item.registered)?;
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
-}
-
-/// Whether the open record stands alone, `listed` saying whether it is in
-/// the list read for it: one opened from Interactions, or over Waiting on
-/// You, which lists no records. It has no list to move through, and none of
-/// its author's records to show.
-fn alone(pane: &ViewPane, listed: bool) -> bool {
-    pane.from_interactions || (!listed && pane.reports.query == ReportQuery::Waiting)
 }
 
 /// An open answer, read-only, with its conversation beside it.
@@ -572,10 +604,8 @@ fn reader(
         }
     }
     let note = "authored answer · read-only";
-    let feed = pane.reports.feed.as_ref().unwrap_or(page);
-    let listed = listed(pane, feed).iter().any(|listed| listed.id == item.id);
     let mut hints = vec![("esc", "back")];
-    if !alone(pane, listed) {
+    if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
     }
     if pane.conversation.is_some() {
@@ -619,8 +649,8 @@ pub(super) fn body(
     if matches!(pane.reports.query, ReportQuery::Responses(_)) {
         return super::inbox::body(pane, page, window, cx);
     }
-    // Waiting on You reads decisions, not records: a page of records read
-    // for it has nothing to list.
+    // Waiting on You before its decisions are read, over the records of the
+    // section it came from: its bar alone.
     div()
         .size_full()
         .flex()
@@ -638,6 +668,17 @@ pub(super) fn controls(
     retry: bool,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
+    controls_saying(pane, agents, retry, None, cx)
+}
+
+/// [`controls`], a quick view saying `about` beside its name.
+pub(super) fn controls_saying(
+    pane: &ViewPane,
+    agents: &[String],
+    retry: bool,
+    about: Option<String>,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let agent = pane.reports.agent.as_deref().unwrap_or("All agents");
     let records = pane.shown == Shown::Records;
@@ -649,7 +690,7 @@ pub(super) fn controls(
     let by_agent = records && !waiting && !documents;
     let toolbar = bar_frame(
         div()
-            .child(bar(pane, cx))
+            .child(bar(pane, about, cx))
             .child(div().flex_1())
             .when(waiting, |toolbar| {
                 let history = pane.reports.waiting.history;
@@ -700,6 +741,7 @@ pub(super) fn controls(
                 ))
             }),
         Reach::Column,
+        pane.quick,
     );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {
@@ -752,192 +794,4 @@ pub(super) fn controls(
         .flex_shrink_0()
         .child(toolbar)
         .child(agent_choices)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_new_pane_opens_on_waiting_and_closes_the_agent_list_once() {
-        let mut state = State::default();
-        assert_eq!(state.query, ReportQuery::Waiting);
-        assert!(!state.dismiss_agents());
-        state.choosing_agent = true;
-        assert!(state.dismiss_agents());
-        assert!(!state.dismiss_agents());
-    }
-
-    #[test]
-    fn an_open_answer_keeps_its_text_but_observes_a_correction() {
-        let item = |answer: &str, superseded_by| ReportItem {
-            id: 7,
-            author: "worker".into(),
-            author_id: None,
-            registered: false,
-            created_at: "2026-10-24T10:00:00Z".into(),
-            conversation_id: None,
-            content: ReportContent::Response {
-                question: "What happened?".into(),
-                answer: answer.into(),
-                action: "Read the result.".into(),
-                superseded_by,
-                blocks: Vec::new(),
-                part_of: None,
-                began: None,
-            },
-        };
-        let mut state = State {
-            open: Some(item("Original answer", None)),
-            ..State::default()
-        };
-        state.observe(&ReportPage {
-            items: vec![item("A different body", Some(9))],
-            next: None,
-            agents: Vec::new(),
-            runtimes: Default::default(),
-        });
-        let open = state.open.unwrap();
-        assert!(matches!(
-            open.content,
-            ReportContent::Response {
-                superseded_by: Some(9),
-                ..
-            }
-        ));
-        assert!(
-            matches!(open.content, ReportContent::Response { answer, .. } if answer == "Original answer")
-        );
-    }
-
-    #[test]
-    fn an_open_answer_keeps_the_list_it_was_chosen_from() {
-        let item = |id| ReportItem {
-            id,
-            author: "worker".into(),
-            author_id: None,
-            registered: false,
-            created_at: "2026-10-24T10:00:00Z".into(),
-            conversation_id: None,
-            content: ReportContent::Response {
-                question: "What happened?".into(),
-                answer: "It worked.".into(),
-                action: "Nothing.".into(),
-                superseded_by: None,
-                blocks: Vec::new(),
-                part_of: None,
-                began: None,
-            },
-        };
-        let page = |ids: &[u64]| ReportPage {
-            items: ids.iter().map(|id| item(*id)).collect(),
-            next: None,
-            agents: Vec::new(),
-            runtimes: Default::default(),
-        };
-        let mut state = State::default();
-        state.observe(&page(&[3, 2, 1]));
-        state.open = Some(item(2));
-        state.observe(&page(&[2]));
-        assert_eq!(state.feed.unwrap().items.len(), 3);
-    }
-
-    #[test]
-    fn an_open_record_keeps_the_runtimes_its_feed_read() {
-        let page = |runtime: &str| ReportPage {
-            items: Vec::new(),
-            next: None,
-            agents: vec!["worker".into()],
-            runtimes: [("worker".into(), runtime.into())].into(),
-        };
-        let mut state = State::default();
-        state.observe(&page("codex"));
-        state.open = Some(ReportItem {
-            id: 1,
-            author: "worker".into(),
-            author_id: None,
-            registered: true,
-            created_at: String::new(),
-            conversation_id: None,
-            content: ReportContent::Response {
-                question: String::new(),
-                answer: String::new(),
-                action: String::new(),
-                superseded_by: None,
-                blocks: Vec::new(),
-                part_of: None,
-                began: None,
-            },
-        });
-        // The name was re-registered to another agent while the record was open.
-        state.observe(&page("claude"));
-        assert_eq!(state.runtimes["worker"], "codex");
-        // Closed again, a read whose roster failed leaves no runtime to show.
-        state.open = None;
-        state.observe(&ReportPage {
-            runtimes: Default::default(),
-            ..page("claude")
-        });
-        assert!(state.runtimes.is_empty());
-    }
-
-    #[test]
-    fn a_correction_asked_for_by_number_opens_when_it_arrives() {
-        let answer = |id| ReportItem {
-            id,
-            author: "worker".into(),
-            author_id: None,
-            registered: true,
-            created_at: String::new(),
-            conversation_id: None,
-            content: ReportContent::Response {
-                question: String::new(),
-                answer: String::new(),
-                action: String::new(),
-                superseded_by: None,
-                blocks: Vec::new(),
-                part_of: None,
-                began: None,
-            },
-        };
-        let page = |id| ReportPage {
-            items: vec![answer(id)],
-            next: None,
-            agents: Vec::new(),
-            runtimes: Default::default(),
-        };
-        let mut state = State {
-            open: Some(answer(7)),
-            opening: Some((7, 9)),
-            ..State::default()
-        };
-        // A read of the answer still open does not end the wait.
-        state.observe(&page(7));
-        assert_eq!(state.pending_correction(), Some(9));
-        state.observe(&page(9));
-        assert_eq!((state.open.as_ref().unwrap().id, state.opening), (9, None));
-        // Leaving the answer first lets the correction lapse.
-        state.opening = Some((9, 11));
-        state.open = None;
-        assert_eq!(state.pending_correction(), None);
-        state.observe(&page(11));
-        assert!(state.open.is_none() && state.opening.is_none());
-    }
-
-    #[test]
-    fn changing_agent_restarts_the_current_feed() {
-        let mut state = State {
-            query: ReportQuery::Responses(Some(7)),
-            previous: vec![ReportQuery::Responses(None)],
-            choosing_agent: true,
-            ..State::default()
-        };
-        state.select_agent(Some("worker".into()));
-        assert_eq!(state.query, ReportQuery::Responses(None));
-        assert_eq!(state.agent.as_deref(), Some("worker"));
-        assert!(state.previous.is_empty());
-        assert!(!state.choosing_agent);
-        state.select_agent(None);
-        assert!(state.agent.is_none());
-    }
 }

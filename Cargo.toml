@@ -3,7 +3,7 @@
 # direction between them.
 [workspace]
 resolver = "3"
-exclude = ["native/gpui-macos", "native/glib", "native/wry"]
+exclude = ["native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry"]
 members = [
     "crates/core",
     "crates/store",
@@ -57,7 +57,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Schema-v2 library access.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
-serde = "=1.0.229"
+serde = "=1.0.230"
 toml = "=0.8.23"
 serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision"] }
 unicode-segmentation = "=1.13.3"
@@ -95,3 +95,25 @@ glib = { path = "native/glib" }
 # Enable WebKitGTK process isolation before constructing any web view.
 wry = { path = "native/wry" }
 gpui-pre-macos = { path = "native/gpui-macos" }
+# Keep Zig's build cache for Ghostty's core outside target/.
+libghostty-vt-sys = { path = "native/libghostty-vt-sys" }
+
+# Line tables keep backtraces readable. Full debug information made a clean
+# build about a quarter slower and target/ several times larger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Unoptimized, these crates spent most of the store tests' time scanning and
+# parsing large layout records (merging two 9 MiB names: 11 s, with these
+# optimized 2.8 s). They are small, so optimizing them costs a build little.
+[profile.dev.package.unicode-properties]
+opt-level = 1
+
+[profile.dev.package.serde_json]
+opt-level = 1
+
+[profile.dev.package.memchr]
+opt-level = 1

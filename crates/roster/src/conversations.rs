@@ -701,121 +701,6 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
 mod tests {
     use super::*;
 
-    #[test]
-    fn entries_read_messages_and_revisions() {
-        let entries: Vec<Entry> = serde_json::from_str(
-            r#"[
-              {"id":4182,"kind":"message","created_at":"2026-10-27T14:30:00Z",
-               "author":{"type":"owner"},"text":"Could History come first?",
-               "recipient":{"agent_id":"a1","name":"builder"},"delivery":"held",
-               "anchor":{"revision_id":"r11","label":"Runs!B3:D5",
-                 "sheet":{"tab_id":"t","row_ids":["r3","r4"],"column_ids":["c2"]}}},
-              {"id":4183,"kind":"message","created_at":"2026-10-27T14:41:03Z",
-               "author":{"type":"agent","agent_id":"a1","name":"builder"},
-               "text":"Yes.","in_reply_to":4182,"resulting_revision_id":"r12"},
-              {"id":4184,"kind":"revision","created_at":"2026-10-27T14:42:00Z",
-               "author":{"type":"agent","agent_id":"a1","name":"builder"},
-               "revision":{"revision_id":"r12","label":"rev 12","changed":[
-                 {"label":"Runs!D4","sheet":{"tab_id":"t","row_ids":["r4"],"column_ids":["c4"]}}]}}
-            ]"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            entries[0].body,
-            Body::Message {
-                delivery: Some(Delivery::Held),
-                ..
-            }
-        ));
-        let later: Entry = serde_json::from_str(
-            r#"{"id":1,"kind":"message","created_at":"2026-10-27T14:30:00Z",
-                "author":{"type":"owner"},"text":"Hello","delivery":"a_later_state"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            later.body,
-            Body::Message {
-                delivery: Some(Delivery::Unknown),
-                ..
-            }
-        ));
-        assert_eq!(
-            entries[0]
-                .anchor
-                .as_ref()
-                .unwrap()
-                .sheet
-                .as_ref()
-                .unwrap()
-                .row_ids
-                .len(),
-            2
-        );
-        assert!(matches!(&entries[1].author, Author::Agent { name, .. } if name == "builder"));
-        assert!(
-            matches!(&entries[2].body, Body::Revision { revision } if revision.changed[0].label == "Runs!D4")
-        );
-    }
-
-    #[test]
-    fn a_page_reads_its_header_and_cursors() {
-        let page: Conversation = parse(
-            br#"{"kind":"response","artifact_id":"3144",
-              "responsible":{"agent_id":"6bff","name":"builder","status":"active"},
-              "participants":[{"agent_id":"6bff","name":"builder","status":"active","responsible":true}],
-              "total":4,"unread":2,"read_through":4180,"entries":[],
-              "older":"e4178","newer":null}"#,
-        )
-        .unwrap();
-        assert_eq!((page.unread, page.read_through), (2, Some(4180)));
-        assert_eq!(page.older.as_deref(), Some("e4178"));
-        assert!(page.participants[0].responsible);
-        assert!(token("c2:response:3144") && !token("a/b") && !token("x&y"));
-        assert!(!token(".") && !token("..") && token("v1.2"));
-        assert_eq!(
-            show_path(Kind::Response, "3144", &Page::Before("e4178".into())).as_deref(),
-            Some("/api/conversations/response/3144?limit=50&before=e4178")
-        );
-        assert!(show_path(Kind::Sheet, "../x", &Page::Newest).is_none());
-        assert_eq!(
-            show_path(Kind::Document, "d", &Page::Entries(vec![4182, 4190])).as_deref(),
-            Some("/api/conversations/document/d?limit=50&entries=4182,4190")
-        );
-        assert!(show_path(Kind::Document, "d", &Page::Entries(Vec::new())).is_none());
-        assert!(show_path(Kind::Sheet, "a", &Page::Before("x y".into())).is_none());
-    }
-
-    #[test]
-    fn replies_and_missing_artifacts_are_told_apart() {
-        let reply = |status, body: &str| {
-            outcome(Ok(crate::transport::local::Response {
-                status,
-                body: body.as_bytes().to_vec(),
-                sheet_warnings: None,
-            }))
-        };
-        assert_eq!(
-            reply(
-                422,
-                r#"{"result":"refused","error":"too_long","message":"Too long."}"#
-            ),
-            Outcome::Refused {
-                error: "too_long".into(),
-                message: "Too long.".into()
-            }
-        );
-        assert_eq!(
-            reply(200, r#"{"result":"already_pending","error":null}"#),
-            Outcome::AlreadyPending
-        );
-        assert_eq!(reply(502, "gateway"), Outcome::Unknown);
-        assert_eq!(
-            missing(br#"{"detail":{"code":"not_found","message":"No response 9999."}}"#),
-            Error::UnknownArtifact
-        );
-        assert_eq!(missing(b"Not Found"), Error::Unavailable);
-    }
-
     /// Bodies captured from the provider's routes.
     #[test]
     fn provider_bodies_parse() {
@@ -849,89 +734,131 @@ mod tests {
         );
     }
 
-    /// Shapes from Backbone's fixtures for images in conversations.
+    fn assert_no_io(listener: &std::os::unix::net::UnixListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
     #[test]
-    fn images_go_up_by_id_and_come_back_listed() {
-        let message = Message {
-            request_id: "r".into(),
-            text: "The chart in this screenshot looks off; can you check the totals?".into(),
-            recipient: None,
-            anchor: None,
-            attachments: vec![
-                "019a7c3e5b2a7d419c3e2f1b6a8d4e11".into(),
-                "019a7c3e5b2a7d419c3e2f1b6a8d4e12".into(),
+    fn client_rejects_mismatched_origin_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let other = Identity {
+            profile_id: "other-profile".into(),
+            ..connection.identity().clone()
+        };
+        let err = Client::new(connection, &other, Kind::Document, "doc-1".into())
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            Error::Connection(crate::profiles::Error::BindingMismatch)
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn client_rejects_path_traversal_artifact_id_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        for bad in ["..", ".", "../secret", ""] {
+            let err = Client::new(connection.clone(), &origin, Kind::Document, bad.into())
+                .err()
+                .unwrap();
+            assert_eq!(err, Error::Unreadable);
+        }
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_unsupported_media_type_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("application/pdf", b"%PDF".to_vec()),
+            Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_refuses_oversized_image_before_io() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert!(matches!(
+            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1]),
+            Upload::Refused(msg) if msg.contains("10 MB")
+        ));
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn upload_returns_kept_id_on_created_response() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![(201, r#"{"attachment_id":"att-42"}"#.into())],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let uploaded = client.upload("image/png", b"\x89PNG".to_vec());
+        let requests = server.join().unwrap();
+        assert_eq!(uploaded, Upload::Kept("att-42".into()));
+        assert_eq!(
+            requests[0].0,
+            "POST /api/conversations/document/doc-1/attachments HTTP/1.1"
+        );
+        assert_eq!(requests[0].2, b"\x89PNG");
+    }
+
+    #[test]
+    fn upload_maps_413_legacy_rejection_to_update_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(413, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert_eq!(
+            result,
+            Upload::Refused(
+                "This Agent Backbone cannot take images. Update it to send them.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn upload_maps_415_to_media_type_refusal() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(415, "{}".into())]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        server.join().unwrap();
+        assert_eq!(
+            result,
+            Upload::Refused("Only whole PNG, JPEG, GIF and WebP images can be sent.".into())
+        );
+    }
+
+    #[test]
+    fn show_distinguishes_not_found_detail_from_bare_404() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![
+                (404, r#"{"detail":{"code":"not_found"}}"#.into()),
+                (404, "{}".into()),
             ],
-        };
-        let sent = serde_json::to_value(&message).unwrap();
-        assert_eq!(
-            sent["attachments"],
-            serde_json::json!([
-                "019a7c3e5b2a7d419c3e2f1b6a8d4e11",
-                "019a7c3e5b2a7d419c3e2f1b6a8d4e12"
-            ])
         );
-        let plain = Message {
-            attachments: Vec::new(),
-            ..message
-        };
-        assert!(
-            serde_json::to_value(&plain)
-                .unwrap()
-                .get("attachments")
-                .is_none()
-        );
-
-        let entry: Entry = serde_json::from_str(
-            r#"{"id":5,"kind":"message","created_at":"2026-11-10T12:05:00Z",
-                "author":{"type":"owner"},"text":"See this","delivery":"pending",
-                "attachments":[{"attachment_id":"019a7c3e5b2a7d419c3e2f1b6a8d4e11",
-                  "media_type":"image/png","bytes":48213}]}"#,
-        )
-        .unwrap();
-        assert!(matches!(&entry.body, Body::Message { attachments, .. }
-            if attachments[0].media_type == "image/png" && attachments[0].bytes == 48213));
-
-        let answer = |status, body: &str| {
-            uploaded(Ok(crate::transport::local::Response {
-                status,
-                body: body.as_bytes().to_vec(),
-                sheet_warnings: None,
-            }))
-        };
-        assert_eq!(
-            answer(
-                201,
-                r#"{"attachment_id":"019a7c3e5b2a7d419c3e2f1b6a8d4e11","media_type":"image/png",
-                    "bytes":48213,"sha256":"9f2c"}"#
-            ),
-            Upload::Kept("019a7c3e5b2a7d419c3e2f1b6a8d4e11".into())
-        );
-        // An Agent Backbone from before images refuses an image's body as
-        // too large for its smaller limit, or as not text.
-        assert!(matches!(
-            answer(413, r#"{"detail":{"code":"too_large","message":"At most 1048576 bytes."}}"#),
-            Upload::Refused(why) if why.contains("Update it")
-        ));
-        assert!(matches!(
-            answer(422, r#"{"detail":{"code":"invalid_request","message":"Not UTF-8."}}"#),
-            Upload::Refused(why) if why.contains("Update it")
-        ));
-        assert!(matches!(
-            answer(415, r#"{"result":"refused","error":"unsupported_type","message":"No."}"#),
-            Upload::Refused(why) if why.contains("PNG")
-        ));
-        assert!(matches!(
-            answer(404, ""),
-            Upload::Refused(why) if why.contains("Update it")
-        ));
-        assert!(matches!(
-            answer(404, r#"{"detail":{"code":"not_found","message":"No document x."}}"#),
-            Upload::Refused(why) if why.contains("no record")
-        ));
-        assert_eq!(
-            answer(503, r#"{"detail":{"code":"unavailable"}}"#),
-            Upload::Unknown
-        );
-        assert_eq!(answer(201, "{}"), Upload::Unknown);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert_eq!(client.show(&Page::Newest), Err(Error::UnknownArtifact));
+        assert_eq!(client.show(&Page::Newest), Err(Error::Unavailable));
+        server.join().unwrap();
     }
 }

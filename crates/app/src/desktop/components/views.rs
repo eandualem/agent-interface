@@ -1,11 +1,9 @@
 //! Backbone view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
-use gpui::{
-    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative,
-};
+use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, key_hint, keycap, selection_ring, text};
+use super::{icon, key_hint, keycap, text};
 
 // ---------------------------------------------------------------- views
 //
@@ -16,6 +14,30 @@ use super::{icon, key_hint, keycap, selection_ring, text};
 /// the subtitle and any controls on the right.
 pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
     view_header_led(None::<Div>, name, title)
+}
+
+/// A quick view's header: its title alone, then the subtitle and controls
+/// callers add, leaving room at the end for the buttons the quick view lays
+/// over it.
+pub fn quick_header(title: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.quick_header))
+            .pl(px(t.space.s16))
+            .pr(px(t.size.quick_actions))
+            .border_b(px(t.size.hairline))
+            .border_color(rule())
+            .text_color(c.muted)
+            .overflow_hidden()
+            .whitespace_nowrap(),
+        &t.text.status,
+    )
+    .child(text(div().text_color(c.text), &t.text.row_selected).child(title.into()))
 }
 
 /// [`view_header`] with `lead`, such as the button that leaves the view,
@@ -36,7 +58,7 @@ pub fn view_header_led(
             .h(px(t.size.pane_header))
             .px(px(t.space.s12))
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(rule())
             .text_color(c.muted)
             .overflow_hidden()
             .whitespace_nowrap(),
@@ -229,6 +251,7 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         .id(id.into())
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .px(px(t.space.s20))
         .pt(px(t.space.s8))
@@ -240,6 +263,8 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         .child(
             column
                 .w_full()
+                // A line that doesn't wrap ellipsizes; it never widens the page.
+                .min_w_0()
                 .max_w(px(t.size.grouped_width))
                 .flex()
                 .flex_col(),
@@ -408,7 +433,6 @@ pub fn group_row(
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .justify_end()
                 .items_center()
                 .gap(px(t.space.s6))
                 .overflow_hidden()
@@ -416,6 +440,9 @@ pub fn group_row(
                 .text_color(c.muted),
             &t.text.meta,
         )
+        // Pushed right by a spacer that closes up when the row is too
+        // narrow, so what doesn't fit is cut at its end, not its start.
+        .child(div().flex_1())
         .child(trailing),
     )
     .child(icon("chevron-right", t.size.icon - 2.0, c.faint))
@@ -509,6 +536,30 @@ pub fn view_toolbar() -> Div {
             .text_color(c.muted),
         &t.text.status,
     )
+}
+
+/// A view toolbar that goes to more lines in a narrow pane rather than
+/// cutting off what is at its end.
+pub fn wrapping_view_toolbar() -> Div {
+    let t = tokens();
+    view_toolbar()
+        .h_auto()
+        .min_h(px(t.size.view_toolbar))
+        .flex_wrap()
+        .py(px(t.space.s6))
+}
+
+/// A reader's controls at the toolbar's end: kept together at the right,
+/// on a line of their own when the title leaves them too little room, and
+/// on more lines when even that is too narrow.
+pub fn toolbar_end() -> Div {
+    div()
+        .ml_auto()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap(px(tokens().space.s8))
 }
 
 /// A view's bottom row: keys with what they do, then a note on the right.
@@ -686,10 +737,12 @@ pub fn choice_pill(
         div()
             .id(id.into())
             .flex()
+            .flex_shrink_0()
             .items_center()
             .h(px(t.size.chip))
             .px(px(t.space.s10))
             .rounded(px(t.radius.pill))
+            .whitespace_nowrap()
             .cursor_pointer(),
         &t.text.status,
     )
@@ -1005,35 +1058,7 @@ pub fn choice_peek_slot() -> Div {
     div().flex_shrink_0().w(px(tokens().size.icon_button))
 }
 
-/// The new-pane prompt's frame: a field with the accent border and halo.
-pub fn prompt_frame() -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.prompt))
-            .px(px(t.space.s12))
-            .rounded(px(t.radius.pane))
-            .bg(c.field)
-            .border(px(t.size.hairline))
-            .border_color(c.accent)
-            .shadow(vec![BoxShadow {
-                color: c.focus_halo.into(),
-                offset: gpui::point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(t.size.focus_halo),
-                inset: false,
-            }])
-            .text_color(c.text),
-        &t.text.row,
-    )
-}
-
-/// The frame of a chooser row: transparent, or filled with the accent ring
-/// when selected.
+/// The frame of a chooser row: transparent, or filled when selected.
 pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
@@ -1047,9 +1072,7 @@ pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div
         .rounded(px(t.radius.row))
         .relative()
         .cursor_pointer()
-        .when(selected, |el| {
-            el.bg(c.selected).child(selection_ring(t.radius.row, 0.0))
-        })
+        .when(selected, |el| el.bg(c.selected))
         .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
 }
 
@@ -1083,21 +1106,31 @@ pub fn filter_frame() -> Div {
     .child(icon("search", t.size.icon, c.muted))
 }
 
-/// A centred row of keys and what they do, then a closing note. A hint
-/// marked `true` is in the accent: what its key does on the selected row.
-pub fn hint_bar(
+/// A row of keys and what they do, then at its far end one more: what
+/// Escape does. A hint marked `true` is in the accent: what its key does on
+/// the selected row.
+pub fn hint_row(
     hints: &[(&'static str, SharedString, bool)],
-    note: impl Into<SharedString>,
+    end: Option<(&'static str, SharedString)>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
-    let mut bar = text(
+    let hint = |key: &'static str, action: SharedString, accent: bool| {
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
-            .justify_center()
+            .gap(px(t.space.s4))
+            .when(accent, |hint| hint.text_color(c.accent_text))
+            .child(key_hint(key).text_color(if accent { c.accent_text } else { c.text_2 }))
+            .child(action)
+    };
+    let mut row = text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
             .gap(px(t.space.s16))
-            .px(px(t.space.s10))
+            .px(px(t.space.s14))
             .h(px(t.size.hint_bar))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -1107,25 +1140,10 @@ pub fn hint_bar(
         &t.text.meta,
     );
     for (key, action, accent) in hints {
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s4))
-                .when(*accent, |hint| hint.text_color(c.accent_text))
-                .child(key_hint(*key).text_color(if *accent { c.accent_text } else { c.text_2 }))
-                .child(action.clone()),
-        );
+        row = row.child(hint(key, action.clone(), *accent));
     }
-    // The note gives way first, so a narrow pane keeps the keys.
-    bar.child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(note.into()),
-    )
+    row.child(div().flex_1())
+        .children(end.map(|(key, action)| hint(key, action, false)))
 }
 
 /// A label and its value, one line of an agent's facts.

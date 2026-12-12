@@ -13,21 +13,6 @@ use serde_json::json;
 /// takes as one command argument.
 pub const REQUEST_ID_LIMIT: usize = 1024;
 
-/// What a request asks of the service. No action is inferred from an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// Make a new profile, which the service serves at once.
-    Create,
-}
-impl Action {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-        }
-    }
-}
-
 /// The result of one original request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,8 +28,6 @@ pub enum Status {
 pub struct Receipt {
     /// The original idempotency key.
     pub request_id: String,
-    /// The original action.
-    pub action: Action,
     /// The new profile's identity; absent when nothing was made.
     pub identity: Option<Identity>,
     /// The terminal result.
@@ -58,7 +41,6 @@ pub struct Receipt {
 /// uncertain delivery and ask again under its original request ID.
 pub struct Prepared {
     request_id: String,
-    action: Action,
     body: Vec<u8>,
     identity: Option<Identity>,
     terminal: Option<Receipt>,
@@ -99,10 +81,10 @@ impl Prepared {
         if copy_git_identity {
             body["git_identity"] = json!("copy");
         }
-        Self::prepare(request_id, Action::Create, body)
+        Self::prepare(request_id, body)
     }
 
-    fn prepare(request_id: &str, action: Action, body: serde_json::Value) -> Result<Self, Error> {
+    fn prepare(request_id: &str, body: serde_json::Value) -> Result<Self, Error> {
         if request_id.len() > REQUEST_ID_LIMIT {
             return Err(Error::Invalid);
         }
@@ -112,7 +94,6 @@ impl Prepared {
         }
         Ok(Self {
             request_id: request_id.into(),
-            action,
             body,
             identity: None,
             terminal: None,
@@ -123,11 +104,6 @@ impl Prepared {
     pub fn bytes(&self) -> &[u8] {
         &self.body
     }
-    /// Original action, retained independently of later selection or receipts.
-    pub fn action(&self) -> Action {
-        self.action
-    }
-
     /// The original idempotency key; a timeout must not allocate a new one.
     pub fn request_id(&self) -> &str {
         &self.request_id
@@ -148,19 +124,11 @@ impl Prepared {
         body.get("display_name")?.as_str().map(str::to_owned)
     }
 
-    /// Whether this create request asks for this computer's Git name and
-    /// email, which the Rust service leaves to the app to set.
-    pub fn copies_git_identity(&self) -> bool {
-        serde_json::from_slice::<serde_json::Value>(&self.body)
-            .is_ok_and(|body| body.get("git_identity") == Some(&json!("copy")))
-    }
-
     /// Record the Rust service's answer to this create request: the entry of
     /// the profile it made, which it serves at once.
     pub fn observe_created(&mut self, profile: &Profile) -> Result<Receipt, Error> {
         self.record(Receipt {
             request_id: self.request_id.clone(),
-            action: self.action,
             identity: Some(profile.expected_identity()?),
             status: Status::Succeeded,
             error_code: None,
@@ -175,7 +143,6 @@ impl Prepared {
         }
         self.record(Receipt {
             request_id: self.request_id.clone(),
-            action: self.action,
             identity: None,
             status: Status::Failed,
             error_code: Some(code.to_owned()),
@@ -205,4 +172,71 @@ impl Prepared {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn serving_profile(profile_id: &str) -> Profile {
+        let entry = json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": "0.3.0",
+            "profile_id": profile_id,
+            "display_name": "Work",
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
+            "home": true,
+            "socket": "/run/profile/api.sock",
+            "tmux_socket": "/run/profile/tmux.sock",
+            "credential_reference": {"type": "socket"}
+        });
+        Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn prepared_create_validates_inputs_pins_first_terminal_receipt_and_rejects_conflicts() {
+        assert!(Prepared::create("", "Work").is_err());
+        assert!(Prepared::create("req-1", "   ").is_err());
+        assert!(Prepared::create("req-1", "Bad\nName").is_err());
+
+        let plain = Prepared::create("req-1", "Work").unwrap();
+        let plain_json: serde_json::Value = serde_json::from_slice(plain.bytes()).unwrap();
+        assert_eq!(plain_json["display_name"], "Work");
+        assert!(plain_json.get("git_identity").is_none());
+
+        let mut with_git = Prepared::create_copying_git_identity("req-2", "Team").unwrap();
+        let git_json: serde_json::Value = serde_json::from_slice(with_git.bytes()).unwrap();
+        assert_eq!(git_json["git_identity"], "copy");
+
+        // observe_created pins the identity and terminal receipt; identical repeat is idempotent,
+        // while a different profile identity or a later refusal is rejected.
+        let p1 = serving_profile("0a1b2c3d4e5f");
+        let p2 = serving_profile("1a2b3c4d5e6f");
+        let expected_p1 = p1.expected_identity().unwrap();
+        let first = with_git.observe_created(&p1).unwrap();
+        assert_eq!(first.status, Status::Succeeded);
+        assert_eq!(first.identity.as_ref(), Some(&expected_p1));
+        assert_eq!(with_git.identity(), Some(&expected_p1));
+        assert_eq!(with_git.observe_created(&p1).unwrap(), first);
+        assert_eq!(
+            with_git.observe_created(&p2).unwrap_err(),
+            Error::BindingMismatch
+        );
+        assert_eq!(
+            with_git.observe_refused("conflict").unwrap_err(),
+            Error::BindingMismatch
+        );
+
+        // observe_refused rejects invalid codes and pins the failure receipt.
+        let mut refused = Prepared::create("req-3", "Lab").unwrap();
+        assert_eq!(refused.observe_refused("").unwrap_err(), Error::Invalid);
+        let r = refused.observe_refused("quota_exceeded").unwrap();
+        assert_eq!(r.status, Status::Failed);
+        assert_eq!(r.error_code.as_deref(), Some("quota_exceeded"));
+        assert_eq!(refused.observe_refused("quota_exceeded").unwrap(), r);
+        assert_eq!(
+            refused.observe_refused("different_error").unwrap_err(),
+            Error::Invalid
+        );
+        assert_eq!(refused.observe_created(&p1).unwrap_err(), Error::Invalid);
+    }
+}

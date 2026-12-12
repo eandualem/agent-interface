@@ -1,191 +1,728 @@
 //! Unit tests for the desktop browser and layout workflows.
 
-use super::{launch::application_bindings, pane_open::setup_agent_layout, render::navigate_key, *};
+use super::*;
 use crate::library::Update;
 use agent_interface_core::Direction;
 use agent_interface_store::{Document, Error, Store};
-use gpui::KeyBinding;
 
-#[test]
-fn an_opening_opens_only_where_it_was_chosen_and_is_dropped_once_owed_nowhere() {
-    use workspace_profiles::Owner;
-    let (_first_dir, first) = crate::roster::content::tests::provider_joined("a");
-    let (_second_dir, second) = crate::roster::content::tests::provider_joined("b");
-    let owed = |workspace: &str, owner: Owner| Owed {
-        workspace: workspace.into(),
-        owner,
-        opening: views::Opening::Section(views::Section::Plans),
-    };
-    let bound = owed("space", Owner::Bound(first.connection_key()));
-    assert!(bound.fits("space", Some(&Owner::Bound(first.connection_key())), true));
-    // Another workspace, another profile, a profile gone, or a pane
-    // that no longer shows the workspace pane: never there.
-    assert!(!bound.fits("other", Some(&Owner::Bound(first.connection_key())), true));
-    assert!(!bound.fits("space", Some(&Owner::Bound(second.connection_key())), true));
-    assert!(!bound.fits("space", Some(&Owner::Standalone), true));
-    assert!(!bound.fits("space", None, true));
-    assert!(!bound.fits("space", Some(&Owner::Bound(first.connection_key())), false));
-    assert!(owed("space", Owner::Standalone).fits("space", Some(&Owner::Standalone), true));
-    // The pane whose save is out keeps its opening; of the others, only
-    // those whose pane still fits them.
-    let mut openings = HashMap::from([
-        ("saving".to_owned(), owed("space", Owner::Standalone)),
-        ("shown".to_owned(), owed("space", Owner::Standalone)),
-        ("closed".to_owned(), owed("space", Owner::Standalone)),
-        ("moved".to_owned(), owed("space", Owner::Standalone)),
-    ]);
-    let panes = [("shown", "space"), ("moved", "other")];
-    keep_owed(&mut openings, Some("saving"), |pane, owed| {
-        panes
-            .iter()
-            .any(|(id, space)| *id == pane && owed.fits(space, Some(&Owner::Standalone), true))
-    });
-    let mut kept: Vec<&str> = openings.keys().map(String::as_str).collect();
-    kept.sort_unstable();
-    assert_eq!(kept, ["saving", "shown"]);
-    // With no save out, the pane that was saving keeps it only if it fits.
-    keep_owed(&mut openings, None, |pane, _| pane == "shown");
-    assert_eq!(openings.keys().collect::<Vec<_>>(), ["shown"]);
-}
-
-#[test]
-fn a_runs_label_becomes_a_name_the_library_keeps() {
-    assert_eq!(tab_name("Research\u{a0}sizing\tnow"), "Research sizing now");
-    assert_eq!(tab_name("gpt-example"), "gpt-example");
-    assert_eq!(tab_name("\u{200b} \n"), "Run");
-}
-
-#[test]
-fn saved_reader_survives_tab_navigation_but_not_detach() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open_or_create(directory.path()).unwrap();
-    let mut model = store.load().unwrap().model().clone();
-    model.add_tab(None, "/work".into(), true);
-    let tab = model.tab().unwrap().id.clone();
-    let id = model.pane().unwrap().id.clone();
-    let view = View::of(agent_interface_core::ViewKind::Reports);
-    assert!(model.show_view(&tab, &id, view.clone()));
-    model.add_tab(None, "/work".into(), true);
-    assert_ne!(model.tab().unwrap().id, tab);
-    assert!(saved_view(&model, &id, &view));
-    model.choose_tab(&tab);
-    assert!(model.detach_pane());
-    assert!(!saved_view(&model, &id, &view));
-}
-
-#[test]
-fn a_watched_swarm_keeps_past_members_and_starts_over_on_another_server() {
-    let mut watched = HashMap::new();
-    let key = || ("space".to_owned(), "fix".to_owned());
-    watch_swarm(&mut watched, key(), "/one", "lead", &["coder".into()]);
-    watch_swarm(&mut watched, key(), "/one", "lead", &["helper".into()]);
-    let (source, sessions) = &watched[&key()];
-    assert_eq!(source, "/one");
-    assert_eq!(sessions.len(), 3);
-    watch_swarm(&mut watched, key(), "/two", "lead", &[]);
-    let (source, sessions) = &watched[&key()];
-    assert_eq!(source, "/two");
-    assert_eq!(sessions.len(), 1);
-}
-
-#[test]
-fn close_tab_does_not_remove_the_refresh_fallback() {
-    let path = std::path::Path::new("layouts.db");
-    let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-    let document = Document::parse(raw.into(), path).unwrap();
-    let mut model = document.model().clone();
-    model.add_tab(Some("Closing".into()), "/tmp".into(), true);
-    let mut peer = model.clone();
-    peer.add_tab(Some("Survivor".into()), "/tmp".into(), true);
-    let survivor = peer.tab().unwrap().id.clone();
-    peer.choose_tab(&model.tab().unwrap().id);
-    let document = document.with_model(&peer, path).unwrap();
-    let mut layout = WindowLayout::new(document.clone());
-    let workspace = layout.model().selected.clone();
-    let tab = layout.model().tab().unwrap().id.clone();
-    assert!(close_tab_proposal(&layout, &workspace, &tab).is_some());
-
-    peer.close_tab();
-    let refreshed = layout
-        .refresh(document.with_model(&peer, path).unwrap(), path)
+/// Write an executable test script at `dir/{name}` without this process holding
+/// the target open for writing.
+///
+/// Executing a file that any process holds open for writing fails on Linux with
+/// ETXTBSY, and a child another test thread forks while this one writes inherits
+/// the descriptor. Writing a sibling `.sh` file and copying it with `/bin/cp`
+/// keeps the executed file out of this process's write descriptors.
+pub(in crate::desktop) fn write_test_script(
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let source = dir.join(format!("{name}.sh"));
+    std::fs::write(&source, body).unwrap();
+    let target = dir.join(name);
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(&source)
+        .arg(&target)
+        .status()
         .unwrap();
-    assert!(!refreshed.conflict);
-    assert!(refreshed.active_tree_changed);
-    assert_eq!(layout.model().tab().unwrap().id, survivor);
-    assert!(close_tab_proposal(&layout, &workspace, &tab).is_none());
-    assert_eq!(layout.model().workspace().unwrap().tabs.len(), 1);
+    assert!(copied.success());
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+    target
 }
 
-#[test]
-fn a_pinned_tab_keeps_its_last_pane_and_stays_open() {
-    let path = std::path::Path::new("layouts.db");
-    let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-    let document = Document::parse(raw.into(), path).unwrap();
-    let mut model = document.model().clone();
-    model.add_tab(None, "/tmp".into(), true);
-    let tab = model.tab().unwrap().id.clone();
-    assert!(model.set_tab_pinned(&tab, true));
-    let pane = model.pane().unwrap().clone();
-    let layout = WindowLayout::new(document.with_model(&model, path).unwrap());
-    let workspace = model.selected.clone();
-    assert!(close_pane_proposal(&layout, &workspace, &tab, &pane).is_none());
-    assert!(close_tab_proposal(&layout, &workspace, &tab).is_none());
+/// One API request captured by [`FakeBackbone`] (excluding auto-served
+/// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desktop) struct RecordedRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: std::collections::HashMap<String, String>,
+    pub body: Vec<u8>,
 }
 
-#[test]
-fn leaving_a_view_detaches_only_the_pane_as_shown() {
-    let directory = tempfile::tempdir().unwrap();
-    drop(Store::open_or_create(directory.path()).unwrap());
-    let mut store = Store::open_existing_writable(directory.path()).unwrap();
-    let mut base = store.load().unwrap();
-    let mut model = base.model().clone();
-    model.add_tab(None, "/work".into(), true);
-    let first = model.pane().unwrap().id.clone();
-    model.split(Direction::Right, "/work".into(), true);
-    let tab = model.tab().unwrap().id.clone();
-    let viewing = model.pane().unwrap().id.clone();
-    let reports = View::of(agent_interface_core::ViewKind::Reports);
-    assert!(model.show_view(&tab, &viewing, reports.clone()));
-    assert!(model.choose_pane(&first));
-    assert!(!store.save(&mut base, &model).unwrap().conflict);
-    let layout = WindowLayout::new(store.load().unwrap());
-    let workspace = model.selected.clone();
-    let profile = model.workspace().unwrap().profile_id.clone();
-    let shown = layout
-        .model()
-        .tab()
-        .unwrap()
-        .tree
-        .leaves()
-        .into_iter()
-        .find(|pane| pane.id == viewing)
-        .unwrap()
-        .clone();
-    // Another workspace, or another profile, refuses the edit.
-    assert!(leave_view_proposal(&layout, "elsewhere", &profile, &shown, &reports).is_none());
-    assert!(
-        leave_view_proposal(&layout, &workspace, &Some("other".into()), &shown, &reports).is_none()
-    );
-    // A pane changed since it was drawn refuses it too.
-    let mut replaced = shown.clone();
-    replaced.view = None;
-    assert!(leave_view_proposal(&layout, &workspace, &profile, &replaced, &reports).is_none());
-    // A view that is no longer the one shown cannot leave.
-    let skills = View::of(agent_interface_core::ViewKind::Skills);
-    assert!(leave_view_proposal(&layout, &workspace, &profile, &shown, &skills).is_none());
-    let (_, proposed) =
-        leave_view_proposal(&layout, &workspace, &profile, &shown, &reports).unwrap();
-    let left = proposed
-        .tab()
-        .unwrap()
-        .tree
-        .leaves()
-        .into_iter()
-        .find(|pane| pane.id == viewing)
-        .unwrap()
-        .clone();
-    assert!(left.empty && left.view.is_none());
-    assert_eq!(proposed.tab().unwrap().tree.leaves().len(), 2);
+impl RecordedRequest {
+    /// Case-insensitive header lookup, trimmed of surrounding whitespace.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    /// Decode the request body as JSON.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!(
+                "expected JSON body for {} {}, got {:?}: {error}",
+                self.method,
+                self.path,
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+}
+
+/// One canned HTTP response served by [`FakeBackbone`].
+#[derive(Clone, Debug)]
+pub(in crate::desktop) struct FakeReply {
+    pub status: u16,
+    pub body: String,
+}
+
+impl FakeReply {
+    pub fn ok(body: impl std::borrow::Borrow<serde_json::Value>) -> Self {
+        Self::json(200, body)
+    }
+
+    pub fn json(status: u16, body: impl std::borrow::Borrow<serde_json::Value>) -> Self {
+        Self {
+            status,
+            body: body.borrow().to_string(),
+        }
+    }
+
+    pub fn raw(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+        }
+    }
+
+    pub fn refused(status: u16, code: &str, message: &str) -> Self {
+        Self::json(
+            status,
+            serde_json::json!({"detail": {"code": code, "message": message}}),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RouteKey {
+    method: String,
+    path: String,
+}
+
+impl RouteKey {
+    fn new(method: &str, path: &str) -> Self {
+        Self {
+            method: method.to_ascii_uppercase(),
+            path: path.to_owned(),
+        }
+    }
+}
+
+struct RemoteTerminalConfig {
+    agent: String,
+    access: String,
+    cols: u16,
+    rows: u16,
+    initial_output: Vec<u8>,
+    received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
+type RouteHandler = std::sync::Arc<dyn Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static>;
+
+#[derive(Default)]
+struct ServerState {
+    routes: std::collections::HashMap<RouteKey, FakeReply>,
+    route_fns: std::collections::HashMap<RouteKey, RouteHandler>,
+    prefixes: Vec<(String, String, FakeReply)>,
+    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
+    recorded: Vec<RecordedRequest>,
+    peer_stream: bool,
+    remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
+}
+
+/// Route-table HTTP-over-Unix-socket fake Agent Backbone server for desktop tests.
+///
+/// Automatically serves `GET /health`, `GET /api/profile`, and default 404
+/// `GET /api/stream*` unless explicitly routed, enqueued, or enabled via
+/// [`Self::enable_peer_stream`]. Default boilerplate replies are excluded from
+/// [`Self::requests`], whereas an enabled held peer stream and unmatched 404
+/// requests are recorded.
+pub(in crate::desktop) struct FakeBackbone {
+    socket_path: PathBuf,
+    profile_id: String,
+    identity: serde_json::Value,
+    profile: agent_interface_roster::profiles::Profile,
+    connection: agent_interface_roster::profiles::Connection,
+    shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    server: Option<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl FakeBackbone {
+    const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+    pub fn start(label: &str) -> Self {
+        Self::start_with_tmux(label, None)
+    }
+
+    pub fn start_with_tmux(label: &str, tmux_socket: Option<PathBuf>) -> Self {
+        use agent_interface_roster::profiles::{MINIMUM_BACKBONE, Profile};
+        use agent_interface_test_support::unix_http;
+        use serde_json::json;
+        use std::sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().expect("create fake backbone tempdir");
+        let (socket_path, listener) =
+            unix_http::bind_private(dir.path(), "api.sock").expect("bind fake backbone socket");
+        let profile_id = format!("profile-{label}");
+        let version = MINIMUM_BACKBONE.to_string();
+        let identity = json!({
+            "protocol_version": 2,
+            "backbone_version": version,
+            "profile_id": profile_id,
+            "display_name": label,
+            "instance_id": format!("instance-{label}"),
+            "machine": {"id": format!("machine-{label}"), "name": "laptop"},
+            "home": true,
+        });
+        let tmux_socket = tmux_socket.unwrap_or_else(|| dir.path().join("tmux.sock"));
+        let entry = json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "backbone_version": identity["backbone_version"],
+            "profile_id": identity["profile_id"],
+            "display_name": label,
+            "instance_id": identity["instance_id"],
+            "machine": identity["machine"],
+            "home": true,
+            "socket": socket_path,
+            "tmux_socket": tmux_socket,
+            "credential_reference": {"type": "socket"},
+        });
+        let profile = Profile::parse(&serde_json::to_vec(&entry).expect("serialize fake profile"))
+            .expect("parse fake profile");
+
+        let shared = Arc::new((Mutex::new(ServerState::default()), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let sse_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let sse_threads = Arc::new(Mutex::new(Vec::new()));
+        let upgraded_sockets = Arc::new(Mutex::new(Vec::new()));
+        let ctx = ServeContext {
+            shared: Arc::clone(&shared),
+            stop: Arc::clone(&stop),
+            sse_stop: Arc::clone(&sse_stop),
+            sse_threads: Arc::clone(&sse_threads),
+            upgraded_sockets: Arc::clone(&upgraded_sockets),
+            identity_body: identity.to_string(),
+            health_body: json!({"version": MINIMUM_BACKBONE.to_string()}).to_string(),
+        };
+
+        let server = std::thread::Builder::new()
+            .name(format!("fake-backbone-{label}"))
+            .spawn(move || serve_loop(listener, ctx))
+            .expect("spawn fake backbone server");
+
+        struct ConnectGuard<'a> {
+            socket_path: &'a std::path::Path,
+            stop: &'a AtomicBool,
+            server: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for ConnectGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(handle) = self.server.take() {
+                    self.stop.store(true, Ordering::Release);
+                    let _ = std::os::unix::net::UnixStream::connect(self.socket_path);
+                    let _ = handle.join();
+                }
+            }
+        }
+        let mut guard = ConnectGuard {
+            socket_path: &socket_path,
+            stop: &stop,
+            server: Some(server),
+        };
+        let connection = profile.connect().expect("connect to fake backbone");
+        let server = guard.server.take();
+        drop(guard);
+        debug_assert!(!stop.load(Ordering::Acquire));
+
+        Self {
+            socket_path,
+            profile_id,
+            identity,
+            profile,
+            connection,
+            shared,
+            stop,
+            sse_stop,
+            sse_threads,
+            upgraded_sockets,
+            server,
+            _dir: dir,
+        }
+    }
+
+    /// Upgrade `POST /api/terminals/open` for `agent` to `101 Switching Protocols`
+    /// (`backbone-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
+    /// returning a shared buffer of every NDJSON client frame received on the stream.
+    pub fn enable_remote_terminal(
+        &self,
+        agent: &str,
+        access: &str,
+        cols: u16,
+        rows: u16,
+        initial_output: Vec<u8>,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.remote_terminals.insert(
+            agent.to_owned(),
+            RemoteTerminalConfig {
+                agent: agent.to_owned(),
+                access: access.to_owned(),
+                cols,
+                rows,
+                initial_output,
+                received: std::sync::Arc::clone(&received),
+            },
+        );
+        received
+    }
+
+    pub fn connection(&self) -> agent_interface_roster::profiles::Connection {
+        self.connection.clone()
+    }
+
+    pub fn profile(&self) -> agent_interface_roster::profiles::Profile {
+        self.profile.clone()
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    pub fn socket_path(&self) -> &std::path::Path {
+        &self.socket_path
+    }
+
+    pub fn identity_json(&self) -> serde_json::Value {
+        self.identity.clone()
+    }
+
+    /// Standing reply served on every matching `(method, path)` request when no
+    /// one-shot reply is queued for that key.
+    pub fn route(&self, method: &str, path: &str, reply: FakeReply) {
+        let key = RouteKey::new(method, path);
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.route_fns.remove(&key);
+        state.routes.insert(key, reply);
+    }
+
+    /// Dynamic handler invoked for every matching `(method, path)` request when
+    /// no one-shot reply is queued for that key. Runs without holding the server
+    /// state mutex and completes before the request is recorded / condvar-notified.
+    pub fn route_fn(
+        &self,
+        method: &str,
+        path: &str,
+        handler: impl Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static,
+    ) {
+        let key = RouteKey::new(method, path);
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.routes.remove(&key);
+        state.route_fns.insert(key, std::sync::Arc::new(handler));
+    }
+
+    /// Standing reply served for `(method, path)` when no queued or exact route
+    /// matches, selecting the longest matching prefix. Re-routing the same
+    /// `(method, prefix)` updates its reply in place.
+    pub fn route_prefix(&self, method: &str, prefix: &str, reply: FakeReply) {
+        let method = method.to_ascii_uppercase();
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        if let Some(slot) = state
+            .prefixes
+            .iter_mut()
+            .find(|(m, p, _)| *m == method && *p == prefix)
+        {
+            slot.2 = reply;
+        } else {
+            state.prefixes.push((method, prefix.to_owned(), reply));
+        }
+    }
+
+    /// Answer `GET /api/stream*` with an HTTP 200 `text/event-stream` hello event
+    /// held open on a stoppable thread until [`FakeBackbone`] drops.
+    pub fn enable_peer_stream(&self) {
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state.peer_stream = true;
+    }
+
+    /// One-shot reply consumed in FIFO order before any standing route for the
+    /// same `(method, path)` key.
+    pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
+        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        state
+            .queues
+            .entry(RouteKey::new(method, path))
+            .or_default()
+            .push_back(reply);
+    }
+
+    /// Snapshot of all non-boilerplate requests recorded so far.
+    pub fn requests(&self) -> Vec<RecordedRequest> {
+        self.shared
+            .0
+            .lock()
+            .expect("lock fake backbone state")
+            .recorded
+            .clone()
+    }
+
+    /// Current index into recorded requests; pass to [`Self::wait_for_request`]
+    /// to wait only for requests arriving after this point.
+    pub fn request_cursor(&self) -> usize {
+        self.shared
+            .0
+            .lock()
+            .expect("lock fake backbone state")
+            .recorded
+            .len()
+    }
+
+    /// Wait via condvar up to a fixed generous timeout for a matching request at
+    /// or after `since`.
+    pub fn wait_for_request(&self, since: usize, method: &str, path: &str) -> RecordedRequest {
+        let expected_method = method.to_ascii_uppercase();
+        let deadline = std::time::Instant::now() + Self::WAIT_TIMEOUT;
+        let (lock, condvar) = &*self.shared;
+        let mut state = lock.lock().expect("lock fake backbone state");
+        loop {
+            if let Some(found) = state.recorded.get(since..).and_then(|slice| {
+                slice
+                    .iter()
+                    .find(|req| req.method == expected_method && req.path == path)
+                    .cloned()
+            }) {
+                return found;
+            }
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                let seen: Vec<String> = state
+                    .recorded
+                    .iter()
+                    .enumerate()
+                    .map(|(i, req)| format!("#{i} {} {}", req.method, req.path))
+                    .collect();
+                panic!(
+                    "timed out after {:?} waiting for {expected_method} {path} (since #{since}); recorded: {seen:?}",
+                    Self::WAIT_TIMEOUT
+                );
+            };
+            let (next_state, _) = condvar
+                .wait_timeout(state, remaining)
+                .expect("wait on fake backbone condvar");
+            state = next_state;
+        }
+    }
+}
+
+impl Drop for FakeBackbone {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        {
+            let mut stopped = self.sse_stop.0.lock().expect("lock fake backbone sse stop");
+            *stopped = true;
+            self.sse_stop.1.notify_all();
+        }
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
+        if let Some(handle) = self.server.take() {
+            let _ = handle.join();
+        }
+        for sock in std::mem::take(
+            &mut *self
+                .upgraded_sockets
+                .lock()
+                .expect("lock fake backbone upgraded sockets"),
+        ) {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+        let threads: Vec<_> = std::mem::take(
+            &mut *self
+                .sse_threads
+                .lock()
+                .expect("lock fake backbone sse threads"),
+        );
+        for handle in threads {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct ServeContext {
+    shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    identity_body: String,
+    health_body: String,
+}
+
+fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
+    use agent_interface_test_support::unix_http;
+    use std::io;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    while !ctx.stop.load(Ordering::Acquire) {
+        let stream = match unix_http::accept_until(
+            &listener,
+            Instant::now() + Duration::from_secs(1),
+            "fake backbone request",
+        ) {
+            Ok(stream) => stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::InvalidInput
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        };
+        if ctx.stop.load(Ordering::Acquire) {
+            break;
+        }
+        handle_connection(stream, &ctx);
+    }
+}
+
+fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
+    let shared = &ctx.shared;
+    let sse_stop = &ctx.sse_stop;
+    let sse_threads = &ctx.sse_threads;
+    let upgraded_sockets = &ctx.upgraded_sockets;
+    let identity_body = ctx.identity_body.as_str();
+    let health_body = ctx.health_body.as_str();
+    use agent_interface_test_support::unix_http;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::{BufRead, BufReader, Write};
+
+    let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
+        return;
+    };
+    let lower_headers = raw_headers.to_ascii_lowercase();
+    let Ok(body) = unix_http::read_body(&mut stream, &lower_headers, FakeBackbone::MAX_BODY_BYTES)
+    else {
+        return;
+    };
+    let Some((method, path, headers)) = parse_request(&raw_headers) else {
+        return;
+    };
+
+    enum Action {
+        Reply(FakeReply),
+        Dynamic(RouteHandler),
+        HoldPeerStream,
+        UpgradeRemoteTerminal {
+            agent: String,
+            access: String,
+            cols: u16,
+            rows: u16,
+            initial_output: Vec<u8>,
+            received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        },
+    }
+
+    let recorded = RecordedRequest {
+        method,
+        path,
+        headers,
+        body,
+    };
+
+    let (action, defer_record) = {
+        let (lock, condvar) = &**shared;
+        let mut state = lock.lock().expect("lock fake backbone state");
+        let key = RouteKey::new(&recorded.method, &recorded.path);
+        let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
+            serde_json::from_slice::<serde_json::Value>(&recorded.body)
+                .ok()
+                .and_then(|v| v["agent"].as_str().map(str::to_owned))
+                .and_then(|agent| state.remote_terminals.get(&agent))
+                .map(|cfg| Action::UpgradeRemoteTerminal {
+                    agent: cfg.agent.clone(),
+                    access: cfg.access.clone(),
+                    cols: cfg.cols,
+                    rows: cfg.rows,
+                    initial_output: cfg.initial_output.clone(),
+                    received: std::sync::Arc::clone(&cfg.received),
+                })
+        } else {
+            None
+        };
+        let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
+            (upgrade, false)
+        } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
+            (Action::Reply(queued), false)
+        } else if let Some(handler) = state.route_fns.get(&key).cloned() {
+            (Action::Dynamic(handler), false)
+        } else if let Some(exact) = state.routes.get(&key).cloned() {
+            (Action::Reply(exact), false)
+        } else if let Some(prefix_reply) = state
+            .prefixes
+            .iter()
+            .filter(|(m, p, _)| *m == key.method && key.path.starts_with(p.as_str()))
+            .max_by_key(|(_, p, _)| p.len())
+            .map(|(_, _, r)| r.clone())
+        {
+            (Action::Reply(prefix_reply), false)
+        } else if key.method == "GET" && key.path == "/api/profile" {
+            (Action::Reply(FakeReply::raw(200, identity_body)), true)
+        } else if key.method == "GET" && key.path == "/health" {
+            (Action::Reply(FakeReply::raw(200, health_body)), true)
+        } else if key.method == "GET"
+            && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
+        {
+            if state.peer_stream {
+                (Action::HoldPeerStream, false)
+            } else {
+                (Action::Reply(FakeReply::raw(404, "")), true)
+            }
+        } else {
+            (Action::Reply(FakeReply::raw(404, "")), false)
+        };
+
+        let defer_record = matches!(action, Action::Dynamic(_));
+        if !is_boilerplate && !defer_record {
+            state.recorded.push(recorded.clone());
+            condvar.notify_all();
+        }
+        (action, defer_record)
+    };
+
+    let action = match action {
+        Action::Dynamic(handler) => {
+            let reply = handler(&recorded);
+            if defer_record {
+                let (lock, condvar) = &**shared;
+                let mut state = lock.lock().expect("lock fake backbone state");
+                state.recorded.push(recorded);
+                condvar.notify_all();
+            }
+            Action::Reply(reply)
+        }
+        other => other,
+    };
+
+    match action {
+        Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
+        Action::Reply(reply) => {
+            let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+            drop(stream);
+        }
+        Action::UpgradeRemoteTerminal {
+            agent,
+            access,
+            cols,
+            rows,
+            initial_output,
+            received,
+        } => {
+            if let Ok(closer) = stream.try_clone() {
+                upgraded_sockets
+                    .lock()
+                    .expect("lock fake backbone upgraded sockets")
+                    .push(closer);
+            }
+            let opened = serde_json::json!({
+                "type": "opened",
+                "agent": agent,
+                "access": access,
+                "cols": cols,
+                "rows": rows,
+            });
+            let output = serde_json::json!({
+                "type": "output",
+                "data_b64": STANDARD.encode(&initial_output),
+            });
+            let payload = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
+            );
+            let _ = stream.write_all(payload.as_bytes());
+            let _ = stream.flush();
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-remote-terminal".into())
+                .spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    while let Ok(n) = reader.read_line(&mut line) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&line) {
+                            received
+                                .lock()
+                                .expect("lock remote terminal received frames")
+                                .push(frame);
+                        }
+                        line.clear();
+                    }
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake backbone sse threads")
+                    .push(handle);
+            }
+        }
+        Action::HoldPeerStream => {
+            let stop_sse = std::sync::Arc::clone(sse_stop);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-peer-sse".into())
+                .spawn(move || {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
+                    );
+                    let _ = stream.flush();
+                    let mut guard = stop_sse.0.lock().expect("lock fake backbone sse stop");
+                    while !*guard {
+                        guard = stop_sse
+                            .1
+                            .wait(guard)
+                            .expect("wait on fake backbone sse stop");
+                    }
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake backbone sse threads")
+                    .push(handle);
+            }
+        }
+    }
+}
+
+fn parse_request(
+    raw_headers: &str,
+) -> Option<(String, String, std::collections::HashMap<String, String>)> {
+    let mut lines = raw_headers.lines();
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let path = parts.next()?.to_owned();
+    let mut headers = std::collections::HashMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    Some((method, path, headers))
 }
 
 #[test]
@@ -215,123 +752,6 @@ fn close_pane_preserves_siblings_and_rejects_a_refreshed_target() {
     assert!(
         proposed.tab().is_none(),
         "closing the final pane closes its tab"
-    );
-}
-
-#[test]
-fn detach_saves_ordinary_terminals_and_views_as_the_same_empty_pane() {
-    let directory = tempfile::tempdir().unwrap();
-    drop(Store::open_or_create(directory.path()).unwrap());
-    let mut store = Store::open_existing_writable(directory.path()).unwrap();
-    let base = store.load().unwrap();
-    let mut model = base.model().clone();
-    model.add_tab(None, "/work".into(), true);
-    model.open_terminal();
-    let pane = model.pane().unwrap().clone();
-    let tab = model.tab().unwrap().id.clone();
-    for view in [None, Some(View::of(agent_interface_core::ViewKind::Skills))] {
-        if let Some(view) = view {
-            assert!(model.detach_pane());
-            assert!(model.show_view(&tab, &pane.id, view));
-        }
-        let mut base = store.load().unwrap();
-        assert!(!store.save(&mut base, &model).unwrap().conflict);
-        let mut layout = WindowLayout::new(store.load().unwrap());
-        let target = Target {
-            connection: None,
-            leaf: layout.model().pane().unwrap().clone(),
-            directory: None,
-            source: Err("No source socket".into()),
-        };
-        let (mut base, mut proposed) = layout.save_snapshot();
-        assert!(target.detach_from(&mut proposed));
-        assert_eq!(layout.model().pane(), Some(&target.leaf));
-        let result = store.save(&mut base, &proposed).unwrap();
-        assert!(!result.conflict);
-        layout.saved(base, &result);
-        let saved = store.load().unwrap();
-        let empty = saved.model().pane().unwrap();
-        assert!(empty.empty && empty.view.is_none() && empty.attachment.is_none());
-        assert_eq!(empty.id, pane.id);
-        assert_eq!(empty.cwd, pane.cwd);
-        assert_eq!(layout.model().pane(), Some(empty));
-        assert_eq!(layout.model().tab().unwrap().id, tab);
-        assert!(!target.detach_from(layout.model_mut()));
-        assert!(layout.model_mut().show_view(
-            &tab,
-            &pane.id,
-            View::of(agent_interface_core::ViewKind::Reports)
-        ));
-        assert!(!target.detach_from(layout.model_mut()));
-    }
-}
-
-#[test]
-fn edited_close_shortcuts_replace_native_bindings_and_round_trip() {
-    use shortcuts::{Bindings, Chord, Command};
-    let key = |text| gpui::Keystroke::parse(shortcuts::platform_key(text)).unwrap();
-    let mut bindings = Bindings::default();
-    assert_eq!(
-        bindings.command_for(&key("cmd-w")),
-        Some(Command::ClosePane)
-    );
-    assert_eq!(
-        bindings.command_for(&key("cmd-shift-w")),
-        Some(Command::CloseTab)
-    );
-    assert_eq!(
-        bindings.command_for(&key("cmd-shift-x")),
-        Some(Command::Detach)
-    );
-    bindings
-        .assign(Command::ClosePane, Chord::parse("ctrl-alt-w").unwrap())
-        .unwrap();
-    bindings
-        .assign(
-            Command::NewTab,
-            Chord::parse(shortcuts::platform_key("cmd-w")).unwrap(),
-        )
-        .unwrap();
-    let changes = bindings.changed();
-    let restored = Bindings::from_entries(changes.iter().map(|(id, chord)| (*id, chord.as_str())));
-    assert_eq!(restored, bindings);
-    assert_eq!(restored.command_for(&key("cmd-w")), Some(Command::NewTab));
-    let native = application_bindings(&restored);
-    assert!(
-        native
-            .iter()
-            .all(|binding| binding.match_keystrokes(&[key("cmd-w")]).is_none())
-    );
-    assert!(
-        native
-            .iter()
-            .any(|binding| binding.match_keystrokes(&[key("ctrl-alt-w")]) == Some(false))
-    );
-
-    // New defaults must not take keys away from previously saved commands.
-    let upgraded = Bindings::from_entries([
-        ("jump", shortcuts::platform_key("cmd-shift-x")),
-        ("new-tab", shortcuts::platform_key("cmd-shift-w")),
-    ]);
-    assert_eq!(
-        upgraded.command_for(&key("cmd-shift-x")),
-        Some(Command::Jump)
-    );
-    assert_eq!(
-        upgraded.command_for(&key("cmd-shift-w")),
-        Some(Command::NewTab)
-    );
-    assert_eq!(upgraded.chord(Command::Detach), None);
-    assert_eq!(upgraded.chord(Command::CloseTab), None);
-    let native = application_bindings(&upgraded);
-    assert!(native.iter().all(|binding| {
-        binding.match_keystrokes(&[key("cmd-shift-x")]).is_none()
-            && binding.match_keystrokes(&[key("cmd-shift-w")]).is_none()
-    }));
-    let changes = upgraded.changed();
-    assert_eq!(
-        Bindings::from_entries(changes.iter().map(|(id, chord)| (*id, chord.as_str()))),
-        upgraded
     );
 }
 
@@ -371,79 +791,6 @@ fn detaching_and_closing_a_tab_apply_only_after_saving() {
     assert!(layout.model().tab().is_none());
     assert_eq!(layout.model().workspaces.len(), 1);
     assert!(store.load().unwrap().model().tab().is_none());
-}
-
-#[test]
-fn attachment_guards_empty_displayed_panes_and_keeps_the_original_destination() {
-    let mut model = Layout::initial("/tmp".into());
-    model.split(Direction::Right, "/tmp".into(), true);
-    let pane = model.pane().unwrap().id.clone();
-    let edit = AttachmentEdit::capture(&model).unwrap();
-    let attachment = Attachment {
-        remote_profile: None,
-        session: "existing worker".into(),
-        source_socket: Some("/fixture/source".into()),
-    };
-    model.next_pane(1);
-    assert!(edit.apply(&mut model, attachment.clone()));
-    assert_eq!(model.pane().unwrap().id, pane);
-    assert_eq!(model.pane().unwrap().cwd.as_deref(), Some("/tmp"));
-    assert!(!model.pane().unwrap().empty);
-
-    model.split(Direction::Right, "/tmp".into(), true);
-    let empty = AttachmentEdit::capture(&model).unwrap();
-    model.open_terminal();
-    let before = model.clone();
-    assert!(!empty.apply(&mut model, attachment.clone()));
-    assert_eq!(
-        model, before,
-        "peer-filled ordinary shell must not be overwritten"
-    );
-
-    model.split(Direction::Right, "/tmp".into(), true);
-    let hidden = AttachmentEdit::capture(&model).unwrap();
-    model.next_pane(1);
-    model.set_focus_mode(true);
-    assert!(!hidden.apply(&mut model, attachment.clone()));
-    model.set_focus_mode(false);
-    assert!(hidden.apply(&mut model, attachment.clone()));
-
-    let menu = AttachmentEdit::capture(&model).unwrap();
-    model.split(Direction::Below, "/tmp".into(), true);
-    assert!(
-        menu.apply(&mut model, attachment),
-        "safe refreshed changes to another pane remain valid"
-    );
-}
-
-#[test]
-fn ordinary_shell_proposals_keep_the_empty_pane_until_saved_and_reject_stale_targets() {
-    let path = std::path::Path::new("layouts.db");
-    let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[{"id":"000000000002","name":"Tab","tree":{"id":"000000000003","agent":null,"empty":true,"cwd":"/tmp"},"focus":"000000000003"}],"selected":"000000000002"}],"selected":"000000000001","focus":false}"#;
-    let mut window = WindowLayout::new(Document::parse(raw.into(), path).unwrap());
-    let destination = AttachmentEdit::capture(window.model()).unwrap();
-    let before = window.model().pane().unwrap().clone();
-    let (_, proposed) = destination.propose_shell(&mut window).unwrap();
-    assert_eq!(window.model().pane(), Some(&before));
-    let ordinary = proposed.pane().unwrap();
-    assert!(!ordinary.empty);
-    assert!(ordinary.attachment.is_none());
-    assert_eq!(ordinary.id, before.id);
-    assert_eq!(ordinary.cwd, before.cwd);
-    window.model_mut().open_terminal();
-    assert!(destination.propose_shell(&mut window).is_none());
-    let ordinary = AttachmentEdit::capture(window.model()).unwrap();
-    assert!(ordinary.propose_shell(&mut window).is_some());
-    window.model_mut().attach(Some(Attachment {
-        remote_profile: None,
-        session: "external".into(),
-        source_socket: Some("/fixture/source".into()),
-    }));
-    assert!(ordinary.propose_shell(&mut window).is_none());
-    let external = AttachmentEdit::capture(window.model()).unwrap();
-    assert!(external.propose_shell(&mut window).is_none());
-    window.model_mut().add_tab(None, "/tmp".into(), true);
-    assert!(destination.propose_shell(&mut window).is_none());
 }
 
 #[test]
@@ -510,7 +857,6 @@ fn an_attachment_proposal_is_displayed_only_after_a_successful_save() {
     let menu = TabMenu {
         origin: None,
         ticket: Rc::new(()),
-        creation: None,
         workspace: window.model().selected.clone(),
         tab: window.model().tab().unwrap().clone(),
         shell: window.model().attachment_target(),
@@ -586,194 +932,6 @@ fn an_attachment_proposal_is_displayed_only_after_a_successful_save() {
 }
 
 #[test]
-fn tab_options_reject_changed_targets_and_moves_keep_the_terminal_tree() {
-    let mut model = agent_interface_core::Layout::initial("/tmp".into());
-    model.split(Direction::Right, "/tmp".into(), true);
-    let tab = model.tab().unwrap().clone();
-    let source = model.selected.clone();
-    let menu = TabMenu {
-        origin: None,
-        ticket: Rc::new(()),
-        creation: None,
-        workspace: source.clone(),
-        tab: tab.clone(),
-        shell: None,
-    };
-    assert!(menu.current(&model));
-    model.rename_tab("Peer rename");
-    assert!(!menu.current(&model));
-    model.rename_tab(&tab.name);
-    model.add_tab(Some("Other".into()), "/tmp".into(), true);
-    assert!(!menu.current(&model));
-    model.choose_tab(&tab.id);
-    model.workspaces[0].tabs.swap(0, 1);
-    assert!(menu.current(&model));
-    assert_eq!(model.workspace().unwrap().tabs[1], tab);
-    model.add_workspace("Destination".into());
-    let destination = model.selected.clone();
-    model.choose_workspace(&source);
-    assert!(model.transfer_tab(&destination));
-    assert_eq!(model.tab(), Some(&tab));
-    assert!(!menu.current(&model));
-}
-
-#[test]
-fn the_first_setup_agent_opens_in_a_workspace_bound_to_its_profile() {
-    let window = |raw: &str| {
-        WindowLayout::new(Document::parse(raw.into(), std::path::Path::new("layouts.db")).unwrap())
-    };
-    // An untouched window's workspace takes the binding.
-    let fresh = window(
-        r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":true}"#,
-    );
-    let (_, opened) = setup_agent_layout(&fresh, "guide", "default-id", "Default", true).unwrap();
-    assert_eq!(opened.workspaces.len(), 1);
-    let space = &opened.workspaces[0];
-    assert_eq!(space.profile_id.as_deref(), Some("default-id"));
-    let attachment = opened.pane().unwrap().attachment.clone().unwrap();
-    assert_eq!(attachment.session, "guide");
-    assert_eq!(attachment.source_socket, None);
-    // Outside first run, such as from Settings, it gets a workspace of its own.
-    let (_, own) = setup_agent_layout(&fresh, "guide", "default-id", "Default", false).unwrap();
-    assert_eq!(own.workspaces.len(), 2);
-    assert_eq!(own.workspaces[0].profile_id, None);
-    // A repeat with that workspace saved adds nothing.
-    let with = |model: &Layout| {
-        let path = std::path::Path::new("layouts.db");
-        WindowLayout::new(fresh.save_snapshot().0.with_model(model, path).unwrap())
-    };
-    let saved = with(&opened);
-    assert!(setup_agent_layout(&saved, "guide", "default-id", "Default", true).is_none());
-    // Another agent joins the same workspace.
-    let (_, second) = setup_agent_layout(&saved, "second", "default-id", "Default", true).unwrap();
-    assert_eq!(second.workspaces.len(), 1);
-    assert_eq!(second.workspaces[0].tabs.len(), 2);
-    // Work in an unbound workspace stays put, unbound.
-    let mut busy = opened.clone();
-    busy.workspaces[0].profile_id = None;
-    let busy = with(&busy);
-    let (_, separate) = setup_agent_layout(&busy, "guide", "default-id", "Default", true).unwrap();
-    assert_eq!(separate.workspaces.len(), 2);
-    assert_eq!(separate.workspaces[0].profile_id, None);
-    assert_eq!(
-        separate.workspace().unwrap().profile_id.as_deref(),
-        Some("default-id")
-    );
-}
-
-#[test]
-fn settings_binding_matches_the_platform_event() {
-    // Linux XKB reports an unshifted comma with Control unchanged. Avoid
-    // Shift-comma: punctuation loses its Shift flag and arrives as `<`.
-    let event = gpui::Keystroke {
-        key: ",".into(),
-        key_char: None,
-        modifiers: gpui::Modifiers {
-            control: !cfg!(target_os = "macos"),
-            platform: cfg!(target_os = "macos"),
-            ..Default::default()
-        },
-    };
-    let binding = KeyBinding::new(shortcuts::platform_key("cmd-,"), OpenSettings, None);
-    assert_eq!(binding.match_keystrokes(&[event]), Some(false));
-}
-
-#[test]
-fn native_navigation_cycles_saved_selections_without_editing_the_tree() {
-    let mut model = agent_interface_core::Layout::initial("/tmp".into());
-    let first = model.pane().unwrap().id.clone();
-    model.split(Direction::Right, "/tmp".into(), true);
-    let second = model.pane().unwrap().id.clone();
-    let tree = model.tab().unwrap().tree.clone();
-    let key = |value| gpui::Keystroke::parse(value).unwrap();
-    assert!(navigate_key(
-        &mut model,
-        &key(shortcuts::platform_key("cmd-]"))
-    ));
-    assert_eq!(model.pane().unwrap().id, first);
-    assert!(navigate_key(
-        &mut model,
-        &key(shortcuts::platform_key("cmd-["))
-    ));
-    assert_eq!(model.pane().unwrap().id, second);
-    navigate_key(&mut model, &key(shortcuts::platform_key("cmd-shift-enter")));
-    assert!(model.focus_mode());
-    assert_eq!(model.tab().unwrap().tree, tree);
-    let tab = model.tab().unwrap().id.clone();
-    model.add_tab(None, "/tmp".into(), true);
-    navigate_key(&mut model, &key(shortcuts::platform_key("cmd-shift-]")));
-    assert_eq!(model.tab().unwrap().id, tab);
-    let workspace = model.selected.clone();
-    model.add_workspace("Other".into());
-    navigate_key(&mut model, &key(shortcuts::platform_key("cmd-alt-right")));
-    assert_eq!(model.selected, workspace);
-    let tab_number = if cfg!(target_os = "macos") {
-        "cmd-2"
-    } else {
-        "alt-2"
-    };
-    assert!(navigate_key(&mut model, &key(tab_number)));
-    assert_eq!(
-        model.tab().unwrap().id,
-        model.workspace().unwrap().tabs[1].id
-    );
-    let space_number = if cfg!(target_os = "macos") {
-        "cmd-alt-2"
-    } else {
-        "ctrl-alt-2"
-    };
-    assert!(navigate_key(&mut model, &key(space_number)));
-    assert_eq!(model.selected, model.workspaces[1].id);
-    let before = model.clone();
-    let missing = if cfg!(target_os = "macos") {
-        "cmd-9"
-    } else {
-        "alt-9"
-    };
-    assert!(navigate_key(&mut model, &key(missing)));
-    assert!(!navigate_key(&mut model, &key("ctrl-]")));
-    assert!(!navigate_key(&mut model, &key("cmd-alt-]")));
-    assert!(!navigate_key(&mut model, &key("cmd-ctrl-1")));
-    assert_eq!(model, before);
-}
-
-#[test]
-fn agent_state_lookup_omits_offline_and_unavailable_states() {
-    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-    let mut model = Layout::initial("/".into());
-    model.workspaces[0].profile_id = Some(connection.identity().profile_id.clone());
-    let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-    let path = std::path::Path::new("layouts.db");
-    let base = Document::parse(raw.into(), path).unwrap();
-    let mut browser = Browser {
-        layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
-        ..Browser::default()
-    };
-    browser
-        .workspace_profiles
-        .bind(&model.workspaces[0], connection.clone());
-    let mut snapshot = agent_interface_roster::Snapshot::default();
-    snapshot.update(br#"{"items":[{"name":"worker","state":"busy"},{"name":"idle","state":""},{"name":"gone","state":"offline"}]}"#);
-    let roster = agent_status::LiveAgents::default();
-    roster.update(snapshot.clone());
-    browser.workspace_rosters.insert(
-        model.workspaces[0].id.clone(),
-        (connection.connection_key(), roster.clone()),
-    );
-    let states = browser.agent_states().unwrap();
-    assert_eq!(states.len(), 2);
-    assert_eq!(states["worker"], components::AgentState::Working);
-    assert_eq!(
-        states["idle"],
-        components::AgentState::from_runtime("unknown")
-    );
-    snapshot.update(b"invalid");
-    snapshot.observed_at = std::time::Instant::now().checked_sub(agent_status::TOLERANCE);
-    roster.update(snapshot);
-    assert!(browser.agent_states().is_none());
-}
-
-#[test]
 fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
     let path = std::path::Path::new("layouts.db");
     let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[{"id":"000000000002","name":"First","tree":{"id":"000000000003","agent":null},"focus":"000000000003"}],"selected":"000000000002"}],"selected":"000000000001","focus":false}"#;
@@ -834,4 +992,160 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
         browser.layout.as_ref().unwrap().model().tab().unwrap().id,
         second
     );
+}
+
+/// Enable cross-thread wakes from real OS threads (e.g. background saves,
+/// `input_queue`, or FakeBackbone-backed workers).
+///
+/// Calling `allow_parking()` sets `gpui-pre-scheduler`'s `parking_allowed_once`
+/// flag, which disables cross-thread `assert_correct_thread`, while immediately
+/// calling `forbid_parking()` keeps `run_until_parked()` draining runnable work
+/// without advancing simulated time.
+pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    cx.executor().forbid_parking();
+}
+
+/// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
+/// [`Store`] tempdir and optional [`FakeBackbone`] + [`LiveAgents`].
+pub(super) struct BrowserHarness {
+    pub dir: tempfile::TempDir,
+    pub server: Option<FakeBackbone>,
+    pub agents: Option<super::agent_status::LiveAgents>,
+    pub window: gpui::WindowHandle<Browser>,
+}
+
+impl BrowserHarness {
+    pub fn start(
+        bound_label: Option<&str>,
+        empty_pane: bool,
+        snapshot: agent_interface_roster::Snapshot,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Self, gpui::VisualTestContext) {
+        // Browser saves on a background executor and starts a Library watcher
+        // OS thread on completion; keeping parking allowed permits cross-thread
+        // wakes without advancing repeating view timers during teardown.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open_or_create(dir.path()).unwrap());
+
+        let server = bound_label.map(|label| {
+            let server = FakeBackbone::start(label);
+            server.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(serde_json::json!({ "items": [] })),
+            );
+            server.route(
+                "GET",
+                "/api/policies",
+                FakeReply::ok(serde_json::json!({ "items": [] })),
+            );
+            server.route(
+                "GET",
+                "/api/documents?limit=100",
+                FakeReply::ok(serde_json::json!({
+                    "items": [],
+                    "has_more": false,
+                    "next_before_id": null,
+                })),
+            );
+            server.route(
+                "GET",
+                "/api/sheets?limit=50",
+                FakeReply::ok(serde_json::json!({
+                    "items": [],
+                    "next_cursor": null,
+                })),
+            );
+            server
+        });
+
+        let mut store = Store::open_existing_writable(dir.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(Some("First".into()), "/work".into(), empty_pane);
+        if let Some(server) = &server {
+            model.workspaces[0].profile_id = Some(server.profile_id().to_owned());
+        }
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+        let mut browser = Browser {
+            layout: Some(WindowLayout::new(store.load().unwrap())),
+            directory: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let mut agents_out = None;
+        if let Some(server) = &server {
+            let conn = server.connection();
+            let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+            assert!(browser.workspace_profiles.bind(&space, conn.clone()));
+            let agents =
+                super::agent_status::LiveAgents::for_identity(conn.identity().clone(), snapshot);
+            browser
+                .workspace_rosters
+                .insert(space.id.clone(), (conn.connection_key(), agents.clone()));
+            agents_out = Some(agents);
+        }
+
+        let window = cx.add_window(move |_, cx| {
+            browser.navigation = Some(cx.focus_handle());
+            browser
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        (
+            Self {
+                dir,
+                server,
+                agents: agents_out,
+                window,
+            },
+            vcx,
+        )
+    }
+
+    pub fn wait_until(&self, vcx: &mut gpui::VisualTestContext, check: impl Fn(&Browser) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            vcx.refresh().expect("Browser window refresh failed");
+            if self.window.read_with(vcx, |b, _| check(b)).unwrap() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Browser"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    pub fn wait_for_save(&self, vcx: &mut gpui::VisualTestContext) {
+        self.wait_until(vcx, |b| !b.saving);
+    }
+
+    pub fn reload_model(&self) -> Layout {
+        let store = Store::open_existing_writable(self.dir.path()).unwrap();
+        store.load().unwrap().model().clone()
+    }
+
+    pub fn close(self, vcx: &mut gpui::VisualTestContext) {
+        self.window
+            .update(vcx, |browser, window, cx| {
+                browser.stop_reader(cx);
+                for (chooser, _) in browser.new_panes.values() {
+                    chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+                }
+                browser.new_panes.clear();
+                browser.views.clear();
+                window.remove_window();
+            })
+            .expect("Browser window close update failed");
+        vcx.run_until_parked();
+        drop(self.server);
+        drop(self.dir);
+    }
 }

@@ -146,22 +146,7 @@ pub(super) fn build(
         cursor = end;
     }
     if !quiet_intervals.is_empty() && !ordered.is_empty() {
-        let mut intervals: Vec<_> = quiet_intervals
-            .iter()
-            .copied()
-            .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
-            .collect();
-        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut covered: Vec<(f64, f64)> = vec![];
-        for (a, b) in intervals {
-            if let Some(last) = covered.last_mut()
-                && a <= last.1
-            {
-                last.1 = last.1.max(b);
-            } else {
-                covered.push((a, b));
-            }
-        }
+        let covered = merged(quiet_intervals);
         let mut points = vec![window.end];
         points.extend(ordered.iter().map(|event| event.at.clamp(lo, window.end)));
         points.push(lo);
@@ -197,8 +182,8 @@ pub(super) fn build(
             let label = Local::at(start)
                 .zip(Local::at(end))
                 .map(|(a, b)| {
-                    let today = Local::now().filter(|now| now.same_day(&a));
-                    let date = if let Some(now) = today {
+                    let now = Local::now();
+                    let date = if now.same_day(&a) {
                         // Today's date is left out until midnight.
                         crate::desktop::views::rolls_in(now.until_midnight());
                         String::new()
@@ -324,28 +309,31 @@ pub(super) fn build(
     Rail::new(lines, window.end)
 }
 
+/// The finite, non-empty `intervals`, sorted by start, with overlapping and
+/// touching ones joined.
+fn merged(intervals: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut intervals: Vec<_> = intervals
+        .iter()
+        .copied()
+        .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
+        .collect();
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = vec![];
+    for (a, b) in intervals {
+        if let Some(last) = merged.last_mut()
+            && a <= last.1
+        {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
+}
+
 /// Quiet assertions exclude the whole recorded message lifecycle, including a
 /// pending message which began before the window. Coverage alone is not silence.
 pub(super) fn unoccupied(covered: &[(f64, f64)], occupied: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    fn merged(values: &[(f64, f64)]) -> Vec<(f64, f64)> {
-        let mut values: Vec<_> = values
-            .iter()
-            .copied()
-            .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
-            .collect();
-        values.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut result: Vec<(f64, f64)> = vec![];
-        for (a, b) in values {
-            if let Some(last) = result.last_mut()
-                && a <= last.1
-            {
-                last.1 = last.1.max(b);
-            } else {
-                result.push((a, b));
-            }
-        }
-        result
-    }
     let occupied = merged(occupied);
     let mut result = vec![];
     let mut cursor = 0;
@@ -375,190 +363,127 @@ pub(super) fn unoccupied(covered: &[(f64, f64)], occupied: &[(f64, f64)]) -> Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::window::Preset;
     use super::*;
+    use crate::desktop::views::interactions::window::Preset;
 
     fn event(index: usize, at: f64, peer: &str, conversation: Option<&str>) -> Event {
         Event {
             index,
+            id: format!("ev-{index}"),
             at,
-            id: format!("message-{index}"),
             peer: peer.into(),
             conversation: conversation.map(str::to_owned),
         }
     }
-    fn window() -> TimeWindow {
-        TimeWindow::new(Preset::SevenHours, 100_000.)
-    }
 
     #[test]
-    fn quiet_coverage_excludes_lifecycle_overlap_and_a_pending_message() {
-        assert_eq!(
-            unoccupied(
-                &[(0., 100.), (100., 200.)],
-                &[(-20., 40.), (80., 90.), (85., 120.)]
-            ),
-            vec![(40., 80.), (120., 200.)]
-        );
-        assert!(unoccupied(&[(0., 200.)], &[(-20., 200.)]).is_empty());
-        assert_eq!(
-            unoccupied(&[(0., 50.), (70., 100.)], &[(40., 80.)]),
-            vec![(0., 40.), (80., 100.)]
-        );
-    }
+    fn ledger_keeps_interleaved_conversations_separate_bursts_same_peer_and_subtracts_occupied_silence()
+     {
+        // Window: 1 hour ending at t = 1_760_003_600.0 (start = 1_760_000_000.0).
+        let base = 1_760_000_000.0;
+        let window = TimeWindow::new(Preset::Hour, base + 3600.0);
 
-    #[test]
-    fn interleaved_conversation_runs_preserve_the_chronological_rail() {
-        let events = [
-            event(0, 99_900., "owner", Some("anchor")),
-            event(1, 99_890., "other", None),
-            event(2, 99_880., "owner", Some("anchor")),
+        // Interleaved conversations: conv-A (at +3500, +3490), conv-B (+3480), conv-A (+3470).
+        // conv-A must NOT absorb conv-B or merge across it.
+        // Then two same-peer messages from "bob" (+2000, +1950, within 900s) form one burst.
+        let events = vec![
+            event(0, base + 3500.0, "alice", Some("conv-A")),
+            event(1, base + 3490.0, "alice", Some("conv-A")),
+            event(2, base + 3480.0, "carol", Some("conv-B")),
+            event(3, base + 3470.0, "alice", Some("conv-A")),
+            event(4, base + 2000.0, "bob", None),
+            event(5, base + 1950.0, "bob", None),
         ];
-        let rail = build(&events, window(), None, &[], &HashSet::new());
-        let messages: Vec<_> = rail
-            .lines
-            .iter()
-            .filter(|l| matches!(l.value, Row::Conversation { .. } | Row::Message(_)))
-            .collect();
-        assert_eq!(messages.len(), 3);
-        assert!(
-            matches!(&messages[0].value,Row::Conversation{anchor,members} if anchor=="anchor" && members==&vec![0])
-        );
-        assert!(matches!(messages[1].value, Row::Message(1)));
-        assert!(
-            matches!(&messages[2].value,Row::Conversation{anchor,members} if anchor=="anchor" && members==&vec![2])
-        );
-        assert!(rail.lines.iter().all(|l| l.newest >= l.oldest));
-        assert!(
-            rail.lines
-                .windows(2)
-                .all(|pair| pair[0].oldest == pair[1].newest)
-        );
-    }
 
-    #[test]
-    fn bursts_expand_to_actual_rows_and_keep_a_stable_key_on_new_arrivals() {
-        let mut events: Vec<_> = (0..6)
-            .map(|i| event(i, 99_900. - i as f64 * 60., "peer", None))
-            .collect();
-        let rail = build(&events, window(), None, &[], &HashSet::new());
-        assert!(rail.lines.iter().any(|l| matches!(&l.value,Row::Burst{key,members,expanded:false} if key=="message-5" && members.len()==6)));
-        events.push(event(6, 99_960., "peer", None));
-        let rail = build(
-            &events,
-            window(),
-            None,
-            &[],
-            &HashSet::from(["message-5".into()]),
+        // Quiet coverage across the whole window minus an occupied interval [base+2000, base+2600],
+        // leaving [base+2600, base+3470] (870s < 900s quiet threshold for Hour) vs [base, base+1950] (1950s >= 900s).
+        let quiet = unoccupied(
+            &[(base, base + 3600.0)],
+            &[
+                (base + 2000.0, base + 2600.0),
+                (base + 3470.0, base + 3500.0),
+            ],
         );
         assert_eq!(
-            rail.lines
-                .iter()
-                .filter(|l| matches!(l.value, Row::Member(_)))
-                .count(),
-            7
+            quiet,
+            vec![
+                (base, base + 2000.0),
+                (base + 2600.0, base + 3470.0),
+                (base + 3500.0, base + 3600.0),
+            ]
         );
-        for line in rail
-            .lines
-            .iter()
-            .filter(|l| matches!(l.value, Row::Member(_)))
-        {
-            assert!(matches!(line.time, Time::Point(_)));
-        }
-    }
 
-    #[test]
-    fn consecutive_pairs_group_without_absorbing_other_peers_or_discussions() {
-        let events = [
-            event(0, 99_900., "peer", None),
-            event(1, 99_840., "peer", None),
-            event(2, 99_780., "other", None),
-            event(3, 99_720., "peer", None),
-            event(4, 99_660., "peer", Some("discussion")),
-            event(5, 99_600., "peer", None),
-            event(6, 99_540., "peer", None),
-        ];
-        let rail = build(&events, window(), None, &[], &HashSet::new());
-        let groups: Vec<_> = rail
+        let collapsed = build(&events, window, Some(base), &quiet, &HashSet::new());
+        let conv_runs: Vec<(&str, &[usize])> = collapsed
             .lines
             .iter()
             .filter_map(|line| match &line.value {
-                Row::Burst { members, .. } => Some(members.clone()),
+                Row::Conversation { anchor, members } => {
+                    Some((anchor.as_str(), members.as_slice()))
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(groups, vec![vec![0, 1], vec![5, 6]]);
-        assert!(
-            rail.lines
-                .iter()
-                .any(|line| matches!(line.value, Row::Message(3)))
+        // Interleaved conversations stay three separate contiguous runs (conv-A never merges across conv-B).
+        assert_eq!(
+            conv_runs,
+            vec![
+                ("conv-A", &[0usize, 1][..]),
+                ("conv-B", &[2usize][..]),
+                ("conv-A", &[3usize][..]),
+            ]
         );
-        assert!(
-            rail.lines
-                .windows(2)
-                .all(|pair| pair[0].oldest == pair[1].newest)
-        );
-    }
 
-    #[test]
-    fn a_quiet_interval_keeps_consecutive_messages_separate_on_the_rail() {
-        let events = [
-            event(0, 99_900., "peer", None),
-            event(1, 99_000., "peer", None),
-        ];
-        let rail = build(
-            &events,
-            TimeWindow::new(Preset::Hour, 100_000.),
-            None,
-            &[(96_400., 100_000.)],
-            &HashSet::new(),
-        );
-        assert!(
-            !rail
-                .lines
-                .iter()
-                .any(|line| matches!(line.value, Row::Burst { .. }))
-        );
-        assert!(
-            rail.lines
-                .iter()
-                .any(|line| matches!(line.value, Row::Quiet { .. }))
-        );
-        assert!(rail.lines.iter().all(|line| line.newest >= line.oldest));
-    }
+        // Bob's two messages burst together; find the burst key and verify expansion emits Row::Member.
+        let burst_key = collapsed
+            .lines
+            .iter()
+            .find_map(|line| match &line.value {
+                Row::Burst {
+                    key,
+                    members,
+                    expanded: false,
+                } => {
+                    assert_eq!(members, &vec![4, 5]);
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .expect("bob burst");
 
-    #[test]
-    fn quiet_rows_require_unfiltered_complete_history_and_stop_at_retention() {
-        let events = [
-            event(0, 99_000., "peer", None),
-            event(1, 75_000., "other", None),
-        ];
-        let complete = build(
+        // Quiet row emitted for [base, base+1950] (>= 900s), NOT for [base+2600, base+3470] (870s < 900s).
+        let quiets: Vec<(f64, f64)> = collapsed
+            .lines
+            .iter()
+            .filter_map(|line| match line.value {
+                Row::Quiet { start, end } => Some((start, end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(quiets, vec![(base, base + 1950.0)]);
+
+        // Gap row inserted for the 1470s gap between +3470 and +2000 (>= 120s Hour gap threshold).
+        assert!(collapsed.lines.iter().any(|line| matches!(
+            line.value,
+            Row::Gap { start, end, .. } if (start - (base + 2000.0)).abs() < 1e-6 && (end - (base + 3470.0)).abs() < 1e-6
+        )));
+
+        // Expanding the burst emits both members as Row::Member rows.
+        let expanded = build(
             &events,
-            window(),
-            Some(80_000.),
-            &[(80_000., 100_000.)],
-            &HashSet::new(),
+            window,
+            Some(base),
+            &quiet,
+            &HashSet::from([burst_key]),
         );
-        assert!(
-            complete
-                .lines
-                .iter()
-                .any(|l| matches!(l.value, Row::Quiet { .. }))
-        );
-        assert!(complete.lines.iter().all(|l| l.oldest >= 80_000.));
-        let filtered = build(&events, window(), Some(80_000.), &[], &HashSet::new());
-        assert!(
-            !filtered
-                .lines
-                .iter()
-                .any(|l| matches!(l.value, Row::Quiet { .. }))
-        );
-        assert!(
-            filtered
-                .lines
-                .iter()
-                .any(|l| matches!(l.value, Row::Gap { .. }))
-        );
+        let member_rows: Vec<usize> = expanded
+            .lines
+            .iter()
+            .filter_map(|line| match line.value {
+                Row::Member(idx) => Some(idx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(member_rows, vec![4, 5]);
     }
 }

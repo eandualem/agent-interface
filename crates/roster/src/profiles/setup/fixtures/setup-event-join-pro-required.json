@@ -8,11 +8,13 @@
   "code": "pro_required",
   "message": "sharing a profile with more machines needs Agent Backbone Pro: nothing changed",
   "data": {
-    "feature": "machines"
+    "feature": "machines",
+    "profile_id": "0a1b2c3d4e5f",
+    "profile_name": "Work"
   },
   "completed_steps": [
     "preflight",
     "service"
   ],
-  "retry": "none"
+  "retry": "new_request"
 }

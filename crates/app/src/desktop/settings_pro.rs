@@ -1,222 +1,45 @@
-//! Settings › Pro: the plan Agent Backbone reports, and sign-up with an email
-//! and the 6-digit code sent to it. Agent Backbone holds the licence and
-//! enforces every limit; this page only shows them and asks it to sign up.
+//! Settings › Pro: the plan Agent Backbone reports, drawn from the app's one
+//! [`pro::Session`](super::pro::Session). Signing in here is the same
+//! sign-in every Pro card starts, so it goes on after Settings closes.
 use super::{
     components as ui,
     design::{colors, tokens},
-    name::{NameEvent, NameField},
-    settings::Settings,
+    name::NameField,
+    pro::{self, Gate, Load, Phase, Session, Step, copy},
 };
-use crate::profiles::{Client, Error, ProFailure};
-use agent_interface_roster::pro::{Code, Feature, Plan, Refusal, Standing, Status};
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Whether a `pro` request is under way, wherever it was started.
-static RUNNING: AtomicBool = AtomicBool::new(false);
-
-enum Load {
-    Loading,
-    /// Agent Backbone is not installed: no `backbone` command was found.
-    Absent,
-    Failed(SharedString),
-    Ready(Status),
-}
-
-#[derive(Clone, PartialEq)]
-enum Step {
-    Idle,
-    Email,
-    Code(String),
-}
+use agent_interface_roster::pro::{Feature, Plan, Status};
+use gpui::{Context, Div, Entity, Rgba, SharedString, Subscription, Window, div, prelude::*, px};
 
 pub(super) struct Pro {
-    client: Option<Client>,
-    load: Load,
-    step: Step,
-    email: Entity<NameField>,
+    session: Entity<Session>,
     code: Entity<NameField>,
-    busy: bool,
-    /// What the last action did, or why it was refused.
-    note: Option<SharedString>,
     /// Forget was chosen once and waits for the second, confirming click.
     forgetting: bool,
-    /// Each status read's number; only the latest one is shown.
-    reads: u64,
-    /// Why the plan shown could not be read again, so it may be out of date.
-    stale: Option<SharedString>,
-    /// A code was sent: the code field takes the keyboard when it is drawn.
-    focus_code: bool,
-    _events: Vec<Subscription>,
+    _session: Subscription,
 }
 
 impl Pro {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let email = cx.new(|cx| NameField::bare("", window, cx));
-        let code = cx.new(|cx| NameField::bare("", window, cx));
-        let events = vec![
-            cx.subscribe_in(&email, window, |page, _, event, window, cx| match event {
-                NameEvent::Save => page.send(window, cx),
-                NameEvent::Cancel => page.cancel(cx),
-                NameEvent::Changed(_) => {}
-            }),
-            cx.subscribe_in(&code, window, |page, _, event, _, cx| match event {
-                NameEvent::Save => page.verify(cx),
-                NameEvent::Cancel => page.cancel(cx),
-                NameEvent::Changed(_) => {}
-            }),
-        ];
-        let mut page = Self {
-            client: None,
-            load: Load::Loading,
-            step: Step::Idle,
-            email,
-            code,
-            busy: false,
-            note: None,
+        let session = pro::session(cx);
+        let observed = cx.observe(&session, |_, _, cx| cx.notify());
+        Self {
+            code: pro::code_field(window, cx),
+            session,
             forgetting: false,
-            reads: 0,
-            stale: None,
-            focus_code: false,
-            _events: events,
-        };
-        page.refresh(cx);
-        page
+            _session: observed,
+        }
     }
 
-    /// Reads the plan again. A read started earlier is then ignored, and a
-    /// failed read keeps the plan already shown.
+    /// Reads the plan again, as coming back to the page does.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.forgetting = false;
-        self.reads += 1;
-        let read = self.reads;
-        let client = self.client.clone();
-        let work = cx.background_executor().spawn(async move {
-            let client = client.or_else(super::onboarding::probe::profile_client)?;
-            let status = client.pro_status(&|| true);
-            Some((client, status))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |page, cx| {
-                if page.reads != read {
-                    return;
-                }
-                page.load = match result {
-                    None => Load::Absent,
-                    Some((client, status)) => {
-                        page.client = Some(client);
-                        match status {
-                            Ok(status) => {
-                                super::pro_banner::show(&status, cx);
-                                page.stale = None;
-                                Load::Ready(status)
-                            }
-                            Err(failure) if matches!(page.load, Load::Ready(_)) => {
-                                page.stale = Some(unread(&failure));
-                                cx.notify();
-                                return;
-                            }
-                            Err(failure) => Load::Failed(unread(&failure)),
-                        }
-                    }
-                };
-                cx.notify();
-            });
-        })
-        .detach();
+        self.session.update(cx, |s, cx| s.refresh(cx));
     }
 
-    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.step = Step::Email;
-        self.note = None;
-        self.code.update(cx, |field, cx| field.clear(cx));
-        window.focus(&self.email.read(cx).focus.clone(), cx);
-        cx.notify();
-    }
-
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.forgetting = false;
-        self.step = Step::Idle;
-        self.note = None;
-        self.code.update(cx, |field, cx| field.clear(cx));
-        cx.notify();
-    }
-
-    /// Asks Agent Backbone to send a code to the typed email.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.email.read(cx).composing() {
-            return;
-        }
-        let email = self.email.read(cx).value().trim().to_owned();
-        if !plausible_email(&email) {
-            self.note = Some("Type the email address to send the code to.".into());
-            cx.notify();
-            return;
-        }
-        let Some((version, accepted_at)) = Settings::current().terms else {
-            self.note = Some("Accept the terms first: restart Agent Interface.".into());
-            cx.notify();
-            return;
-        };
-        self.run(
-            vec![
-                "signup".into(),
-                email.clone(),
-                "--terms-version".into(),
-                version,
-                "--terms-accepted-at".into(),
-                accepted_at,
-            ],
-            cx,
-            move |page, _, _| {
-                page.step = Step::Code(email.clone());
-                page.focus_code = true;
-                page.note = Some(
-                    format!("A 6-digit code is on its way to {email}. It works for 10 minutes.")
-                        .into(),
-                );
-            },
-        );
-    }
-
-    /// Asks Agent Backbone to check the typed code.
-    fn verify(&mut self, cx: &mut Context<Self>) {
-        let Step::Code(email) = self.step.clone() else {
-            return;
-        };
-        if self.busy || self.code.read(cx).composing() {
-            return;
-        }
-        let code: String = self
-            .code
-            .read(cx)
-            .value()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            self.note = Some("Type the 6-digit code from the email.".into());
-            cx.notify();
-            return;
-        }
-        self.run(vec!["verify".into(), email, code], cx, |page, body, _| {
-            page.step = Step::Idle;
-            page.note = None;
-            if let Some(status) = Status::parse(body) {
-                page.load = Load::Ready(status);
-            }
-        });
-    }
-
+    /// The first click asks; the second forgets the account on this machine.
     fn forget(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        let session = self.session.read(cx);
+        if session.busy || session.signing_in() {
             return;
         }
         if !self.forgetting {
@@ -225,350 +48,519 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        self.run(vec!["forget".into()], cx, |page, _, _| {
-            page.note = Some("The account was deleted, and Pro removed from this machine.".into());
-            // Its plan is gone: show none until the next read says what is.
-            page.load = Load::Loading;
-        });
+        self.session.update(cx, |s, cx| s.forget(cx));
     }
 
-    /// Runs `backbone pro ARGUMENTS`, then `done` with its body, or shows
-    /// why it was refused. The status is read again afterwards either way.
-    fn run(
-        &mut self,
-        arguments: Vec<String>,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, &[u8], &mut Context<Self>) + 'static,
-    ) {
-        let Some(client) = self.client.clone().filter(|_| !self.busy) else {
-            return;
-        };
-        // One request at a time, also across a closed and reopened Settings.
-        if RUNNING.swap(true, Ordering::SeqCst) {
-            self.note =
-                Some("An earlier request is still under way. Try again in a moment.".into());
-            cx.notify();
-            return;
-        }
-        self.busy = true;
-        self.note = None;
-        let forgets = arguments.first().map(String::as_str) == Some("forget");
-        let work = cx.background_executor().spawn(async move {
-            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            let result = client.pro(&arguments, &|| true);
-            RUNNING.store(false, Ordering::SeqCst);
-            result
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            // The account is gone even if Settings closed meanwhile.
-            if forgets && result.is_ok() {
-                cx.update(super::pro_banner::forget);
-            }
-            let _ = this.update(cx, |page, cx| {
-                page.busy = false;
-                match result {
-                    Ok(body) => done(page, &body, cx),
-                    Err(ProFailure::Refused(refusal)) => page.note = Some(refused(&refusal).into()),
-                    Err(failure) => page.note = Some(unavailable(&failure)),
-                }
-                page.refresh(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        self.forgetting = false;
         cx.notify();
     }
 }
 
-/// A first check before Agent Backbone and the website check it properly.
-fn plausible_email(email: &str) -> bool {
-    let mut parts = email.splitn(2, '@');
-    let (local, domain) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    !local.is_empty()
-        && !local.starts_with('-')
-        && domain.contains('.')
-        && email.len() <= 254
-        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+/// The Try Pro card's words, which the waiting card keeps.
+fn gate() -> Gate {
+    let mut gate = Gate::new("settings-pro", Feature::Other);
+    gate.title = "Try Pro".into();
+    gate.line = copy::TRY_PRO.into();
+    gate.held = Some("This page updates by itself when you are signed in.".into());
+    gate.kept = Some("Your plan is unchanged.".into());
+    gate
 }
 
-/// Why the plan could not be read.
-fn unread(failure: &ProFailure) -> SharedString {
-    match failure {
-        ProFailure::Unreachable => {
-            "Agent Backbone's service isn't running. Start it, then check again.".into()
-        }
-        ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
-            "This Agent Backbone has no Pro yet. Update it to sign up.".into()
-        }
-        _ => "Agent Backbone didn't answer. Check again in a moment.".into(),
+/// A small rounded label beside the plan's name.
+fn pill(label: impl Into<SharedString>, fill: Option<Rgba>, color: Rgba) -> Div {
+    let (t, c) = (tokens(), colors());
+    let pill = ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.chip))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.pill))
+            .text_color(color),
+        &t.text.meta,
+    );
+    match fill {
+        Some(fill) => pill.bg(fill),
+        None => pill.border(px(t.size.hairline)).border_color(c.line_strong),
     }
+    .child(label.into())
 }
 
-/// Why a `pro` command did not succeed, when Agent Backbone did not refuse it.
-fn unavailable(failure: &ProFailure) -> SharedString {
-    match failure {
-        ProFailure::Refused(refusal) => refused(refusal).into(),
-        ProFailure::Unreachable => {
-            "Agent Backbone's service isn't running. Start it, then try again.".into()
+/// The plan's name and the pill that says where it stands.
+fn heading(status: &Status, phase: Phase) -> (&'static str, Option<Div>) {
+    let c = colors();
+    let amber = |label: String| Some(pill(label, Some(c.accent_soft), c.accent_text));
+    let ok = |label: &'static str| Some(pill(label, Some(Rgba { a: 0.14, ..c.ok }), c.ok));
+    match (phase, status.plan) {
+        (Phase::Free | Phase::Closed, _) => ("Free", Some(pill("Your plan", None, c.muted))),
+        (Phase::Ended, _) => {
+            let label = status.expires_at.as_deref().map_or_else(
+                || "Pro ended".to_owned(),
+                |at| format!("Pro ended {}", copy::day(at)),
+            );
+            ("Free", Some(pill(label, None, c.muted)))
         }
-        ProFailure::Unknown => "Agent Backbone didn't say whether that worked. Check the plan \
-            above before trying again."
-            .into(),
-        // The plan was read, so this Agent Backbone has Pro: the request failed.
-        ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
-            "Agent Backbone couldn't do that. Try again.".into()
-        }
-        // A request that ran out of time may still have been carried out.
-        ProFailure::Failed(Error::TimedOut) => unavailable(&ProFailure::Unknown),
-        ProFailure::Failed(_) => "Agent Backbone couldn't be asked. Try again.".into(),
-    }
-}
-
-/// The sentence a refusal from a `pro` command is shown with.
-fn refused(refusal: &Refusal) -> String {
-    match &refusal.code {
-        Code::InvalidEmail => "That email address wasn't accepted. Check it and try again.".into(),
-        Code::InvalidCode => match refusal.tries_left {
-            Some(0) => "That code isn't right, and no tries are left. Ask for a new code.".into(),
-            Some(1) => "That code isn't right. 1 try left.".into(),
-            Some(tries) => format!("That code isn't right. {tries} tries left."),
-            None => "That code isn't right.".into(),
-        },
-        Code::CodeExpired => "That code has expired. Ask for a new one.".into(),
-        Code::TooManyAttempts => match refusal.retry_after {
-            Some(seconds) => {
-                let minutes = seconds.div_ceil(60).max(1);
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                format!("Too many tries. Try again in {minutes} {unit}.")
-            }
-            None => "Too many tries. Try again later.".into(),
-        },
-        Code::SignupClosed => "Pro sign-up isn't open yet.".into(),
-        Code::SignupUnavailable => {
-            "Agent Backbone couldn't reach the sign-up service. Check the connection and try again."
-                .into()
-        }
-        Code::TermsOutdated => {
-            "Sign-up needs newer terms than this Agent Interface shows. Update Agent Interface, then sign up."
-                .into()
-        }
-        Code::ProRequired => refusal.feature.unwrap_or(Feature::Other).needs_pro().into(),
-        Code::Other(code) => refusal
-            .message
-            .clone()
-            .unwrap_or_else(|| format!("Agent Backbone refused this ({code}).")),
-    }
-}
-
-/// The plan's name.
-fn plan_name(plan: Plan) -> &'static str {
-    match plan {
-        Plan::Free => "Free",
-        Plan::ProTrial => "Pro trial",
-        Plan::Pro => "Pro",
-        Plan::Owner => "Owner",
-        Plan::Unknown => "Unknown plan",
-    }
-}
-
-/// An RFC 3339 time as a local date, such as "30 December 2026".
-fn date(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%-d %B %Y")
-                .to_string()
-        })
-        .unwrap_or_else(|_| at.to_owned())
-}
-
-/// Where the plan stands, in a sentence.
-fn standing(status: &Status) -> String {
-    let end = status.expires_at.as_deref().map(date);
-    let days = match status.days_left {
-        Some(0) => " Today is the last day.".to_owned(),
-        Some(1) => " 1 day left.".to_owned(),
-        Some(days) => format!(" {days} days left."),
-        None => String::new(),
-    };
-    match (status.plan, status.standing, end) {
-        (Plan::Free, ..) if status.signup_closed() => "One profile on one machine, with every \
-            feature but Connections. Pro adds more profiles, more machines and Connections with \
-            other people."
-            .into(),
-        (Plan::Free, ..) => "One profile on one machine, with every feature but Connections. \
-            Pro adds more profiles, more machines and Connections with other people. Sign up with your email \
-            for a free month of Pro."
-            .into(),
-        (Plan::Owner, ..) => "The owner's licence. It doesn't end.".into(),
-        (_, Standing::Expired, Some(end)) => format!(
-            "Ended on {end}. Your main profile stays fully usable. Other profiles are locked and \
-             signed out, and machines and Connections have stopped. Nothing was deleted: sign \
-             up again to get them back."
-        ),
-        (_, Standing::Expired, None) => "Ended. Your main profile stays fully usable.".into(),
-        (_, _, Some(end)) => format!("Ends on {end}.{days}"),
-        (_, _, None) => "Active.".into(),
-    }
-}
-
-/// What the plan allows, as label and value pairs.
-fn limits(status: &Status) -> [(&'static str, String); 3] {
-    let count = |limit: Option<u32>| limit.map_or("No limit".to_owned(), |n| n.to_string());
-    [
-        ("Profiles on this machine", count(status.limits.profiles)),
-        ("Machines in a profile", count(status.limits.machines)),
-        (
-            "Connections",
-            if status.limits.connections {
-                "On"
+        (_, Plan::Owner) => ("Owner", ok("Does not expire")),
+        (Phase::Ending, plan) => {
+            let name = if plan == Plan::ProTrial {
+                "Pro Trial"
             } else {
-                "Off"
-            }
-            .to_owned(),
+                "Pro"
+            };
+            let left = status
+                .days_left
+                .map_or_else(|| "Ends soon".to_owned(), copy::left);
+            (name, amber(left))
+        }
+        (_, Plan::ProTrial) if status.founding_member == Some(true) => {
+            ("Pro Trial", amber("Founding Member".to_owned()))
+        }
+        (_, Plan::ProTrial) => ("Pro Trial", None),
+        (_, Plan::Pro) => ("Pro", ok("Active")),
+        _ => ("Unknown plan", None),
+    }
+}
+
+/// One line of the plan card: what it covers, its value, and on Free what
+/// Pro gives.
+fn limit(icon: &str, label: &'static str, value: Div, with_pro: Option<&'static str>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .min_h(px(t.size.group_row))
+            .px(px(t.space.s14))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line),
+        &t.text.row,
+    )
+    .child(ui::icon(icon, t.size.icon, c.muted))
+    .child(div().flex_1().min_w_0().text_color(c.text_2).child(label))
+    .child(value.text_color(c.text))
+    .children(with_pro.map(|more| {
+        div()
+            .w(px(t.size.settings_nav * 0.6))
+            .flex()
+            .justify_end()
+            .text_color(c.accent_text)
+            .child(more)
+    }))
+}
+
+/// A limit's value, with what lapsed beside it once Pro ended.
+fn value(text: String, lapsed: Option<String>) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(t.space.s4))
+        .child(text)
+        .children(lapsed.map(|lapsed| {
+            ui::text(div().text_color(c.muted), &t.text.meta).child(format!("· {lapsed}"))
+        }))
+}
+
+/// The plan card's three limits, as Agent Backbone reports them.
+fn limits(status: &Status, free: bool) -> [Div; 3] {
+    let count = |n: Option<u32>| n.map_or("No limit".to_owned(), |n| n.to_string());
+    let lapsed = |n: u32, what: &str| (n > 0).then(|| format!("{n} {what}"));
+    let (locked, stopped, paused) = status.lapsed.as_ref().map_or((None, None, None), |l| {
+        (
+            lapsed(l.locked_profiles, "locked"),
+            lapsed(l.stopped_machines, "stopped"),
+            lapsed(l.paused_connections, "paused"),
+        )
+    });
+    let on = if status.limits.connections {
+        "On"
+    } else {
+        "Off"
+    };
+    [
+        limit(
+            "layers",
+            "Profiles on this machine",
+            value(count(status.limits.profiles), locked),
+            free.then_some("More"),
+        ),
+        limit(
+            "server",
+            "Machines in a profile",
+            value(count(status.limits.machines), stopped),
+            free.then_some("More"),
+        ),
+        limit(
+            "users",
+            "Connections and sharing",
+            value(on.to_owned(), paused),
+            free.then_some("On"),
         ),
     ]
 }
 
-impl Render for Pro {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_code) {
-            window.focus(&self.code.read(cx).focus.clone(), cx);
-        }
-        let (t, c) = (tokens(), colors());
-        let mut body = div()
+/// The plan's dates, as Agent Backbone counts them.
+fn ends(status: &Status) -> Option<String> {
+    let on = status.expires_at.as_deref().map(copy::day)?;
+    let left = status.days_left.map(copy::days_left).unwrap_or_default();
+    Some(format!("Ends on {on}. {left}").trim_end().to_owned())
+}
+
+fn section() -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
             .flex()
             .flex_col()
-            .gap(px(t.space.s8))
-            .child(ui::group_title(
-                "Pro",
+            .gap(px(t.space.s10))
+            .px(px(t.space.s14))
+            .py(px(t.space.s10))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.text_2),
+        &t.text.body,
+    )
+}
+
+fn actions() -> Div {
+    let t = tokens();
+    div().flex().flex_wrap().items_center().gap(px(t.space.s8))
+}
+
+fn meta(text: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(div().text_color(c.muted), &t.text.meta).child(text.into())
+}
+
+/// A card that says only where reading the plan stands.
+fn notice(icon: Option<(&str, Rgba)>, line: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::group_card().child(
+        section().border_t_0().child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(t.space.s8))
+                .text_color(c.text)
+                .children(icon.map(|(name, color)| {
+                    div().pt(px(2.0)).child(ui::icon(name, t.size.icon, color))
+                }))
+                .child(div().flex_1().min_w_0().child(line.into())),
+        ),
+    )
+}
+
+fn check_again(cx: &mut Context<Pro>) -> impl IntoElement + use<> {
+    ui::button("pro-check-again", "Check again", ui::Button::Quiet)
+        .on_click(cx.listener(|page, _, _, cx| page.refresh(cx)))
+}
+
+/// Starts the one browser sign-in.
+fn start(_: &mut Context<Pro>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + use<> {
+    |_, _, cx| pro::session(cx).update(cx, |s, cx| s.start(cx))
+}
+
+impl Pro {
+    /// The plan card: its name, its limits, and where it stands.
+    fn plan(&self, status: &Status, phase: Phase, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let free = matches!(phase, Phase::Free | Phase::Closed);
+        let (name, badge) = heading(status, phase);
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .px(px(t.space.s14))
+            .py(px(t.space.s10))
+            .child(ui::text(div().text_color(c.text), &t.text.card_title).child(name))
+            .children(badge)
+            .child(div().flex_1())
+            .children(free.then(|| {
+                meta("With Pro")
+                    .w(px(t.size.settings_nav * 0.6))
+                    .flex()
+                    .justify_end()
+            }));
+        let card = ui::group_card().child(head).children(limits(status, free));
+        if free {
+            return card.child(section().child(meta(
+                "One profile on one machine, with every feature except Connections.",
+            )));
+        }
+        let mut words = section();
+        match phase {
+            Phase::Ended => words = words.child(copy::ENDED),
+            _ if status.plan == Plan::Owner => {
+                return card.child(section().child("An owner licence. It does not expire."));
+            }
+            _ => {
+                let founding =
+                    status.plan == Plan::ProTrial && status.founding_member == Some(true);
+                words = words.children(ends(status).map(|ends| {
+                    if founding {
+                        format!("Your first month is free. {ends}")
+                    } else {
+                        ends
+                    }
+                }));
+                if status.plan == Plan::ProTrial || phase == Phase::Ending {
+                    words = words.child(meta(copy::WHEN_ENDS));
+                }
+            }
+        }
+        card.child(words.child(self.account(status, phase, cx)))
+    }
+
+    /// Renew or keep Pro, and forget the account: two steps, in place.
+    fn account(&self, status: &Status, phase: Phase, cx: &mut Context<Self>) -> Div {
+        let c = colors();
+        let busy = self.session.read(cx).busy || self.session.read(cx).signing_in();
+        if self.forgetting && !busy {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens().space.s10))
+                .child(
+                    div()
+                        .text_color(c.text)
+                        .child("Forget this account on this machine?"),
+                )
+                .child(meta(
+                    "This machine goes back to Free. Your Pro stays with your account, and you \
+                     can sign in again at any time. Nothing is deleted.",
+                ))
+                .child(
+                    actions()
+                        .child(
+                            ui::button("pro-forget", "Forget account", ui::Button::Danger)
+                                .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
+                        )
+                        .child(
+                            ui::button("pro-forget-keep", "Keep it", ui::Button::Quiet)
+                                .on_click(cx.listener(|page, _, _, cx| page.keep(cx))),
+                        ),
+                );
+        }
+        let mut row = actions();
+        let renew = match phase {
+            Phase::Ended => Some(ui::Button::Primary),
+            Phase::Ending => Some(ui::Button::Primary),
+            _ if status.plan == Plan::ProTrial => Some(ui::Button::Quiet),
+            _ => None,
+        };
+        if let Some(kind) = renew {
+            let label = pro::start_label(Some(status));
+            row = row.child(if busy {
+                ui::busy_button("pro-renew", label)
+            } else {
+                ui::button("pro-renew", label, kind).on_click(start(cx))
+            });
+        }
+        // Not while a sign-in is under way: it would sign this machine back in.
+        row.when(!busy, |row| {
+            row.child(
+                ui::text_action("pro-forget", "Forget this account")
+                    .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
+            )
+        })
+    }
+
+    /// Below a Free plan: the invitation, the sign-in under way, or why it
+    /// did not finish. A sign-in started elsewhere shows here too.
+    fn offer(
+        &self,
+        status: &Status,
+        phase: Phase,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let gate = gate();
+        let session = self.session.read(cx);
+        match &session.step {
+            Step::Starting | Step::Waiting(_) => {
+                let mine = session.pending.is_none();
+                return Some(pro::sign_in(session, &gate, mine, &self.code, window, cx));
+            }
+            // A failed resume of another surface's action is that surface's to show.
+            Step::Failed(reason) if session.pending.is_none() => {
+                return Some(pro::failed(reason.clone(), gate.kept));
+            }
+            _ => {}
+        }
+        let (t, c) = (tokens(), colors());
+        if phase == Phase::Closed {
+            return Some(
+                pro::frame(pro::Tone::Neutral)
+                    .child(pro::head("sparkles", c.muted, "Pro sign-up isn't open yet"))
+                    .child(pro::line(
+                        "Your Free plan works as it does now. If you already have Pro, you can \
+                         sign in.",
+                    ))
+                    .child(
+                        actions()
+                            .child(check_again(cx))
+                            .child(ui::text_action("pro-sign-in", "Sign in").on_click(start(cx))),
+                    ),
+            );
+        }
+        if phase != Phase::Free {
+            return None;
+        }
+        Some(
+            pro::frame(pro::Tone::Pro)
+                .p(px(t.space.s16))
+                .child(pro::head("sparkles", c.accent, gate.title))
+                .child(pro::line(gate.line))
+                .children(pro::offer(status))
+                .child(
+                    actions()
+                        .child(
+                            ui::button(
+                                "pro-start",
+                                pro::start_label(Some(status)),
+                                ui::Button::Primary,
+                            )
+                            .on_click(start(cx)),
+                        )
+                        .child(ui::text_action("pro-sign-in", "Sign in").on_click(start(cx))),
+                )
+                .child(pro::keep(copy::WHEN_ENDS_FREE)),
+        )
+    }
+}
+
+impl Render for Pro {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (t, c) = (tokens(), colors());
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s12))
+            // Settings' header names the page.
+            .child(ui::text(div().text_color(c.muted), &t.text.status).child(
                 "Agent Backbone checks the plan; nothing about it is kept in Agent Interface.",
             ));
-        let status = match &self.load {
-            Load::Loading => return body.child(ui::group_note("Reading the plan…")),
-            Load::Absent => {
-                return body.child(ui::group_note(
-                    "Agent Backbone isn't installed, so there is no plan to show.",
-                ));
-            }
-            Load::Failed(why) => {
-                return body.child(ui::group_note(why.clone())).child(
-                    div().child(
-                        ui::button("pro-check-again", "Check again", ui::Button::Secondary)
-                            .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+        let session = self.session.read(cx);
+        let (stale, note) = (session.stale.clone(), session.note.clone());
+        let load = match &session.load {
+            Load::Loading => Load::Loading,
+            Load::Absent => Load::Absent,
+            Load::Failed(why) => Load::Failed(why.clone()),
+            Load::Ready(status) => Load::Ready(status.clone()),
+        };
+        let status = match load {
+            Load::Loading => {
+                return body.child(
+                    notice(None, "Reading the plan…").child(
+                        div()
+                            .absolute()
+                            .right(px(t.space.s14))
+                            .top(px(t.space.s10))
+                            .child(ui::spinner("pro-reading", c.muted)),
                     ),
                 );
             }
-            Load::Ready(status) => status.clone(),
-        };
-        let row = |label: &'static str, value: SharedString| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.group_row))
-                .px(px(t.space.s14))
-                .child(div().flex_1().text_color(c.text_2).child(label))
-                .child(div().text_color(c.text).child(value))
-        };
-        let mut card = ui::group_card().child(row("Plan", plan_name(status.plan).into()));
-        if let Some(email) = &status.email {
-            card = card.child(row("Account", email.clone().into()));
-        }
-        for (label, value) in limits(&status) {
-            card = card.child(row(label, value.into()));
-        }
-        body = body.child(card).child(ui::group_note(standing(&status)));
-        if let Some(stale) = &self.stale {
-            body = body.child(ui::group_note(stale.clone())).child(
-                div().child(
-                    ui::button("pro-check-again", "Check again", ui::Button::Secondary)
-                        .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
-                ),
-            );
-        }
-        if matches!(status.plan, Plan::ProTrial | Plan::Pro) && status.standing != Standing::Expired
-        {
-            body = body.child(ui::group_note(
-                "When Pro ends, your main profile stays fully usable. Other profiles are locked \
-                 and signed out, and machines and Connections stop. Nothing is deleted.",
-            ));
-        }
-        let signed_up = status.account_id.is_some() || status.email.is_some();
-        let mut actions = div().flex().items_center().gap(px(t.space.s8));
-        match &self.step {
-            Step::Idle if !status.is_pro() && status.signup_closed() => {
-                body = body.child(ui::group_note("Pro sign-up isn't open yet."));
-            }
-            Step::Idle if !status.is_pro() => {
-                actions = actions.child(
-                    ui::button("pro-sign-up", "Sign up", ui::Button::Primary)
-                        .on_click(cx.listener(|page, _, window, cx| page.begin(window, cx))),
-                );
-            }
-            Step::Idle => {}
-            Step::Email | Step::Code(_) => {
-                let (field, label, id, action) = match &self.step {
-                    Step::Email => (&self.email, "Email", "pro-send", "Send code"),
-                    _ => (&self.code, "Code", "pro-verify", "Verify"),
-                };
-                let focused = field.read(cx).focus.is_focused(window);
-                actions = actions
-                    .child(div().text_color(c.text_2).child(label))
-                    .child(
-                        div()
-                            .w(px(t.size.settings_nav))
-                            .child(ui::setup_field(focused).child(field.clone())),
+            Load::Absent => {
+                return body.child(
+                    notice(
+                        Some(("info", c.muted)),
+                        "Pro lives in Agent Backbone, which isn't installed on this machine.",
                     )
-                    .child(if self.busy {
-                        ui::busy_button(id, "Sending")
-                    } else {
-                        ui::button(id, action, ui::Button::Primary).on_click(cx.listener(
-                            |page, _, window, cx| match page.step {
-                                Step::Email => page.send(window, cx),
-                                _ => page.verify(cx),
-                            },
-                        ))
-                    });
-                if !self.busy {
-                    actions = actions.child(
-                        ui::text_action("pro-cancel", "Cancel")
-                            .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
-                    );
-                }
-                if matches!(self.step, Step::Code(_)) && !self.busy {
-                    actions = actions.child(
-                        ui::text_action("pro-resend", "New code")
-                            .on_click(cx.listener(|page, _, window, cx| page.begin(window, cx))),
-                    );
-                }
-            }
-        }
-        if signed_up && self.step == Step::Idle {
-            let label = if self.forgetting {
-                "Forget it: sign out and delete the account"
-            } else {
-                "Forget this account"
-            };
-            actions = actions.child(
-                ui::button("pro-forget", label, ui::Button::Secondary)
-                    .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
-            );
-            if self.forgetting && !self.busy {
-                actions = actions.child(
-                    ui::text_action("pro-forget-keep", "Keep it")
-                        .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
+                    .child(
+                        section()
+                            .border_t_0()
+                            .pt_0()
+                            .child(meta("Terminals, tabs and layouts work without it."))
+                            .child(actions().child(check_again(cx))),
+                    ),
                 );
             }
+            Load::Failed(why) => {
+                return body.child(
+                    notice(Some(("alert-triangle", c.attention)), why).child(
+                        section()
+                            .border_t_0()
+                            .pt_0()
+                            .child(actions().child(check_again(cx))),
+                    ),
+                );
+            }
+            Load::Ready(status) => status,
+        };
+        let phase = pro::phase(&status);
+        let mut body = body.child(self.plan(&status, phase, cx));
+        if let Some(stale) = stale {
+            body = body
+                .child(ui::group_note(stale))
+                .child(div().child(check_again(cx)));
         }
-        body = body.child(actions);
-        if let Some(note) = &self.note {
-            body = body.child(ui::group_note(note.clone()));
-        }
-        body
+        // Every card under the plan spans the page, as the plan card does.
+        body.children(
+            self.offer(&status, phase, window, cx)
+                .map(|card| card.max_w_full()),
+        )
+        .children(note.map(ui::group_note))
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{allow_external_wakes, write_test_script};
+    use crate::profiles::Client;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+    const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"email":"alice@example.com","account_id":"acct-1","limits":{"profiles":null,"machines":null,"connections":true},"signup":"open"}"#;
+
+    #[gpui::test]
+    fn forget_asks_once_then_forgets_and_reads_free(cx: &mut TestAppContext) {
+        allow_external_wakes(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let (log, gone) = (dir.path().join("calls.log"), dir.path().join("gone"));
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  status) if [ -f '{gone}' ]; \
+             then printf '%s\\n' '{FREE}'; else printf '%s\\n' '{TRIAL}'; fi ;;\n  forget) \
+             touch '{gone}'; printf '{{}}\\n' ;;\n  *) exit 1 ;;\nesac\n",
+            log = log.display(),
+            gone = gone.display(),
+        );
+        let path = write_test_script(dir.path(), "backbone", &script);
+        let client = Client::for_test(
+            path,
+            dir.path().to_path_buf(),
+            vec![("PATH".into(), "/usr/bin:/bin".into())],
+        );
+        cx.update(|cx| pro::use_session(client, cx));
+        let (view, vcx): (_, &mut VisualTestContext) = cx.add_window_view(Pro::new);
+        vcx.run_until_parked();
+
+        view.update_in(vcx, |page, _, cx| page.forget(cx));
+        vcx.run_until_parked();
+        view.read_with(vcx, |page, _| assert!(page.forgetting));
+        assert!(!std::fs::read_to_string(&log).unwrap().contains("forget"));
+
+        view.update_in(vcx, |page, _, cx| page.forget(cx));
+        vcx.run_until_parked();
+        view.read_with(vcx, |page, cx| {
+            assert!(!page.forgetting);
+            let session = page.session.read(cx);
+            assert!(matches!(&session.load, Load::Ready(s) if s.plan == Plan::Free));
+            assert!(
+                session
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| n.contains("forgotten"))
+            );
+        });
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .any(|line| line == "pro forget --json")
+        );
+    }
+}

@@ -1,5 +1,6 @@
-//! Skills: every skill an agent can load, team-wide, by where it lives (the
-//! shared store, repositories, user-level directories, plugins) or by tag.
+//! Skills: every skill an agent can load, team-wide, by where it lives: the
+//! shared store by the tags it is shared with, repositories and user-level
+//! directories.
 //! Rows never name an agent; they say how a skill is delivered. Choosing a
 //! skill reads its SKILL.md in this pane.
 
@@ -404,7 +405,10 @@ fn detail(
         (None, Some((_, place))) => facts.child(format!("every {} agent", place.label)),
         (None, None) => facts,
     }
-    .child(mono(folder.clone()).text_color(c.muted));
+    // A skill kept without a folder has only its name.
+    .when(folder != &name, |el| {
+        el.child(mono(folder.clone()).text_color(c.muted))
+    });
     let card = ui::info_card()
         .child(div().text_color(c.text_2).child(line(&description)))
         .child(facts);
@@ -439,5 +443,101 @@ pub(super) fn text(open: &Open) -> reader::Text<'_> {
         None => reader::Text::Loading,
         Some(Err(error)) => reader::Text::Failed(error),
         Some(Ok(text)) => reader::Text::Ready(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[gpui::test]
+    fn skills_view_opens_store_skill_snapshot_in_reader(cx: &mut gpui::TestAppContext) {
+        let skill_id = "019a7a3c5d107c2e9b1f3e8d2c4a6b90";
+        let content = "---\nname: rust-audit\n---\n# Rust Audit\n\nCheck unsafe blocks.\n";
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let mut harness = BoundViewHarness::open(
+            "skills-reader",
+            View::of(ViewKind::Skills),
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/skills",
+                    // As the service answers: no folders, so no paths.
+                    FakeReply::ok(json!({
+                        "total": 2,
+                        "items": [{
+                            "name": "go-lint",
+                            "description": "Lint Go modules.",
+                            "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b91",
+                            "tags": ["all"],
+                            "error": null,
+                            "reaches": ["builder"]
+                        }, {
+                            "name": "rust-audit",
+                            "description": "Audit Rust crates for safety.",
+                            "artifact_id": skill_id,
+                            "tags": ["all"],
+                            "error": null,
+                            "reaches": ["builder"]
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/skills/{skill_id}/versions?limit=1"),
+                    FakeReply::ok(json!({ "items": [{ "revision_id": "3" }] })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/skills/{skill_id}/versions/3"),
+                    FakeReply::ok(json!({
+                        "revision_id": "3",
+                        "label": "rev 3",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "sha256": digest,
+                        "content": content
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        harness.draw();
+
+        let target = harness.read(|pane, _| {
+            let Some(Data::Skills(library)) = &pane.data else {
+                panic!("expected skills library");
+            };
+            targets(pane, library)[1].clone()
+        });
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| pane.open(target, cx));
+        harness.drive_until_request(since, "GET", &format!("/api/skills/{skill_id}/versions/3"));
+        harness.wait_until(|pane, _| {
+            pane.open
+                .as_ref()
+                .and_then(|o| o.text.as_ref())
+                .is_some_and(|r| r.is_ok())
+        });
+        harness.draw();
+        assert_eq!(
+            harness.read(|pane, _| {
+                pane.open
+                    .as_ref()
+                    .and_then(|o| o.text.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.to_string())
+            }),
+            Some(content.to_owned())
+        );
+        harness.finish();
     }
 }

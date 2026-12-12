@@ -1,6 +1,7 @@
-//! The status row along the bottom of the window: where you are and your
-//! presence there, the keys for the current mode, the agents toggle and the
-//! saved state.
+//! The status row under the panes: the profile's presence, the agents
+//! switch and the quick views Settings chooses, and what its agents run in
+//! the background, or the mode you are in; the keys for the current mode and
+//! the saved state.
 
 use agent_interface_roster::profiles::{AddError, presence::PresenceState};
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -8,7 +9,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude:
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
-    shortcuts::{self, Command},
+    quick::Quick,
     workspace_profiles::Route,
 };
 
@@ -49,7 +50,80 @@ fn presence_mark(state: PresenceState) -> AnyElement {
     .into_any_element()
 }
 
+/// A quick view in the status row: its name and what waits there, lifted
+/// while it is open.
+fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let count = (count > 0).then(|| {
+        ui::text(
+            div()
+                .font_family(t.font.mono.clone())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(match kind {
+                    Quick::Decisions => c.attention_text,
+                    _ => c.muted,
+                }),
+            &t.text.key,
+        )
+        .child(count.to_string())
+    });
+    div()
+        .id(SharedString::from(format!("quick-{}", kind.label())))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s4))
+        .px(px(t.space.s6))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .when(open, |el| el.bg(c.accent_soft).text_color(c.accent_text))
+        .when(!open, |el| {
+            el.text_color(c.text_2)
+                .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
+        })
+        .child(kind.label())
+        .children(count)
+        .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
+        .into_any_element()
+}
+
 impl Browser {
+    /// The Agents switch: whether this window shows the agents section.
+    fn agents_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let shown = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.model().show_agents);
+        let knob = t.space.s10;
+        div()
+            .id("toggle-agents")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .px(px(t.space.s6))
+            .rounded(px(t.radius.menu_item))
+            .text_color(c.text_2)
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
+            .child("Agents")
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .w(px(knob * 2.0 + t.space.s4))
+                    .h(px(knob + t.space.s4))
+                    .p(px(t.space.s2))
+                    .rounded_full()
+                    .when(shown, |el| el.justify_end().bg(c.accent))
+                    .when(!shown, |el| el.bg(c.line_strong))
+                    .child(div().size(px(knob)).rounded_full().bg(gpui::white())),
+            )
+            .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx)))
+            .into_any_element()
+    }
+
     /// Show or hide the agents section; saved with the library.
     pub(super) fn toggle_agents(&mut self, cx: &mut Context<Self>) {
         if let Some(shown) = self
@@ -75,13 +149,23 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn status_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let chevron = || ui::icon("chevron-right", t.size.icon - t.space.s4, c.muted);
-        // Left: where you are, or the mode you are in.
-        let mut left = div().flex().items_center().gap(px(t.space.s6)).min_w_0();
+        // Left: presence and background runs, or the mode you are in.
+        // Its end is cut where the right side begins, never drawn under it.
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .min_w_0()
+            .overflow_hidden();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
-        let editing = self.editing.as_ref().map(|edit| edit.tab);
+        let mut background = None;
+        let chosen = super::settings::status_row();
+        let editing = self
+            .editing
+            .as_ref()
+            .map(|edit| (edit.tab, edit.target.is_none()));
         if self.save_failed {
             left = left
                 .child(ui::agent_symbol(ui::AgentState::NeedsYou))
@@ -95,14 +179,22 @@ impl Browser {
                             None => "Changes not saved".to_owned(),
                         }),
                 );
-        } else if let Some(tab) = editing {
+        } else if self
+            .peer_edit
+            .as_ref()
+            .is_some_and(|e| e.field.read(cx).focus.is_focused(window))
+        {
+            left = left.child("Only you see this name");
+            keys = vec![("↵".into(), "save"), ("esc".into(), "cancel")];
+        } else if let Some((tab, new)) = editing {
+            let (doing, hint) = match (tab, new) {
+                (true, _) => ("Rename tab", "type a new name"),
+                (false, true) => ("New workspace", "type a name"),
+                (false, false) => ("Rename workspace", "type a new name"),
+            };
             left = left
-                .child(div().text_color(c.text).child(if tab {
-                    "Rename tab"
-                } else {
-                    "Rename workspace"
-                }))
-                .child("type a new name");
+                .child(div().text_color(c.text).child(doing))
+                .child(hint);
             keys = vec![
                 ("↵".into(), "save"),
                 ("esc".into(), "cancel"),
@@ -124,59 +216,16 @@ impl Browser {
                 ("esc".into(), "back"),
             ];
         } else if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
-            if let Some(space) = model.workspace() {
-                left = left.child(div().text_color(c.text).child(space.name.clone()));
-                // A profile's workspace is usually named after it; say which
-                // profile only when the names differ, and never by its id.
-                if let Some(profile) = self.workspace_profiles.profile_name(space)
-                    && profile != space.name
+            if model.workspace().is_some() {
+                // The rule before the quick views follows what comes first.
+                let mut leading = false;
+                // Where you are shows in the panel; this row says what you
+                // can set and what runs, as Settings chooses. First the
+                // profile's presence, which only the person sets.
+                if let Some((state, workspace, connection)) =
+                    self.status_bar_presence().filter(|_| chosen.presence)
                 {
-                    left = left.child(
-                        div()
-                            .text_color(c.text_2)
-                            .child(format!("profile: {profile}")),
-                    );
-                }
-                // What the profile's agents run in the background, when any.
-                if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
-                    left = left.child(div().text_color(c.text_2).child(runs));
-                }
-                let presence = match self.workspace_profiles.route(space) {
-                    Route::Bound(connection) => self
-                        .active_agents()
-                        .and_then(|agents| agents.presence())
-                        .map(|presence| (presence.state, space.id.clone(), connection.clone())),
-                    _ => None,
-                };
-                match model.tab() {
-                    Some(tab) => {
-                        let panes = tab.tree.leaves();
-                        let position = panes
-                            .iter()
-                            .position(|leaf| leaf.id == tab.focus)
-                            .unwrap_or(0);
-                        left = left
-                            .child(chevron())
-                            .child(div().text_color(c.text).child(tab.name.clone()))
-                            .child(chevron())
-                            .child(format!("pane {} of {}", position + 1, panes.len()));
-                        keys = vec![
-                            (shortcuts::label(Command::SplitRight), "split"),
-                            (shortcuts::label(Command::SplitBelow), "split below"),
-                            (shortcuts::label(Command::FocusPane), "expand"),
-                            (shortcuts::label(Command::Jump), "jump"),
-                        ];
-                    }
-                    None => {
-                        left = left.child(chevron()).child("no tabs");
-                        keys = vec![
-                            (shortcuts::label(Command::NewTab), "new tab"),
-                            (shortcuts::label(Command::Jump), "jump"),
-                        ];
-                    }
-                }
-                // The profile's presence, which only the person sets.
-                if let Some((state, workspace, connection)) = presence {
+                    leading = true;
                     left = left.child(
                         div()
                             .id("presence")
@@ -184,11 +233,11 @@ impl Browser {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(t.space.s4))
-                            .ml(px(t.space.s6))
                             .px(px(t.space.s6))
                             .rounded(px(t.radius.menu_item))
+                            .text_color(c.text_2)
                             .cursor_pointer()
-                            .hover(|el| el.bg(colors().selected).text_color(colors().text))
+                            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
                             .child(presence_mark(state))
                             .child(presence_words(state).0)
                             // The open picker closes on any press outside it,
@@ -214,44 +263,41 @@ impl Browser {
                             )),
                     );
                 }
+                // Whether this window shows the agents, then the quick
+                // views of the profile.
+                if chosen.agents_switch && self.active_agents().is_some() {
+                    left = left.child(self.agents_switch(cx));
+                    leading = true;
+                }
+                // Notes are this computer's; the other views read the profile.
+                let connected = self.quick_connection().is_some();
+                let views: Vec<Quick> = chosen
+                    .shown()
+                    .filter(|kind| connected || *kind == Quick::Notes)
+                    .collect();
+                if !views.is_empty() {
+                    left = left.when(leading, |left| {
+                        left.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(t.size.hairline))
+                                .h(px(t.size.chip - t.space.s8))
+                                .bg(ui::rule_strong()),
+                        )
+                    });
+                    let open = self.quick.open();
+                    for kind in views {
+                        let count = self.quick_count(kind, cx);
+                        left = left.child(quick_item(kind, open == Some(kind), count, cx));
+                    }
+                }
+                // What the profile's agents run in the background, when any.
+                if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
+                    background = Some(runs);
+                }
             }
         } else if !self.loading {
             left = left.child("No library open");
-        }
-        // Keys give way when the window is too narrow for them.
-        let room = window.viewport_size().width > px(t.size.panel_width * 4.0);
-        let mut centre = div().flex().items_center().gap(px(t.space.s18));
-        if room {
-            for (key, word) in keys {
-                centre = centre.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .child(ui::keycap(key))
-                        .child(word),
-                );
-            }
-        }
-        // Right: the agents toggle and the saved state or a message.
-        let mut right = div().flex().items_center().gap(px(t.space.s18));
-        if self.active_agents().is_some() {
-            let shown = self
-                .layout
-                .as_ref()
-                .is_some_and(|layout| layout.model().show_agents);
-            right = right.child(
-                div()
-                    .id("toggle-agents")
-                    .cursor_pointer()
-                    .hover(|el| el.text_color(colors().text))
-                    .child(if shown {
-                        "agents shown"
-                    } else {
-                        "agents hidden"
-                    })
-                    .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx))),
-            );
         }
         let message = self
             .save_notice
@@ -263,6 +309,49 @@ impl Browser {
                     .filter(|notice| self.presence_notice_shown(notice))
                     .map(|notice| notice.text.clone())
             });
+        // Keys give way to a message, which they would be drawn over. Those
+        // that don't fit wrap onto a second line that is never shown, so
+        // whole keys give way, the last first, and none is cut. The empty
+        // first item lets the first key go too.
+        let row = px(t.size.status_row);
+        let mut centre = div()
+            .flex_1()
+            .min_w_0()
+            .h(row)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(0.)).h(row));
+        if message.is_none() {
+            for (index, (key, word)) in keys.into_iter().enumerate() {
+                centre = centre.child(
+                    div()
+                        .h(row)
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .when(index > 0, |el| el.pl(px(t.space.s18)))
+                        .child(
+                            ui::keycap(key)
+                                .bg(ui::wash(true))
+                                .border_color(ui::rule_strong()),
+                        )
+                        .child(word),
+                );
+            }
+        }
+        // Right: what runs in the background, and the saved state or a
+        // message.
+        let mut right = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s18))
+            .min_w_0()
+            .children(background.map(|runs| div().flex_shrink_0().child(runs)));
         right = if self.save_failed {
             right
                 .child(
@@ -285,10 +374,20 @@ impl Browser {
                     .child("Saving changes…"),
             )
         } else if let Some(message) = message {
-            right.child(div().text_color(c.attention_text).child(message))
+            right.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c.attention_text)
+                    .child(message),
+            )
         } else if self.loading {
             // Opening is routine, not a problem: say it quietly.
             right.child(div().text_color(c.muted).child("Opening library…"))
+        } else if !chosen.saved {
+            right
         } else {
             right.child(
                 div()
@@ -307,26 +406,63 @@ impl Browser {
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(t.space.s14))
-                .bg(c.panel)
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
+                .gap(px(t.space.s18))
+                .pl(px(t.space.s10))
+                .pr(px(t.space.s18))
                 .font_family(t.font.ui.clone())
                 .text_color(c.muted),
             &t.text.status,
         )
         .child(left)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(centre),
-        )
+        .child(centre)
         .child(right)
         .into_any_element()
+    }
+
+    fn status_bar_presence(
+        &self,
+    ) -> Option<(
+        PresenceState,
+        String,
+        agent_interface_roster::profiles::Connection,
+    )> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            Route::Bound(connection) => self
+                .active_agents()
+                .and_then(|agents| agents.presence())
+                .map(|presence| (presence.state, space.id.clone(), connection.clone())),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_bar_presence_state(&self) -> Option<PresenceState> {
+        self.status_bar_presence().map(|(state, _, _)| state)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_status_presence_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, workspace, connection)) = self.status_bar_presence() else {
+            return false;
+        };
+        self.open_presence_menu(
+            workspace,
+            connection,
+            gpui::point(px(100.0), px(780.0)),
+            window,
+            cx,
+        );
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_status_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
+        self.choose_presence(state, cx);
     }
 
     fn open_presence_menu(
@@ -482,6 +618,7 @@ impl Browser {
                     Err(error) => {
                         let why = match error {
                             AddError::Refused(reason) => reason,
+                            AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
                             AddError::Connection(_) => "Agent Backbone did not answer.".to_owned(),
                         };
                         browser.presence_notice = Some(PresenceNotice {

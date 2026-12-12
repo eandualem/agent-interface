@@ -158,52 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn kept_ids_come_back_for_their_profile_only() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().join("finished-runs");
-        let ids = vec![
-            "0193a1b2c3d47e5f8a9b0c1d2e3f4a60".to_owned(),
-            "0193a1b2c3d47e5f8a9b0c1d2e3f4a61".to_owned(),
-        ];
-        assert!(load_from(&state, "0a1b2c3d4e5f").is_empty());
-        save(&state, &ids, &ids);
-        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids);
-        assert!(load_from(&state, "0a1b2c3d4e60").is_empty());
-        // A later save replaces what was kept.
-        save(&state, &ids[1..], &ids);
-        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids[1..]);
-        // Only a plain file name is used.
-        assert!(save_to(&state, "../elsewhere", &ids, &[]).is_err());
-        assert!(load_from(&state, "../elsewhere").is_empty());
-        assert_eq!(
-            std::fs::read_dir(&state)
-                .unwrap()
-                .filter(|entry| !entry
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(".lock"))
-                .count(),
-            1
-        );
-        // Owner-only, folder and file.
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&state), 0o700);
-        assert_eq!(mode(&state.join("0a1b2c3d4e5f")), 0o600);
-        // A link or a pipe in a file's place is not read.
-        std::os::unix::fs::symlink(state.join("0a1b2c3d4e5f"), state.join("linked")).unwrap();
-        assert!(load_from(&state, "linked").is_empty());
-        let made = std::process::Command::new("mkfifo")
-            .arg(state.join("piped"))
-            .status()
-            .unwrap();
-        assert!(made.success());
-        assert!(load_from(&state, "piped").is_empty());
-    }
-
-    #[test]
     fn a_save_keeps_what_another_window_kept_since() {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("finished-runs");

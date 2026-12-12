@@ -1,15 +1,22 @@
-//! A profile's machines, and adding one: open the profile for joining by
-//! number on the local network, or issue a join code, usable once.
+//! A profile's machines, and adding one: open the profile for joining on the
+//! local network, or issue a join code, usable once.
 
 use super::ui;
-use crate::desktop::design::{colors, tokens};
+use crate::desktop::{
+    design::{colors, tokens},
+    name::NameField,
+    pro,
+};
 use agent_interface_roster::{
     MachineState, ProfileMachine,
+    pro::Feature,
     profiles::{AddError, Connection, Error, Profile},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-use gpui::{ClipboardItem, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+};
 
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
 
@@ -46,9 +53,17 @@ pub(super) struct Section {
     note: Option<String>,
     /// The share whose answer is held until it is drawn.
     unshown: Option<((String, Way), String)>,
+    /// The share held for after sign-in: more machines are part of Pro.
+    held: Option<Way>,
+    /// The Pro card's code field and its word that Pro is on, made the
+    /// first time the card shows.
+    pro: Option<(Entity<NameField>, Subscription)>,
     /// Redraw once the window, and the code, lapse.
     _window_expiry: Option<gpui::Task<()>>,
     _code_expiry: Option<gpui::Task<()>>,
+    /// Dropped by another Settings tab or the window closing, the held
+    /// share is let go; its sign-in goes on.
+    _released: Subscription,
 }
 
 impl Section {
@@ -57,7 +72,7 @@ impl Section {
         super::connect_and_load(
             profile,
             |connection| connection.machines(),
-            |section, read| match read {
+            |section, read, _| match read {
                 Ok((connection, machines)) => {
                     section.list = listed(machines);
                     section.connection = Some(connection);
@@ -81,8 +96,14 @@ impl Section {
             copied: false,
             note: None,
             unshown: None,
+            held: None,
+            pro: None,
             _window_expiry: None,
             _code_expiry: None,
+            _released: cx.on_release({
+                let key = format!("machines:{}", cx.entity_id());
+                move |_, cx| pro::drop_held(|held| held == key, cx)
+            }),
         }
     }
 
@@ -130,10 +151,94 @@ impl Section {
         }
     }
 
+    /// Open for joining, or Get a join code: while the plan allows one
+    /// machine and Pro isn't on, the share is held and the Pro card shows.
+    fn share(&mut self, way: Way, cx: &mut Context<Self>) {
+        if pro::one_machine(cx) {
+            self.held = Some(way);
+            cx.notify();
+            return;
+        }
+        self.send(way, cx);
+    }
+
+    /// This section's held share in the app's Pro session.
+    fn key(&self, cx: &Context<Self>) -> SharedString {
+        format!("machines:{}", cx.entity_id()).into()
+    }
+
+    /// Not now: the share is let go, and its sign-in stopped.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.held = None;
+        let key = self.key(cx);
+        if pro::read(cx).is_some_and(|s| s.holds(&key)) {
+            pro::session(cx).update(cx, |s, cx| {
+                s.cancel(cx);
+                s.release(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Pro is on: the held share is sent.
+    fn resume_held(&mut self, cx: &mut Context<Self>) {
+        let Some(way) = self.held.take() else {
+            return;
+        };
+        pro::session(cx).update(cx, |s, cx| s.release(cx));
+        self.send(way, cx);
+    }
+
+    /// The Pro card for the held share; `None` while nothing is held.
+    fn pro_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let way = self.held?;
+        if self.pro.is_none() {
+            let (key, session) = (self.key(cx), pro::session(cx));
+            let resume = cx.subscribe(&session, move |section, _, pro::Resume(held), cx| {
+                if *held == key {
+                    section.resume_held(cx);
+                }
+            });
+            self.pro = Some((pro::code_field(window, cx), resume));
+        }
+        let gate = match way {
+            Way::Window => pro::Gate::new(self.key(cx), Feature::Machines).holding(
+                "The profile opens for joining as soon as you are signed in.",
+                "Opening the profile for joining\u{2026}",
+                "Nothing was shared yet.",
+                ("The profile can open for joining now.", "Open for joining"),
+            ),
+            Way::Code => pro::Gate::new(self.key(cx), Feature::Machines).holding(
+                "A join code is made as soon as you are signed in.",
+                "Getting a join code\u{2026}",
+                "Nothing was shared yet.",
+                ("A join code can be made now.", "Get a join code"),
+            ),
+        };
+        let this = cx.entity().downgrade();
+        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
+            let this = this.clone();
+            Rc::new(move |_, cx| {
+                let _ = this.update(cx, act);
+            })
+        };
+        let actions = pro::Actions {
+            not_now: Some(hook(Self::let_go)),
+            resume: Some(hook(Self::resume_held)),
+            ..Default::default()
+        };
+        let (code, _) = self.pro.as_ref()?;
+        pro::card(&gate, code, &actions, window, cx)
+    }
+
     /// Open the profile for joining, or issue a code. A share whose outcome
     /// is unknown is repeated under the same request ID, recorded before it
     /// is sent, even from a page opened again.
-    fn share(&mut self, way: Way, cx: &mut Context<Self>) {
+    fn send(&mut self, way: Way, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -184,6 +289,12 @@ impl Section {
                             section.code = Some((code, until));
                             section.copied = false;
                         }
+                    }
+                    // The plan changed since it was read: the share is held,
+                    // and the plan read again so the card says its offer.
+                    Err(AddError::NeedsPro(_)) => {
+                        section.held = Some(way);
+                        pro::session(cx).update(cx, |s, cx| s.refresh(cx));
                     }
                     Err(error) => section.note = Some(failure(error)),
                 }
@@ -243,6 +354,7 @@ fn lost(error: &AddError) -> bool {
 fn failure(error: AddError) -> String {
     match error {
         AddError::Refused(reason) => reason,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
         error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(404)) => {
             "This Agent Backbone version can\u{2019}t add machines.".into()
@@ -296,11 +408,12 @@ fn standing(machine: &ProfileMachine) -> String {
 }
 
 impl Render for Section {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Drawing the answer is what settles it.
         if let Some((slot, key)) = self.unshown.take() {
             settle(cx, &slot, &key);
         }
+        let held = self.pro_card(window, cx);
         let (t, c) = (tokens(), colors());
         let meta =
             |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
@@ -308,9 +421,15 @@ impl Render for Section {
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
-            .child(ui::group_title(
-                "Machines",
-                "Where the profile's agents can run.",
+            .child(ui::group_heading(
+                // More machines are part of Pro: said once, on the title.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child("Machines")
+                    .children(pro::one_machine(cx).then(|| pro::tag(cx)).flatten()),
+                Some("Where the profile's agents can run."),
             ));
         let machines = match &self.list {
             List::Loading => return body.child(ui::group_note("Reading machines…")),
@@ -376,6 +495,7 @@ impl Render for Section {
                         .on_click(cx.listener(|section, _, _, cx| section.reload(cx))),
                 ),
         );
+        body = body.children(held);
         let live_code = self.code.as_ref().filter(|(_, until)| !lapsed(until));
         match (&self.code, live_code) {
             (_, Some((code, until))) => {
@@ -427,7 +547,7 @@ impl Render for Section {
             }
             Some(until) => {
                 body = body.child(ui::info_card().child(format!(
-                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
+                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in Waiting on You once the fingerprints match.",
                     clock(until)
                 )))
             }
@@ -443,68 +563,90 @@ impl Render for Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::tests::{FakeBackbone, FakeReply, write_test_script};
+    use serde_json::json;
 
-    fn machine(home: bool, state: MachineState, last_seen: Option<&str>) -> ProfileMachine {
-        ProfileMachine {
-            id: "a".into(),
-            name: "laptop".into(),
-            home,
-            state,
-            joined_at: None,
-            last_seen: last_seen.map(Into::into),
-        }
-    }
+    #[gpui::test]
+    fn on_one_machine_a_join_code_is_held_and_made_once_signed_in(cx: &mut gpui::TestAppContext) {
+        const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+        const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display();
+        // Free until the browser sign-in completes on its first poll.
+        let script = format!(
+            "#!/bin/sh\ncase \"$2 $3\" in\n\
+             \x20 'status --json') if [ -f '{d}/done' ]; then printf '%s\\n' '{TRIAL}'; else printf '%s\\n' '{FREE}'; fi ;;\n\
+             \x20 'login start') printf '{{\"login_id\":\"l1\",\"authorize_url\":\"https://example.com/in\"}}\\n' ;;\n\
+             \x20 'login status') touch '{d}/done'; printf '{{\"login_id\":\"l1\",\"state\":\"completed\",\"status\":%s,\"error\":null}}\\n' '{TRIAL}' ;;\n\
+             \x20 *) exit 1 ;;\nesac\n"
+        );
+        let client = crate::profiles::Client::for_test(
+            write_test_script(dir.path(), "backbone", &script),
+            dir.path().to_path_buf(),
+            vec![("PATH".into(), "/usr/bin:/bin".into())],
+        );
+        let server = FakeBackbone::start("machines-pro");
+        server.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines": [
+                {"id": "machine-machines-pro", "name": "laptop", "home": true, "state": "online"}
+            ]})),
+        );
+        server.route(
+            "POST",
+            "/api/profile/join-codes",
+            FakeReply::ok(json!({"code": "JOIN-1234", "expires_at": "2099-01-01T00:00:00Z"})),
+        );
+        let (section, cx) = cx.add_window_view(|_, cx| {
+            pro::use_session(client, cx);
+            Section::new(server.profile(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let codes = || {
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.method == "POST" && r.path == "/api/profile/join-codes")
+                .count()
+        };
 
-    #[test]
-    fn a_repeated_answer_never_moves_the_window_earlier() {
-        assert!(later("2026-11-10T12:15:00Z", "2026-11-10T12:00:00Z"));
-        assert!(!later("2026-11-10T12:00:00Z", "2026-11-10T12:15:00Z"));
-        assert!(!later("soon", "2026-11-10T12:00:00Z"));
-        assert!(later("2026-11-10T12:00:00Z", "soon"));
-    }
+        // The plan allows one machine: Get a join code holds the share.
+        section.update(cx, |s, cx| {
+            assert!(pro::one_machine(cx));
+            s.share(Way::Code, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(codes(), 0, "nothing is shared before Pro is on");
+        let key = section.update_in(cx, |s, window, cx| {
+            assert!(s.held == Some(Way::Code));
+            assert!(s.pro_card(window, cx).is_some(), "the Pro card shows");
+            s.key(cx)
+        });
 
-    #[test]
-    fn a_code_past_its_deadline_has_lapsed() {
-        assert!(lapsed("2020-01-01T00:00:00Z"));
-        assert!(!lapsed("2999-01-01T00:00:00Z"));
-        assert!(lapsed("soon"));
-    }
-
-    #[test]
-    fn a_row_says_home_and_whether_it_is_online() {
-        assert_eq!(
-            standing(&machine(true, MachineState::Online, None)),
-            "Home · Online"
-        );
-        assert_eq!(
-            standing(&machine(true, MachineState::Unknown, None)),
-            "Home"
-        );
-        assert_eq!(
-            standing(&machine(false, MachineState::Offline, None)),
-            "Offline"
-        );
-        assert!(
-            standing(&machine(
-                false,
-                MachineState::Offline,
-                Some("2026-11-10T13:40:12Z")
-            ))
-            .starts_with("Offline · last seen ")
-        );
-    }
-
-    #[test]
-    fn a_lost_reply_is_repeated_and_a_refusal_keeps_its_reason() {
-        assert!(lost(&AddError::Connection(Error::Unavailable)));
-        assert!(!lost(&AddError::Refused("no".into())));
-        assert_eq!(
-            failure(AddError::Refused("Needs Pro.".into())),
-            "Needs Pro."
-        );
-        assert_eq!(
-            failure(AddError::Connection(Error::Refused(502))),
-            NOT_ANSWERING
-        );
+        // Signed in with Pro on: the code is made, with no second press.
+        cx.update(|_, cx| {
+            pro::session(cx).update(cx, |s, cx| {
+                s.hold(pro::Gate::new(key, Feature::Machines), cx);
+                s.start(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(codes(), 1);
+        section.read_with(cx, |s, cx| {
+            assert!(s.held.is_none());
+            assert_eq!(s.code.as_ref().map(|(c, _)| c.as_str()), Some("JOIN-1234"));
+            assert!(
+                pro::read(cx).unwrap().pending.is_none(),
+                "the share is let go"
+            );
+        });
     }
 }

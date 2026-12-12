@@ -1,6 +1,6 @@
 //! Tags: what each tag gives the agents that carry it. One card per tag,
-//! `all` first; choosing a card lists the agents carrying that tag in this
-//! pane, with a way back, since agent names live there and not on the cards.
+//! `all` first, naming its agents, skills and policies; choosing a card lists
+//! the agents carrying that tag in this pane, with a way back.
 
 use agent_interface_roster::views::TagLibrary;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};

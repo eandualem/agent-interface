@@ -13,6 +13,7 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    join_requests::{self, Requests},
     name::NameField,
 };
 
@@ -28,11 +29,16 @@ pub(super) fn queue(
         .iter()
         .filter(|d| d.state == DecisionState::Open)
         .collect();
+    let joins = joins(pane, cx);
+    let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let mut list = column()
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
-        .child(
+        .children(joins.map(|(_, group)| group))
+        // A quick view's header already counts them, oldest first; with
+        // none, the empty state below says so.
+        .children((!pane.quick && !open.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -51,8 +57,8 @@ pub(super) fn queue(
                 .child(
                     ui::text(div().flex_1().text_color(c.muted), &t.text.row)
                         .child("Oldest first. Answer any, in any order, then submit once."),
-                ),
-        );
+                )
+        }));
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -73,7 +79,7 @@ pub(super) fn queue(
     {
         list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
-    if open.is_empty() {
+    if open.is_empty() && joining == 0 {
         list = list.child(
             div()
                 .py(px(t.space.s28 * 2.0))
@@ -127,8 +133,56 @@ pub(super) fn queue(
                 .overflow_y_scroll()
                 .child(list),
         )
-        .child(submit_bar(pane, &open, &answers, cx))
+        // Nothing to submit: no bar, unless answers are on their way or
+        // sent before and still unconfirmed.
+        .children(
+            (!open.is_empty()
+                || pane.reports.waiting.sending
+                || pane.reports.waiting.unconfirmed.is_some())
+            .then(|| submit_bar(pane, &open, &answers, cx)),
+        )
         .into_any_element()
+}
+
+/// Machines asking to join the pane's profile, oldest first, each answered
+/// on its own, with what came of the last answer or why none can be read;
+/// and how many wait.
+fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui::Div)> {
+    if pane.reports.waiting.joins.is_none() {
+        let requests = Requests::shared(pane.connection.as_ref()?, cx);
+        let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
+        pane.reports.waiting.joins = Some((requests, redraw));
+    }
+    let (entity, _) = pane.reports.waiting.joins.as_ref()?;
+    let requests = entity.read(cx);
+    if requests.waiting.is_empty() && requests.closed.is_none() && requests.refused.is_none() {
+        return None;
+    }
+    let (t, c) = (tokens(), colors());
+    let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.row).child(text);
+    let waiting = requests.waiting.len();
+    let group = column()
+        .gap(px(t.space.s8))
+        .when(waiting > 0, |el| {
+            el.child(
+                ui::text(div().text_color(c.text), &t.text.figure)
+                    .text_size(px(t.size.decision_heading))
+                    .child(if waiting == 1 {
+                        "1 machine is asking to join".to_owned()
+                    } else {
+                        format!("{waiting} machines are asking to join")
+                    }),
+            )
+        })
+        .children(requests.refused.map(|refused| meta(refused.into())))
+        .children(
+            requests
+                .waiting
+                .iter()
+                .map(|request| join_requests::card(entity, request, cx)),
+        )
+        .children(requests.closed.clone().map(meta));
+    Some((waiting, group))
 }
 
 /// The confirmation after a submission.
@@ -576,11 +630,11 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .text_color(tone)
                 .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
-                .when_some(plan, |el, plan| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
-                        }))
+                .when(plan.is_some(), |el| {
+                    let link = link.clone();
+                    el.cursor_pointer().on_click(
+                        cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)),
+                    )
                 }),
         );
     }
@@ -704,16 +758,21 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                     }),
             )
             .into_any_element(),
-        Block::Code { text, .. } => ui::text(
-            div()
-                .p(px(t.space.s10))
-                .rounded(px(t.radius.slot))
-                .bg(c.field)
-                .font_family(t.font.mono.clone()),
-            &t.text.status,
-        )
-        .child(text.clone())
-        .into_any_element(),
+        Block::Code { text, .. } => {
+            let look = super::super::reading::look();
+            ui::text(
+                div()
+                    .p(px(t.space.s10))
+                    .rounded(px(t.radius.slot))
+                    .bg(look.block_fill)
+                    .border(px(t.size.hairline))
+                    .border_color(look.block_line)
+                    .font_family(t.font.mono.clone()),
+                &t.text.status,
+            )
+            .child(text.clone())
+            .into_any_element()
+        }
         Block::Unknown => div()
             .text_color(c.muted)
             .child("A part this version cannot show.")
@@ -803,7 +862,9 @@ fn submit_bar(
         "Ctrl↵"
     });
     let summary = |first: String, second: String| {
-        ui::text(div().flex_1().flex().flex_col(), &t.text.row)
+        // At no narrower than its longest line the text would push Submit
+        // below it and run past the pane's edge; it wraps beside Submit.
+        ui::text(div().flex_1().min_w_0().flex().flex_col(), &t.text.row)
             .child(
                 div()
                     .text_color(c.text)
@@ -857,7 +918,11 @@ fn submit_bar(
     } else if ready.is_empty() {
         row = row
             .child(
-                ui::text(div().flex_1().text_color(c.muted), &t.text.row).child(
+                ui::text(
+                    div().flex_1().min_w_0().text_color(c.muted).line_clamp(2),
+                    &t.text.row,
+                )
+                .child(
                     "Nothing is sent until you submit. Pick an option or write a note on any card.",
                 ),
             )

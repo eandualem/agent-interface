@@ -1,0 +1,5 @@
+{
+  "name": "swarm-coder",
+  "role": "swarm_member",
+  "superior": "swarm-coord"
+}

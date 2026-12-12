@@ -78,15 +78,6 @@ impl Journal {
     /// Open an owned 0700 directory, creating only the final path component.
     /// Existing parents must be absolute directories without symbolic links.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::open_with_sync(path, &|parent| {
-            parent.sync_all().map_err(|_| Error::Unavailable)
-        })
-    }
-
-    fn open_with_sync(
-        path: &Path,
-        sync_parent: &dyn Fn(&File) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
         if !path.is_absolute() {
             return Err(Error::Invalid);
         }
@@ -113,7 +104,7 @@ impl Journal {
                 }
                 // Another process may have created this directory and exited
                 // before syncing its parent. EXIST is not a durability receipt.
-                sync_parent(&directory)?;
+                directory.sync_all().map_err(|_| Error::Unavailable)?;
             }
             directory = File::from(
                 sys::openat(&directory, *name, flags, Mode::empty()).map_err(|_| Error::Unsafe)?,
@@ -149,6 +140,7 @@ impl Journal {
     }
 
     /// Read a complete revision under the same lock used by writers.
+    #[cfg(test)]
     pub fn read(&self, id: &str) -> Result<Option<Record>, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
@@ -161,22 +153,12 @@ impl Journal {
     /// Use before publishing recovered state: an earlier save may have renamed
     /// a fully synced file but returned an error while syncing the directory.
     pub fn read_durable(&self, id: &str) -> Result<Option<Record>, Error> {
-        self.read_durable_with(id, &|directory| {
-            directory.sync_all().map_err(|_| Error::Unavailable)
-        })
-    }
-
-    fn read_durable_with(
-        &self,
-        id: &str,
-        sync: &dyn Fn(&File) -> Result<(), Error>,
-    ) -> Result<Option<Record>, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
         }
         let _lock = self.lock()?;
         let record = self.read_locked(id)?;
-        sync(&self.directory)?;
+        self.directory.sync_all().map_err(|_| Error::Unavailable)?;
         Ok(record)
     }
 
@@ -185,18 +167,6 @@ impl Journal {
     /// follow replacement: reread before retrying. Payloads remain opaque here;
     /// the operation model and caller context must be validated before execution.
     pub fn save(&self, id: &str, expected: Option<u64>, payload: &[u8]) -> Result<Record, Error> {
-        self.save_with_sync(id, expected, payload, &|directory| {
-            directory.sync_all().map_err(|_| Error::Unavailable)
-        })
-    }
-
-    pub(super) fn save_with_sync(
-        &self,
-        id: &str,
-        expected: Option<u64>,
-        payload: &[u8],
-        sync: &dyn Fn(&File) -> Result<(), Error>,
-    ) -> Result<Record, Error> {
         if !valid_id(id) || payload.is_empty() {
             return Err(Error::Invalid);
         }
@@ -204,7 +174,7 @@ impl Journal {
             return Err(Error::TooLarge);
         }
         let _lock = self.lock()?;
-        self.save_locked(id, expected, payload, sync)
+        self.save_locked(id, expected, payload)
     }
 
     /// Remove a record. `expected` refuses a revision this caller did not read;
@@ -232,19 +202,7 @@ impl Journal {
         &self,
         id: &str,
         payload: &[u8],
-        check: impl FnMut(Record) -> Result<(), E>,
-    ) -> Result<Record, E> {
-        self.insert_checked_with_sync(id, payload, check, &|directory| {
-            directory.sync_all().map_err(|_| Error::Unavailable)
-        })
-    }
-
-    fn insert_checked_with_sync<E: From<Error>>(
-        &self,
-        id: &str,
-        payload: &[u8],
         mut check: impl FnMut(Record) -> Result<(), E>,
-        sync: &dyn Fn(&File) -> Result<(), Error>,
     ) -> Result<Record, E> {
         if !valid_id(id) || payload.is_empty() {
             return Err(Error::Invalid.into());
@@ -258,12 +216,12 @@ impl Journal {
         }
         // Earlier post-rename errors are ambiguous. Confirm their durability
         // before using any terminal record to permit a new request.
-        sync(&self.directory)?;
+        self.directory.sync_all().map_err(|_| Error::Unavailable)?;
         for key in self.ids_locked()? {
             let record = self.read_locked(&key)?.ok_or(Error::Unavailable)?;
             check(record)?;
         }
-        self.save_locked(id, None, payload, sync).map_err(E::from)
+        self.save_locked(id, None, payload).map_err(E::from)
     }
 
     fn save_locked(
@@ -271,7 +229,6 @@ impl Journal {
         id: &str,
         expected: Option<u64>,
         payload: &[u8],
-        sync: &dyn Fn(&File) -> Result<(), Error>,
     ) -> Result<Record, Error> {
         let previous = self.read_locked(id)?;
         if previous.as_ref().map(Record::revision) != expected {
@@ -308,7 +265,7 @@ impl Journal {
         file.sync_all().map_err(|_| Error::Unavailable)?;
         sys::renameat(&self.directory, pending.name.as_str(), &self.directory, id)
             .map_err(|_| Error::Unavailable)?;
-        sync(&self.directory)?;
+        self.directory.sync_all().map_err(|_| Error::Unavailable)?;
         Ok(record)
     }
 

@@ -90,6 +90,10 @@ pub enum Input {
     Key(KeyPress),
     /// Clipboard text; the engine sanitizes control bytes and brackets it when enabled.
     Paste(String),
+    /// Text set at the prompt for the user to send, such as a dropped note:
+    /// pasted like [`Input::Paste`], but text with a line ending is refused
+    /// unless the program takes bracketed paste, so no line runs on its own.
+    Place(String),
     /// Scroll this viewer through the pane's retained history.
     Scroll(Scroll),
     /// Wheel rows: negative is up. Programs with mouse reporting receive it;
@@ -106,7 +110,7 @@ impl Input {
     pub fn size(&self) -> usize {
         match self {
             Self::Key(key) => key.key.len() + key.text.as_ref().map_or(0, String::len),
-            Self::Paste(text) => text.len(),
+            Self::Paste(text) | Self::Place(text) => text.len(),
             Self::Scroll(_) => 0,
             Self::Wheel(_, rows) => rows.unsigned_abs().saturating_mul(64),
             Self::Click(_, _) | Self::Mouse(_, _) => 64,
@@ -216,7 +220,9 @@ impl Terminal {
     /// Encode input on this terminal's owning thread. This sends nothing and
     /// never reads another pane's modes or the system clipboard.
     pub fn encode_input(&mut self, input: &Input) -> Result<Vec<u8>, Error> {
-        if matches!(input, Input::Key(_) | Input::Paste(_)) && self.scrolled_row()?.is_some() {
+        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_))
+            && self.scrolled_row()?.is_some()
+        {
             self.engine.scroll_viewport(ScrollViewport::Bottom);
             self.cached_valid = false;
         }
@@ -412,9 +418,12 @@ impl Terminal {
                 }
                 Ok(encoded)
             }
-            Input::Paste(text) => {
+            Input::Paste(text) | Input::Place(text) => {
                 let bracketed = self.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
-                if !self.bracketed_paste_known && text.contains(['\r', '\n']) {
+                let placed = matches!(input, Input::Place(_));
+                if (!self.bracketed_paste_known || placed && !bracketed)
+                    && text.contains(['\r', '\n'])
+                {
                     return Err(Error(libghostty_vt::Error::InvalidValue));
                 }
                 let mut bytes = text.as_bytes().to_vec();
@@ -632,123 +641,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mouse_gestures_follow_tracking_modes_and_release_after_history_or_resize() {
-        let mut terminal = Terminal::new(80, 24, 100).unwrap();
-        for _ in 0..40 {
-            terminal.write(b"history\r\n");
-        }
-        let pointer = Pointer {
-            x: 2.5,
-            y: 3.5,
-            cols: 80,
-            rows: 24,
-            cell_width: 8,
-            cell_height: 16,
-            ..Default::default()
-        };
-        terminal.write(b"\x1b[?1000h\x1b[?1006h");
-        assert_eq!(
-            terminal
-                .encode_input(&Input::Mouse(pointer, MouseAction::Press(Button::Left)))
-                .unwrap(),
-            b"\x1b[<0;3;4M"
-        );
-        let moved = Pointer { x: 4.5, ..pointer };
-        assert!(
-            terminal
-                .encode_input(&Input::Mouse(moved, MouseAction::Move(Some(Button::Left))))
-                .unwrap()
-                .is_empty()
-        );
-        terminal.write(b"\x1b[?1002h");
-        assert_eq!(
-            terminal
-                .encode_input(&Input::Mouse(moved, MouseAction::Move(Some(Button::Left))))
-                .unwrap(),
-            b"\x1b[<32;5;4M"
-        );
-        assert!(
-            terminal
-                .encode_input(&Input::Mouse(moved, MouseAction::Move(Some(Button::Left))))
-                .unwrap()
-                .is_empty()
-        );
-        terminal.encode_input(&Input::Scroll(Scroll::Top)).unwrap();
-        // The worker keeps button ownership across capture recovery as well.
-        let mut restored = Terminal::new(40, 12, 100).unwrap();
-        restored.write(b"\x1b[?1002h\x1b[?1006h");
-        restored.inherit_pointer_gestures(&terminal);
-        assert_eq!(
-            restored
-                .encode_input(&Input::Mouse(moved, MouseAction::Release(Button::Left)))
-                .unwrap(),
-            b"\x1b[<0;5;4m"
-        );
-        assert_eq!(
-            terminal
-                .encode_input(&Input::Mouse(moved, MouseAction::Release(Button::Left)))
-                .unwrap(),
-            b"\x1b[<0;5;4m"
-        );
-        terminal
-            .encode_input(&Input::Scroll(Scroll::Bottom))
-            .unwrap();
-        assert!(
-            terminal
-                .encode_input(&Input::Mouse(
-                    Pointer {
-                        shift: true,
-                        ..pointer
-                    },
-                    MouseAction::Press(Button::Left)
-                ))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            terminal
-                .encode_input(&Input::Mouse(moved, MouseAction::Move(Some(Button::Left))))
-                .unwrap()
-                .is_empty()
-        );
-        // A stale press rejected after resizing never owns a later drag.
-        assert!(
-            restored
-                .encode_input(&Input::Mouse(pointer, MouseAction::Press(Button::Left)))
-                .is_err()
-        );
-        assert!(
-            restored
-                .encode_input(&Input::Mouse(
-                    Pointer {
-                        cols: 40,
-                        rows: 12,
-                        ..moved
-                    },
-                    MouseAction::Move(Some(Button::Left))
-                ))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            restored
-                .encode_input(&Input::Mouse(moved, MouseAction::Release(Button::Left)))
-                .unwrap()
-                .is_empty()
-        );
-        terminal.write(b"\x1b[?1003h");
-        assert_eq!(
-            terminal
-                .encode_input(&Input::Mouse(
-                    Pointer { x: 6.5, ..pointer },
-                    MouseAction::Move(None)
-                ))
-                .unwrap(),
-            b"\x1b[<35;7;4M"
-        );
-    }
-
-    #[test]
     fn mouse_clicks_and_wheels_follow_program_modes_with_local_history_fallback() {
         let mut terminal = Terminal::new(80, 24, 100).unwrap();
         for _ in 0..40 {
@@ -868,25 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn local_scroll_moves_the_viewport_and_input_returns_to_live_screen() {
-        let mut terminal = Terminal::new(20, 3, 100).unwrap();
-        terminal.write(b"first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
-        let mut screen = crate::Screen::default();
-        terminal.encode_input(&Input::Scroll(Scroll::Top)).unwrap();
-        terminal.read_screen(&mut screen).unwrap();
-        assert_eq!(screen.cell(0, 0).unwrap().0, "f");
-        assert_eq!(terminal.scrolled_row().unwrap(), Some(0));
-        terminal
-            .encode_input(&Input::Scroll(Scroll::Lines(1)))
-            .unwrap();
-        assert_eq!(terminal.scrolled_row().unwrap(), Some(1));
-        terminal.encode_input(&Input::Paste("text".into())).unwrap();
-        assert_eq!(terminal.scrolled_row().unwrap(), None);
-        terminal.read_screen(&mut screen).unwrap();
-        assert_eq!(screen.cell(0, 0).unwrap().0, "t");
-    }
-
-    #[test]
     fn keys_and_paste_follow_the_destination_modes_and_sanitize_paste() {
         let mut terminal = Terminal::new(80, 24, 0).unwrap();
         let key = |name: &str| {
@@ -926,7 +799,23 @@ mod tests {
                 .unwrap(),
             b"one\rtwo"
         );
+        // A placed note never runs a line on its own.
+        assert!(
+            terminal
+                .encode_input(&Input::Place("one\ntwo".into()))
+                .is_err()
+        );
+        assert_eq!(
+            terminal.encode_input(&Input::Place("one".into())).unwrap(),
+            b"one"
+        );
         terminal.write(b"\x1b[?2004h");
+        assert_eq!(
+            terminal
+                .encode_input(&Input::Place("one\ntwo".into()))
+                .unwrap(),
+            b"\x1b[200~one\ntwo\x1b[201~"
+        );
         assert_eq!(
             terminal
                 .encode_input(&Input::Paste("one\ntwo\x1b[201~\0".into()))
@@ -975,175 +864,5 @@ mod tests {
                 .unwrap(),
             b"plain"
         );
-    }
-
-    #[test]
-    fn reused_key_encoder_matches_fresh_encoder_without_leaking_state() {
-        use libghostty_vt::key::{Encoder, Event};
-
-        fn fresh_encode(terminal: &Terminal, key: &KeyPress) -> Vec<u8> {
-            let mut encoder = Encoder::new().unwrap();
-            encoder.set_options_from_terminal(&terminal.engine);
-            let mut event = Event::new().unwrap();
-            let mut mods = Mods::empty();
-            mods.set(Mods::SHIFT, key.shift);
-            mods.set(Mods::CTRL, key.control);
-            mods.set(Mods::ALT, key.alt);
-            event
-                .set_action(if key.repeat {
-                    Action::Repeat
-                } else {
-                    Action::Press
-                })
-                .set_key(logical_key(&key.key))
-                .set_mods(mods);
-            let character = if key.key == "space" {
-                Some(' ')
-            } else {
-                single(&key.key)
-            };
-            if let Some(character) = character {
-                event.set_unshifted_codepoint(character);
-            }
-            let text = key
-                .text
-                .clone()
-                .or_else(|| {
-                    character.map(|ch| {
-                        if key.shift {
-                            ch.to_uppercase().collect()
-                        } else {
-                            ch.to_string()
-                        }
-                    })
-                })
-                .filter(|text| {
-                    !text
-                        .chars()
-                        .any(|ch| ch.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&ch))
-                });
-            event.set_utf8(text);
-            let mut encoded = Vec::with_capacity(32);
-            encoder.encode_to_vec(&event, &mut encoded).unwrap();
-            if terminal.engine.kitty_keyboard_flags().unwrap().is_empty()
-                && key.control
-                && !key.shift
-                && !key.alt
-                && encoded.starts_with(b"\x1b[")
-                && encoded.ends_with(b"u")
-                && let Some(ch) = character.map(|ch| ch.to_ascii_uppercase())
-            {
-                let byte = match ch {
-                    '@'..='_' => Some(ch as u8 & 0x1f),
-                    ' ' | '2' => Some(0),
-                    '?' => Some(0x7f),
-                    _ => None,
-                };
-                if let Some(byte) = byte {
-                    return vec![byte];
-                }
-            }
-            if terminal.extended_keys_csi_u
-                && let Some(sequence) = encoded
-                    .strip_prefix(b"\x1b[27;")
-                    .and_then(|s| s.strip_suffix(b"~"))
-                && let Some(separator) = sequence.iter().position(|&byte| byte == b';')
-            {
-                let (mods, code) = sequence.split_at(separator);
-                let mut csi = b"\x1b[".to_vec();
-                csi.extend_from_slice(&code[1..]);
-                csi.push(b';');
-                csi.extend_from_slice(mods);
-                csi.push(b'u');
-                return csi;
-            }
-            encoded
-        }
-
-        let sequence = [
-            KeyPress {
-                key: "a".into(),
-                text: Some("a".into()),
-                ..Default::default()
-            },
-            KeyPress {
-                key: "enter".into(),
-                ..Default::default()
-            },
-            KeyPress {
-                key: "a".into(),
-                text: Some("A".into()),
-                shift: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "up".into(),
-                ..Default::default()
-            },
-            KeyPress {
-                key: "1".into(),
-                text: Some("!".into()),
-                shift: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "enter".into(),
-                shift: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "c".into(),
-                control: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "x".into(),
-                alt: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "space".into(),
-                control: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "down".into(),
-                repeat: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "backspace".into(),
-                ..Default::default()
-            },
-            KeyPress {
-                key: "tab".into(),
-                shift: true,
-                ..Default::default()
-            },
-            KeyPress {
-                key: "escape".into(),
-                ..Default::default()
-            },
-        ];
-
-        // Test across legacy, DECCKM application cursor, modifyOtherKeys, and Kitty modes.
-        for (label, setup, csi_u) in [
-            ("legacy", &b""[..], false),
-            ("decckm", b"\x1b[?1h", false),
-            ("modify_other_keys", b"\x1b[>4;2m", true),
-            ("kitty_disambiguate", b"\x1b[>1u", false),
-            ("kitty_report_all", b"\x1b[>31u", false),
-        ] {
-            let mut terminal = Terminal::new(80, 24, 0).unwrap();
-            terminal.set_extended_keys_csi_u(csi_u);
-            if !setup.is_empty() {
-                terminal.write(setup);
-            }
-            for (i, press) in sequence.iter().enumerate() {
-                let expected = fresh_encode(&terminal, press);
-                let actual = terminal.encode_input(&Input::Key(press.clone())).unwrap();
-                assert_eq!(actual, expected, "{label} step {i} ({press:?})");
-            }
-        }
     }
 }

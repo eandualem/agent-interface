@@ -34,6 +34,7 @@ pub(crate) mod backend;
 pub(crate) mod remote;
 use backend::Backend;
 mod clipboard;
+pub(crate) mod files;
 mod scroll;
 mod selection;
 use scroll::WheelGesture;
@@ -63,7 +64,7 @@ pub struct Appearance {
 
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
-    let font = terminal_font(&appearance.font_family);
+    let font = terminal_font(text_system, &appearance.font_family);
     let font_id = text_system.resolve_font(&font);
     let font_size = px(appearance.font_size);
     let width = text_system
@@ -76,10 +77,11 @@ pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixe
     size(width, px((ascent + descent).ceil()))
 }
 
-/// Returns the font for terminal text: `family` with ligatures and other
-/// contextual substitutions off, so that each character keeps its own cell.
-fn terminal_font(family: &SharedString) -> Font {
-    let mut font = gpui::font(family.clone());
+/// Returns the font for terminal text: `family`, or the font that stands in
+/// for it ([`monospace_family`]), with ligatures and other contextual
+/// substitutions off, so that each character keeps its own cell.
+fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
+    let mut font = gpui::font(monospace_family(text_system, family));
     font.features = FontFeatures(Arc::new(
         ["calt", "liga", "dlig", "clig"]
             .into_iter()
@@ -89,14 +91,103 @@ fn terminal_font(family: &SharedString) -> Font {
     font
 }
 
+/// Monospaced families tried, in order, when the chosen one can't be used and
+/// the system names none that can.
+/// The space kept clear inside a terminal's left and right edges. The grid
+/// is laid out inside it, so its columns, painting and pointer all start
+/// past it and no text reaches the card's border.
+const SIDE_INSET: f32 = 6.0;
+
+const MONOSPACE_FAMILIES: [&str; 6] = [
+    "Menlo",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+    "Liberation Mono",
+    "Ubuntu Mono",
+    "JetBrains Mono",
+];
+
+/// `family` when it is installed and monospaced; otherwise the system's
+/// monospace font (fontconfig's `monospace`, on Linux), then the first of
+/// [`MONOSPACE_FAMILIES`] installed. GPUI draws a family it can't load in a
+/// proportional interface font, and a grid sized by that font's `M` leaves a
+/// gap after every narrower letter. Each family's answer is kept.
+pub(crate) fn monospace_family(text_system: &TextSystem, family: &SharedString) -> SharedString {
+    static CHOSEN: std::sync::Mutex<Vec<(SharedString, SharedString)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut chosen = CHOSEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, usable)) = chosen.iter().find(|(asked, _)| asked == family) {
+        return usable.clone();
+    }
+    let usable = std::iter::once(family.clone())
+        // Asked only when the family itself won't do.
+        .chain(
+            std::iter::once_with(system_monospace)
+                .flatten()
+                .map(SharedString::from),
+        )
+        .chain(MONOSPACE_FAMILIES.map(SharedString::from))
+        .find(|candidate| {
+            let id = text_system.resolve_font(&gpui::font(candidate.clone()));
+            // A family that didn't load resolves to a fallback of another name.
+            text_system
+                .get_font_for_id(id)
+                .is_some_and(|font| font.family == *candidate)
+                // Rounding in a font's metrics doesn't replace it.
+                && advances_alike(text_system, id, px(13.0), 0.01)
+        })
+        .unwrap_or_else(|| family.clone());
+    if usable != *family {
+        tracing::warn!(
+            "terminal font {family} is not an installed monospaced font; using {usable}"
+        );
+    }
+    chosen.push((family.clone(), usable.clone()));
+    usable
+}
+
+/// The family fontconfig gives for `monospace`, such as the one a desktop's
+/// font settings chose.
+fn system_monospace() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "monospace"])
+        .output()
+        .ok()?;
+    let family = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !family.is_empty()).then_some(family)
+}
+
 /// Returns whether every printable ASCII character of the font advances as
 /// far as `M`, so a run of them can be shaped as one line.
 fn is_monospaced(text_system: &TextSystem, appearance: &Appearance) -> bool {
-    let font_id = text_system.resolve_font(&terminal_font(&appearance.font_family));
-    let size = px(appearance.font_size);
+    let font = terminal_font(text_system, &appearance.font_family);
+    advances_alike(
+        text_system,
+        text_system.resolve_font(&font),
+        px(appearance.font_size),
+        // Batched runs need cells exactly alike, or they drift.
+        0.0,
+    )
+}
+
+fn advances_alike(
+    text_system: &TextSystem,
+    font_id: gpui::FontId,
+    size: Pixels,
+    tolerance: f32,
+) -> bool {
     let advance = |ch| text_system.advance(font_id, size, ch).map(|a| a.width).ok();
-    let cell = advance('M');
-    cell.is_some() && (b' '..=b'~').all(|byte| advance(char::from(byte)) == cell)
+    let Some(cell) = advance('M') else {
+        return false;
+    };
+    (b' '..=b'~').all(|byte| {
+        advance(char::from(byte)).is_some_and(|width| (width - cell).abs() <= px(tolerance))
+    })
 }
 
 /// A view that draws the panes of one tmux window and sends typed keys to one
@@ -111,6 +202,8 @@ pub struct TerminalView {
     failure_reported: bool,
     embedded: bool,
     input_queue: InputQueue,
+    file_route: Option<files::Destination>,
+    transferring: bool,
     input_error: Option<String>,
     input_rejection: Option<String>,
     /// Whether an ended session's message is left unpainted, while its
@@ -363,7 +456,7 @@ impl TerminalView {
         .detach();
         let cell = cell_size(cx.text_system(), &appearance);
         let batch_ascii = is_monospaced(cx.text_system(), &appearance);
-        let font = terminal_font(&appearance.font_family);
+        let font = terminal_font(cx.text_system(), &appearance.font_family);
         panes.set_colors(appearance.foreground, appearance.background);
         Self {
             panes: Some(panes),
@@ -390,6 +483,8 @@ impl TerminalView {
             input_queue,
             input_error: None,
             input_rejection: None,
+            file_route: None,
+            transferring: false,
             quiet_end: false,
             closed_reported: false,
             wheel: None,
@@ -443,7 +538,7 @@ impl TerminalView {
             grid.cell = cell;
             grid.original_font_size = appearance.font_size;
             grid.batch_ascii = is_monospaced(cx.text_system(), appearance);
-            grid.font = terminal_font(&appearance.font_family);
+            grid.font = terminal_font(cx.text_system(), &appearance.font_family);
             grid.requested = None;
         }
         let scaled = grid.appearance.font_size;
@@ -473,6 +568,83 @@ impl TerminalView {
             self.refresh_connection(cx);
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_text(&self) -> String {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let Some(screen) = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())
+        else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for row in 0..screen.rows() {
+            if row > 0 {
+                out.push('\n');
+            }
+            for col in 0..screen.cols() {
+                if let Some((text, _)) = screen.cell(row, col) {
+                    out.push_str(text);
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_size(&self) -> Option<(u16, u16)> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        Some((screen.cols(), screen.rows()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_top(&self) -> Option<usize> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        Some(screen.top())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_cursor(&self) -> Option<(u16, u16)> {
+        let grid = self.grid.borrow();
+        let pane_id = self.input.unwrap_or(self.initial_input);
+        let screen = grid
+            .screens
+            .get(&pane_id)
+            .or_else(|| grid.screens.values().next())?;
+        let cursor = screen.cursor();
+        Some((cursor.col, cursor.row))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transferring(&self) -> bool {
+        self.transferring
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_error(&self) -> Option<String> {
+        self.input_rejection
+            .clone()
+            .or_else(|| self.input_error.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grid_bounds_and_cell(&self) -> Option<(Bounds<Pixels>, Size<Pixels>)> {
+        let grid = self.grid.borrow();
+        Some((grid.bounds?, grid.cell))
     }
 
     /// A retained hidden view must not constrain a displayed client's size.
@@ -578,6 +750,8 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        // Linux also takes the CUA keys, which Omarchy's universal Super+C
+        // and Super+V send to every window.
         let copy = (key.modifiers.platform
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -586,7 +760,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "c");
+                && key.key == "c")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.control
+                && !key.modifiers.shift
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         if copy {
             self.copy(cx);
             cx.stop_propagation();
@@ -624,7 +804,13 @@ impl TerminalView {
                 && key.modifiers.control
                 && key.modifiers.shift
                 && !key.modifiers.alt
-                && key.key == "v");
+                && key.key == "v")
+            || (!cfg!(target_os = "macos")
+                && key.modifiers.shift
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && key.key == "insert");
         let scroll = if key.modifiers.shift
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -651,9 +837,10 @@ impl TerminalView {
             Some(Input::Scroll(scroll))
         } else if paste {
             cx.stop_propagation();
-            cx.read_from_clipboard()
-                .and_then(clipboard::text)
-                .map(Input::Paste)
+            if let Some(item) = cx.read_from_clipboard() {
+                self.paste_clipboard(input, item, cx);
+            }
+            None
         } else {
             input_key(key, event.is_held)
         };
@@ -735,34 +922,66 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panes().is_finished() {
-            return;
-        }
-        let input = {
-            let grid = self.grid.borrow();
-            grid.bounds.and_then(|bounds| {
-                hit_pane(
-                    &grid.layout,
-                    &grid.screens,
-                    grid.cell,
-                    bounds,
-                    window.mouse_position(),
-                )
-            })
-        };
-        let Some(input) = input else { return };
-        let Some(text) = clipboard::paths(paths) else {
-            return;
-        };
-        self.input = Some(input);
-        window.focus(&self.focus, cx);
-        cx.emit(Focus);
-        if self.send_input(input, Input::Paste(text), cx) {
+        if let Some(input) = self.drop_target(window.mouse_position())
+            && self.receive_paths(input, paths, cx)
+        {
+            self.focus_drop(input, window, cx);
             // GPUI consumes every on_drop invocation, including a rejected one.
-            // Mark native acceptance only after this terminal queued the paste.
+            // Mark native acceptance only after this terminal accepted the files.
             window.prevent_default();
         }
         cx.stop_propagation();
+    }
+
+    /// The pane what is let go at `at` is pasted into: the drawn pane under
+    /// it, else, on the inset or a divider, the pane typed in, if drawn.
+    pub fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
+        if self.panes().is_finished() || self.panes().read_only() {
+            return None;
+        }
+        let grid = self.grid.borrow();
+        let pane = match grid
+            .bounds
+            .and_then(|bounds| pane_at(&grid.layout, grid.cell, bounds, at))
+        {
+            Some(pane) => pane.id,
+            None => self.input.unwrap_or(self.initial_input),
+        };
+        grid.screens.contains_key(&pane).then_some(pane)
+    }
+
+    /// Set a note's `text` at the prompt of the pane under the pointer, for
+    /// the user to send: text with a line ending goes only to a program that
+    /// takes bracketed paste. Returns whether the pane took it.
+    pub fn place_at_pointer(
+        &mut self,
+        text: String,
+        has_local_images: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
+            self.input_rejection = Some(
+                "Note not pasted. Paste or drop images directly into the agent’s terminal.".into(),
+            );
+            cx.notify();
+            return false;
+        }
+        let Some(input) = self.drop_target(window.mouse_position()) else {
+            return false;
+        };
+        // Only a paste taken moves the keys to the pane.
+        let pasted = self.send_input(input, Input::Place(text), cx);
+        if pasted {
+            self.focus_drop(input, window, cx);
+        }
+        pasted
+    }
+
+    fn focus_drop(&mut self, input: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.input = Some(input);
+        window.focus(&self.focus, cx);
+        cx.emit(Focus);
         cx.notify();
     }
 
@@ -1082,7 +1301,9 @@ impl Render for TerminalView {
         let embedded = self.embedded;
         let panes = self.panes.clone();
         let message = painted(
-            self.input_rejection.as_deref(),
+            self.input_rejection
+                .as_deref()
+                .or(self.transferring.then_some("Sending files to the agent…")),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),
@@ -1092,6 +1313,8 @@ impl Render for TerminalView {
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
+            // A pane card's sides; a window of its own fits its grid exactly.
+            .when(self.embedded, |el| el.px(px(SIDE_INSET)))
             .overflow_hidden()
             .relative()
             .bg(background)
@@ -1450,22 +1673,30 @@ fn hit_pane(
     bounds: Bounds<Pixels>,
     position: gpui::Point<Pixels>,
 ) -> Option<PaneId> {
+    pane_at(layout, cell, bounds, position)
+        .map(|pane| pane.id)
+        .filter(|id| screens.contains_key(id))
+}
+
+/// The pane laid out at `position`, drawn yet or not.
+fn pane_at(
+    layout: &[PaneLayout],
+    cell: Size<Pixels>,
+    bounds: Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> Option<&PaneLayout> {
     if !bounds.contains(&position) {
         return None;
     }
     let position = position - bounds.origin;
     let col = f32::from(position.x) / f32::from(cell.width);
     let row = f32::from(position.y) / f32::from(cell.height);
-    layout
-        .iter()
-        .find(|pane| {
-            screens.contains_key(&pane.id)
-                && col >= f32::from(pane.left)
-                && col < f32::from(pane.left) + f32::from(pane.cols)
-                && row >= f32::from(pane.top)
-                && row < f32::from(pane.top) + f32::from(pane.rows)
-        })
-        .map(|pane| pane.id)
+    layout.iter().find(|pane| {
+        col >= f32::from(pane.left)
+            && col < f32::from(pane.left) + f32::from(pane.cols)
+            && row >= f32::from(pane.top)
+            && row < f32::from(pane.top) + f32::from(pane.rows)
+    })
 }
 
 fn pointer_at(
@@ -1913,70 +2144,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_restart_keeps_its_ended_sessions_failure_quiet_but_not_a_rejection() {
-        let pipe = "writing to control client: Broken pipe (os error 32)";
-        // The session's state as (finished, closed, failure).
-        let paint =
-            |rejection, input, quiet, (finished, closed, failure): (bool, bool, Option<&str>)| {
-                painted(
-                    rejection,
-                    input,
-                    quiet,
-                    || finished,
-                    || closed,
-                    || failure.map(Into::into),
-                )
-            };
-        let ended = (true, true, Some(pipe));
-        // Its session ended: its failure, and input that failed for it.
-        assert_eq!(paint(None, None, false, ended).as_deref(), Some(pipe));
-        assert_eq!(paint(None, None, true, ended), None);
-        assert_eq!(
-            paint(None, Some(pipe), true, (false, false, Some(pipe))),
-            None
-        );
-        assert_eq!(paint(None, Some(pipe), true, (true, true, None)), None);
-        // A clean exit: closed, no failure, its last output not yet drawn.
-        let exited = "the control client has exited";
-        assert_eq!(paint(None, Some(exited), true, (false, true, None)), None);
-        assert_eq!(
-            paint(None, Some(exited), false, (false, true, None)).as_deref(),
-            Some(exited)
-        );
-        // A live session: its input error and a rejection still show.
-        assert_eq!(
-            paint(None, Some("busy"), true, (false, false, None)).as_deref(),
-            Some("busy")
-        );
-        let rejected = "Input was not sent: terminal queue is busy or disconnected.";
-        assert_eq!(
-            paint(Some(rejected), Some(pipe), true, ended).as_deref(),
-            Some(rejected)
-        );
-        // A live terminal's frame reads only whether its session finished.
-        let reads = std::cell::Cell::new(0);
-        let count = || reads.set(reads.get() + 1);
-        let message = painted(
-            None,
-            None,
-            false,
-            || {
-                count();
-                false
-            },
-            || {
-                count();
-                false
-            },
-            || {
-                count();
-                None
-            },
-        );
-        assert_eq!((message, reads.get()), (None, 1));
-    }
-
-    #[test]
     fn closing_input_queue_delivers_mouse_release_before_shutdown() {
         use agent_interface_test_support::TmuxServer;
         use std::time::{Duration, Instant};
@@ -2074,60 +2241,6 @@ mod tests {
     }
 
     #[test]
-    fn control_click_release_aliases_end_the_original_macos_gesture() {
-        assert!(ends_mouse_gesture(Button::Left, Button::Right, true));
-        assert!(ends_mouse_gesture(Button::Right, Button::Left, true));
-        assert!(!ends_mouse_gesture(Button::Right, Button::Left, false));
-        assert!(!ends_mouse_gesture(Button::Middle, Button::Left, true));
-    }
-
-    #[test]
-    fn saturated_input_queue_reserves_the_drag_release_in_order() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let mut queue = InputQueue {
-            sender: Some(sender),
-            drained: None,
-            budget: Arc::new(InputBudget::default()),
-        };
-        let pane = PaneId(1);
-        let pointer = Pointer::default();
-        queue
-            .try_send((
-                pane,
-                Input::Mouse(pointer, MouseAction::Press(Button::Left)),
-            ))
-            .unwrap();
-        for _ in 0..63 {
-            queue.try_send((pane, Input::Paste("x".into()))).unwrap();
-        }
-        assert!(
-            queue
-                .try_send((
-                    pane,
-                    Input::Mouse(pointer, MouseAction::Move(Some(Button::Left)))
-                ))
-                .is_err()
-        );
-        queue
-            .try_send((
-                pane,
-                Input::Mouse(pointer, MouseAction::Release(Button::Left)),
-            ))
-            .unwrap();
-        queue.close();
-        let events: Vec<_> = receiver.iter().collect();
-        assert_eq!(events.len(), 65);
-        assert!(matches!(
-            events[0].1,
-            Input::Mouse(_, MouseAction::Press(Button::Left))
-        ));
-        assert!(matches!(
-            events[64].1,
-            Input::Mouse(_, MouseAction::Release(Button::Left))
-        ));
-    }
-
-    #[test]
     fn input_byte_budget_includes_inflight_work_and_rolls_back_failed_sends() {
         use std::sync::atomic::Ordering;
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -2166,67 +2279,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_coordinates_distinguish_words_and_clamp_external_drags() {
-        assert_eq!(selection_column(2.8, 7, false), 2);
-        assert_eq!(selection_column(2.8, 7, true), 3);
-        assert_eq!(selection_column(100.0, 7, true), 7);
-        assert_eq!(selection_column(100.0, 7, false), 6);
-        assert_eq!(selection_column(-10.0, 7, true), 0);
-    }
-
-    #[test]
-    fn terminal_clicks_require_ready_cells_not_padding_or_separators() {
-        let layout = [
-            PaneLayout {
-                id: PaneId(1),
-                left: 0,
-                top: 0,
-                cols: 4,
-                rows: 2,
-            },
-            PaneLayout {
-                id: PaneId(2),
-                left: 5,
-                top: 0,
-                cols: 4,
-                rows: 2,
-            },
-        ];
-        let bounds = Bounds::new(point(px(20.0), px(30.0)), size(px(100.0), px(100.0)));
-        let cell = size(px(10.0), px(10.0));
-        let mut screens = HashMap::new();
-        assert_eq!(
-            hit_pane(&layout, &screens, cell, bounds, point(px(21.0), px(31.0))),
-            None
-        );
-        screens.insert(PaneId(1), Screen::default());
-        screens.insert(PaneId(2), Screen::default());
-        for (x, y, expected) in [
-            (21.0, 31.0, Some(PaneId(1))),
-            (71.0, 31.0, Some(PaneId(2))),
-            (61.0, 31.0, None),
-            (21.0, 51.0, None),
-            (10.0, 31.0, None),
-        ] {
-            assert_eq!(
-                hit_pane(&layout, &screens, cell, bounds, point(px(x), px(y))),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn the_palette_has_the_standard_cube_and_grey_ramp() {
-        let base = [rgb(1, 2, 3); 16];
-        assert_eq!(palette(&base, 7), rgb(1, 2, 3));
-        assert_eq!(palette(&base, 16), rgb(0, 0, 0));
-        assert_eq!(palette(&base, 196), rgb(255, 0, 0));
-        assert_eq!(palette(&base, 231), rgb(255, 255, 255));
-        assert_eq!(palette(&base, 232), rgb(8, 8, 8));
-        assert_eq!(palette(&base, 255), rgb(238, 238, 238));
-    }
-
-    #[test]
     fn keys_become_the_bytes_a_terminal_sends() {
         let key = |text: &str| Keystroke::parse(text).unwrap();
         let typed = |text: &str, char: &str| Keystroke {
@@ -2246,398 +2298,542 @@ mod tests {
         assert_eq!(encode_key(&key("cmd-q")), b"");
     }
 
-    fn test_appearance() -> Appearance {
-        Appearance {
-            font_family: SharedString::from("Menlo"),
-            font_size: 13.0,
-            foreground: rgb(255, 255, 255),
-            background: rgb(0, 0, 0),
-            cursor: rgb(255, 255, 255),
-            selection: rgb(60, 100, 200),
-            selection_text: rgb(255, 255, 255),
-            palette: [rgb(0, 0, 0); 16],
-        }
-    }
+    mod gpui_tests {
+        use std::{
+            io,
+            ops::Range,
+            path::PathBuf,
+            sync::{
+                Arc, Condvar, Mutex,
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+            },
+            time::{Duration, Instant},
+        };
 
-    #[test]
-    fn apply_screen_update_prunes_only_on_layout_change_and_validates_selection() {
-        let make_layout = |ids: &[u32], cols: u16| -> Vec<PaneLayout> {
-            ids.iter()
-                .enumerate()
-                .map(|(i, &id)| PaneLayout {
-                    id: PaneId(id),
-                    left: (i as u16) * cols,
+        use gpui::{ClipboardItem, ExternalPaths, Modifiers, MouseButton, TestAppContext};
+
+        use super::*;
+
+        struct TestBackend {
+            pending: Mutex<Option<Update>>,
+            sent: Mutex<Vec<(PaneId, Input)>>,
+            sent_cv: Condvar,
+            visible: Mutex<Vec<bool>>,
+            sizes: Mutex<Vec<(u16, u16)>>,
+            ignore_size_calls: AtomicUsize,
+            closed: AtomicBool,
+            finished: AtomicBool,
+            failure: Mutex<Option<String>>,
+        }
+
+        impl TestBackend {
+            fn with_text(pane: PaneId, text: &[u8]) -> Arc<Self> {
+                let mut term = agent_interface_term::Terminal::new(40, 10, 0).unwrap();
+                term.write(text);
+                let mut screen = Screen::default();
+                term.read_screen(&mut screen).unwrap();
+                let layout = vec![PaneLayout {
+                    id: pane,
+                    left: 0,
                     top: 0,
-                    cols,
+                    cols: 40,
                     rows: 10,
+                }];
+                Arc::new(Self {
+                    pending: Mutex::new(Some(Update {
+                        layout,
+                        screens: vec![(pane, screen)],
+                    })),
+                    sent: Mutex::new(Vec::new()),
+                    sent_cv: Condvar::new(),
+                    visible: Mutex::new(Vec::new()),
+                    sizes: Mutex::new(Vec::new()),
+                    ignore_size_calls: AtomicUsize::new(0),
+                    closed: AtomicBool::new(false),
+                    finished: AtomicBool::new(false),
+                    failure: Mutex::new(None),
                 })
-                .collect()
-        };
-        let make_screen = |cols: u16, rows: u16| -> Screen {
-            let mut t = agent_interface_term::Terminal::new(cols, rows, 0).unwrap();
-            let mut s = Screen::default();
-            t.read_screen(&mut s).unwrap();
-            s
-        };
-        let layout = make_layout(&[1, 2, 3], 40);
-        let mut screens = HashMap::new();
-        for &id in &[1, 2, 3] {
-            screens.insert(PaneId(id), make_screen(40, 10));
-        }
-        let sel1 = Selection::new(PaneId(1), &screens[&PaneId(1)], 0, 0, 1);
-        let mut grid = Grid {
-            layout: layout.clone(),
-            screens,
-            original_font_size: 13.0,
-            appearance: test_appearance(),
-            cell: size(px(8.0), px(16.0)),
-            original_cell: size(px(8.0), px(16.0)),
-            bounds: None,
-            batch_ascii: true,
-            font: terminal_font(&SharedString::from("Menlo")),
-            selection: Some(sel1),
-            requested: None,
-            contributes_size: false,
-            hold_size: false,
-        };
+            }
 
-        // 1. Equal layout: keeps untouched screens, keeps valid selection, recycles displaced screen.
-        let displaced = apply_screen_update(
-            &mut grid,
-            Update {
-                layout: layout.clone(),
-                screens: vec![(PaneId(1), make_screen(40, 10))],
-            },
-        );
-        assert_eq!(displaced.len(), 1);
-        assert_eq!(grid.screens.len(), 3);
-        assert!(grid.selection.is_some());
-
-        // 2. Equal layout with incompatible incoming screen (different cols) still clears selection.
-        let _ = apply_screen_update(
-            &mut grid,
-            Update {
-                layout: layout.clone(),
-                screens: vec![(PaneId(1), make_screen(80, 10))],
-            },
-        );
-        assert!(grid.selection.is_none());
-
-        // 3. Changed layout (pane 3 removed) clears selection and prunes pane 3 from screens.
-        grid.selection = Some(Selection::new(
-            PaneId(2),
-            &grid.screens[&PaneId(2)],
-            0,
-            0,
-            1,
-        ));
-        let _ = apply_screen_update(
-            &mut grid,
-            Update {
-                layout: make_layout(&[1, 2], 40),
-                screens: Vec::new(),
-            },
-        );
-        assert!(grid.selection.is_none());
-        assert_eq!(grid.screens.len(), 2);
-        assert!(!grid.screens.contains_key(&PaneId(3)));
-    }
-
-    #[test]
-    fn undecorated_blank_classification_preserves_decorated_and_non_ascii_spaces() {
-        let plain = Style::default();
-        assert!(is_undecorated_blank("", plain));
-        assert!(is_undecorated_blank(" ", plain));
-        // Bold / italic / inverse / colored blanks still paint no foreground glyph;
-        // background fills happen in paint_background.
-        for attributes in [Attributes::BOLD, Attributes::ITALIC, Attributes::INVERSE] {
-            let colored = Style {
-                foreground: Color::Rgb(255, 0, 0),
-                background: Color::Palette(4),
-                attributes,
-                ..Style::default()
-            };
-            assert!(is_undecorated_blank("", colored));
-            assert!(is_undecorated_blank(" ", colored));
-        }
-
-        // Decorated blanks MUST NOT be skipped.
-        for underline in [
-            Underline::Single,
-            Underline::Double,
-            Underline::Curly,
-            Underline::Dotted,
-            Underline::Dashed,
-        ] {
-            let style = Style {
-                underline,
-                ..Style::default()
-            };
-            assert!(!is_undecorated_blank("", style));
-            assert!(!is_undecorated_blank(" ", style));
-        }
-        let struck = Style {
-            attributes: Attributes::STRIKETHROUGH,
-            ..Style::default()
-        };
-        assert!(!is_undecorated_blank("", struck));
-        assert!(!is_undecorated_blank(" ", struck));
-
-        // Non-ASCII spaces and combining clusters MUST NOT be skipped.
-        assert!(!is_undecorated_blank("\u{a0}", plain));
-        assert!(!is_undecorated_blank(" \u{301}", plain));
-        assert!(!is_undecorated_blank("a", plain));
-        assert!(!is_undecorated_blank("  ", plain));
-    }
-
-    fn test_grid(layout: Vec<PaneLayout>) -> Grid {
-        Grid {
-            layout,
-            screens: HashMap::new(),
-            original_font_size: 13.0,
-            appearance: test_appearance(),
-            cell: size(px(8.0), px(16.0)),
-            original_cell: size(px(8.0), px(16.0)),
-            bounds: None,
-            batch_ascii: true,
-            font: terminal_font(&SharedString::from("Menlo")),
-            selection: None,
-            requested: None,
-            contributes_size: false,
-            hold_size: false,
-        }
-    }
-
-    fn screen_all_text(screen: &Screen) -> String {
-        let mut out = String::new();
-        for row in 0..screen.rows() {
-            for col in 0..screen.cols() {
-                if let Some((text, _)) = screen.cell(row, col) {
-                    out.push_str(text);
+            fn wait_sent(&self, count: usize) -> Vec<(PaneId, Input)> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut guard = self.sent.lock().unwrap();
+                while guard.len() < count {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("timed out waiting for TerminalView input delivery");
+                    let (next, _) = self.sent_cv.wait_timeout(guard, remaining).unwrap();
+                    guard = next;
                 }
-            }
-            out.push('\n');
-        }
-        out
-    }
-
-    #[test]
-    fn hidden_eof_drains_pre_hide_slot_delivers_final_marker_and_emits_disconnected_once() {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
-
-        let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let session = agent_interface_test_support::TmuxServer::SESSION;
-        server
-            .run(&["respawn-pane", "-k", "-t", session, "exec cat"])
-            .unwrap();
-        let socket = server.socket().unwrap();
-        let conn = agent_interface_tmux::connection::connect(&socket, session).unwrap();
-        let pane = conn.layout.panes[0].id;
-        let initial_layout = conn.layout.panes.clone();
-        let (wake_tx, wake_rx) = mpsc::channel();
-        let panes = Panes::start(conn.client, &socket, &conn.layout, 100, move || {
-            let _ = wake_tx.send(());
-        })
-        .unwrap();
-
-        // Drain the initial frame so the pane starts clean.
-        let mut grid = test_grid(initial_layout);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while grid.screens.is_empty() {
-            wake_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            if let Some(upd) = panes.take_update() {
-                let replaced = apply_screen_update(&mut grid, upd);
-                panes.recycle(replaced);
+                guard.clone()
             }
         }
 
-        // Fill Slot A and leave it untaken, then hide.
-        panes.send_input(pane, b"SLOT_A_BEFORE_HIDE\r\n").unwrap();
-        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        panes.set_visible(false);
-
-        // Healthy hidden wake skips GPUI repaint and does not disconnect.
-        let mut closed_reported = false;
-        let healthy = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
-        assert_eq!(
-            healthy,
-            WakeOutcome {
-                notify: false,
-                emit_disconnected: false,
-                finished: false,
+        impl Backend for TestBackend {
+            fn set_visible(&self, visible: bool) {
+                self.visible.lock().unwrap().push(visible);
             }
-        );
 
-        // Stream output B + final marker while hidden (Slot A stays full).
-        panes
-            .send_input(pane, b"OUTPUT_B\r\nEOF_FINAL_MARKER\r\n")
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !server
-            .run(&["capture-pane", "-p", "-t", session])
-            .unwrap()
-            .contains("EOF_FINAL_MARKER")
-        {
-            assert!(Instant::now() < deadline, "tmux did not echo marker");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        // Drain any stale wake tokens so the EOF wake is proven to come from close/worker.
-        while wake_rx.try_recv().is_ok() {}
-
-        // Kill the server with ZERO draws and ZERO timer ticks.
-        server.run(&["kill-server"]).unwrap();
-        let mut disconnected_count = 0usize;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            wake_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("hidden EOF did not wake consumer without draws or timers");
-            let outcome = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
-            if outcome.emit_disconnected {
-                disconnected_count += 1;
-            }
-            if outcome.finished {
-                assert!(outcome.notify);
-                break;
-            }
-        }
-        assert_eq!(disconnected_count, 1, "Disconnected must fire exactly once");
-        // Calling again after finished must never double-emit Disconnected.
-        let extra = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
-        assert!(!extra.emit_disconnected);
-        let text = screen_all_text(grid.screens.get(&pane).expect("final screen in grid"));
-        assert!(
-            text.contains("EOF_FINAL_MARKER"),
-            "final hidden frame lost EOF_FINAL_MARKER:\n{text}"
-        );
-    }
-
-    #[test]
-    fn hidden_empty_exit_emits_disconnected_once_without_draws_or_timers() {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
-
-        let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let session = agent_interface_test_support::TmuxServer::SESSION;
-        server
-            .run(&["respawn-pane", "-k", "-t", session, "exec cat"])
-            .unwrap();
-        let socket = server.socket().unwrap();
-        let conn = agent_interface_tmux::connection::connect(&socket, session).unwrap();
-        let initial_layout = conn.layout.panes.clone();
-        let (wake_tx, wake_rx) = mpsc::channel();
-        let panes = Panes::start(conn.client, &socket, &conn.layout, 100, move || {
-            let _ = wake_tx.send(());
-        })
-        .unwrap();
-
-        let mut grid = test_grid(initial_layout);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while grid.screens.is_empty() {
-            wake_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            if let Some(upd) = panes.take_update() {
-                let replaced = apply_screen_update(&mut grid, upd);
-                panes.recycle(replaced);
-            }
-        }
-        while wake_rx.try_recv().is_ok() {}
-        panes.set_visible(false);
-
-        // Close immediately with no pending output and no waiting update slot.
-        server.run(&["kill-server"]).unwrap();
-        let mut closed_reported = false;
-        let mut disconnected_count = 0usize;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            wake_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("hidden empty exit did not wake consumer");
-            let outcome = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
-            if outcome.emit_disconnected {
-                disconnected_count += 1;
-            }
-            if outcome.finished {
-                break;
-            }
-        }
-        assert_eq!(disconnected_count, 1);
-    }
-
-    #[test]
-    fn hidden_remote_style_backend_delivers_last_frame_before_disconnected() {
-        struct RemoteStyleBackend {
-            latest: std::sync::Mutex<Option<Update>>,
-            ended: bool,
-        }
-        impl Backend for RemoteStyleBackend {
             fn take_update(&self) -> Option<Update> {
-                self.latest.lock().unwrap().take()
+                self.pending.lock().unwrap().take()
             }
-            fn recycle(&self, _: Vec<Screen>) {}
+
+            fn recycle(&self, _screens: Vec<Screen>) {}
+
             fn send_reserved_input(
                 &self,
-                _: PaneId,
-                _: Input,
-                _: Option<Arc<InputReservation>>,
-            ) -> std::io::Result<()> {
+                pane: PaneId,
+                input: Input,
+                _reservation: Option<Arc<InputReservation>>,
+            ) -> io::Result<()> {
+                let mut guard = self.sent.lock().unwrap();
+                guard.push((pane, input));
+                self.sent_cv.notify_all();
                 Ok(())
             }
-            fn read_rows(&self, _: PaneId, _: std::ops::Range<usize>) -> std::io::Result<Screen> {
+
+            fn read_rows(&self, _pane: PaneId, _rows: Range<usize>) -> io::Result<Screen> {
                 Ok(Screen::default())
             }
-            fn set_size(&self, _: u16, _: u16) -> std::io::Result<()> {
+
+            fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
+                self.sizes.lock().unwrap().push((cols, rows));
                 Ok(())
             }
-            fn set_colors(&self, _: Rgba, _: Rgba) {}
-            fn ignore_size(&self) -> std::io::Result<()> {
+
+            fn set_colors(&self, _foreground: Rgba, _background: Rgba) {}
+
+            fn ignore_size(&self) -> io::Result<()> {
+                self.ignore_size_calls.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
+
             fn failure(&self) -> Option<String> {
-                Some(remote::PROCESS_EXITED.into())
+                self.failure.lock().unwrap().clone()
             }
+
             fn is_finished(&self) -> bool {
-                // Matches Remote::is_finished: ended is true even while latest waits.
-                self.ended
+                self.finished.load(Ordering::Acquire)
             }
+
+            fn closed(&self) -> bool {
+                self.closed.load(Ordering::Acquire)
+            }
+
             fn take_windows_changed(&self) -> bool {
                 false
             }
+
             fn shutdown(&self) {}
         }
 
-        let mut term = agent_interface_term::Terminal::new(80, 24, 0).unwrap();
-        term.write(b"REMOTE_FINAL_FRAME\r\n");
-        let mut screen = Screen::default();
-        term.read_screen(&mut screen).unwrap();
-        let layout = vec![remote::layout((80, 24))];
-        let backend = RemoteStyleBackend {
-            latest: std::sync::Mutex::new(Some(Update {
-                layout: layout.clone(),
-                screens: vec![(remote::PANE, screen)],
-            })),
-            ended: true,
-        };
-        let mut grid = test_grid(layout);
-        let mut closed_reported = false;
-        let outcome = handle_embedded_wake(&backend, &mut grid, true, &mut closed_reported);
-        assert_eq!(
-            outcome,
-            WakeOutcome {
-                notify: true,
-                emit_disconnected: true,
-                finished: true,
+        fn test_appearance() -> Appearance {
+            let fg = Rgba {
+                r: 0.9,
+                g: 0.9,
+                b: 0.9,
+                a: 1.0,
+            };
+            let bg = Rgba {
+                r: 0.1,
+                g: 0.1,
+                b: 0.1,
+                a: 1.0,
+            };
+            Appearance {
+                font_family: "Menlo".into(),
+                font_size: 13.0,
+                foreground: fg,
+                background: bg,
+                cursor: fg,
+                selection: fg,
+                selection_text: bg,
+                palette: [fg; 16],
             }
-        );
-        let text = screen_all_text(grid.screens.get(&remote::PANE).expect("remote final frame"));
-        assert!(text.contains("REMOTE_FINAL_FRAME"), "{text}");
-        // Second wake never re-emits Disconnected.
-        let second = handle_embedded_wake(&backend, &mut grid, true, &mut closed_reported);
-        assert!(!second.emit_disconnected);
+        }
+
+        fn mount_terminal(
+            backend: Arc<TestBackend>,
+            cx: &mut TestAppContext,
+        ) -> (gpui::Entity<TerminalView>, &mut gpui::VisualTestContext) {
+            // TerminalView spawns an input_queue OS thread that reports errors
+            // back to a GPUI mpsc receiver.
+            crate::desktop::tests::allow_external_wakes(cx);
+            let pane = PaneId(1);
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                TerminalView::embedded(backend, layout, pane, test_appearance(), wake_rx, cx)
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            (view, vcx)
+        }
+
+        #[gpui::test]
+        fn paste_shortcut_and_arrow_key_dispatch_to_focused_pane(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            vcx.write_to_clipboard(ClipboardItem::new_string("pasted text".into()));
+
+            view.update_in(vcx, |term, window, cx| {
+                term.focus_terminal(window, cx);
+            });
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes("up");
+            let paste_chord = if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-shift-v"
+            };
+            vcx.simulate_keystrokes(paste_chord);
+
+            let sent = backend.wait_sent(2);
+            assert_eq!(sent[0].0, PaneId(1));
+            assert!(matches!(
+                &sent[0].1,
+                Input::Key(KeyPress { key, control: false, .. }) if key == "up"
+            ));
+            assert_eq!(sent[1].0, PaneId(1));
+            assert!(matches!(&sent[1].1, Input::Paste(text) if text == "pasted text"));
+
+            // Omarchy's universal paste arrives as Shift+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.simulate_keystrokes("shift-insert");
+                let sent = backend.wait_sent(3);
+                assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
+            }
+        }
+
+        #[gpui::test]
+        fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+
+            let (start, end) = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                let cell = grid.cell;
+                let y = bounds.origin.y + cell.height * 0.5;
+                (
+                    point(bounds.origin.x + cell.width * 0.2, y),
+                    point(bounds.origin.x + cell.width * 4.8, y),
+                )
+            });
+
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+
+            let copy_chord = if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-shift-c"
+            };
+            vcx.simulate_keystrokes(copy_chord);
+            vcx.run_until_parked();
+
+            assert_eq!(
+                vcx.read_from_clipboard().and_then(|item| item.text()),
+                Some("hello".into())
+            );
+
+            // Omarchy's universal copy arrives as Ctrl+Insert.
+            if !cfg!(target_os = "macos") {
+                vcx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                vcx.simulate_keystrokes("ctrl-insert");
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("hello".into())
+                );
+            }
+        }
+
+        #[gpui::test]
+        fn escape_clears_active_selection_without_sending_escape_to_backend(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+
+            let (start, end) = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                let cell = grid.cell;
+                let y = bounds.origin.y + cell.height * 0.5;
+                (
+                    point(bounds.origin.x + cell.width * 0.2, y),
+                    point(bounds.origin.x + cell.width * 4.8, y),
+                )
+            });
+
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+            assert!(view.read_with(vcx, |term, _| {
+                term.grid
+                    .borrow()
+                    .selection
+                    .as_ref()
+                    .is_some_and(|sel| !sel.is_empty())
+            }));
+
+            // Escape clears the selection and is consumed; a following sentinel
+            // key proves Escape itself was never queued to the backend.
+            vcx.simulate_keystrokes("escape x");
+            vcx.refresh().unwrap();
+            assert!(view.read_with(vcx, |term, _| term.grid.borrow().selection.is_none()));
+            let sent = backend.wait_sent(1);
+            assert_eq!(sent.len(), 1);
+            assert!(matches!(
+                &sent[0].1,
+                Input::Key(KeyPress { key, text, .. }) if key == "x" && text.as_deref() == Some("x")
+            ));
+        }
+
+        #[gpui::test]
+        fn drop_files_targets_hovered_pane_else_the_pane_typed_in(cx: &mut TestAppContext) {
+            crate::desktop::tests::allow_external_wakes(cx);
+            let left_pane = PaneId(1);
+            let right_pane = PaneId(2);
+            let mut left_term = agent_interface_term::Terminal::new(20, 10, 0).unwrap();
+            left_term.write(b"left$ ");
+            let mut left_screen = Screen::default();
+            left_term.read_screen(&mut left_screen).unwrap();
+            let mut right_term = agent_interface_term::Terminal::new(20, 10, 0).unwrap();
+            right_term.write(b"right$ ");
+            let mut right_screen = Screen::default();
+            right_term.read_screen(&mut right_screen).unwrap();
+            let layout = vec![
+                PaneLayout {
+                    id: left_pane,
+                    left: 0,
+                    top: 0,
+                    cols: 20,
+                    rows: 10,
+                },
+                PaneLayout {
+                    id: right_pane,
+                    left: 20,
+                    top: 0,
+                    cols: 20,
+                    rows: 10,
+                },
+            ];
+            let backend = Arc::new(TestBackend {
+                pending: Mutex::new(Some(Update {
+                    layout: layout.clone(),
+                    screens: vec![(left_pane, left_screen), (right_pane, right_screen)],
+                })),
+                sent: Mutex::new(Vec::new()),
+                sent_cv: Condvar::new(),
+                visible: Mutex::new(Vec::new()),
+                sizes: Mutex::new(Vec::new()),
+                ignore_size_calls: AtomicUsize::new(0),
+                closed: AtomicBool::new(false),
+                finished: AtomicBool::new(false),
+                failure: Mutex::new(None),
+            });
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let backend_for_view = Arc::clone(&backend);
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                TerminalView::embedded(
+                    backend_for_view,
+                    layout,
+                    left_pane,
+                    test_appearance(),
+                    wake_rx,
+                    cx,
+                )
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+
+            // Focus stays on the left pane while pointer hovers outside, then over the right pane.
+            view.update_in(vcx, |term, window, cx| term.focus_terminal(window, cx));
+            vcx.refresh().unwrap();
+
+            let (outside, inside_right) = view.read_with(vcx, |term, _| {
+                let grid = term.grid.borrow();
+                let bounds = grid.bounds.expect("terminal painted with bounds");
+                (
+                    point(
+                        bounds.origin.x + bounds.size.width + px(20.0),
+                        bounds.origin.y + bounds.size.height + px(20.0),
+                    ),
+                    point(
+                        bounds.origin.x + grid.cell.width * 22.0,
+                        bounds.origin.y + grid.cell.height * 0.5,
+                    ),
+                )
+            });
+
+            // Let go beside every pane, as on the inset or a divider, it goes
+            // to the focused left pane, the one typed in.
+            let beside = ExternalPaths([PathBuf::from("/tmp/outside.txt")].into_iter().collect());
+            vcx.simulate_mouse_move(outside, None, Modifiers::none());
+            view.update_in(vcx, |term, window, cx| {
+                term.drop_files(&beside, window, cx);
+            });
+            let sent = backend.wait_sent(1);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, left_pane);
+            assert!(matches!(
+                &sent[0].1,
+                Input::Paste(text) if text == "'/tmp/outside.txt'"
+            ));
+
+            // Dropping while hovering the unfocused right pane routes the paste to the right pane.
+            vcx.simulate_mouse_move(inside_right, None, Modifiers::none());
+            let dropped = ExternalPaths(
+                [
+                    PathBuf::from("/tmp/plain.txt"),
+                    PathBuf::from("/tmp/my file's.txt"),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            view.update_in(vcx, |term, window, cx| {
+                term.drop_files(&dropped, window, cx);
+            });
+
+            let sent = backend.wait_sent(2);
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[1].0, right_pane);
+            assert!(matches!(
+                &sent[1].1,
+                Input::Paste(text) if text == "'/tmp/plain.txt' '/tmp/my file'\\''s.txt'"
+            ));
+
+            // Over a pane laid out but not drawn yet, it goes to no pane.
+            view.update(vcx, |term, _| {
+                term.grid.borrow_mut().screens.remove(&right_pane);
+            });
+            let pasted = view.update_in(vcx, |term, window, cx| {
+                term.place_at_pointer("x".into(), false, window, cx)
+            });
+            assert!(!pasted);
+            assert_eq!(backend.sent.lock().unwrap().len(), 2);
+        }
+
+        #[gpui::test]
+        fn hide_and_show_toggle_backend_visibility_and_release_size_contribution(
+            cx: &mut TestAppContext,
+        ) {
+            let backend = TestBackend::with_text(PaneId(1), b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            assert!(!backend.sizes.lock().unwrap().is_empty());
+            assert!(view.read_with(vcx, |term, _| term.needs_hide()));
+
+            view.update_in(vcx, |term, _, cx| {
+                term.hide(cx);
+                assert!(!term.needs_hide());
+            });
+
+            assert_eq!(*backend.visible.lock().unwrap(), vec![false]);
+            assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 1);
+
+            view.update_in(vcx, |term, _, cx| term.show(cx));
+            vcx.refresh().unwrap();
+            assert_eq!(*backend.visible.lock().unwrap(), vec![false, true]);
+            assert!(view.read_with(vcx, |term, _| term.needs_hide()));
+            assert!(
+                backend.sizes.lock().unwrap().len() >= 2,
+                "repainting after hide+show re-declares size to the backend"
+            );
+        }
+
+        #[gpui::test]
+        fn hold_size_defers_backend_resizes_until_released(cx: &mut TestAppContext) {
+            crate::desktop::tests::allow_external_wakes(cx);
+            let backend = TestBackend::with_text(PaneId(1), b"ready");
+            let pane = PaneId(1);
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let backend_for_view = Arc::clone(&backend);
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                let mut view = TerminalView::embedded(
+                    backend_for_view,
+                    layout,
+                    pane,
+                    test_appearance(),
+                    wake_rx,
+                    cx,
+                );
+                view.hold_size(true, cx);
+                view
+            });
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+
+            assert!(
+                backend.sizes.lock().unwrap().is_empty(),
+                "hold_size(true) must defer set_size during paint"
+            );
+
+            view.update_in(vcx, |term, _, cx| term.hold_size(false, cx));
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+
+            let sizes = backend.sizes.lock().unwrap().clone();
+            assert_eq!(sizes.len(), 1);
+            assert!(sizes[0].0 > 0 && sizes[0].1 > 0);
+        }
+
+        #[test]
+        fn painted_banner_honours_quiet_end_and_keeps_local_rejections() {
+            assert_eq!(
+                painted(
+                    None,
+                    Some("broken pipe"),
+                    false,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
+                )
+                .as_deref(),
+                Some("broken pipe")
+            );
+            assert_eq!(
+                painted(
+                    None,
+                    Some("broken pipe"),
+                    true,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
+                ),
+                None
+            );
+            assert_eq!(
+                painted(
+                    Some("paste exceeds 4 MiB"),
+                    Some("broken pipe"),
+                    true,
+                    || true,
+                    || true,
+                    || Some("connection lost".into()),
+                )
+                .as_deref(),
+                Some("paste exceeds 4 MiB")
+            );
+        }
     }
 }

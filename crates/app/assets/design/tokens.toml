@@ -14,15 +14,15 @@
 [color.dark]
 outgoing_surface = "#1d1f24"
 outgoing_border = "#2a2d34"
-ground = "#0f1012"          # window, behind and between the panes
-panel = "#141518"           # navigation panel, status row, Settings navigation
+ground = "#0f1012"          # veils over the window, recessed wells
+chrome = "#292a2e"          # window colour behind the navigation panel, panes and status row; fades 7 % toward accent at the bottom
+panel = "#141518"           # Settings navigation, bars and cards inside views
 surface = "#18191d"         # panes and Settings pages
 field = "#1b1d21"           # inputs, keycaps, popovers
 hover = "#1c1e22"           # row and button hover
 selected = "#222429"        # selected row, menu highlight
 line = "#222428"            # hairlines and rules
 line_strong = "#2d3036"     # field and keycap borders
-edge = "#232529"            # unfocused pane border
 text = "#e7e8eb"            # body and selected text
 text_2 = "#c4c7cd"          # unselected rows, pane titles
 muted = "#8c9099"           # labels, meta, inactive icons
@@ -43,18 +43,22 @@ violet = "#c39bd3"          # cache writes in usage
 green = "#a9c77e"           # output tokens in usage
 code = "#e8c27a"            # inline code in a document
 shadow = "#00000073"        # popover shadow
-mark_from = "#2a2d33"       # the app mark's tile, top; the mark keeps the icon's colours in both themes
-mark_to = "#121315"         # the app mark's tile, bottom
-mark_edge = "#ffffff12"     # the hairline inside the mark's tile (7 %)
+mark_from = "#44464c"       # the app mark's tile, top; the mark keeps the icon's colours in both themes
+mark_to = "#2a2b2f"         # the app mark's tile, bottom
+mark_edge = "#ffffff1f"     # the hairline inside the mark's tile (12 %)
 mark_glyph = "#e7e8eb"      # the mark's closed eye and mouth
 mark_eye = "#e8a85f"        # the mark's open eyes
 mark_glow = "#e8a85f8c"     # the glow around the mark's cursor eye (55 %)
 pane_dim = 0.72             # opacity of unfocused panes' content
+chrome_fade = 0.07          # how far `chrome` fades toward `accent` at the window's foot
+wash = 0.05                 # text laid over the window at this opacity: hover in the navigation panel
+wash_strong = 0.09          # the same for selected rows, keycaps and hover inside the workspace block
 
 [color.light]
 outgoing_surface = "#efede8"
 outgoing_border = "#dcd9d2"
-ground = "#deddd9"          # recessed gaps separate the lighter reading surfaces
+ground = "#deddd9"
+chrome = "#deddd9"
 panel = "#f3f2ef"
 surface = "#f8f7f4"         # shared off-white for panes, readers and Settings pages
 field = "#ffffff"
@@ -62,7 +66,6 @@ hover = "#eae9e5"
 selected = "#e4e2dd"
 line = "#e2e0db"
 line_strong = "#d3d0ca"
-edge = "#c0bdb6"
 text = "#1b1c1e"
 text_2 = "#3d3f44"
 muted = "#676a71"
@@ -83,13 +86,16 @@ violet = "#7f4fa0"
 green = "#4f7a1f"
 code = "#8a6000"
 shadow = "#281e1424"
-mark_from = "#2a2d33"
-mark_to = "#121315"
-mark_edge = "#ffffff12"
+mark_from = "#44464c"
+mark_to = "#2a2b2f"
+mark_edge = "#ffffff1f"
 mark_glyph = "#e7e8eb"
 mark_eye = "#e8a85f"
 mark_glow = "#e8a85f8c"
 pane_dim = 0.8
+chrome_fade = 0.07
+wash = 0.05
+wash_strong = 0.09
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
 # Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened so the default text and the six chromatic colours pass 4.5:1.
@@ -129,7 +135,7 @@ size = 18.0
 weight = 600
 [text.workspace]
 size = 13.5
-weight = 600
+weight = 500
 [text.row]
 size = 13.0
 weight = 400
@@ -142,9 +148,9 @@ weight = 400
 [text.meta]
 size = 11.5
 weight = 400
-[text.label]                # uppercase section labels (TABS, AGENTS)
+[text.label]                # uppercase section labels (AGENTS, CONNECTIONS)
 size = 11.0
-weight = 600
+weight = 500
 [text.key]                  # keycaps and tab numbers, in the mono font
 size = 10.5
 weight = 500
@@ -157,7 +163,7 @@ weight = 400
 [text.figure]               # the headline number in a view
 size = 26.0
 weight = 600
-[text.group_title]          # a major section of a grouped list
+[text.group_title]          # a major section of a grouped list; an agent's direction on its Plans card
 size = 15.0
 weight = 600
 [text.doc_title]            # a document's title in a reading view
@@ -173,12 +179,8 @@ weight = 400
 size = 15.0
 weight = 500
 
-[text.card_title]           # what a plan undertakes, on its card
+[text.card_title]           # an agent's name on its card in Plans
 size = 14.0
-weight = 600
-
-[text.step_key]             # a small uppercase status label
-size = 10.5
 weight = 600
 
 [text.step_mark]            # the "!" in a waiting step's dot
@@ -187,6 +189,10 @@ weight = 700
 
 [text.scene_title]          # the app's name in the opening scene
 size = 26.0
+weight = 600
+
+[text.setup_title]
+size = 22.0
 weight = 600
 
 [text.scene_line]           # the line under the name in the opening scene
@@ -214,9 +220,9 @@ s28 = 28.0
 key = 4.0                   # keycaps, chips
 icon_button = 6.0
 menu_item = 6.0
-row = 7.0                   # rows, fields, buttons
+row = 8.0                   # rows, fields, buttons
 slot = 8.0                  # workspace slots, tiles
-pane = 9.0
+pane = 12.0                 # panes, the window's corners
 popover = 10.0              # popovers, cards
 pill = 11.0                 # filter chips
 bubble = 16.0               # the person's message; its tail corner uses `icon_button`
@@ -226,17 +232,19 @@ composer = 14.0             # the message box in a conversation
 # ---------------------------------------------------------------- sizes
 
 [size]
-connections_split = 720.0   # under it, the Connections peer list starts minimised
-connections_narrow = 560.0  # under it, cards widen and the peer list folds into the header
-peer_row = 44.0             # a row of the Connections peer list
-peer_strip = 48.0           # the minimised peer list
-peer_list = 248.0           # the open peer list
-peer_header = 48.0          # a Connections thread's header
+connections_narrow = 560.0  # under it, the Connections header folds to one line and cards widen
+peer_row = 44.0             # a connection's row in the Connections list
+peer_header = 48.0          # a connection's one-line header under connections_narrow
+connection_steps = 380.0    # the least width of a request's steps card
+connection_facts = 300.0    # the least width of a request's facts card beside the steps
+connection_name = 240.0     # the widest a connection's in-place name field grows
 message_avatar = 18.0       # the avatar in a peer message's header
 review_strip = 30.0         # "Waiting for your review" atop a card
 connect_popover = 348.0     # the Connect a profile popover
-request_card = 480.0        # the incoming-request card
-access_list = 296.0         # the Access pane's agent list
+request_card = 480.0        # the incoming-request card and a question card on the Connections column
+access_list = 248.0         # the Access pane's agent list
+access_stacked = 720.0      # below this width the Access pane puts its agent list above the detail
+activity_axis = 180.0       # below this width the Activity timeline's axis names only its ends
 access_row = 44.0           # an agent's row in that list
 access_header = 56.0        # the chosen agent atop its detail
 access_label = 132.0        # the label column of an agent's detail rows
@@ -244,31 +252,29 @@ access_filter = 264.0       # the Access toolbar's filter field
 access_mark = 24.0          # an agent's mark on its row
 access_mark_large = 28.0    # the chosen agent's mark atop its detail
 access_menu = 320.0         # the most an Access menu takes before it scrolls
-browser_list = 308.0        # the Access pane's browser list
-browser_heading = 30.0      # a machine's heading in that list
-browser_row = 52.0          # a browser's row in that list
-browser_mark = 28.0         # a browser's mark on its row
-browser_header = 48.0       # the chosen browser atop its detail
-browser_band = 44.0         # its holder's band and its policy rows
-browser_line = 40.0         # an agent's line on a browser's cards
-browser_when = 92.0         # the time column of its recent use
-browser_sheet = 500.0       # the new browser sheet
+browser_column = 980.0      # the widest the Browsers column of cards grows
+browser_head = 60.0         # a browser card's head: its mark, name and sites
+browser_mark = 32.0         # a browser's mark on its card
+browser_label = 150.0       # the label column of an open browser card's parts
+browser_band = 44.0         # a browser's limit lines
+browser_line = 36.0         # a line of an open browser card's parts
+browser_when = 112.0        # the time column of its recent use
 browser_name = 112.0        # the least its name field takes
 glance_icon = 12.0          # icons in an agent's glance counts
-titlebar = 44.0             # top of the panel, beside the window controls
+titlebar = 44.0             # Linux window captions; top clearance for Settings and first-run screens
 window_controls_x = 16.0    # where macOS draws the window controls
 window_controls_y = 16.0
 controls_row = 28.0         # the main window panel's top row, for its window controls
-controls_row_y = 7.0        # the window controls, centred in that row
+controls_row_y = 15.0       # the window controls, centred in that row of the panel
 panel_width = 232.0         # default; dragging allows panel_min to panel_max
 panel_min = 140.0
 panel_max = 600.0
+rail = 68.0                 # the collapsed panel: as wide as the window controls need
 workspace_tile = 30.0       # icon tile in the workspace block
 row = 30.0                  # tab, agent, menu item and Settings rows
-section_label = 32.0
 jump_field = 30.0
 slot = 32.0                 # workspace switcher slot
-slot_row = 52.0
+slot_row = 40.0             # the switcher strip at the panel's foot
 icon_button = 24.0
 icon = 14.0                 # icons in rows and buttons
 icon_large = 16.0           # header, slots and picker
@@ -290,15 +296,25 @@ window_height = 700.0
 window_min_width = 640.0
 window_min_height = 420.0
 caret = 1.0                 # text caret and composition underline
-settings_width = 680.0
-settings_height = 480.0
+settings_width = 860.0       # Settings, lifted over the window
+settings_height = 680.0      # its height at most; shorter pages fit their content
+settings_min_height = 420.0  # and at least
+quick_width = 1000.0        # a quick view lifted over the panes, at most
+quick_height = 700.0
+quick_header = 46.0         # its header row, and Settings' title row
+quick_actions = 76.0        # room at the header's end for pop out and close
+notes_width = 780.0         # the Notes pad, lifted over the panes, at most
+notes_height = 520.0
+notes_list = 248.0          # its list of notes beside the open one
 scene_mark = 152.0          # the app mark in the opening scene
-setup_column = 420.0        # the column every first-run screen sits in
-setup_stage = 464.0         # the tallest first-run screen, used to place the column
-setup_mark = 48.0           # the app mark once the scene has settled
+setup_column = 460.0        # the column every first-run screen sits in
+setup_stage = 576.0         # the first-run column’s vertical allowance
+setup_mark = 56.0           # the app mark once the scene has settled
 setup_control = 36.0        # fields and the main button on first-run screens
-settings_nav = 180.0
-theme_card = 140.0
+settings_nav = 188.0
+setting_row = 48.0          # a setting in Settings: its name and line, its control at the end
+setting_name = 122.0        # the name column of Settings lists such as the status row's
+theme_card = 50.0            # a theme card's swatch on the Appearance page
 empty_icon = 40.0           # tile above empty and error messages
 empty_width = 300.0         # text width in empty and error states
 menu_heading = 26.0         # heading inside a menu
@@ -308,22 +324,25 @@ keycap = 16.0               # keycap line height
 hairline = 1.0              # rules, borders and separators
 minimap_stroke = 1.0        # thin strokes in state symbols
 workspace_block_padding = 8.0
-pane_number_width = 8.0     # tab and pane numbers
+pane_number_width = 8.0     # tab numbers in the panel
 view_toolbar = 36.0         # a view's control row
+toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares
 view_footer = 30.0          # a view's key-hint row
 chip = 22.0                 # filter chips and segmented controls
 meter = 6.0                 # a bar in a table cell
 meter_large = 10.0          # the stacked bar under a view's headline
 fact_label = 110.0          # the label column of an agent card
-view_choice = 46.0          # a two-line row with a tile
-view_tile = 28.0            # the icon tile in that row
-prompt = 44.0               # the new-pane chooser's prompt
-prompt_column = 660.0       # the widest the chooser's prompt and list grow
+view_choice = 46.0          # the label column of a tag card's lines
+view_tile = 28.0            # with s8, the agent's icon tile on Add agent's card; half of a Usage value column
+prompt = 48.0               # the new-pane chooser's prompt
+prompt_column = 560.0       # the widest the finder's card grows
+finder_top = 120.0          # the room above the finder's card, given up first in a short pane
+prompt_field = 120.0        # the narrowest the prompt's text gets before its Enter hint gives way
 choice_tile = 20.0          # the glyph tile in a chooser row
 filter = 32.0               # a list's filter field
-choice_row = 34.0           # a row in the new-pane chooser
-hint_bar = 34.0             # the chooser's centred row of keys
+choice_row = 32.0           # a row in the new-pane chooser
+hint_bar = 34.0             # the finder's row of keys
 tag_card_label = 132.0      # the tag column of a tag card
 grouped_width = 880.0       # the widest a grouped list's column grows
 group_row = 36.0            # a row on a grouped list's card
@@ -342,10 +361,10 @@ list_note = 420.0           # the most the archived note with Undo takes
 list_dialog = 360.0         # the question before a sheet is archived
 share_note = 360.0          # the most a share's word takes in a reader's bar, and its menu note
 reader_width = 680.0        # the widest a record reader's column grows
-conversation_avatar = 24.0  # the agent's mark atop an open conversation
-conversation_chip = 26.0    # a reference in the message box; a published revision in a thread
+conversation_avatar = 24.0  # an agent's mark this size or larger takes the meta type
+conversation_chip = 26.0    # a published revision in a thread
 conversation_width = 320.0  # an open conversation beside a reader
-conversation_header = 44.0  # the agent atop it
+conversation_header = 44.0  # Chat, the agent and what it is about, atop it
 composer_field = 56.0       # the message field in a conversation
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
@@ -407,4 +426,4 @@ scene_words_ms = 1700       # when the name rises; the line follows 200 ms later
 scene_handoff_ms = 4500     # when setup takes over; Skip jumps here
 scene_settle_ms = 500       # the face shrinking and rising into the column
 step_ms = 220               # title, line and body cross-fading between screens
-reveal_ms = 320             # the first-run stage fading as the workspace arrives
+reveal_ms = 320             # the first-run card opening into the workspace

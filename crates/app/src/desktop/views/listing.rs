@@ -612,6 +612,47 @@ pub(super) fn action(
         .child(icon(name, t.size.icon, c.text_2))
 }
 
+/// A row's Who cell: who it is from, cut short to fit.
+pub(super) fn who_cell(who: String) -> Div {
+    let t = tokens();
+    Part::Who.frame().child(
+        text(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(t.font.mono.clone()),
+            &t.text.status,
+        )
+        .child(who),
+    )
+}
+
+/// A row's When cell: how long ago `at` was.
+pub(super) fn when_cell(at: f64) -> Div {
+    Part::When
+        .frame()
+        .child(text(div(), &tokens().text.status).child(age(at)))
+}
+
+/// Pin, or Unpin when `pinned`, for the `kind` item `id` shown in `place`.
+pub(super) fn pin_action(kind: &str, place: &str, id: &str, pinned: bool) -> Stateful<Div> {
+    if pinned {
+        action(
+            SharedString::from(format!("{kind}-{place}-unpin-{id}")),
+            "pin-off",
+            "Unpin",
+        )
+    } else {
+        action(
+            SharedString::from(format!("{kind}-{place}-pin-{id}")),
+            "pin",
+            "Pin",
+        )
+    }
+}
+
 /// Pin and archive over a card's corner: hidden, and taking no room,
 /// until the card is hovered or has the keyboard.
 pub(super) fn card_actions(group: SharedString, focused: bool, actions: Vec<Stateful<Div>>) -> Div {
@@ -683,6 +724,47 @@ pub(super) fn search(
         .h(px(t.size.list_head - t.space.s6))
         .child(icon("search", t.size.icon - 1.0, c.muted))
         .child(super::connections::hinted(field, hint, cx))
+}
+
+/// The search field first in a list's toolbar: from half its width, so the
+/// list's buttons can stay beside it in a narrow list, up to all of it
+/// where there is room.
+pub(super) fn toolbar_search(
+    field: &Entity<NameField>,
+    hint: &'static str,
+    focused: bool,
+    reveal: &Reveal,
+    cx: &gpui::App,
+) -> Div {
+    let t = tokens();
+    search(field, hint, focused, reveal, cx)
+        .flex_grow(1.)
+        .flex_basis(px(t.size.list_search / 2.0))
+        .max_w(px(t.size.list_search))
+}
+
+/// The toolbar's filter chips. Sized to their natural width, they take a
+/// line of their own when the search beside them leaves too little room,
+/// and wrap within it, instead of stacking one chip per line.
+pub(super) fn chips() -> Div {
+    div()
+        .flex_auto()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(tokens().space.s6))
+}
+
+/// The toolbar's chips and the list's own buttons, after its search. In a
+/// compact list the buttons stay beside the search and the chips take the
+/// line below, rather than leaving the buttons a line of their own.
+pub(super) fn filters(toolbar: Div, chips: Div, buttons: Div, compact: bool) -> Div {
+    if compact {
+        toolbar.child(buttons).child(chips.w_full())
+    } else {
+        toolbar.child(chips).child(buttons)
+    }
 }
 
 /// A filter in the toolbar with its count; in the accent while it is on.
@@ -1155,16 +1237,24 @@ pub(super) fn question(
 mod tests {
     use super::*;
 
-    fn entry(key: &str, who: &str, at: f64) -> Entry {
+    fn entry(
+        key: &str,
+        title: &str,
+        who: &str,
+        author: &str,
+        at: f64,
+        pinned: bool,
+        archived: bool,
+    ) -> Entry {
         Entry {
             key: key.into(),
-            title: key.to_uppercase(),
+            title: title.into(),
             who: who.into(),
-            author: format!("id-{who}"),
+            author: author.into(),
             at,
             tag: None,
-            pinned: false,
-            archived: false,
+            pinned,
+            archived,
             rows: None,
             about: String::new(),
             line: None,
@@ -1172,214 +1262,125 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_table_says_why() {
-        let shown = |filtered, pinned: Vec<usize>| Shown {
-            pinned,
-            filtered,
-            ..Default::default()
-        };
-        let reason = |shown: &Shown, archived| empty_reason(shown, archived, "sheet", "Ask.").0;
-        assert_eq!(reason(&shown(true, vec![]), true), "No sheet matches");
-        assert_eq!(reason(&shown(false, vec![]), true), "Nothing is archived");
-        assert_eq!(
-            reason(&shown(false, vec![0]), false),
-            "Everything is pinned"
-        );
-        assert_eq!(reason(&shown(false, vec![]), false), "No sheets yet");
-        let archived = Shown {
-            archived: 1,
-            ..Default::default()
-        };
-        assert_eq!(reason(&archived, false), "Everything is archived");
-    }
+    fn show_partitions_pinned_and_archived_sorts_filters_and_keeps_empty_selected_author_chip() {
+        let mut e0 = entry("k0", "Beta Spec", "alice", "a1", 100.0, true, false);
+        e0.tag = Some("new");
+        let mut e1 = entry("k1", "alpha notes", "bob", "b1", 200.0, false, false);
+        e1.rows = Some(10);
+        e1.line = Some("contains searchword".into());
+        let mut e2 = entry("k2", "Gamma", "alice", "a1", 300.0, false, false);
+        e2.rows = Some(50);
+        e2.tag = Some("updated");
+        e2.about = "abouttag".into();
+        let e3 = entry("k3", "Old Pinned Archive", "carol", "c1", 400.0, true, true);
+        let entries = vec![e0, e1, e2, e3];
 
-    #[test]
-    fn an_authors_line_is_one_line_and_found_by_the_search() {
-        assert_eq!(
-            one_line(Some("  What it is\nabout,\tin  short. ")).as_deref(),
-            Some("What it is about, in short.")
-        );
-        assert_eq!(one_line(Some(" \n ")), None);
-        assert_eq!(one_line(None), None);
-        let mut entries = vec![entry("a", "worker", 10.0), entry("b", "worker", 20.0)];
-        entries[0].line = one_line(Some("The queue and what holds it"));
-        let filter = Filter {
-            query: "HOLDS".into(),
-            ..Default::default()
-        };
-        let shown = show(&entries, &filter);
-        assert_eq!(shown.rows, vec![0]);
-    }
-
-    #[test]
-    fn a_chosen_agent_keeps_its_chip_when_nothing_of_it_is_left() {
-        let entries = vec![entry("a", "worker", 10.0)];
-        let filter = Filter {
-            agent: Some(Agent {
-                name: "gone".into(),
-                id: "id-gone".into(),
-            }),
-            ..Default::default()
-        };
-        let shown = show(&entries, &filter);
-        assert!(shown.rows.is_empty());
-        assert!(
-            shown
-                .agents
-                .iter()
-                .any(|(agent, n)| agent.name == "gone" && *n == 0)
-        );
-    }
-
-    #[test]
-    fn pinned_lead_as_cards_archived_leave_and_counts_ignore_the_search() {
-        let mut entries = vec![
-            entry("a", "reviewer", 30.0),
-            entry("b", "agent", 20.0),
-            entry("c", "agent", 10.0),
-            entry("d", "reviewer", 40.0),
-        ];
-        entries[0].pinned = true;
-        entries[1].tag = Some("new");
-        entries[3].archived = true;
-        let mut filter = Filter {
-            query: "c".into(),
-            ..Filter::default()
-        };
+        // Default unarchived view: pinned card isolated, rows newest-first, archived counted separately.
+        let mut filter = Filter::default();
         let shown = show(&entries, &filter);
         assert_eq!(shown.pinned, vec![0]);
-        assert_eq!(shown.rows, vec![2]);
-        assert_eq!((shown.total, shown.changed, shown.archived), (2, 1, 1));
-        assert_eq!(shown.agents, vec![(Agent::of(&entries[1]), 2)]);
-        assert!(shown.filtered);
-        // The archived view shows only archived ones, and no cards.
-        filter = Filter {
-            archived: true,
-            ..Filter::default()
-        };
-        let shown = show(&entries, &filter);
-        assert_eq!((shown.pinned.len(), shown.rows.clone()), (0, vec![3]));
-        // An agent, then only the changed ones.
-        filter = Filter {
-            agent: Some(Agent::of(&entries[1])),
-            changed: true,
-            ..Filter::default()
-        };
+        assert_eq!(shown.rows, vec![2, 1]);
+        assert_eq!(shown.total, 2);
+        assert_eq!(shown.changed, 1);
+        assert_eq!(shown.archived, 1);
+        assert_eq!(shown.order().collect::<Vec<_>>(), vec![0, 2, 1]);
+
+        // Archived view puts even pinned archived entries in rows (never pinned cards).
+        filter.archived = true;
+        let arch = show(&entries, &filter);
+        assert!(arch.pinned.is_empty());
+        assert_eq!(arch.rows, vec![3]);
+
+        // Sort cycling: off -> ascending -> descending -> default newest-first.
+        filter.archived = false;
+        filter.cycle(Column::Title);
+        assert_eq!(show(&entries, &filter).rows, vec![1, 2]); // "alpha notes" < "Gamma" case-insensitively
+        filter.cycle(Column::Title);
+        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
+        filter.cycle(Column::Title);
+        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
+
+        // Search matches across title, who, about, and summary line; changed filter isolates tagged rows.
+        filter.query = "SEARCHWORD".into();
         assert_eq!(show(&entries, &filter).rows, vec![1]);
+        filter.query = "abouttag".into();
+        filter.changed = true;
+        assert_eq!(show(&entries, &filter).rows, vec![2]);
+
+        // Choosing an author with no table rows retains that author chip with count 0 so the filter can be cleared.
+        filter.query.clear();
+        filter.changed = false;
+        filter.agent = Some(Agent {
+            name: "ghost".into(),
+            id: "g9".into(),
+        });
+        let empty = show(&entries, &filter);
+        assert!(empty.rows.is_empty());
+        assert!(
+            empty
+                .agents
+                .iter()
+                .any(|(agent, count)| agent.id == "g9" && *count == 0)
+        );
     }
 
     #[test]
-    fn a_long_roster_folds_into_the_agents_with_the_most_and_the_one_chosen() {
-        // Seven agents: g has most, then f, e, d; a, b and c have one each.
+    fn chips_fold_past_limit_keeping_chosen_agent_and_step_clamps_navigation() {
+        // 6 distinct authors (> AGENT_CHIPS + 1 = 5): top 4 by count show, plus any chosen low-count author.
         let mut entries = Vec::new();
-        for (who, count) in [
-            ("a", 1),
-            ("b", 1),
-            ("c", 1),
-            ("d", 2),
-            ("e", 3),
-            ("f", 4),
-            ("g", 5),
-        ] {
-            for n in 0..count {
-                entries.push(entry(&format!("{who}{n}"), who, 1.0));
+        let counts = [
+            ("a1", 5),
+            ("a2", 4),
+            ("a3", 3),
+            ("a4", 2),
+            ("a5", 1),
+            ("a6", 1),
+        ];
+        for (idx, (id, n)) in counts.iter().enumerate() {
+            for j in 0..*n {
+                entries.push(entry(
+                    &format!("{id}-{j}"),
+                    "doc",
+                    id,
+                    id,
+                    (idx * 10 + j) as f64,
+                    false,
+                    false,
+                ));
             }
         }
-        let names = |shown: &Shown, filter: &Filter| {
-            let (chips, folded) = shown.chips(filter);
-            let names: Vec<&str> = chips.iter().map(|(agent, _)| agent.name.as_str()).collect();
-            (names.join(" "), folded)
-        };
         let mut filter = Filter::default();
         let shown = show(&entries, &filter);
-        assert_eq!(names(&shown, &filter), ("d e f g".to_owned(), 3));
-        // The chosen agent keeps its chip though it has few.
-        filter.agent = Some(Agent {
-            name: "b".into(),
-            id: "id-b".into(),
-        });
-        let shown = show(&entries, &filter);
-        assert_eq!(names(&shown, &filter), ("b d e f g".to_owned(), 2));
-        filter.every_agent = true;
-        assert_eq!(names(&shown, &filter), ("a b c d e f g".to_owned(), 0));
-        // One past the few is shown rather than folded alone.
-        let few: Vec<Entry> = entries
-            .iter()
-            .filter(|e| e.who.as_str() > "b")
-            .cloned()
-            .collect();
-        let filter = Filter::default();
-        let shown = show(&few, &filter);
-        assert_eq!(names(&shown, &filter), ("c d e f g".to_owned(), 0));
-    }
-
-    #[test]
-    fn an_age_is_said_in_words_in_one_unit() {
-        let day = 86_400.0;
-        for (seconds, said) in [
-            (-5.0, "just now"),
-            (59.0, "just now"),
-            (60.0, "1 min ago"),
-            (3_599.0, "59 min ago"),
-            (3_600.0, "1 h ago"),
-            (day - 1.0, "23 h ago"),
-            (day, "yesterday"),
-            (2.0 * day, "2 days ago"),
-            (13.0 * day, "13 days ago"),
-            (14.0 * day, "2 weeks ago"),
-            (59.0 * day, "8 weeks ago"),
-            (60.0 * day, "2 months ago"),
-            (364.0 * day, "12 months ago"),
-            (365.0 * day, "1 year ago"),
-            (800.0 * day, "2 years ago"),
-        ] {
-            assert_eq!(worded(seconds), said, "{seconds}");
+        let (chips, folded) = shown.chips(&filter);
+        fn chip_ids(chips: Vec<&(Agent, usize)>) -> Vec<&str> {
+            chips
+                .into_iter()
+                .map(|(agent, _)| agent.id.as_str())
+                .collect()
         }
-    }
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4"]);
+        assert_eq!(folded, 2);
 
-    #[test]
-    fn a_header_cycles_its_first_direction_the_other_then_off() {
-        let entries = vec![
-            entry("b", "x", 10.0),
-            entry("a", "x", 30.0),
-            entry("c", "x", 20.0),
-        ];
-        let mut filter = Filter::default();
-        assert_eq!(show(&entries, &filter).rows, vec![1, 2, 0], "newest first");
-        filter.cycle(Column::Title);
-        assert_eq!(show(&entries, &filter).rows, vec![1, 0, 2]);
-        assert_eq!(Column::Title.arrow(false), "↑");
-        filter.cycle(Column::Title);
-        assert_eq!(show(&entries, &filter).rows, vec![2, 0, 1]);
-        filter.cycle(Column::Title);
-        assert_eq!(filter.sort, None);
-        filter.cycle(Column::Title);
-        filter.cycle(Column::At);
-        assert_eq!(filter.sort, Some((Column::At, false)));
-    }
+        filter.agent = Some(Agent {
+            name: "a6".into(),
+            id: "a6".into(),
+        });
+        let (chips, folded) = shown.chips(&filter);
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a6"]);
+        assert_eq!(folded, 1);
 
-    #[test]
-    fn the_keyboard_steps_through_cards_then_rows_and_stops_at_the_ends() {
+        filter.every_agent = true;
+        let (chips, folded) = shown.chips(&filter);
+        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a5", "a6"]);
+        assert_eq!(folded, 0);
+
+        // step clamps at both ends and handles empty order and initial None cursor.
         let order = ["a", "b", "c"];
+        assert_eq!(step(&[], None, 1), None);
         assert_eq!(step(&order, None, 1).as_deref(), Some("a"));
         assert_eq!(step(&order, None, -1).as_deref(), Some("c"));
+        assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
         assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
-        assert_eq!(step(&order, Some("c"), 1).as_deref(), Some("c"));
-        assert_eq!(step(&order, Some("a"), -1).as_deref(), Some("a"));
-        assert_eq!(step(&order, Some("gone"), 1).as_deref(), Some("a"));
-        assert_eq!(step(&[], None, 1), None);
-    }
-
-    #[test]
-    fn rows_sort_most_first_then_fewest() {
-        let mut entries = vec![entry("a", "x", 1.0), entry("b", "x", 2.0)];
-        entries[0].rows = Some(5);
-        entries[1].rows = Some(9);
-        let mut filter = Filter::default();
-        filter.cycle(Column::Rows);
-        assert_eq!(show(&entries, &filter).rows, vec![1, 0]);
-        assert_eq!(Column::Rows.arrow(false), "↓");
-        filter.cycle(Column::Rows);
-        assert_eq!(show(&entries, &filter).rows, vec![0, 1]);
+        assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
     }
 }

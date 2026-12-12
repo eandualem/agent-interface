@@ -2,7 +2,7 @@
 //! not persist records or start/stop processes. Rename operations normalize
 //! proposed names; creation methods expect caller-validated values.
 
-use crate::{Attachment, Direction, Layout, Leaf, Node, Tab, View, Workspace};
+use crate::{Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// The destination, attachment and view captured when a session chooser opens.
@@ -27,7 +27,7 @@ impl AttachmentTarget {
                 && tab.tree.leaves().iter().any(|pane| {
                     pane.id == self.pane
                         && pane.attachment == self.attachment
-                        && pane.view == self.view
+                        && View::same_or_none(pane.view.as_ref(), self.view.as_ref())
                 })
         });
         unchanged && layout.choose_pane(&self.pane) && layout.attach(attachment)
@@ -114,17 +114,24 @@ fn identity() -> String {
 }
 
 fn leaf(cwd: String, empty: bool) -> Leaf {
-    Leaf {
-        id: identity(),
-        attachment: None,
-        cwd: Some(cwd),
-        empty,
-        view: None,
+    Leaf::new(cwd, empty)
+}
+
+impl Leaf {
+    /// A new pane with a fresh identity: an ordinary shell in `cwd`, or the
+    /// new-pane chooser when `empty`.
+    pub fn new(cwd: String, empty: bool) -> Self {
+        Self {
+            id: identity(),
+            attachment: None,
+            cwd: Some(cwd),
+            empty,
+            view: None,
+        }
     }
 }
 
-fn tab(name: Option<String>, cwd: String, empty: bool) -> Tab {
-    let pane = leaf(cwd, empty);
+fn tab(name: Option<String>, pane: Leaf) -> Tab {
     Tab {
         id: identity(),
         name: name
@@ -142,7 +149,7 @@ impl Layout {
     /// shell reference. `cwd` must be an absolute, NUL-free working directory.
     /// This creates records only; it does not initialize a database or shell.
     pub fn initial(cwd: String) -> Self {
-        let tab = tab(None, cwd, false);
+        let tab = tab(None, leaf(cwd, false));
         let space = Workspace {
             id: identity(),
             name: "Workspace 1".into(),
@@ -295,6 +302,33 @@ impl Layout {
         pane.empty = false;
         pane.view = Some(view);
         true
+    }
+
+    /// Set the feed of each Workspace view whose pane `feed` names, by pane
+    /// ID, in every workspace; whether one changed.
+    pub fn set_feeds(&mut self, feed: impl Fn(&str) -> Option<Option<Feed>>) -> bool {
+        fn visit(node: &mut Node, feed: &impl Fn(&str) -> Option<Option<Feed>>) -> bool {
+            match node {
+                Node::Leaf(leaf) => match (&mut leaf.view, feed(&leaf.id)) {
+                    (Some(view), Some(shown))
+                        if view.kind == ViewKind::Reports && view.feed != shown =>
+                    {
+                        view.feed = shown;
+                        true
+                    }
+                    _ => false,
+                },
+                Node::Split { first, second, .. } => {
+                    let first = visit(first, feed);
+                    visit(second, feed) || first
+                }
+            }
+        }
+        let mut changed = false;
+        for tab in self.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            changed |= visit(&mut tab.tree, &feed);
+        }
+        changed
     }
 
     /// Capture the current workspace's identity and name for a guarded inline edit.
@@ -537,10 +571,15 @@ impl Layout {
     /// by the caller; persisted-schema validation remains required before saving.
     /// Returns false only when there is no workspace.
     pub fn add_tab(&mut self, name: Option<String>, cwd: String, empty: bool) -> bool {
+        self.add_tab_with(name, leaf(cwd, empty))
+    }
+
+    /// [`Self::add_tab`] with the tab's one pane given.
+    pub fn add_tab_with(&mut self, name: Option<String>, pane: Leaf) -> bool {
         let Some(space) = self.workspace_mut() else {
             return false;
         };
-        let tab = tab(name, cwd, empty);
+        let tab = tab(name, pane);
         space.selected = tab.id.clone();
         space.tabs.push(tab);
         true
@@ -657,21 +696,18 @@ impl Layout {
     /// The caller supplies cwd and checks schema limits before persisting.
     /// Returns false if the arrangement has no workspace or focused leaf.
     pub fn split(&mut self, direction: Direction, cwd: String, empty: bool) -> bool {
+        self.split_with(direction, leaf(cwd, empty))
+    }
+
+    /// [`Self::split`] with the new pane given.
+    pub fn split_with(&mut self, direction: Direction, pane: Leaf) -> bool {
         let Some(tab) = self.tab_mut() else {
-            return self.add_tab(None, cwd, empty);
+            return self.add_tab_with(None, pane);
         };
-        let Some(target) = find_leaf(&mut tab.tree, &tab.focus) else {
+        let focus = pane.id.clone();
+        if !tab.tree.split_at(&tab.focus.clone(), direction, pane) {
             return false;
-        };
-        let added = leaf(cwd, empty);
-        let focus = added.id.clone();
-        *target = Node::Split {
-            id: identity(),
-            direction,
-            ratio: 0.5,
-            first: Box::new(target.clone()),
-            second: Box::new(Node::Leaf(added)),
-        };
+        }
         tab.focus = focus;
         tab.expanded = false;
         true
@@ -916,6 +952,22 @@ fn find_leaf<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Node> {
 }
 
 impl Node {
+    /// Put `pane` beside the leaf `target`, in a new split of equal halves
+    /// with `target` first. False when the tree has no such leaf.
+    pub fn split_at(&mut self, target: &str, direction: Direction, pane: Leaf) -> bool {
+        let Some(target) = find_leaf(self, target) else {
+            return false;
+        };
+        *target = Node::Split {
+            id: identity(),
+            direction,
+            ratio: 0.5,
+            first: Box::new(target.clone()),
+            second: Box::new(Node::Leaf(pane)),
+        };
+        true
+    }
+
     /// This tree without the leaf `target`: its sibling takes the place of
     /// their split. `None` when the tree was only that leaf.
     pub fn without_leaf(self, target: &str) -> Option<Node> {
@@ -950,100 +1002,6 @@ fn remove_leaf(node: Node, target: &str) -> Option<Node> {
 mod tests {
     use super::*;
     use crate::ViewKind;
-    use std::collections::HashSet;
-
-    #[test]
-    fn a_group_tab_puts_the_lead_left_and_tiles_the_others_in_equal_rows() {
-        let attachment = |name: &str| Attachment {
-            remote_profile: None,
-            session: name.into(),
-            source_socket: Some("/fixture/source".into()),
-        };
-        let mut model = Layout::initial("/tmp".into());
-        let others = ["a", "b", "c", "d", "e"].map(attachment).to_vec();
-        assert!(model.add_group_tab("swarm".into(), attachment("lead"), others, "/tmp".into()));
-        let tab = model.tab().unwrap();
-        assert_eq!(tab.name, "swarm");
-        let sessions: Vec<_> = tab
-            .tree
-            .leaves()
-            .into_iter()
-            .map(|leaf| leaf.attachment.as_ref().unwrap().session.as_str())
-            .collect();
-        assert_eq!(sessions, ["lead", "a", "b", "c", "d", "e"]);
-        assert_eq!(model.pane().unwrap().attachment, Some(attachment("lead")));
-        let Node::Split {
-            direction,
-            ratio,
-            second,
-            ..
-        } = &tab.tree
-        else {
-            panic!("the lead shares the tab");
-        };
-        assert_eq!((*direction, *ratio), (Direction::Right, 0.5));
-        // Three rows: the first takes a third, the second half of the rest.
-        let Node::Split {
-            direction,
-            ratio,
-            second: rest,
-            ..
-        } = &**second
-        else {
-            panic!("rows are stacked");
-        };
-        assert_eq!(*direction, Direction::Below);
-        assert!((ratio - 1.0 / 3.0).abs() < 1e-9);
-        assert!(
-            matches!(&**rest, Node::Split { direction: Direction::Below, ratio, .. } if *ratio == 0.5)
-        );
-
-        assert!(model.add_group_tab("alone".into(), attachment("lead"), vec![], "/tmp".into()));
-        assert!(matches!(model.tab().unwrap().tree, Node::Leaf(_)));
-    }
-
-    #[test]
-    fn a_finished_group_closes_only_tabs_still_showing_just_that_group() {
-        let attachment = |name: &str| Attachment {
-            remote_profile: None,
-            session: name.into(),
-            source_socket: Some("/fixture/source".into()),
-        };
-        let mut model = Layout::initial("/tmp".into());
-        let space = model.selected.clone();
-        let first = model.tab().unwrap().id.clone();
-        let group = |model: &mut Layout| {
-            model.add_group_tab(
-                "fix".into(),
-                attachment("lead"),
-                vec![attachment("coder")],
-                "/tmp".into(),
-            )
-        };
-        // A tab the person gave a shell of their own stays.
-        assert!(group(&mut model) && model.split(Direction::Right, "/tmp".into(), false));
-        let kept = model.tab().unwrap().id.clone();
-        assert!(group(&mut model));
-        let sessions = ["lead", "coder"];
-        let source = "/fixture/source";
-        assert!(!model.close_group_tabs(&space, "other", source, &sessions));
-        assert!(!model.close_group_tabs("elsewhere", "fix", source, &sessions));
-        assert!(!model.close_group_tabs(&space, "fix", source, &["lead"]));
-        // The same names on another server are other sessions.
-        assert!(!model.close_group_tabs(&space, "fix", "/fixture/other", &sessions));
-        assert!(model.close_group_tabs(&space, "fix", source, &sessions));
-        let space = model.workspace().unwrap();
-        let tabs: Vec<_> = space.tabs.iter().map(|tab| tab.id.clone()).collect();
-        assert_eq!(tabs, [first.clone(), kept]);
-        // The closed tab was selected, so the first one is now.
-        assert_eq!(space.selected, first);
-        // A pinned group tab stays when its group finishes.
-        let space = space.id.clone();
-        assert!(group(&mut model));
-        let pinned = model.tab().unwrap().id.clone();
-        assert!(model.set_tab_pinned(&pinned, true));
-        assert!(!model.close_group_tabs(&space, "fix", source, &sessions));
-    }
 
     #[test]
     fn moving_panes_preserves_contents_and_collapses_the_old_parent() {
@@ -1113,47 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_moves_to_another_tab_and_the_tab_it_leaves_keeps_one() {
-        let mut model = Layout::initial("/tmp".into());
-        let home = model.tab().unwrap().id.clone();
-        let stays = model.pane().unwrap().id.clone();
-        model.split(Direction::Right, "/tmp".into(), true);
-        let source = model.pane().unwrap().id.clone();
-        let moved = model.pane().unwrap().clone();
-        assert!(model.add_tab(None, "/tmp".into(), true));
-        let other = model.tab().unwrap().id.clone();
-        let resident = model.pane().unwrap().id.clone();
-        assert!(model.choose_tab(&home));
-        let original = model.clone();
-
-        assert!(!model.transfer_pane(&source, &home));
-        assert!(!model.transfer_pane(&source, "missing"));
-        assert!(!model.transfer_pane("missing", &other));
-        assert_eq!(model, original);
-
-        assert!(model.transfer_pane(&source, &other));
-        let tab = model.tab().unwrap();
-        assert_eq!((tab.id.as_str(), tab.focus.as_str()), (&*other, &*source));
-        let leaves = tab.tree.leaves();
-        assert_eq!(
-            leaves
-                .iter()
-                .map(|leaf| leaf.id.as_str())
-                .collect::<Vec<_>>(),
-            [resident.as_str(), source.as_str()]
-        );
-        assert_eq!(*leaves[1], moved);
-        assert!(model.choose_tab(&home));
-        let tab = model.tab().unwrap();
-        assert_eq!(tab.focus, stays);
-        assert!(matches!(&tab.tree, Node::Leaf(leaf) if leaf.id == stays));
-        // The last pane of a tab stays where it is.
-        let before = model.clone();
-        assert!(!model.transfer_pane(&stays, &other));
-        assert_eq!(model, before);
-    }
-
-    #[test]
     fn attachment_choices_keep_their_destination_and_refuse_changed_targets() {
         let mut model = Layout::initial("/tmp".into());
         let first = model.pane().unwrap().id.clone();
@@ -1207,396 +1124,393 @@ mod tests {
     }
 
     #[test]
-    fn attachment_choices_refuse_a_view_replaced_by_a_terminal() {
+    fn name_edit_normalizes_strips_controls_and_caps_at_80_chars() {
         let mut model = Layout::initial("/tmp".into());
-        model.split(Direction::Right, "/tmp".into(), true);
-        let tab = model.tab().unwrap().id.clone();
-        let pane = model.pane().unwrap().id.clone();
-        assert!(model.show_view(&tab, &pane, View::of(ViewKind::Team)));
-        let target = model.attachment_target().unwrap();
-        let attachment = Attachment {
-            remote_profile: None,
-            session: "work".into(),
-            source_socket: None,
-        };
-        assert!(target.apply(&mut model.clone(), Some(attachment.clone())));
+        let edit = model.edit_workspace_name().unwrap();
+        // Leading/trailing information separators (\u{1c}/\u{1f}) are trimmed,
+        // interior C0/line-separator chars are stripped, and length caps at 80 scalar values.
+        let long_input = format!("\u{1c} hé\u{0007}llo\u{2028} {}\u{1f}", "x".repeat(90));
+        let expected = format!("héllo {}", "x".repeat(74));
 
-        assert!(model.open_terminal());
-        let changed = model.clone();
-        assert!(!target.apply(&mut model, Some(attachment.clone())));
-        assert_eq!(model, changed);
-        let current = model.attachment_target().unwrap();
-        assert!(current.apply(&mut model, Some(attachment)));
+        assert_eq!(edit.apply(&mut model, &long_input), RenameOutcome::Applied);
+        assert_eq!(model.workspace().unwrap().name, expected);
+        assert_eq!(model.workspace().unwrap().name.chars().count(), 80);
     }
 
     #[test]
-    fn empty_choices_fill_only_the_named_unfilled_pane() {
+    fn name_edit_returns_empty_on_blank_or_control_only_input() {
         let mut model = Layout::initial("/tmp".into());
-        let first = model.pane().unwrap().id.clone();
-        model.split(Direction::Below, "/tmp/project".into(), true);
-        let tab = model.tab().unwrap().id.clone();
-        let destination = model.pane().unwrap().id.clone();
-        model.choose_pane(&first);
-        let before = model.clone();
-        assert!(!model.fill_pane("missing", &destination, None));
-        assert!(!model.fill_pane(&tab, "missing", None));
-        assert!(!model.fill_pane(&tab, &first, None));
-        assert_eq!(model, before);
-        let attachment = Attachment {
-            remote_profile: None,
-            session: "work".into(),
-            source_socket: Some("/tmp/source.sock".into()),
-        };
-        assert!(model.fill_pane(&tab, &destination, Some(attachment.clone())));
-        assert_eq!(model.pane().unwrap().id, destination);
-        assert_eq!(model.pane().unwrap().attachment, Some(attachment));
-        assert_eq!(model.pane().unwrap().cwd.as_deref(), Some("/tmp/project"));
-        let filled = model.clone();
-        assert!(!model.fill_pane(&tab, &destination, None));
-        assert_eq!(model, filled);
-        model.split(Direction::Right, "/tmp/project".into(), true);
-        let destination = model.pane().unwrap().id.clone();
-        assert!(model.fill_pane(&tab, &destination, None));
-        assert!(!model.pane().unwrap().empty);
-        assert!(model.pane().unwrap().attachment.is_none());
-    }
+        let original = model.workspace().unwrap().name.clone();
+        let edit = model.edit_workspace_name().unwrap();
 
-    #[test]
-    fn views_fill_only_empty_panes_and_name_an_agent_only_for_agent_views() {
-        let mut model = Layout::initial("/tmp".into());
-        let first = model.pane().unwrap().id.clone();
-        model.split(Direction::Right, "/tmp".into(), true);
-        let tab = model.tab().unwrap().id.clone();
-        let destination = model.pane().unwrap().id.clone();
-        let usage = View::of(ViewKind::Usage);
-        let before = model.clone();
-        assert!(!model.show_view(&tab, &first, usage.clone()));
-        for wrong in [
-            View::of(ViewKind::Agent),
-            View {
-                agent: Some("worker".into()),
-                ..View::of(ViewKind::Usage)
-            },
-            View {
-                section: Some(crate::AgentSection::Skills),
-                ..View::of(ViewKind::Skills)
-            },
-        ] {
-            assert!(!model.show_view(&tab, &destination, wrong));
+        for blank in ["", "   \t\n", "\u{1c}\u{1f}\u{0000}\u{2028}"] {
+            assert_eq!(edit.apply(&mut model, blank), RenameOutcome::Empty);
+            assert_eq!(model.workspace().unwrap().name, original);
         }
-        assert_eq!(model, before);
-        assert!(model.show_view(&tab, &destination, usage.clone()));
-        let pane = model.pane().unwrap();
-        assert!(!pane.empty && !pane.runs_terminal());
-        assert_eq!(pane.view, Some(usage.clone()));
-        assert!(!model.show_view(&tab, &destination, usage));
-        assert!(model.open_terminal());
-        assert!(model.pane().unwrap().runs_terminal());
     }
 
     #[test]
-    fn a_workspace_moves_before_or_after_another_and_the_selection_stays() {
+    fn name_edit_returns_changed_when_selection_or_original_name_drifted() {
         let mut model = Layout::initial("/tmp".into());
+        let ws_edit = model.edit_workspace_name().unwrap();
+        let tab_edit = model.edit_tab_name().unwrap();
+
+        // Peer renamed the tab before apply.
+        assert!(model.rename_tab("Peer Tab"));
+        assert_eq!(tab_edit.apply(&mut model, "Local"), RenameOutcome::Changed);
+        assert_eq!(model.tab().unwrap().name, "Peer Tab");
+
+        // Switching workspaces invalidates the captured workspace NameEdit.
         model.add_workspace("Second".into());
-        model.add_workspace("Third".into());
-        let ids: Vec<String> = model
-            .workspaces
+        assert_eq!(ws_edit.apply(&mut model, "Renamed"), RenameOutcome::Changed);
+        assert_eq!(model.workspace().unwrap().name, "Second");
+    }
+
+    #[test]
+    fn close_group_tabs_closes_only_unmodified_matching_swarm_tabs() {
+        let mut model = Layout::initial("/tmp".into());
+        let ws = model.workspace().unwrap().id.clone();
+        let initial_tab = model.tab().unwrap().id.clone();
+        let att = |session: &str, socket: &str| Attachment {
+            remote_profile: None,
+            session: session.into(),
+            source_socket: Some(socket.into()),
+        };
+
+        // Unmodified swarm tab matching socket + sessions should close.
+        assert!(model.add_group_tab(
+            "sw-1".into(),
+            att("lead", "/sock-a"),
+            vec![
+                att("coord", "/sock-a"),
+                att("coder", "/sock-a"),
+                att("rev", "/sock-a")
+            ],
+            "/".into(),
+        ));
+        let closable_id = model.tab().unwrap().id.clone();
+        assert_eq!(model.tab().unwrap().tree.leaf_count(), 4);
+
+        // Swarm tab that gained an extra local pane must be preserved.
+        assert!(model.add_group_tab(
+            "sw-1".into(),
+            att("lead", "/sock-a"),
+            vec![att("coder", "/sock-a")],
+            "/".into(),
+        ));
+        let modified_id = model.tab().unwrap().id.clone();
+        assert!(model.split(Direction::Right, "/".into(), true));
+
+        // Pinned swarm tab must be preserved.
+        assert!(model.add_group_tab(
+            "sw-1".into(),
+            att("lead", "/sock-a"),
+            vec![att("coder", "/sock-a")],
+            "/".into(),
+        ));
+        let pinned_id = model.tab().unwrap().id.clone();
+        assert!(model.set_tab_pinned(&pinned_id, true));
+
+        // Swarm tab from a different socket must be preserved.
+        assert!(model.add_group_tab(
+            "sw-1".into(),
+            att("lead", "/sock-b"),
+            vec![att("coder", "/sock-b")],
+            "/".into(),
+        ));
+        let other_sock_id = model.tab().unwrap().id.clone();
+
+        assert!(model.close_group_tabs(&ws, "sw-1", "/sock-a", &["lead", "coord", "coder", "rev"]));
+        let remaining: Vec<&str> = model
+            .workspace()
+            .unwrap()
+            .tabs
             .iter()
-            .map(|space| space.id.clone())
+            .map(|t| t.id.as_str())
             .collect();
-        let order = |model: &Layout| -> Vec<String> {
-            model
-                .workspaces
-                .iter()
-                .map(|space| space.id.clone())
-                .collect()
-        };
-        let selected = model.selected.clone();
-        assert!(model.move_workspace(&ids[0], &ids[2], true));
-        assert_eq!(
-            order(&model),
-            [ids[1].as_str(), ids[2].as_str(), ids[0].as_str()]
-        );
-        assert!(model.move_workspace(&ids[0], &ids[1], false));
-        assert_eq!(order(&model), ids);
-        assert!(model.move_workspace(&ids[2], &ids[1], false));
-        assert_eq!(
-            order(&model),
-            [ids[0].as_str(), ids[2].as_str(), ids[1].as_str()]
-        );
-        assert_eq!(model.selected, selected);
-        let before = model.clone();
-        assert!(!model.move_workspace(&ids[0], &ids[2], false));
-        assert!(!model.move_workspace(&ids[0], &ids[0], true));
-        assert!(!model.move_workspace("missing", &ids[0], false));
-        assert!(!model.move_workspace(&ids[0], "missing", true));
-        assert_eq!(model, before);
+        assert!(!remaining.contains(&closable_id.as_str()));
+        assert!(remaining.contains(&initial_tab.as_str()));
+        assert!(remaining.contains(&modified_id.as_str()));
+        assert!(remaining.contains(&pinned_id.as_str()));
+        assert!(remaining.contains(&other_sock_id.as_str()));
     }
 
     #[test]
-    fn navigation_reordering_transfer_and_empty_workspace_deletion() {
+    fn transfer_tab_moves_tab_clears_pinned_and_updates_selection() {
         let mut model = Layout::initial("/tmp".into());
-        let first_space = model.selected.clone();
-        let first_tab = model.tab().unwrap().id.clone();
-        assert!(model.add_tab(Some("Second tab".into()), "/tmp".into(), true));
-        let moved = model.tab().unwrap().clone();
-        assert!(model.next_tab(1));
-        assert_eq!(model.tab().unwrap().id, first_tab);
-        assert!(model.next_tab(-1));
-        assert_eq!(model.tab().unwrap(), &moved);
-        assert!(!model.choose_tab("missing"));
-        assert!(!model.delete_workspace());
-        assert!(!model.transfer_tab("missing"));
-        assert!(!model.transfer_tab(&first_space));
+        let ws1 = model.workspace().unwrap().id.clone();
+        model.add_tab(Some("MoveMe".into()), "/tmp".into(), true);
+        let moved_tab = model.tab().unwrap().id.clone();
+        assert!(model.set_tab_pinned(&moved_tab, true));
 
-        model.add_workspace("Second workspace".into());
-        let second_space = model.selected.clone();
-        assert!(!model.next_tab(1));
-        assert!(!model.transfer_tab(&first_space));
-        assert!(model.next_workspace(1));
-        assert_eq!(model.selected, first_space);
-        assert!(model.choose_tab(&moved.id));
-        assert!(model.transfer_tab(&second_space));
-        assert_eq!(model.selected, second_space);
-        assert_eq!(model.tab().unwrap(), &moved);
-        assert!(model.next_workspace(-1));
-        assert_eq!(model.tab().unwrap().id, first_tab);
-        assert!(!model.choose_workspace("missing"));
-        assert!(model.choose_workspace(&second_space));
-        assert!(!model.delete_workspace());
-        assert!(model.close_tab());
-        assert!(model.delete_workspace());
-        assert_eq!(model.selected, first_space);
-        assert!(model.close_tab());
-        assert!(!model.delete_workspace());
-        assert_eq!(model.workspaces.len(), 1);
+        model.add_workspace("Dest".into());
+        let ws2 = model.workspace().unwrap().id.clone();
+        assert!(model.choose_workspace(&ws1));
+
+        assert!(model.transfer_tab(&ws2));
+        assert_eq!(model.workspace().unwrap().id, ws2);
+        assert_eq!(model.tab().unwrap().id, moved_tab);
+        assert!(!model.tab().unwrap().pinned);
+        assert_eq!(model.workspaces[0].tabs.len(), 1);
     }
 
     #[test]
-    fn inline_rename_refuses_changed_targets_and_keeps_empty_input_open() {
+    fn transfer_tab_rejects_mismatched_profile_binding() {
         let mut model = Layout::initial("/tmp".into());
-        let edit = model.edit_tab_name().unwrap();
-        assert_eq!(edit.name(), model.tab().unwrap().name);
-        let original = model.clone();
-        assert_eq!(edit.apply(&mut model, " \n"), RenameOutcome::Empty);
-        assert_eq!(model, original);
-        model.rename_tab("Peer name");
-        let refreshed = model.clone();
-        assert_eq!(edit.apply(&mut model, "My name"), RenameOutcome::Changed);
-        assert_eq!(model, refreshed);
-        let edit = model.edit_tab_name().unwrap();
-        model.add_tab(Some("Other".into()), "/tmp".into(), true);
-        let switched = model.clone();
-        assert_eq!(edit.apply(&mut model, "My name"), RenameOutcome::Changed);
-        assert_eq!(model, switched);
-        model.choose_tab(&refreshed.tab().unwrap().id);
-        let edit = model.edit_tab_name().unwrap();
-        assert_eq!(
-            edit.apply(&mut model, "  My name  "),
-            RenameOutcome::Applied
-        );
-        assert_eq!(model.tab().unwrap().name, "My name");
-        let edit = model.edit_tab_name().unwrap();
-        model.close_tab();
-        let deleted = model.clone();
-        assert_eq!(edit.apply(&mut model, "Deleted"), RenameOutcome::Changed);
-        assert_eq!(model, deleted);
-        let edit = model.edit_workspace_name().unwrap();
-        model.add_workspace("Empty".into());
-        let switched = model.clone();
-        assert_eq!(
-            edit.apply(&mut model, "Wrong workspace"),
-            RenameOutcome::Changed
-        );
-        assert_eq!(model, switched);
-        assert!(model.edit_tab_name().is_none());
-        let edit = model.edit_workspace_name().unwrap();
-        assert_eq!(
-            edit.apply(&mut model, "Renamed empty"),
-            RenameOutcome::Applied
-        );
-        assert_eq!(model.workspace().unwrap().name, "Renamed empty");
+        let ws1 = model.workspace().unwrap().id.clone();
+        model.add_workspace("Dest".into());
+        let ws2 = model.workspace().unwrap().id.clone();
+        model.workspaces[1].profile_id = Some("prof-other".into());
+        assert!(model.choose_workspace(&ws1));
+
+        assert!(!model.transfer_tab(&ws2));
+        assert_eq!(model.workspace().unwrap().id, ws1);
+        assert!(model.workspaces[1].tabs.is_empty());
     }
 
     #[test]
-    fn renaming_normalizes_names_and_preserves_terminal_identity() {
+    fn transfer_tab_rejects_duplicate_connections_pane_in_destination() {
         let mut model = Layout::initial("/tmp".into());
-        model.attach(Some(Attachment {
-            remote_profile: None,
-            session: "worker".into(),
-            source_socket: None,
-        }));
-        model.split(Direction::Right, "/tmp".into(), true);
-        let original = model.clone();
-        assert!(model.rename_tab("\u{1c}  Build\n\u{200b} logs  \u{1f}"));
-        let mut expected = original.clone();
-        expected.tab_mut().unwrap().name = "Build logs".into();
-        assert_eq!(model, expected);
-        assert!(!model.rename_tab(" \t\n\u{200b} "));
-        assert_eq!(model, expected);
-        assert!(model.rename_tab(&"é".repeat(81)));
-        assert_eq!(model.tab().unwrap().name, "é".repeat(80));
-        model.add_workspace("Empty".into());
-        let empty = model.clone();
-        assert!(!model.rename_tab("Unavailable"));
-        assert!(!model.rename_workspace("\u{1c} \u{1f}"));
-        assert_eq!(model, empty);
-        assert!(model.rename_workspace("  Renamed  "));
-        let mut expected = empty;
-        expected.workspace_mut().unwrap().name = "Renamed".into();
-        assert_eq!(model, expected);
+        let ws1 = model.workspace().unwrap().id.clone();
+        model.add_tab(Some("Conn1".into()), "/tmp".into(), true);
+        let t1 = model.tab().unwrap().id.clone();
+        let p1 = model.pane().unwrap().id.clone();
+        assert!(model.show_view(&t1, &p1, View::of(ViewKind::Connections)));
+
+        model.add_workspace("Dest".into());
+        let ws2 = model.workspace().unwrap().id.clone();
+        model.add_tab(Some("Conn2".into()), "/tmp".into(), true);
+        let t2 = model.tab().unwrap().id.clone();
+        let p2 = model.pane().unwrap().id.clone();
+        assert!(model.show_view(&t2, &p2, View::of(ViewKind::Connections)));
+
+        assert!(model.choose_workspace(&ws1));
+        assert!(!model.transfer_tab(&ws2));
+        assert_eq!(model.workspace().unwrap().id, ws1);
     }
 
     #[test]
-    fn workspace_tab_split_attachment_and_close_match_the_model_workflow() {
+    fn transfer_pane_moves_pane_into_other_tab_collapsing_split_and_refuses_single_pane_tab() {
         let mut model = Layout::initial("/tmp".into());
-        assert_eq!(model.workspace().unwrap().name, "Workspace 1");
-        assert!(model.tab().unwrap().name.starts_with("Tab "));
-        assert!(!model.pane().unwrap().empty);
-        let original = model.pane().unwrap().clone();
-        let tab_name = model.tab().unwrap().name.clone();
-        let attached = Attachment {
-            remote_profile: None,
-            session: "worker".into(),
-            source_socket: Some("/tmp/source.sock".into()),
-        };
-        assert!(model.attach(Some(attached.clone())));
-        assert_eq!(model.tab().unwrap().name, tab_name);
-        model.set_focus_mode(true);
-        assert!(model.split(Direction::Right, "/var/tmp".into(), true));
-        assert!(!model.focus_mode());
-        assert!(model.pane().unwrap().empty);
-        let added = model.pane().unwrap().id.clone();
-        assert!(model.next_pane(-1));
-        assert_eq!(model.pane().unwrap().id, original.id);
-        assert_eq!(model.pane().unwrap().attachment, Some(attached));
-        assert_eq!(model.pane().unwrap().cwd, original.cwd);
-        assert!(model.next_pane(1));
-        assert_eq!(model.pane().unwrap().id, added);
-        assert!(model.open_terminal());
-        assert!(!model.pane().unwrap().empty);
-        assert!(model.close_pane());
-        assert_eq!(model.pane().unwrap().id, original.id);
-        assert!(matches!(model.tab().unwrap().tree, Node::Leaf(_)));
-        assert!(model.attach(None));
-        assert_eq!(model.pane().unwrap().attachment, None);
-        assert_eq!(model.tab().unwrap().name, tab_name);
-
-        model.add_workspace("Second".into());
-        assert!(model.workspace().unwrap().tabs.is_empty());
-        assert!(model.pane().is_none());
-        assert!(!model.attach(None));
-        assert!(model.split(Direction::Below, "/tmp".into(), true));
-        assert!(model.pane().unwrap().empty);
-        assert!(model.add_tab(Some("Named".into()), "/tmp".into(), true));
-        assert_eq!(model.tab().unwrap().name, "Named");
-        assert!(model.close_tab());
-        assert!(model.close_pane());
-        assert!(model.workspace().unwrap().selected.is_empty());
-        assert!(!model.close_tab());
-
-        let mut identities = HashSet::new();
-        for space in &model.workspaces {
-            assert!(identities.insert(space.id.clone()));
-            for tab in &space.tabs {
-                assert!(identities.insert(tab.id.clone()));
-                for leaf in tab.tree.leaves() {
-                    assert!(identities.insert(leaf.id.clone()));
-                }
-            }
-        }
-        assert!(identities.iter().all(|id| {
-            id.len() == 12
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        }));
-    }
-
-    #[test]
-    fn numbered_choices_and_icons_preserve_layouts_and_focus() {
-        let mut model = Layout::initial("/tmp".into());
-        model.split(Direction::Right, "/tmp".into(), false);
-        let first_tab = model.tab().unwrap().clone();
+        let tab1 = model.tab().unwrap().id.clone();
+        let only_pane = model.pane().unwrap().id.clone();
         model.add_tab(Some("Second".into()), "/tmp".into(), true);
-        let second_tab = model.tab().unwrap().clone();
-        model.add_workspace("Empty".into());
-        let empty_workspace = model.selected.clone();
-        let before = model.clone();
-        assert!(!model.choose_tab_number(1));
-        for number in [0, 3, usize::MAX] {
-            assert!(!model.choose_workspace_number(number));
-            assert!(!model.choose_tab_number(number));
-        }
-        assert_eq!(model, before);
-        // A legacy glyph stays with its workspace across navigation.
-        let selected = model.selected.clone();
-        let space = model
-            .workspaces
-            .iter_mut()
-            .find(|space| space.id == selected);
-        space.unwrap().icon = Some("◆".into());
-        assert!(model.choose_workspace_number(1));
-        assert_eq!(model.tab().unwrap(), &second_tab);
-        assert!(model.workspace().unwrap().icon.is_none());
-        assert!(model.choose_tab_number(1));
-        assert_eq!(model.tab().unwrap(), &first_tab);
-        let before = model.clone();
-        for number in [0, 3, usize::MAX] {
-            assert!(!model.choose_tab_number(number));
-        }
-        assert_eq!(model, before);
-        assert!(model.choose_workspace_number(2));
-        assert_eq!(model.selected, empty_workspace);
-        assert_eq!(model.workspace().unwrap().icon.as_deref(), Some("◆"));
-        assert!(model.choose_workspace_number(1));
-        assert_eq!(model.tab().unwrap(), &first_tab);
-        model.workspaces.clear();
-        let empty = model.clone();
-        assert!(!model.choose_workspace_number(1));
-        assert!(!model.choose_tab_number(1));
-        assert_eq!(model, empty);
+        let tab2 = model.tab().unwrap().id.clone();
+
+        // Refuses moving the last remaining pane out of a single-pane tab.
+        assert!(model.choose_tab(&tab1));
+        assert!(!model.transfer_pane(&only_pane, &tab2));
+
+        // Split tab1, then transfer the second pane into tab2.
+        assert!(model.split(Direction::Right, "/tmp".into(), true));
+        let moved_pane = model.pane().unwrap().id.clone();
+        assert!(model.transfer_pane(&moved_pane, &tab2));
+
+        assert_eq!(model.tab().unwrap().id, tab2);
+        assert_eq!(model.pane().unwrap().id, moved_pane);
+        assert_eq!(model.tab().unwrap().tree.leaf_count(), 2);
+        let source_tab = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .find(|t| t.id == tab1)
+            .unwrap();
+        assert_eq!(source_tab.tree.leaf_count(), 1);
+        assert_eq!(source_tab.focus, only_pane);
     }
 
     #[test]
-    fn pinned_tabs_stay_first_and_a_tab_closes_by_id() {
+    fn move_workspace_reorders_preserving_selection_and_leaves_no_ops_unchanged() {
         let mut model = Layout::initial("/tmp".into());
-        for _ in 0..3 {
-            model.add_tab(None, "/tmp".into(), true);
-        }
-        let ids = |model: &Layout| -> Vec<String> {
+        let w1 = model.workspaces[0].id.clone();
+        model.add_workspace("Two".into());
+        let w2 = model.workspaces[1].id.clone();
+        model.add_workspace("Three".into());
+        let w3 = model.workspaces[2].id.clone();
+        assert!(model.choose_workspace(&w2));
+        let original = model.clone();
+
+        assert!(!model.move_workspace(&w1, &w1, false));
+        assert!(!model.move_workspace("missing", &w1, false));
+        assert!(!model.move_workspace(&w1, "missing", true));
+        assert!(!model.move_workspace(&w1, &w2, false));
+        assert!(!model.move_workspace(&w2, &w1, true));
+        assert_eq!(model, original);
+
+        assert!(model.move_workspace(&w3, &w1, false));
+        let order: Vec<&str> = model.workspaces.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(order, vec![w3.as_str(), w1.as_str(), w2.as_str()]);
+        assert_eq!(model.selected, w2);
+    }
+
+    #[test]
+    fn delete_workspace_refuses_non_empty_or_last_workspace_and_selects_first_remaining() {
+        let mut model = Layout::initial("/tmp".into());
+        let w1 = model.workspaces[0].id.clone();
+
+        // Add a second workspace first so non-empty refusal is tested independently of last-workspace refusal.
+        model.add_workspace("Middle".into());
+        let w2 = model.workspaces[1].id.clone();
+        assert!(model.choose_workspace(&w1));
+        assert!(!model.delete_workspace());
+
+        // Delete a third non-adjacent empty workspace and verify selection jumps to workspaces[0] (w1), not neighbour w2.
+        model.add_workspace("Third".into());
+        assert_eq!(model.workspaces.len(), 3);
+        assert!(model.delete_workspace());
+        assert_eq!(model.workspaces.len(), 2);
+        assert_eq!(model.selected, w1);
+
+        // Close tabs in w1 and delete w2 so w1 is the sole remaining empty workspace; deleting it is refused.
+        assert!(model.close_tab());
+        assert!(model.choose_workspace(&w2));
+        assert!(model.delete_workspace());
+        assert_eq!(model.workspaces.len(), 1);
+        assert!(!model.delete_workspace());
+    }
+
+    #[test]
+    fn set_tab_pinned_keeps_pinned_tabs_in_leading_prefix() {
+        let mut model = Layout::initial("/tmp".into());
+        let t1 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("Two".into()), "/tmp".into(), true);
+        let t2 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("Three".into()), "/tmp".into(), true);
+        let t3 = model.tab().unwrap().id.clone();
+
+        assert!(model.set_tab_pinned(&t3, true));
+        assert!(!model.set_tab_pinned(&t3, true));
+        assert!(model.set_tab_pinned(&t2, true));
+        let ids: Vec<&str> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, vec![t3.as_str(), t2.as_str(), t1.as_str()]);
+
+        assert!(model.set_tab_pinned(&t3, false));
+        let ids: Vec<&str> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, vec![t2.as_str(), t3.as_str(), t1.as_str()]);
+    }
+
+    #[test]
+    fn close_tab_id_keeps_selection_when_unselected_and_selects_first_remaining_when_selected() {
+        let mut model = Layout::initial("/tmp".into());
+        let t1 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("Two".into()), "/tmp".into(), true);
+        let t2 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("Three".into()), "/tmp".into(), true);
+        let t3 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("Four".into()), "/tmp".into(), true);
+        let t4 = model.tab().unwrap().id.clone();
+
+        // Closing unselected t2 preserves selection on t4.
+        assert!(model.close_tab_id(&t2));
+        assert_eq!(model.tab().unwrap().id, t4);
+
+        // Closing selected t4 (at index 2, neighbour t3) jumps to first remaining tab t1.
+        assert!(model.close_tab_id(&t4));
+        assert_eq!(model.tab().unwrap().id, t1);
+        assert_eq!(
             model
                 .workspace()
                 .unwrap()
                 .tabs
                 .iter()
-                .map(|tab| tab.id.clone())
-                .collect()
-        };
-        let [a, b, c, d] = <[String; 4]>::try_from(ids(&model)).unwrap();
-        assert!(model.set_tab_pinned(&c, true));
-        assert!(model.set_tab_pinned(&d, true));
-        assert!(!model.set_tab_pinned(&d, true));
-        assert_eq!(ids(&model), [c.clone(), d.clone(), a.clone(), b.clone()]);
-        assert!(model.set_tab_pinned(&c, false));
-        assert_eq!(ids(&model), [d.clone(), c.clone(), a.clone(), b.clone()]);
-        // Closing a tab that is not selected keeps the selection.
-        let selected = model.workspace().unwrap().selected.clone();
-        assert_eq!(selected, d);
-        assert!(model.close_tab_id(&a));
-        assert_eq!(model.workspace().unwrap().selected, d);
-        assert!(model.close_tab_id(&d));
-        assert_eq!(model.workspace().unwrap().selected, c);
-        assert!(!model.close_tab_id(&a));
-        // A tab moved to another workspace arrives unpinned.
-        assert!(model.set_tab_pinned(&b, true));
-        assert!(model.choose_tab(&b));
-        let first = model.selected.clone();
-        model.add_workspace("Second".into());
-        let second = model.selected.clone();
-        assert!(model.choose_workspace(&first));
-        assert!(model.transfer_tab(&second));
-        assert_eq!(model.tab().unwrap().id, b);
-        assert!(!model.tab().unwrap().pinned);
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![t1.as_str(), t3.as_str()]
+        );
+    }
+
+    #[test]
+    fn show_view_enforces_single_connections_pane_across_workspace_tabs() {
+        let mut model = Layout::initial("/tmp".into());
+        model.add_tab(Some("First".into()), "/tmp".into(), true);
+        let tab1 = model.tab().unwrap().id.clone();
+        let pane1 = model.pane().unwrap().id.clone();
+        model.add_tab(Some("Second".into()), "/tmp".into(), true);
+        let tab2 = model.tab().unwrap().id.clone();
+        let pane2 = model.pane().unwrap().id.clone();
+
+        assert!(model.choose_tab(&tab1));
+        assert!(model.show_view(&tab1, &pane1, View::of(ViewKind::Connections)));
+        assert!(model.choose_tab(&tab2));
+        // A second Connections pane in another tab of the same workspace is refused
+        // and leaves that target pane empty; other views still open there.
+        assert!(!model.show_view(&tab2, &pane2, View::of(ViewKind::Connections)));
+        let target = model.pane().unwrap();
+        assert_eq!(target.id, pane2);
+        assert!(target.empty);
+        assert_eq!(target.view, None);
+
+        assert!(model.show_view(&tab2, &pane2, View::of(ViewKind::Policies)));
+        assert_eq!(
+            model.pane().unwrap().view,
+            Some(View::of(ViewKind::Policies))
+        );
+    }
+
+    #[test]
+    fn next_workspace_wraps_around_three_workspaces_in_both_directions() {
+        let mut model = Layout::initial("/tmp".into());
+        let w1 = model.workspaces[0].id.clone();
+        model.add_workspace("W2".into());
+        let w2 = model.workspaces[1].id.clone();
+        model.add_workspace("W3".into());
+        let w3 = model.workspaces[2].id.clone();
+
+        assert_eq!(model.selected, w3);
+        assert!(model.next_workspace(1));
+        assert_eq!(model.selected, w1);
+        assert!(model.next_workspace(-1));
+        assert_eq!(model.selected, w3);
+        assert!(model.next_workspace(-1));
+        assert_eq!(model.selected, w2);
+    }
+
+    #[test]
+    fn next_tab_wraps_around_three_tabs_in_both_directions() {
+        let mut model = Layout::initial("/tmp".into());
+        let t1 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("T2".into()), "/tmp".into(), true);
+        let t2 = model.tab().unwrap().id.clone();
+        model.add_tab(Some("T3".into()), "/tmp".into(), true);
+        let t3 = model.tab().unwrap().id.clone();
+
+        assert_eq!(model.tab().unwrap().id, t3);
+        assert!(model.next_tab(1));
+        assert_eq!(model.tab().unwrap().id, t1);
+        assert!(model.next_tab(-1));
+        assert_eq!(model.tab().unwrap().id, t3);
+        assert!(model.next_tab(-1));
+        assert_eq!(model.tab().unwrap().id, t2);
+    }
+
+    #[test]
+    fn next_pane_wraps_around_three_split_panes_in_both_directions() {
+        let mut model = Layout::initial("/tmp".into());
+        let p1 = model.pane().unwrap().id.clone();
+        assert!(model.split(Direction::Right, "/tmp".into(), true));
+        let p2 = model.pane().unwrap().id.clone();
+        assert!(model.split(Direction::Below, "/tmp".into(), true));
+        let p3 = model.pane().unwrap().id.clone();
+
+        assert_eq!(model.pane().unwrap().id, p3);
+        assert!(model.next_pane(1));
+        assert_eq!(model.pane().unwrap().id, p1);
+        assert!(model.next_pane(-1));
+        assert_eq!(model.pane().unwrap().id, p3);
+        assert!(model.next_pane(-1));
+        assert_eq!(model.pane().unwrap().id, p2);
     }
 }

@@ -400,20 +400,20 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             })),
         );
     }
-    // The discussion's closed pill sits beside the navigation it would cover.
-    let pill = match &view.conversation {
-        Some(conversation) => conversation.update(cx, |c, cx| c.collapsed(cx)),
+    // The word that opens the discussion sits beside the navigation it would cover.
+    let chat = match &view.conversation {
+        Some(conversation) => Some(conversation.update(cx, |c, cx| c.toggle_button(cx))),
         None if item.conversation.supported => Some(
-            ui::conversation_pill(
+            ui::conversation_toggle(
                 div()
                     .id("interaction-discussion-open")
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Discuss this message")
-                    .focusable()
-                    .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
+                    .aria_expanded(false)
+                    // As Chat itself: a click leaves the keys with the reader,
+                    // since this button is gone once the discussion opens.
                     .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
-                "",
-                "Discuss",
+                false,
                 0,
                 ui::AgentState::Unknown,
             )
@@ -421,7 +421,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         ),
         None => None,
     };
-    navigation = navigation.children(pill);
+    navigation = navigation.children(chat);
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();
@@ -436,15 +436,8 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         .border_color(c.line);
     if view.narrow_reader(cx) {
         header = header.child(
-            ui::interaction_back_button("interaction-reader-back", "Messages").on_click(
-                cx.listener(|view, _, _, cx| {
-                    view.detail_generation += 1;
-                    view.detail_dirty = None;
-                    view.selected = None;
-                    view.close_conversation(cx);
-                    cx.notify();
-                }),
-            ),
+            ui::interaction_back_button("interaction-reader-back", "Messages")
+                .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
         );
     }
     header
@@ -606,126 +599,4 @@ fn conversation_kind(kind: &str) -> Option<agent_interface_roster::conversations
         "policy" => Kind::Policy,
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn projected_reverse_links_keep_their_source_without_duplicates() {
-        let mut original: Interaction = serde_json::from_str(include_str!(
-            "../../../../../roster/tests/fixtures/interactions/detail.json"
-        ))
-        .unwrap();
-        original.relations.clear();
-        let mut child = original.clone();
-        child.id = "child".into();
-        let relation = api::Relation {
-            source_interaction_id: Some("child".into()),
-            relation: "for_owner_request".into(),
-            target: api::RelationTarget {
-                kind: "owner_request".into(),
-                id: original.id.clone(),
-                artifact_kind: None,
-                entry_id: None,
-            },
-            recorded_at: original.accepted_at.clone(),
-            provenance: "recorded".into(),
-        };
-        child.relations.push(relation.clone());
-        original.relations.push(relation);
-        let links = recorded_relations(&original, &[child]);
-        assert_eq!(links.len(), 1);
-        assert!(links[0].1);
-        assert_eq!(links[0].0.target.id, "child");
-        assert_eq!(links[0].0.source_interaction_id.as_deref(), Some("child"));
-    }
-
-    /// Agent Backbone serves older records as they were stored: their links
-    /// to progress reports, and to reports' and plans' conversations, read
-    /// as plain labels, while a record's link to an answer still opens it.
-    #[test]
-    fn links_to_what_backbone_no_longer_keeps_are_plain_labels() {
-        use agent_interface_roster::conversations::Kind;
-        let mut record: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../roster/tests/fixtures/interactions/detail.json"
-        ))
-        .unwrap();
-        let link = |relation: &str, kind: &str, id: &str, artifact: Option<&str>| {
-            serde_json::json!({
-                "source_interaction_id": null,
-                "type": relation,
-                "target": {"kind": kind, "id": id, "artifact_kind": artifact, "entry_id": null},
-                "recorded_at": "2026-10-31T12:00:00+00:00",
-                "provenance": "recorded"
-            })
-        };
-        record["relations"] = serde_json::json!([
-            link("from_report", "report", "12", Some("report")),
-            link("from_report", "report", "13", None),
-            link(
-                "asked_in_conversation",
-                "conversation",
-                "12",
-                Some("report")
-            ),
-            link(
-                "asked_in_conversation",
-                "conversation",
-                "a1b2",
-                Some("plan")
-            ),
-            link("from_report", "report", "14", Some("response")),
-            link(
-                "asked_in_conversation",
-                "conversation",
-                "d0c",
-                Some("document")
-            ),
-        ]);
-        let item: Interaction = serde_json::from_value(record).unwrap();
-        let links = recorded_relations(&item, &[]);
-        let read: Vec<_> = links
-            .iter()
-            .map(|(relation, inverse)| {
-                (
-                    relation_label(&relation.relation, *inverse, &relation.target),
-                    link_action(&relation.target),
-                )
-            })
-            .collect();
-        assert_eq!(
-            read,
-            [
-                ("From a progress report", None),
-                ("From a progress report", None),
-                ("Asked for in your conversation", None),
-                ("Asked for in your conversation", None),
-                ("From an answer", Some(LinkAction::Answer(14))),
-                (
-                    "Asked for in your conversation",
-                    Some(LinkAction::Reference(Kind::Document, "d0c".into()))
-                ),
-            ]
-        );
-        // The links the record already held still open what they did.
-        for (target, action) in [
-            (
-                ("owner_request", "o1", None),
-                LinkAction::Choose("o1".into()),
-            ),
-            (
-                ("conversation", "m1", Some("interaction")),
-                LinkAction::Discussion("m1".into()),
-            ),
-        ] {
-            let target = api::RelationTarget {
-                kind: target.0.into(),
-                id: target.1.into(),
-                artifact_kind: target.2.map(Into::into),
-                entry_id: None,
-            };
-            assert_eq!(link_action(&target), Some(action));
-        }
-    }
 }

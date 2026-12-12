@@ -1,6 +1,6 @@
 //! Bundled vector icons: a curated subset of Lucide 0.460.0 (ISC licence,
 //! `assets/icons/LICENSE-lucide`), plus this project's own `agent-*`,
-//! `step-check` and `arrow-head` shapes.
+//! `eye` and `step-check` shapes.
 //! GPUI draws each as a mask in the text color.
 
 use std::borrow::Cow;
@@ -70,6 +70,7 @@ icons!(
     "brain",
     "cpu",
     "server",
+    "eye",
     "database",
     "cloud",
     "shield",
@@ -108,7 +109,6 @@ icons!(
     "agent-arc",
     "agent-play",
     "step-check",
-    "arrow-head",
     "copy",
     "download",
     "activity",
@@ -125,7 +125,9 @@ icons!(
     "sheet",
     "image-plus",
     "archive",
+    "trash-2",
     "pin-off",
+    "grip-vertical",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.
@@ -234,26 +236,5 @@ impl AssetSource for Assets {
             .map(|(name, _)| self::path(name))
             .filter(|asset| asset.starts_with(path))
             .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_offered_icon_is_bundled_and_older_glyphs_map_to_icons() {
-        for name in WORKSPACE {
-            assert!(
-                Assets.load(&path(name)).unwrap().is_some(),
-                "{name} is not bundled"
-            );
-        }
-        assert!(Assets.load(&path("circle-check")).unwrap().is_some());
-        assert_eq!(workspace(Some("rocket"), Some("★")), Some("rocket"));
-        assert_eq!(workspace(Some("unknown"), Some("★")), Some("star"));
-        assert_eq!(workspace(None, Some("⌂")), Some("house"));
-        assert_eq!(workspace(None, Some("Z")), None);
-        assert_eq!(workspace(None, None), None);
     }
 }

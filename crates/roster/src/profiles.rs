@@ -11,6 +11,7 @@ use std::{
 pub mod access;
 pub mod agent_browser;
 pub mod browsers;
+pub mod files;
 pub mod github_identity;
 pub mod operations;
 
@@ -34,10 +35,17 @@ pub use stream::Change;
 
 use crate::{RESPONSE_LIMIT, Snapshot, transport::local};
 
+/// Allow omission, but require the declared type for a supplied field.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    json: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(json).map(Some)
+}
+
 /// A served profile. Display names are not identity.
 /// The Rust service has no installation or generation of its own: for its profiles
 /// both of those fields hold the machine's ID, which stays the same across restarts.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
     /// Stable profile.
     pub profile_id: String,
@@ -77,10 +85,10 @@ pub enum Error {
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.3.0, the first
-/// release that serves agent plans, the decision queue, shares kept as the
-/// owner's own and the GitHub identity read this app relies on.
-pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 3, 0);
+/// `version` the service reports from `GET /health`: 0.5.0. Agent Backbone
+/// and Agent Interface release with matching versions, and each app works
+/// with the Agent Backbone of its own release or newer.
+pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 5, 0);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,6 +136,8 @@ pub enum AddError {
     Refused(String),
     /// The connection failed, or the provider gave no reason.
     Connection(Error),
+    /// The provider refused it for want of Pro: on this feature.
+    NeedsPro(crate::pro::Feature),
 }
 
 impl From<Error> for AddError {
@@ -571,10 +581,13 @@ impl Connection {
             return Ok(());
         }
         removal_step(&response)?;
-        let response = local::profile_delete(
+        let response = local::profile_write(
             self.socket.to_str().ok_or(Error::Invalid)?,
+            "DELETE",
             &format!("/api/agents/{name}?{query}"),
             &self.identity.profile_id,
+            None,
+            None,
             RESPONSE_LIMIT,
             Duration::from_secs(15),
         )
@@ -765,7 +778,8 @@ impl Connection {
             self.socket.to_str().ok_or(Error::Invalid)?,
             path,
             &self.identity.profile_id,
-            body,
+            body.into(),
+            None,
             content_type,
             limit,
             wait,
@@ -879,14 +893,11 @@ fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
-    // An action that needs Pro says which, and where to sign up.
+    // An action that needs Pro says which: the app offers Pro there.
     if let Some(feature) =
         crate::pro::Refusal::parse(&response.body).and_then(|refusal| refusal.pro_required())
     {
-        return Err(AddError::Refused(format!(
-            "{} Sign up in Settings › Pro.",
-            feature.needs_pro()
-        )));
+        return Err(AddError::NeedsPro(feature));
     }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
     // The service's reason is the message beside its code.

@@ -17,15 +17,6 @@ which one needs you, and read their answers and documents beside the work.
 
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/workspace-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/media/workspace-light.png">
-    <img alt="The Agent Interface window: a sidebar of tabs and agents with three needing attention, a builder agent's terminal, a reviewer agent asking a question, and the Skills view." src="docs/media/workspace-light.png">
-  </picture>
-</p>
-<p align="center"><em>Illustration with example data.</em></p>
-
 ## One system for agent work
 
 Agent Interface and Agent Backbone
@@ -75,10 +66,10 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 **2. Open Agent Interface.** Accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
-Agent Backbone installed, native onboarding
-creates your first profile, signs you in to an agent tool and starts your first
-agent, its orchestrator. Without it, first run says so and **Continue with terminals**
-opens the workspace.
+Agent Backbone installed, native onboarding creates your first profile and
+starts your first agent, its orchestrator (the agent's CLI may ask you to sign
+in). Without it, first run says so and **Continue with terminals** opens the
+workspace.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
 downloads, Windows 11 / WSL setup, updates and removal.
@@ -116,8 +107,7 @@ Linux package through WSL 2 with WSLg. Terminals and tmux sessions run on the
 same computer as the app; agents on a profile's other machines open in native
 panes too. Rich HTML Documents render on macOS and Linux, including Windows through WSLg.
 
-Not yet implemented: terminal input methods, key-release events and selection
-across history pages.
+Not yet implemented: terminal input methods and key-release events.
 
 Agent Interface began as a Rust reimplementation of
 [tmux-workspaces](https://github.com/eandualem/tmux-workspaces).

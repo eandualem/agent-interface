@@ -1,5 +1,6 @@
-//! The native peer list and agent-to-agent thread. Sample records are loaded
-//! only after the person explicitly opens the preview and live in this pane.
+//! The native connections list and each connection's page. Sample records
+//! are loaded only after the person explicitly opens the preview and live in
+//! this pane.
 use super::{
     NameEvent, NameField, colors,
     selection::{self, Selectable, Selection},
@@ -16,14 +17,15 @@ use std::{
     time::Duration,
 };
 mod card;
+mod list;
 mod live;
 mod model;
 mod peers;
 mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
-pub(in crate::desktop) use rules::display_name;
 pub(super) use rules::known_as;
+pub(in crate::desktop) use rules::{display_name, fingerprint, short_id};
 
 pub(super) struct Pane {
     live: live::Live,
@@ -36,16 +38,34 @@ pub(super) struct Pane {
     reveal: ui::Reveal,
     /// The whole pane, to tell whether keyboard focus is in it.
     root_focus: gpui::FocusHandle,
-    /// The peer list's minimise and show buttons, one at a time, so focus
-    /// stays on the button that takes the other's place.
+    /// The list's rows, one tab stop: Up and Down move `cursor`, Enter
+    /// opens it.
     list_focus: gpui::FocusHandle,
+    /// The row the keyboard is on.
+    cursor: Option<peer_inbox::Selection>,
+    /// The peer a request was just sent to: its row takes the cursor once
+    /// the list shows it.
+    focus_new: Option<String>,
+    /// Why the connect popover's request was not sent, shown in it.
+    connect_failure: Option<String>,
     /// The connect popover.
     connect_focus: gpui::FocusHandle,
     /// The open menu's frame, and the ⋯ and folded gates buttons that open
-    /// a menu; the chooser and ＋ use `entry`.
+    /// a menu; Connect a profile uses `entry`, a row's ⋯ `list_focus`.
     menu_focus: gpui::FocusHandle,
     more_focus: gpui::FocusHandle,
     gates_focus: gpui::FocusHandle,
+    /// A sent request's Withdraw request button, which its question
+    /// returns focus to.
+    withdraw_focus: gpui::FocusHandle,
+    /// A page's Remove from list, given focus back when its question closes.
+    remove_focus: gpui::FocusHandle,
+    /// A sent request's Rename button.
+    rename_focus: gpui::FocusHandle,
+    /// The name field a connection's or request's name turns into, and the
+    /// rename it is for.
+    rename_input: Entity<NameField>,
+    renaming: Option<live::Renaming>,
     /// A confirmation's Cancel, focused when it opens, and the Decline it
     /// came from, by message, to return to.
     confirm_focus: gpui::FocusHandle,
@@ -71,33 +91,34 @@ pub(super) struct Pane {
     needs_you: bool,
     filter: Entity<NameField>,
     input: Entity<NameField>,
+    /// The owner's own name for a profile asked to connect, in the connect
+    /// popover or on a request to accept.
+    name_input: Entity<NameField>,
     width: peers::Width,
     /// The pane's width in px, for what the thread header has room for.
     pane_width: f32,
-    /// The key this workspace's peer list choice is saved under.
-    list_key: Option<String>,
-    /// This pane's own choice, made below the wide width.
-    list_local: Option<bool>,
-    /// This profile's name, for the bottom of the peer list.
+    /// This profile's name, for the list's heading and the request cards.
     profile_name: Option<String>,
     menu: Menu,
     /// What was copied last, shown as Copied for a moment.
     copied: Option<SharedString>,
     /// Messages whose whole body is open.
     expanded: HashSet<String>,
-    _subscriptions: [Subscription; 3],
+    /// A request held for after a Pro sign-in, Connections being part of Pro.
+    gate: live::ProGate,
+    _subscriptions: [Subscription; 6],
 }
 
 /// Which of the pane's small menus is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Menu {
     None,
-    /// The thread header's ⋯.
+    /// The connection header's ⋯.
     More,
     /// The narrow header's folded gates.
     Gates,
-    /// The narrow header's peer chooser.
-    Peers,
+    /// A row's ⋯ in the list.
+    Row(peer_inbox::Selection),
     /// The connect popover, which is a form rather than a menu; named only
     /// when a press outside closed it.
     Connect,
@@ -122,8 +143,10 @@ impl Pane {
             field.focus = field.focus.clone().tab_stop(true);
             field
         });
+        // One line for a connection ID, multiline for a review note: each
+        // form sets which as it opens.
         let input = cx.new(|cx| {
-            let mut field = NameField::feedback(window, cx);
+            let mut field = NameField::bare("", window, cx);
             field.focus = field.focus.clone().tab_stop(true);
             field
         });
@@ -153,6 +176,48 @@ impl Pane {
                 NameEvent::Changed(_) => cx.notify(),
             },
         );
+        let name_input = cx.new(|cx| {
+            let mut field = NameField::bare("", window, cx);
+            field.focus = field.focus.clone().tab_stop(true);
+            field
+        });
+        // Enter sends the popover's request from the name field too.
+        let name_keys = cx.subscribe_in(
+            &name_input,
+            window,
+            |pane, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Save if pane.connecting() => {
+                    pane.submit_live_form(window, cx);
+                    pane.focus_after_connect(window, cx);
+                }
+                NameEvent::Cancel if pane.connecting() => {
+                    pane.close_connect(cx);
+                    pane.focus_after_connect(window, cx);
+                }
+                NameEvent::Cancel => pane.back_to_list(window, cx),
+                _ => cx.notify(),
+            },
+        );
+        let rename_input = cx.new(|cx| NameField::bare("", window, cx));
+        let rename_keys = cx.subscribe_in(
+            &rename_input,
+            window,
+            |pane, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Save => pane.save_rename(window, cx),
+                NameEvent::Cancel => pane.cancel_rename(window, cx),
+                NameEvent::Changed(_) => cx.notify(),
+            },
+        );
+        // Leaving the name field saves it, as Enter does.
+        let rename_focus = rename_input.read(cx).focus.clone();
+        let rename_left = cx.on_focus_out(&rename_focus, window, |pane, _, _, cx| {
+            if matches!(
+                pane.renaming.as_ref().map(|r| &r.state),
+                Some(live::RenameState::Editing)
+            ) {
+                pane.commit_rename(cx);
+            }
+        });
         let menu_focus = cx.focus_handle();
         // A menu closes when focus leaves it, as by Tab.
         // Focus changes are handled while the window draws, so the frame
@@ -165,6 +230,7 @@ impl Pane {
                 pane.redraw_next_frame(window, cx);
             }
         });
+        let gate = live::ProGate::new(window, cx);
         Self {
             live: live::Live::new(connection, visible, cx),
             preview: None,
@@ -175,9 +241,17 @@ impl Pane {
             menu_focus,
             root_focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
+            cursor: None,
+            focus_new: None,
+            connect_failure: None,
             connect_focus: cx.focus_handle(),
             more_focus: cx.focus_handle().tab_stop(true),
             gates_focus: cx.focus_handle().tab_stop(true),
+            withdraw_focus: cx.focus_handle().tab_stop(true),
+            remove_focus: cx.focus_handle().tab_stop(true),
+            rename_focus: cx.focus_handle().tab_stop(true),
+            rename_input,
+            renaming: None,
             confirm_focus: cx.focus_handle().tab_stop(true),
             decline_focus: cx.focus_handle().tab_stop(true),
             decline_opener: None,
@@ -193,15 +267,22 @@ impl Pane {
             needs_you: false,
             filter,
             input,
+            name_input,
             width: peers::Width::Wide,
             pane_width: 0.0,
-            list_key: None,
-            list_local: None,
             profile_name: None,
             menu: Menu::None,
             copied: None,
             expanded: HashSet::new(),
-            _subscriptions: [search, editor_keys, menu_left],
+            gate,
+            _subscriptions: [
+                search,
+                editor_keys,
+                menu_left,
+                rename_keys,
+                rename_left,
+                name_keys,
+            ],
         }
     }
 
@@ -210,47 +291,42 @@ impl Pane {
     }
 
     pub(super) fn focus_entry(&self, window: &mut Window, cx: &mut gpui::App) {
-        window.focus(&self.entry, cx);
+        window.focus(&self.survivor(), cx);
     }
 
-    /// Where this pane is: its workspace, that workspace's profile and the
-    /// profile's name, which decide where its peer list choice is saved.
-    /// Says whether anything changed, as a name can arrive after the pane
-    /// was made.
-    pub(super) fn place(
-        &mut self,
-        profile: Option<&str>,
-        workspace: &str,
-        name: Option<&str>,
-    ) -> bool {
-        peers::place(
-            (&mut self.list_key, &mut self.profile_name),
-            profile,
-            workspace,
-            name,
-        )
+    /// Where focus goes when its control leaves: Connect a profile on the
+    /// list, the pane itself on a page, which draws no Connect a profile.
+    fn survivor(&self) -> gpui::FocusHandle {
+        if self.live.selected.is_some() {
+            self.root_focus.clone()
+        } else {
+            self.entry.clone()
+        }
     }
 
-    /// Open or close the preview. Its records are new each time it opens.
+    /// This pane's profile name. Says whether it changed, as a name can
+    /// arrive after the pane was made.
+    pub(super) fn place(&mut self, name: Option<&str>) -> bool {
+        peers::place(&mut self.profile_name, name)
+    }
+
+    /// Open or close the preview, on its list. Its records are new each
+    /// time it opens.
     fn preview(&mut self, open: bool, cx: &mut Context<Self>) {
         self.preview = open.then(model::Sample::new);
         self.needs_you = false;
         self.expanded.clear();
+        self.cursor = None;
+        self.connect_failure = None;
+        self.renaming = None;
         self.filter.update(cx, |field, cx| field.clear(cx));
-        let first = self.preview.as_ref().and_then(|sample| {
-            sample
-                .overview
-                .connections
-                .first()
-                .map(|p| peer_inbox::Selection::Peer(p.connection.clone()))
-        });
-        self.pick(first, cx);
+        self.pick(None, cx);
     }
 
     /// Whether a press outside `menu` closed it a moment ago, which the same
     /// press then reaches its button as a click.
-    fn just_dismissed(&mut self, menu: Menu) -> bool {
-        ui::just_dismissed(&mut self.dismissed, menu)
+    fn just_dismissed(&mut self, menu: &Menu) -> bool {
+        ui::just_dismissed(&mut self.dismissed, menu.clone())
     }
 
     /// The button that opened the menu now open.
@@ -258,6 +334,7 @@ impl Pane {
         match self.menu {
             Menu::More => &self.more_focus,
             Menu::Gates => &self.gates_focus,
+            Menu::Row(_) => &self.list_focus,
             _ => &self.entry,
         }
     }
@@ -268,7 +345,7 @@ impl Pane {
         if self.connecting() {
             self.live.form = None;
         }
-        if self.menu == menu || self.just_dismissed(menu) {
+        if self.menu == menu || self.just_dismissed(&menu) {
             self.menu = Menu::None;
         } else {
             self.menu = menu;
@@ -281,6 +358,8 @@ impl Pane {
     /// returns focus to its button, and a press outside closes it.
     fn menu_frame(&self, cx: &Context<Self>) -> Div {
         ui::menu()
+            // A press on the menu is not also a press on the row under it.
+            .occlude()
             .track_focus(&self.menu_focus)
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -296,7 +375,7 @@ impl Pane {
                 if pane.menu_focus.contains_focused(window, cx) {
                     pane.keep_focus(&pane.menu_button().clone(), window, cx);
                 }
-                pane.dismissed = Some((pane.menu, std::time::Instant::now()));
+                pane.dismissed = Some((pane.menu.clone(), std::time::Instant::now()));
                 pane.menu = Menu::None;
                 cx.notify();
             }))
@@ -307,6 +386,12 @@ impl Pane {
     fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opener = match self.live.form.take() {
             Some(live::Form::Disconnect(_)) => Some(self.more_focus.clone()),
+            // Narrow, Withdraw request is in More.
+            Some(live::Form::Withdraw(_)) if self.width == peers::Width::Narrow => {
+                Some(self.more_focus.clone())
+            }
+            Some(live::Form::Withdraw(_)) => Some(self.withdraw_focus.clone()),
+            Some(live::Form::Remove(_)) => Some(self.remove_focus.clone()),
             Some(live::Form::Decline(_) | live::Form::Share(..)) => {
                 Some(self.decline_focus.clone())
             }
@@ -322,8 +407,8 @@ impl Pane {
 
     /// Move keyboard focus to a control that stays before a change takes away
     /// the one that has it. Every control that removes itself or its
-    /// container goes through here, naming its survivor: the pane's ＋ or
-    /// chooser (`entry`), the thread, or the button that opened it.
+    /// container goes through here, naming its survivor: Connect a profile
+    /// (`entry`), the list, the thread, or the button that opened it.
     fn keep_focus(
         &self,
         survivor: &gpui::FocusHandle,
@@ -466,12 +551,6 @@ fn ring(control: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     })
 }
 
-/// The quiet line a list shows when nothing is in it.
-fn no_rows(text: &'static str) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(div().p(px(t.space.s10)).text_color(c.muted), &t.text.meta).child(text)
-}
-
 /// A field's frame, for a bare field or a value to select and copy.
 fn field_box(content: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
@@ -491,7 +570,7 @@ fn field_box(content: impl IntoElement) -> Div {
 /// A bare field with a muted hint while it is empty.
 pub(in crate::desktop) fn hinted(
     field: &Entity<NameField>,
-    hint: &'static str,
+    hint: impl Into<gpui::SharedString>,
     cx: &gpui::App,
 ) -> Div {
     let c = colors();
@@ -519,7 +598,7 @@ pub(in crate::desktop) fn hinted(
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(hint),
+                                .child(hint.into()),
                         ),
                 )
             },
@@ -544,14 +623,19 @@ impl Pane {
     }
 
     pub(super) fn at_top(&self) -> bool {
-        self.preview.is_none() && matches!(self.menu, Menu::None) && self.live.form.is_none()
+        self.preview.is_none()
+            && self.live.selected.is_none()
+            && matches!(self.menu, Menu::None)
+            && self.live.form.is_none()
+            && !self.renaming_open()
     }
 }
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read_hidden_change(window, cx);
-        let (t, c) = (tokens(), colors());
+        let c = colors();
+        self.focus_new_row(window, cx);
         let entity = cx.entity().downgrade();
         let root_focus = self.root_focus.clone();
         let (reveal, expiring) = (self.reveal.clone(), self.reveal.clone());
@@ -571,9 +655,7 @@ impl Render for Pane {
                             this.pane_width = pixels;
                         }
                         if this.width != width {
-                            // A narrower list starts minimised again.
                             this.width = width;
-                            this.list_local = None;
                             this.menu = Menu::None;
                             changed = true;
                         }
@@ -596,7 +678,7 @@ impl Render for Pane {
                 // some other event. A new width schedules the frame that
                 // shows it; an unchanged one schedules nothing. Once that
                 // frame is drawn, focus that was in the pane and lost its
-                // control goes to the pane's ＋ or chooser.
+                // control goes to Connect a profile.
                 if changed {
                     let entity = entity.clone();
                     window.on_next_frame(move |window, cx| {
@@ -622,20 +704,42 @@ impl Render for Pane {
         let frame = div()
             .track_focus(&self.root_focus)
             .tab_group()
-            // Escape not taken by a menu or form inside leaves the view,
-            // unless it was typed in a field.
+            // Escape not taken by a menu or form inside goes up a level:
+            // from a connection to the list, from the list out of the view.
+            // [ and ] step through the list from a connection. Keys typed
+            // in a field are its own.
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 let typing = pane.filter.read(cx).focus.is_focused(window)
-                    || pane.input.read(cx).focus.is_focused(window);
-                if key.key == "escape"
-                    && !key.modifiers.modified()
-                    && !event.is_held
-                    && !typing
-                    && pane.at_top()
-                {
-                    cx.stop_propagation();
-                    cx.emit(super::Leave);
+                    || pane.input.read(cx).focus.is_focused(window)
+                    || pane.name_input.read(cx).focus.is_focused(window)
+                    || pane.rename_input.read(cx).focus.is_focused(window);
+                if key.modifiers.modified() || typing {
+                    return;
+                }
+                let open = pane.live.selected.is_some()
+                    && matches!(pane.menu, Menu::None)
+                    && pane.live.form.is_none();
+                match key.key.as_str() {
+                    "escape" if event.is_held => {}
+                    // A name not saved closes before anything else.
+                    "escape" if pane.renaming_open() => {
+                        cx.stop_propagation();
+                        pane.cancel_rename(window, cx);
+                    }
+                    "escape" if open => {
+                        cx.stop_propagation();
+                        pane.back_to_list(window, cx);
+                    }
+                    "escape" if pane.at_top() => {
+                        cx.stop_propagation();
+                        cx.emit(super::Leave);
+                    }
+                    "[" | "]" if open => {
+                        cx.stop_propagation();
+                        pane.step(if key.key == "[" { -1 } else { 1 }, cx);
+                    }
+                    _ => {}
                 }
             }))
             .capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
@@ -666,39 +770,11 @@ impl Render for Pane {
                     "link-2",
                     "Connections",
                 )
+                // Connections are part of Pro: said once, on the title.
+                .children(crate::desktop::pro::tag(cx))
                 .child(div().flex_1())
-                .children(self.read_at().map(ui::live_read_note)),
+                .children(self.header_note()),
             );
-        let frame = frame.when(self.preview.is_some(), |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(t.space.s8))
-                    .px(px(t.space.s12))
-                    .py(px(t.space.s4))
-                    .bg(c.field)
-                    .child(
-                        ui::button("exit-preview", "Exit preview", ui::Button::Secondary)
-                            .focus_visible(|el| {
-                                el.border(px(tokens().size.focus_ring))
-                                    .border_color(colors().focus)
-                            })
-                            .focusable()
-                            .tab_stop(true)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.keep_focus(&this.entry.clone(), window, cx);
-                                this.preview(false, cx)
-                            })),
-                    )
-                    .child(
-                        ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
-                            .child("Sample data · actions apply only to this preview"),
-                    ),
-            )
-        });
         let view = self.live_view(window, cx);
         frame.child(view)
     }

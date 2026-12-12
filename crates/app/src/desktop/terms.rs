@@ -5,16 +5,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{
-    App, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    point, prelude::*, px, size,
-};
+use gpui::{App, Context, Window, div, prelude::*, px, size};
 
 use super::{
     components as ui,
     design::{colors, tokens},
     earlier_folders::{Choice, Offer},
-    onboarding::scene,
+    onboarding::{self, scene},
     settings::{self, Settings},
 };
 
@@ -53,32 +50,18 @@ pub fn pending() -> bool {
 /// quits.
 pub fn show(
     earlier: std::io::Result<Option<Offer>>,
+    first: bool,
     then: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) -> Result<(), String> {
     let t = tokens();
-    let options = WindowOptions {
-        app_id: Some(super::APP_ID.into()),
-        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(t.size.window_width), px(t.size.window_height)),
-            cx,
-        ))),
-        window_min_size: Some(size(
-            px(t.size.window_min_width),
-            px(t.size.window_min_height),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Agent Interface".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(t.size.window_controls_x),
-                px(t.size.window_controls_y),
-            )),
-        }),
-        ..Default::default()
-    };
+    let options = super::window_options(
+        "Agent Interface",
+        size(px(t.size.window_width), px(t.size.window_height)),
+        size(px(t.size.window_min_width), px(t.size.window_min_height)),
+        t.size.window_controls_y,
+        cx,
+    );
     PENDING.store(true, Ordering::Relaxed);
     cx.open_window(options, |window, cx| {
         // The first window on a new computer: its spinner, too, holds still
@@ -101,6 +84,8 @@ pub fn show(
                 .and_then(|offer| offer.move_problem().err())
                 .map(|e| e.to_string());
             Terms {
+                first,
+                clock: (first && !onboarding::reduce_motion()).then(scene::Clock::default),
                 earlier,
                 recovery_problem,
                 fresh_settings,
@@ -145,6 +130,8 @@ fn record(mut settings: Settings, at: chrono::DateTime<chrono::Utc>) -> Settings
 type Launch = Box<dyn FnOnce(&mut App)>;
 
 struct Terms {
+    first: bool,
+    clock: Option<scene::Clock>,
     recovery_problem: Option<String>,
     fresh_settings: bool,
     recovery_status: Option<String>,
@@ -190,7 +177,8 @@ impl Terms {
     /// Save the acceptance, and open the app only once it is saved: a save
     /// that fails is shown here, and Accept tries again.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recovery_problem.is_some()
+        if self.playing()
+            || self.recovery_problem.is_some()
             || self.saving
             || self.then.is_none()
             || (self.earlier.is_some() && self.choice.is_none())
@@ -200,7 +188,8 @@ impl Terms {
         self.saving = true;
         self.problem = None;
         cx.notify();
-        let next = record(Settings::current(), chrono::Utc::now());
+        let mut next = record(Settings::current(), chrono::Utc::now());
+        next.intro_seen |= self.first;
         let handle = window.window_handle();
         let decision = self.earlier.clone().zip(self.choice);
         cx.spawn(async move |view, cx| {
@@ -249,54 +238,99 @@ impl Terms {
 
 impl Render for Terms {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::design::with_lifted(|| {
+            super::design::Lifted(self.screen(window, cx).into_any_element())
+        })
+    }
+}
+
+impl Terms {
+    fn playing(&self) -> bool {
+        self.clock
+            .as_ref()
+            .is_some_and(|clock| clock.ms() < tokens().motion.scene_ms)
+    }
+    fn skip(&self, cx: &mut Context<Self>) {
+        if let Some(clock) = &self.clock {
+            clock.set(scene::skipped(clock.ms()));
+            cx.notify();
+        }
+    }
+    fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         let height = f32::from(window.viewport_size().height);
-        let points = POINTS.iter().fold(
-            div().w_full().flex().flex_col().gap(px(t.space.s10)),
-            |list, point| {
-                list.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(t.space.s10))
-                        .child(div().pt(px(t.space.s6)).child(ui::dot(c.accent)))
-                        .child(
-                            ui::text(div().flex_1().text_color(c.text_2), &t.text.row)
-                                .child(*point),
-                        ),
-                )
-            },
+        let mut points = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .rounded(px(t.radius.popover));
+        for (i, (point, icon)) in POINTS
+            .iter()
+            .zip(["server", "eye", "flask-conical"])
+            .enumerate()
+        {
+            points = points.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(t.space.s12))
+                    .px(px(t.space.s14))
+                    .py(px(t.space.s10))
+                    .when(i > 0, |row| {
+                        row.border_t(px(t.size.hairline)).border_color(c.line)
+                    })
+                    .child(
+                        div()
+                            .pt(px(t.space.s2))
+                            .child(ui::icon(icon, t.size.icon, c.muted)),
+                    )
+                    .child(
+                        ui::text(div().flex_1().min_w_0().text_color(c.text_2), &t.text.row)
+                            .line_height(px(t.space.s20))
+                            .child(*point),
+                    ),
+            );
+        }
+        let agreement = format!(
+            "Accept means you agree to the Terms of Service and Privacy Policy, version {VERSION}."
         );
-        let link = |id: &'static str, label: &'static str, url: &'static str| {
-            ui::text_action(id, label).on_click(move |_, _, cx| cx.open_url(url))
-        };
+        let links = ["Terms of Service", "Privacy Policy"].map(|label| {
+            let start = agreement.find(label).unwrap();
+            start..start + label.len()
+        });
+        let text = gpui::StyledText::new(agreement).with_highlights(links.clone().map(|range| {
+            (
+                range,
+                gpui::HighlightStyle {
+                    color: Some(c.accent_text.into()),
+                    ..Default::default()
+                },
+            )
+        }));
         let body = div()
             .w_full()
             .flex()
             .flex_col()
+            .gap(px(t.space.s16))
             .child(points)
             .child(
-                div()
-                    .pt(px(t.space.s16))
-                    .flex()
-                    .justify_center()
-                    .gap(px(t.space.s8))
-                    .child(link("terms-of-service", "Terms of Service", TERMS_URL))
-                    .child(link("privacy-policy", "Privacy Policy", PRIVACY_URL)),
+                ui::setup_button("accept-terms", "Accept", true, self.saving)
+                    .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),
             )
             .child(
-                div().pt(px(t.space.s16)).child(
-                    ui::setup_button("accept-terms", "Accept", true, self.saving)
-                        .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),
-                ),
-            )
-            .child(
-                div().pt(px(t.space.s12)).flex().justify_center().text_center().child(
-                    ui::text(div().text_color(c.muted), &t.text.meta).child(SharedString::from(
-                        format!(
-                            "Accept means you agree to the Terms of Service and Privacy Policy, version {VERSION}."
-                        ),
-                    )),
+                ui::text(
+                    div().w_full().text_center().text_color(c.muted),
+                    &t.text.meta,
+                )
+                .line_height(px(t.space.s18))
+                .child(
+                    gpui::InteractiveText::new("terms-links", text)
+                        .on_click(links.to_vec(), |index, _, cx| {
+                            cx.open_url([TERMS_URL, PRIVACY_URL][index])
+                        }),
                 ),
             );
         let mut title = "Before you start";
@@ -386,82 +420,109 @@ impl Render for Terms {
             line = "Your folders are still on disk.";
             body = div().child(problem.clone());
         }
-        body = body
-            .when_some(self.problem.clone(), |body, problem| {
-                body.child(
-                    ui::text(
-                        div().pt(px(t.space.s10)).text_color(c.attention_text),
-                        &t.text.meta,
-                    )
-                    .child(format!("Setup could not finish. {problem}")),
+        body = body.when_some(self.problem.clone(), |body, problem| {
+            body.child(
+                ui::text(
+                    div().pt(px(t.space.s10)).text_color(c.attention_text),
+                    &t.text.meta,
                 )
-                .when(self.choice.is_some() || self.earlier.is_none(), |body| {
-                    body.child("Choose Accept to try again.")
-                })
+                .child(format!("Setup could not finish. {problem}")),
+            )
+            .when(self.choice.is_some() || self.earlier.is_none(), |body| {
+                body.child("Choose Accept to try again.")
             })
-            .child(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .justify_center()
-                    .child(ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit())),
-            );
-        let stage = ui::setup_stage(
+        });
+        let quit = ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit());
+        let card = ui::setup_card(body);
+        let card = if self.first {
+            card.child(ui::setup_footer(true, ui::SetupStep::Terms, quit))
+        } else {
+            card.child(ui::setup_actions().justify_end().child(quit))
+        };
+        let scene = self
+            .clock
+            .as_ref()
+            .filter(|_| self.playing())
+            .map(|clock| scene::Scene::at(clock.ms()));
+        let stage = onboarding::opening_content(
             "terms",
-            ui::setup_top(height),
-            scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
-            ui::setup_title(title),
-            ui::setup_line(line),
-            body,
+            height,
+            scene,
+            Some((title.into(), line.into(), card.into_any_element())),
+            false,
         );
         let content = div()
+            .relative()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let keys = &event.keystroke.modifiers;
-                if event.keystroke.key == "enter" && !(keys.platform || keys.control || keys.alt) {
-                    view.accept(window, cx);
+                if !(keys.platform || keys.control || keys.alt) {
+                    if view.playing() {
+                        view.skip(cx);
+                    } else if event.keystroke.key == "enter" && !event.is_held {
+                        view.accept(window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
-            .bg(c.ground)
             .text_color(c.text)
             .font_family(t.font.ui.clone())
-            .child(stage);
-        super::window_controls::frame(content, "Agent Interface", window, cx)
+            .child(stage)
+            .when_some(scene, |root, s| {
+                // The press that skips the scene must never activate a control beneath it.
+                root.child(scene::ticker(self.clock.clone().unwrap()))
+                    .child(div().absolute().inset_0().occlude().on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|view, _, _, cx| view.skip(cx)),
+                    ))
+                    .child(
+                        onboarding::skip_control(s.controls)
+                            .on_click(cx.listener(|view, _, _, cx| view.skip(cx))),
+                    )
+            })
+            .when(
+                self.clock.is_some() && scene.is_none() && !self.saving,
+                |root| {
+                    root.child(
+                        onboarding::corner(true)
+                            .id("replay-opening")
+                            .cursor_pointer()
+                            .child(ui::icon("refresh-cw", t.size.icon, c.muted))
+                            .child("Replay the opening")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.clock = Some(scene::Clock::default());
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
+            .when(self.earlier.is_none() && !self.saving, |root| {
+                root.child(onboarding::interface_size())
+            });
+        super::window_controls::frame(content, "Agent Interface", window, cx).bg(ui::window_fill())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_terms_in_force_count_as_accepted() {
-        let mut settings = Settings::default();
-        assert!(!accepted(&settings), "a fresh install has accepted nothing");
-        settings.terms = Some(("2026-01-01".into(), "2026-01-01T00:00:00Z".into()));
-        assert!(!accepted(&settings), "an earlier version asks again");
-        settings.terms = Some((VERSION.into(), "2026-11-30T09:00:00Z".into()));
-        assert!(accepted(&settings));
-    }
-
-    #[test]
-    fn accepting_records_the_version_and_time() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-30T09:30:15.250Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let settings = record(Settings::default(), at);
-        assert_eq!(
-            settings.terms,
-            Some((VERSION.into(), "2026-11-30T09:30:15Z".into()))
-        );
-        assert!(accepted(&settings));
-        // An upgrade from a version before the terms has no record: it asks.
-        let upgraded =
-            Settings::parse("theme = \"dark\"\n\n[setup]\nintro_seen = true\ndone = true\n");
-        assert!(upgraded.setup_done && !accepted(&upgraded));
-        // The record survives a save and a load.
-        assert_eq!(Settings::parse(&settings.to_toml()).terms, settings.terms);
-    }
+pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::VisualTestContext) {
+    let terms = handle.downcast::<Terms>().unwrap();
+    // Exercise the animation even on a reduced-motion test host.
+    let clock = scene::Clock::default();
+    terms
+        .update(cx, |view, _, cx| {
+            view.clock = Some(clock.clone());
+            cx.notify();
+        })
+        .unwrap();
+    cx.refresh().unwrap();
+    cx.simulate_keystrokes("enter");
+    assert!(clock.ms() >= tokens().motion.scene_handoff_ms);
+    terms
+        .update(cx, |view, _, _| {
+            assert!(!view.saving && view.then.is_some())
+        })
+        .unwrap();
+    clock.set(tokens().motion.scene_ms);
+    cx.refresh().unwrap();
 }

@@ -14,27 +14,26 @@ is built, where each part lives, and how to change it.
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal}.rs` | change how a component is built |
-| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,sections}.rs` | rearrange the panel |
-| Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,rail,sections}.rs` | rearrange the panel |
+| Pane cards and headers; the empty pane's chooser | `crates/app/src/desktop/pane_cards.rs`; `crates/app/src/desktop/new_pane.rs`, `crates/app/src/desktop/new_pane/{catalog,render}.rs` | change the panes or what an empty pane offers |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
 | Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
 | Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |
-| The Settings window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
+| Settings, over the main window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
 | The opening scene | `crates/app/src/desktop/onboarding/scene.rs` | change the first-run scene |
 | Icons | `crates/app/assets/icons/`, listed in `crates/app/src/desktop/icons.rs` | add an icon |
 
 **The rule:** views use tokens and components, never their own values. A
 colour, pixel size, radius or font in a view is a bug: add or reuse a token
-instead. Tests check that the bundled `tokens.toml` is complete and well
-formed, so a missing or misspelt token fails the build's tests rather than
-the app.
+instead. The typed loader in `design.rs` checks that the bundled `tokens.toml`
+is complete and well formed when first loaded, so a missing or misspelt token
+panics on startup.
 
 ### Changing the look
 
 1. Edit `tokens.toml`. Colours are `#rrggbb` or `#rrggbbaa`; sizes are pixels.
-2. Run `cargo test -p agent-interface-app design` to check the file.
-3. Run the app. Every window uses the new values.
+2. Run the app. `design.rs` validates `tokens.toml` on startup, and every window uses the new values.
 
 ### Adding a token
 
@@ -52,43 +51,54 @@ extending an existing component to drawing a similar one in a view.
 ## Window layout
 
 ```text
-┌───────────────────────┬──────────────────────────────────────────────────┐
-│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  controls row 28
-│ ┌──┐ Workspace         │ │ ▸ zsh  ~/project  │ │ git  develop           │  │  pane header 28
-│ └──┘ 3 tabs            │ │                  │ ╰────────────────────────╯  │
-│ 1 native-app           │ │   focused pane   │ ╭────────────────────────╮  │  pane gap 6
-│ ──────────────────  +  │ │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉   │  │
-│ 2 roster       ●       │ │                  │ │   dimmed when unfocused│  │
-│ ─────────────────────  │ ╰──────────────────╯ ╰────────────────────────╯  │
-│ AGENTS      2 need you │                                                  │
-│ ! reviewer      roster │                                                  │
-│ ◔ builder   native-app │                                                  │
-│ ─────────────────────  │                                                  │
-│ [◆][★][⌂][+]     [≡]   │                                                  │  switcher 52
-├────────────────────────┴──────────────────────────────────────────────────┤
-│ Workspace › native-app › pane 1 of 3   ⌘D split  ⌘⇧D below   shown ● Saved │  status 26
-└────────────────────────────────────────────────────────────────────────────┘
-   panel 232 (drag 140–600)
+                             ╭──────────────────╮ ╭────────────────────────╮
+    ● ● ●                    │ ▸ zsh  ~/project │ │ git  develop           │  controls row 28 (macOS)
+    ┌──┐ Workspace     [◧]   │                  │ ╰────────────────────────╯  pane header 28
+    └──┘ 3 tabs · Work       │   focused pane   │ ╭────────────────────────╮  pane gap 6
+    1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
+    ⊼                    +   │                  │ │   dimmed when unfocused│
+    2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
+                              ● Active  1 running   ⌘D split  ⌘⇧D below   shown ● Saved  status 26
+    AGENTS      2 need you
+    ! reviewer         ▤ 2          the status row sits under the panes only;
+    ◔ builder     mini ▸ 1          the panel runs the full height of the window
+    [◆][★][⌂][+]        [≡]   switcher strip 40
+   panel 232 (drag 140–600), rail 68 when collapsed
 ```
 
-- **Panel** (`sidebar.rs`): titlebar strip with the window controls, the
-  workspace block (icon tile, name, tab count; Command-K opens Jump under
-  it), the tab list with pinned tabs above a line ending in **+**, the agents section (when the active workspace's profile has a
-  roster to show) and the workspace switcher with Settings. Its right edge drags to resize.
+- **Window**: `chrome`, fading `chrome_fade` toward `accent` at its foot,
+  behind the panel, the panes and the status row.
+- **Panel** (`sidebar.rs`): straight on the window, with no card, shadow or
+  lines, the full height of the window and inset `window_inset`. Its hover
+  and selection fills, and the status row's, are the text colour at `wash`
+  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
+  screen and on Linux), the workspace block (icon tile, name, tab count and
+  profile, the collapse button; Command-K opens Jump under it), the tab list
+  with pinned tabs above a faint pin and **+**, the agents and connections
+  sections (when the active workspace's profile has them) and the workspace
+  switcher strip (`slot_row`) with Settings. Its right edge drags
+  to resize.
+- **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
+  controls end), kept as `sidebar_collapsed` in the settings file: the
+  workspace tile, the expand button, tab numbers with a pin where the pinned
+  ones end and **+**, the agents that need you or work and `+N` others,
+  Connections, and the switcher as a column. Naming a workspace or tab shows
+  the whole panel until the name is done.
 - **Content** (`frame.rs`, `pane_cards.rs`): panes as rounded cards on the
-  window's `ground`, separated by `pane_gap`, which is also the resize handle.
+  window, separated by `pane_gap`, which is also the resize handle.
   The focused card has a `focus` border and a `focus_halo` glow; the others
-  have an `edge` border and their content dimmed to `pane_dim`. A pane whose
+  have no outline and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
 - **Pane header**: what runs there and where; for an agent, at the right, the
   pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
-  whether it starts sandboxed. Settings can
-  show it always, only on hover (overlaid), or never.
-- **Status row** (`status.rs`): breadcrumb on the left, then the profile's
-  presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+  whether it starts sandboxed. Settings offers **Always**, **On hover**
+  (overlaid) and **Off**.
+- **Status row** (`status.rs`): under the panes only, with no fill or line.
+  On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Do not disturb) that opens a picker of the three with a
-  line on each; the current mode's keys as keycaps in the centre, the agents
-  toggle and the saved state on the right.
+  line on each, and background runs; the current mode's keys as keycaps in the
+  centre, which give way whole, the last first; the agents toggle and the saved
+  state on the right.
   A failed save shows its error with Retry saving and Discard.
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.
@@ -118,15 +128,16 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | Component | Anatomy and states |
 | --- | --- |
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
-| `section` | Uppercase label with an optional trailing control |
+| `nav_row`, `nav_icon_button` | A row standing on the window, `wash` on hover and `wash_strong` when selected; a square button washed on hover, `wash_strong` inside the workspace block, which is itself washed on hover |
+| `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border), `Danger` (attention text) |
+| `button` | `Primary` (accent fill), `Secondary` (field with border), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
 | `dot` | Small filled mark: needs you on tabs and slots, the saved light |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
-| `menu`, `menu_item`, `menu_heading`, `menu_rule` | Popover frame on `field` with shadow; item with mark slot, label and key; uppercase heading; rule |
-| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Unknown or stale: dashed `muted` ring with "?" |
+| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips use the lifted page with a `line` edge and shadow. A subject header pairs the name with its state or ID. Only section labels use uppercase. Items align the mark, label and key. |
+| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?" |
 | `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
@@ -139,14 +150,13 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
-| `prompt_frame` | The new-pane chooser's prompt: `prompt` high on `field`, the `accent` border with the focus halo, `radius.pane`. It holds an accent mono `›`, the group being searched as a `tag`, the mono field whose hint ends in an ellipsis when it does not fit, and a keycap with what Enter does, only while a row is chosen |
 | `choice_tile`, `choice_label`, `choice_description`, `choice_peek_slot` | A chooser row's parts: a `choice_tile` square with a mono glyph on `selected` (the accent tint on the chosen row, the attention tint when it waits on the person); the label in `row_selected`, one line and at most three fifths of the row, with the letters that answer the prompt in `accent_text` (where the search ranks them: the label's start, a word's start, or anywhere; none when only its group or author answers); the description in `meta`, which takes the room left and gives way first; and the room at the row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent, kept empty on other rows so their keys line up |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
-| `filter_frame`, `choice_frame`, `choice_key`, `hint_bar` | A list's filter; the chooser's selectable row with its ring and its number key; and the centred row of keys under the chooser, where the key that acts on the chosen row is in the accent, and the closing note gives way first in a narrow pane |
+| `filter_frame`, `choice_frame`, `choice_key`, `hint_row` | A list's filter; the chooser's selectable row with its ring and its number key; and the row of keys at the foot of the finder's card, where the key that acts on the chosen row is in the accent and what Escape does stands at the far end |
 | `view_header`, `back_button`, `pill`, `info_card` | A view's 28 px header; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip`, `note_footer` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`chip` in Plans, `decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge; a view's bottom row with a note on the left and a mono note, such as the matching command, on the right |
-| `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a signed-out browser or a group with members waiting, `Done` for one that is settled, such as a signed-in browser |
+| `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a group with members waiting, `Done` for one that is settled, such as a grant active in the agent's launch |
 | `grouped_page`, `group_title` (`group_heading` over elements), `group_label`, `group_card`, `group_row`, `group_note` | How a view lays out a list people browse: a padded page with a centred column no wider than `grouped_width`; a major section's title (`group_title` text) and one line saying what it holds; a subgroup's label, which may be a `tag`; rows on a rounded `panel` card, one line each, `group_row` tall, separated by hairlines, with a name, meta on the right and a chevron; a quiet line for what a section does not list |
 | `grouped_header`, `grouped_strip` | A grouped view's header, and any row over or under its page (a summary, a toolbar, a notice, the footer), on the page's column: the header's leading glyph and the row's first and last things stand on the column's two edges at every pane width, while the row's ground, rule and cursor still cross the pane |
 | `number_tile` | A round tile with a position, such as a policy's place in a brief |
@@ -155,15 +165,27 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `step_dot` with `Step` | Where a direction, work item or step stands, `plan_dot` wide: an `ok` check on a soft `ok` fill done, the turning arc around an `accent` dot while its agent works on it now, a still `accent` ring around that dot while it is the current one and its agent is not running (`Step::Current`), a `muted` ring next, a dashed ring in outline, `!` on `attention` while it waits on you, two `info` bars while it waits on other work, a dash dropped. Always beside its state in words |
 | `views::plan_tree` (`toolbar`, `fleet`, `agent`, `legend`) | Plans: a second row with the way out, the path (All agents › agent › direction › work) and the zoom (Fleet, Direction, Work, Steps); the fleet's agent cards at least `plan_card` wide while the pane allows, each with its direction, a strip of its work's states, what is on now, what waits and what is next, and dependency tags (`attention` for a decision, `info` with the other item's state for another agent's work); **Between agents**; an agent's plan, one direction opened into its work and one work item into its steps; the legend of marks with "In order, not on a calendar" |
 | `action`, `revision_stepper`, `revision_step` | A reader bar's icon-and-label action, such as Copy values; the revision being read between older and newer arrows, `latest` marked |
-| `conversation_pill`, `conversation_avatar`, `conversation_panel`, `conversation_card`, `conversation_header`, `thread_divider`, `thread_event`, `thread_pill`, `thread_alert`, `message_sent`, `message_reply`, `message_reference`, `message_meta`, `message_action`, `anchor`, `composer`, `composer_reference`, `composer_choice`, `send_button`, `sending_spinner` | The one conversation beside every reader. Closed: a `conversation_pill` at the end of the reader's toolbar or header, taking none of the reader's width and covering none of its controls, with the agent's `conversation_avatar` (its initial on a tint from its name) and name, then an accent count of new replies or the agent's symbol while it works or needs you; Open: a `card`-cornered card inset from the reader, at least `conversation_width` wide, with the agent atop it and a button that minimizes it; the thread (a centred day; an accent **new** divider; a `thread_pill` holding a `thread_event` line for a published revision; the person's messages on the right in a `bubble` on `selected` with an `icon_button` tail and what they refer to atop them, cut after six lines with **Show more**, any images they carry as thumbnails above the text that open full size over the window on a `ground` veil; an agent's reply as plain text across the card, named when it is not the agent the conversation is with; a dashed `attention` outline for a message not sent; under each message its state, or its time and **Copy** (a check once copied) while the pointer is over it, always under the latest reply); a `thread_alert` when Backbone stops answering; and the message box (chips to choose who to ask when nobody is responsible, scrolling past `chooser_height`; a `composer_reference` for what the message refers to; thumbnails of the images added, each with a button that removes it; the field; in a Document's conversation an `icon_button` that adds images; `send_button`, in the accent once there is something to send; a focus ring in the accent). Messages are Markdown, drawn by the reader's renderer with headings near the text's size |
+| `conversation_toggle`, `conversation_avatar`, `conversation_panel`, `conversation_card`, `conversation_header`, `thread_divider`, `thread_event`, `thread_pill`, `thread_alert`, `message_sent`, `message_reply`, `message_reference`, `message_meta`, `message_action`, `anchor`, `composer`, `composer_reference`, `composer_choice`, `send_button`, `sending_spinner` | The one conversation beside every reader. A `conversation_toggle` at the end of the reader's toolbar or header opens and closes it, taking none of the reader's width and covering none of its controls: the word **Chat**, then an accent mono count of new replies or the agent's symbol while it works or needs you, on `selected` with neither while open; Open: a `card`-cornered card lifted over the reader's right side (`field` with a `line_strong` edge and the popover shadow), at least `conversation_width` wide, headed **Chat**, the agent's name and what it is about, and a button that minimizes it; the thread (a centred day; an accent **new** divider; a `thread_pill` holding a `thread_event` line for a published revision; the person's messages on the right in a `bubble` on `selected` with an `icon_button` tail and what they refer to atop them, cut after six lines with **Show more**, any images they carry as thumbnails above the text that open full size over the window on a `ground` veil; an agent's reply as plain text across the card, named when it is not the agent the conversation is with; a dashed `attention` outline for a message not sent; under each message its state, or its time and **Copy** (a check once copied) while the pointer is over it, always under the latest reply); a `thread_alert` when Backbone stops answering; and the message box (chips to choose who to ask when nobody is responsible, scrolling past `chooser_height`; a muted `composer_reference` line, **About** what the message refers to; thumbnails of the images added, each with a button that removes it; the field; in a Document's conversation an `icon_button` that adds images; `send_button`, a round button in the accent once there is something to send; the box recessed on `panel`, with a focus ring in the accent). Messages are Markdown, drawn by the reader's renderer with headings near the text's size |
 | `tag_card` | A tag on the left (`tag_card_label` wide) with how many agents carry it; labelled lines of mono names on the right (agents, skills, policies), a dash when empty; `panel` fill for `all` |
 
 ## Backbone views
 
 A pane can show a view instead of a terminal.
-An empty pane shows the new-pane chooser (`desktop/new_pane.rs`): one prompt
-over one list, with no modes and no buttons, on a centred column at most
-`prompt_column` wide. Without text the list is Open terminal and the tmux
+An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`):
+one prompt over one list, with no modes and no buttons, on a centred card at
+most `prompt_column` wide, `finder_top` below the pane's top (room a short pane
+takes back first). The card is lifted as a quick view is: in a dark theme the lifted
+`surface` with a hairline `line` edge; in a light theme `field` with a
+hairline `line_strong` edge,
+`radius.popover` and the popover shadow; its prompt row is ruled off from the
+list, and its `hint_row` ends with what Escape does. A `meta` caption under the
+card says when anything is made. A new tab or pane is a draft until something
+is chosen (`desktop/draft.rs`): its pane has a dashed `line_strong` edge, no
+fill and the header **New tab** or **New pane**, Open terminal says it starts in
+the launch directory for a tab, and the panel's tab list ends with a dashed
+**New tab** row noting `choosing`, with no other tab selected. A workspace
+without tabs shows "<name> has no tabs" in `empty_title` and a `body` line
+above its first tab's card. Without text the list is Open terminal and the tmux
 sessions; in a workspace with a verified profile connection it is Open
 terminal, the five workspace views, the agents that need the person or work
 (in the tree's order) and three of the others (first any the tree lifts for
@@ -207,13 +229,20 @@ Views follow five rules:
   document's place in that list, **Copy Markdown**, a summary `info_card` and
   the rendered text. Esc goes back; `[` and `]` move through the list.
 - **One agent's things live in the agent view.** Its Skills, Policies and
-  Usage are sections of the Agent view. The team-wide Skills, Policies and
-  Tags views never name agents in their rows; they say how a thing is
-  delivered (layer, tag, `all`) and how many agents that reaches.
-- **Read only, except where acting is the view's job.** Views only read;
-  nothing approves, tags, edits or starts anything. Connections and Access
-  are the exceptions: they send the person's own decision to Backbone and
-  show what Backbone returns, a refusal and its reason included.
+  Usage are sections of the Agent view. The team-wide Skills and Policies
+  views never name agents in their rows; they say how a thing is delivered
+  (layer, tag, `all`) and how many agents that reaches. A tag's card in Tags
+  lists the agents that carry it, except `all`, which every agent carries.
+- **Read only, except where acting is the view's job.** Views only read unless
+  acting is their job: Waiting on You submits answers; reader conversations and
+  Sheets feedback send messages; Team, Tags carrier rows and the Agent card
+  start, resume, restart and stop agents, and the Agent card also removes them;
+  Skills and Documents add the person's own skill folder or HTML file;
+  Documents and Sheets share a revision with a connected profile; Connections
+  and Access apply the person's own decisions to Backbone. Each shows what
+  Backbone returns, a refusal and its reason included. Pinning and archiving
+  Documents, Sheets and Responses is kept on this computer and changes nothing
+  in Backbone.
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.
@@ -221,9 +250,9 @@ Views follow five rules:
   `coordinator` first and the others beneath it.
 
 Agent states always pair a shape with a colour, so they read without colour.
-Backbone's states use four visual categories (`AgentState::from_runtime`):
+Backbone's states use five visual categories (`AgentState::from_runtime`):
 attention (`waiting_for_human`, `blocked`), active (`busy`, `starting`), idle
-(`idle`, `running`) and unknown. Labels preserve the difference between
+(`idle`, `running`), offline (`offline`) and unknown. Labels preserve the difference between
 blocked and waiting, and between starting and working. The active arc rotates,
 a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
@@ -282,52 +311,51 @@ the first screen's title and line appear in their place, its body following.
 `desktop/onboarding/scene.rs` holds the face's keyframes, which are the
 website's (five seconds, `cubic-bezier(.45, 0, .2, 1)`, the bob in
 `ease-in-out`), and the scene around them, both pure functions of time. The
-tile is a gradient div; the closing eye and the mouth are stroked paths on a
-canvas, with round ends drawn as dots; the open eye is a quad with a glow.
+tile is a gradient div; the closing eye and the mouth are strokes drawn on a
+canvas as rows of round dots; the open eye is a quad with a glow.
 `[motion]` places it (`scene_ms`, `scene_face_ms`, `scene_words_ms`,
-`scene_handoff_ms`, `scene_settle_ms`), and a test checks that its last frame
-is `packaging/icon/agent-interface.svg`.
+`scene_handoff_ms`, `scene_settle_ms`), and its last frame matches
+`packaging/icon/agent-interface.svg`.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
-handoff. Interface size stays available at the bottom right throughout first
-run.
+handoff. Replay the opening appears at the bottom left of the first Terms
+screen after the scene finishes. Interface size stays at the bottom right.
 
 ## First-run screens
 
-Every first-run and New profile screen is one shape, built once as
-`components::setup_stage(mark, title, line, body)`: `ground` fills the window,
-and a `setup_column` (420) wide column is centred, its top at
-`max(titlebar + s12, (window height − setup_stage) / 2)`, so the mark, title
-and line never move between screens. The mark is the app face at rest at
-`setup_mark` (48); the title is `scene_title` in `text`, `s16` under it; the
-line is `scene_line` in `muted`, `s6` under that, two lines at most; the body
-starts `s24` lower. Screens cross-fade their words and body over `step_ms`.
+First run and New profile share `components::setup_stage`. A column up to
+`setup_column` (460) wide sits on the window gradient. Its top is
+`max(titlebar + s12, (window height − setup_stage) / 2)`. The face rests at
+`setup_mark` (56) above a `setup_title` (22) and a muted `scene_line` (14).
+The subtitle reserves two lines to keep the card in place as the words
+change. Short windows scroll the entire column.
 
-Fields are `setup_field`: `setup_control` (36) tall, `field` with a
-`line_strong` border, `accent` while focused. The name field leads with a
-neutral `profile_mark` showing the first letter as it is typed; the orchestrator's
-leads with the `bot` icon in `muted`. Labels are `meta` in `muted`, `s6` above
-their control, groups `s16` apart. The main button is `setup_button`: the
-column's width, `setup_control` tall, `s20` above; off it stays legible in
-`field` and `muted`, busy it turns an arc. Quiet actions are `text_action`:
-`meta` in `muted`, `text` with a `hover` fill under the pointer, `s12` under
-the button at the column's ends.
+The raised card has 20 px of padding. Terms groups its three points in a
+recessed well. Fields and the primary button are `setup_control` (36) tall.
+The profile field shows its initial and the orchestrator field shows a bot.
+Change opens the Git name and email fields. Runs in shows two tools per row
+with a checked circle and accent border on the selection. More options sits
+above Start and expands in place.
 
-Name shows "Git commits as" the name and email on one `meta` line, the name in
-`text`, with Change at its end; Change, or a computer with no Git name, opens
-two fields. The orchestrator shows its Name, "Runs in" with `tool_card`s two to a row
-(`s8` apart; selected takes `accent_soft` and the `focus` ring; the state line
-is `meta`, with a trailing Install or Update), then Start, and More options
-opens one `panel` group with folder, instructions, model, hooks, greeting and orchestrator.
+A divider separates the footer from the form. The first-run footer tracks
+Terms, Profile and Orchestrator with checks for completed steps, an accent
+ring and dot for the current step and empty rings for later steps. The
+opposite end holds Quit or Skip for now. New profile tracks just Profile
+and Orchestrator with Cancel or Skip for now.
+
 Errors are `meta` in `attention_text` under the button. When something needs
-the person, the same shape holds one button: "Install tmux to continue", or
+the person, the same shape holds the screen for it: under "Install tmux to
+continue" (or Git, or both) one button, Install tmux (Try again after a
+failed install), with Check again and, where terminals still work, Continue
+with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
 whose reason is `meta` in the mono font on `field`. Without Agent Backbone,
 "Agent Backbone isn't installed" has Continue with terminals as its button and
 Check again as a text action.
 
-When the orchestrator's pane opens, the stage fades over `reveal_ms` and the
-navigation panel eases in from 24 px to the left. New profile, from the menu,
+When the orchestrator's pane opens, the card expands toward the focused pane
+as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px
+to the left. New profile, from the menu,
 shows the same screens across the content area.
 
 ## Interaction patterns
@@ -342,12 +370,15 @@ shows the same screens across the content area.
   saved when the drag ends.
 - Settings (Command-comma or the switcher's sliders) apply at once to every
   window and are saved in `~/.config/agent-interface/settings.toml`.
+  The page list and grouped cards use the panel colour on the lifted surface.
+  A rule separates the page title from its scrolling content. Appearance shows
+  up to five miniature windows per row, grouped by the resolved theme type.
 
 ## Icons
 
 A curated subset of [Lucide](https://lucide.dev) 0.460.0 (ISC licence,
 `crates/app/assets/icons/LICENSE-lucide`), plus this project's `agent-arc`,
-`agent-play`, `step-check` and `arrow-head` shapes. To add one, copy its SVG from the same Lucide release into
+`agent-play` and `step-check` shapes. To add one, copy its SVG from the same Lucide release into
 `crates/app/assets/icons/` and add its name to `icons!` in `desktop/icons.rs`
 (and to `WORKSPACE` if workspaces may choose it).
 

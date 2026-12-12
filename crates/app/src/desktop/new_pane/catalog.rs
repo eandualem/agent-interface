@@ -406,7 +406,7 @@ pub(super) enum Opens {
     View(ViewKind),
     /// A section of the workspace pane that is not one of its tabs.
     Section(Section),
-    /// The settings window.
+    /// Settings.
     Settings,
 }
 
@@ -464,7 +464,7 @@ pub(super) const VIEWS: [ViewChoice; 10] = [
     ViewChoice {
         glyph: "⚷",
         label: "Access",
-        description: "Sandboxing, what each agent may reach, requests and browsers",
+        description: "Sandboxing, what each agent may reach, and browsers",
         opens: Opens::View(ViewKind::Access),
         monitoring: false,
     },

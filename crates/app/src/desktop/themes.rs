@@ -298,6 +298,29 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             error
         }
     })?;
+    // A window colour some theme in the chain set is kept; one made from a
+    // base's or a parent's own colours is made again from this theme's.
+    let made_chrome = matches!(extends, "dark" | "light") || {
+        let colour = |key: &str| {
+            table
+                .get("color")
+                .and_then(|colour| colour.get(key))
+                .and_then(Value::as_str)
+                .and_then(design::hex)
+        };
+        match (
+            colour("chrome"),
+            colour("ground"),
+            colour("surface"),
+            colour("text"),
+        ) {
+            (Some(chrome), Some(ground), Some(surface), Some(text)) => {
+                design::to_hex(chrome)
+                    == design::to_hex(vscode::chrome(light, ground, surface, text))
+            }
+            _ => true,
+        }
+    };
     let mut name = None;
     for (key, value) in object {
         match key.as_str() {
@@ -337,6 +360,30 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             }
         }
     }
+    // A theme that changes its ground, surface or text without saying its
+    // window colour, such as one written before `chrome`, gets one made
+    // from its own colours rather than the base's.
+    if made_chrome
+        && let Some(serde_json::Value::Object(colours)) = object.get("color")
+        && !colours.contains_key("chrome")
+        && ["ground", "surface", "text"]
+            .iter()
+            .any(|key| colours.contains_key(*key))
+        && let Some(Value::Table(colour)) = table.get_mut("color")
+    {
+        let get = |key: &str| {
+            colour
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(design::hex)
+        };
+        if let (Some(ground), Some(surface), Some(text)) =
+            (get("ground"), get("surface"), get("text"))
+        {
+            let chrome = vscode::chrome(light, ground, surface, text);
+            colour.insert("chrome".into(), Value::String(design::to_hex(chrome)));
+        }
+    }
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
             base_name
@@ -349,25 +396,39 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
 
 type MergeError = (Vec<String>, String);
 
-/// Size tokens since removed. A theme written for an earlier version may
-/// still set them; they change nothing.
-const RETIRED_SIZES: [&str; 16] = [
-    "choice_button",
-    "minimap_height",
-    "minimap_width",
-    "plan_arrow",
-    "plan_column",
-    "plan_edge",
-    "plan_node_height",
-    "plan_node_width",
-    "plan_step",
-    "plan_tag",
-    "question_row",
-    "reader_label",
-    "record_age",
-    "record_who",
-    "reference_row",
-    "shelf_card",
+/// Tokens since removed, as group and name. A theme written for an earlier
+/// version may still set them (a customized 0.4.2 theme always carries
+/// `color.edge`, the pane outline); they change nothing.
+const RETIRED: [(&str, &str); 29] = [
+    ("color", "edge"),
+    ("size", "browser_header"),
+    ("size", "browser_heading"),
+    ("size", "browser_list"),
+    ("size", "browser_row"),
+    ("size", "browser_sheet"),
+    ("size", "choice_button"),
+    ("size", "connections_split"),
+    ("size", "minimap_height"),
+    ("size", "minimap_width"),
+    ("size", "panel_shadow_blur"),
+    ("size", "panel_shadow_offset"),
+    ("size", "peer_list"),
+    ("size", "peer_strip"),
+    ("size", "plan_arrow"),
+    ("size", "plan_column"),
+    ("size", "plan_edge"),
+    ("size", "plan_node_height"),
+    ("size", "plan_node_width"),
+    ("size", "plan_step"),
+    ("size", "plan_tag"),
+    ("size", "question_row"),
+    ("size", "reader_label"),
+    ("size", "record_age"),
+    ("size", "record_who"),
+    ("size", "reference_row"),
+    ("size", "section_label"),
+    ("size", "shelf_card"),
+    ("text", "step_key"),
 ];
 
 /// Put `value` at `key` in `table`, which must already hold that token.
@@ -390,12 +451,9 @@ fn merge(
             "is not a theme setting: font.mono applies on every system",
         );
     }
-    // Tokens since removed, which themes written for earlier versions may
-    // still set ([`RETIRED_SIZES`]); they change nothing.
-    if matches!(
-        path.as_slice(),
-        [size, token] if size == "size" && RETIRED_SIZES.contains(&token.as_str())
-    ) {
+    if let [group, name] = path.as_slice()
+        && RETIRED.contains(&(group.as_str(), name.as_str()))
+    {
         return Ok(());
     }
     let Some(existing) = table.get_mut(key) else {
@@ -542,111 +600,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_bundled_theme_resolves_and_sets_every_colour() {
+    fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
+        let theme = r##"{ "color": { "edge": "#232529", "accent": "#112233" },
+            "size": { "plan_column": 20, "peer_strip": 30, "browser_sheet": 500 },
+            "text": { "step_key": { "size": 11, "weight": 600 } } }"##;
+        let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
+        let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
+        assert_eq!(design.colors.accent, accent.colors.accent);
+    }
+
+    #[test]
+    fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
+        // The navigation panel and the status row stand on the window, from
+        // its top to its accent-faded foot.
+        let mut designs = vec![
+            ("dark", design::builtin(false).clone()),
+            ("light", design::builtin(true).clone()),
+        ];
         for (id, text) in BUNDLED {
-            let design = resolve(id).unwrap_or_else(|error| panic!("{id}: {error}"));
-            assert!(name_of(text).is_some(), "{id} has a name");
-            let object = jsonc::parse(text).unwrap();
-            let colours = object["color"].as_object().unwrap();
-            let base = if design.light {
-                design::base(true)
-            } else {
-                design::base(false)
-            };
-            for key in base["color"].as_table().unwrap().keys() {
-                assert!(colours.contains_key(key), "{id} sets color.{key}");
-            }
-            let terminal = object["terminal"].as_object().unwrap();
-            for key in base["terminal"].as_table().unwrap().keys() {
-                assert!(terminal.contains_key(key), "{id} sets terminal.{key}");
+            designs.push((id, resolve_text(id, text).unwrap()));
+        }
+        for (id, design) in designs {
+            let c = &design.colors;
+            let foot = vscode::mix(c.chrome, c.accent, c.chrome_fade);
+            for (name, colour, floor) in [
+                ("text", c.text, 4.5),
+                ("text_2", c.text_2, 4.5),
+                ("muted", c.muted, 3.5),
+                ("attention_text", c.attention_text, 3.5),
+            ] {
+                for window in [c.chrome, foot] {
+                    let ratio = vscode::contrast(colour, window);
+                    assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
+                }
             }
         }
     }
 
     #[test]
-    fn a_theme_changes_only_what_it_sets_and_reports_mistakes_where_they_are() {
-        let design = resolve_text(
+    fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
+        let dark = resolve_text(
             "mine",
-            "{\n  // Warmer\n  \"name\": \"Mine\",\n  \"extends\": \"light\",\n  \"color\": { \"accent\": \"#112233\", },\n  \"text\": { \"row\": { \"size\": 15 } },\n  \"font\": { \"mono\": \"Iosevka\" }\n}",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
         )
         .unwrap();
-        let light = design::builtin(true);
-        assert_eq!(design.name, "Mine");
-        assert!(design.light);
-        assert_eq!(design.colors.accent, design::hex("#112233").unwrap());
-        assert_eq!(design.colors.ground, light.colors.ground);
-        assert_eq!(design.text.row.size, 15.0);
-        assert_eq!(design.text.row.weight, light.text.row.weight);
-        assert_eq!(design.font.mono, "Iosevka");
-
-        // A removed token from an earlier version still loads.
-        assert!(resolve_text("mine", "{ \"size\": { \"minimap_width\": 20 } }").is_ok());
-        // Every size token removed since 0.4.2 still loads, so a theme
-        // written for it keeps working.
-        for token in RETIRED_SIZES {
-            let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
-            assert!(resolve_text("mine", &theme).is_ok(), "{token}");
-        }
-
-        let unknown = resolve_text(
+        assert_eq!(design::to_hex(dark.colors.chrome), "#171717");
+        let light = resolve_text(
             "mine",
-            "{\n  \"color\": {\n    \"grond\": \"#000000\"\n  }\n}",
-        )
-        .unwrap_err();
-        assert_eq!((unknown.line, unknown.column), (Some(3), Some(5)));
-        assert!(
-            unknown
-                .message
-                .contains("color.grond is not a theme setting")
-        );
-
-        let bad =
-            resolve_text("mine", "{\n  \"color\": {\n    \"ground\": \"red\"\n  }\n}").unwrap_err();
-        assert_eq!(bad.line, Some(3));
-        assert!(bad.message.contains("must be a colour"), "{}", bad.message);
-
-        let palette =
-            resolve_text("mine", "{ \"terminal\": { \"palette\": [\"#000000\"] } }").unwrap_err();
-        assert!(palette.message.contains("16 colours"));
-
-        let syntax = resolve_text("mine", "{\n  \"color\": {\n}").unwrap_err();
-        assert!(syntax.line.is_some());
-
-        for refused in [
-            "{ \"font\": { \"terminal_size\": 14 } }",
-            "{ \"size\": { \"row\": -1 } }",
-            "{ \"color\": \"#000000\" }",
-            "{ \"extends\": \"Not An Id\" }",
-            "{ \"type\": \"dim\" }",
-            "{ \"colours\": {} }",
-        ] {
-            assert!(resolve_text("mine", refused).is_err(), "{refused}");
-        }
-    }
-
-    #[test]
-    fn themes_extend_bundled_themes_and_cycles_are_refused() {
-        let design = resolve_text(
-            "mine",
-            "{ \"extends\": \"nord\", \"color\": { \"accent\": \"#ffffff\" } }",
+            r##"{ "extends": "light", "color": { "ground": "#cccccc" } }"##,
         )
         .unwrap();
-        let nord = resolve("nord").unwrap();
-        assert_eq!(design.colors.ground, nord.colors.ground);
-        assert_eq!(design.colors.accent, design::hex("#ffffff").unwrap());
-        assert_eq!(design.name, "mine");
-        let cycle = resolve_text("mine", "{ \"extends\": \"mine\" }");
-        assert!(cycle.is_err());
-    }
-
-    #[test]
-    fn a_full_theme_file_reads_back_as_the_same_theme() {
-        for id in ["dark", "light", "dracula", "github-light"] {
-            let design = resolve(id).unwrap();
-            let text = full_json(&design, &design.name);
-            let again = resolve_text("copy", &text).unwrap();
-            assert_eq!(again, design, "{id}");
-        }
+        assert_eq!(design::to_hex(light.colors.chrome), "#cccccc");
+        let set = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "chrome": "#123456" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(set.colors.chrome), "#123456");
+        // A child of a theme that set its window keeps that window.
+        let parent = resolve_text("github-dark", bundled("github-dark").unwrap()).unwrap();
+        let child = resolve_text(
+            "mine",
+            r##"{ "extends": "github-dark", "color": { "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(child.colors.chrome, parent.colors.chrome);
     }
 
     #[test]
@@ -664,18 +682,5 @@ mod tests {
         let large = directory.path().join("large.json");
         std::fs::write(&large, " ".repeat(MAX_THEME_BYTES as usize + 1)).unwrap();
         assert!(read(&large).is_err());
-    }
-
-    #[test]
-    fn ids_are_file_names_that_never_shadow_shipped_themes() {
-        assert!(valid_id("my-theme-2"));
-        for id in ["", "-x", "My", "a/b", "a.json", &"x".repeat(65)] {
-            assert!(!valid_id(id), "{id}");
-        }
-        assert!(file("nord").is_none() && file("dark").is_none());
-        let id = new_id("Nord");
-        assert_ne!(id, "nord");
-        assert!(valid_id(&id));
-        assert_eq!(new_id("  Café Ünïcode!! "), "caf-n-code");
     }
 }

@@ -1,5 +1,5 @@
 use agent_interface_core::{
-    AgentSection, Attachment, Direction, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
+    AgentSection, Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
 };
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -122,7 +122,11 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         Some(value) => Some(
             value
                 .as_str()
-                .and_then(AgentSection::parse)
+                // Earlier versions had a Permissions section with nothing in it.
+                .and_then(|name| match name {
+                    "permissions" => Some(AgentSection::Overview),
+                    name => AgentSection::parse(name),
+                })
                 .ok_or_else(|| format!("{at}.view_section: unknown section"))?,
         ),
     };
@@ -137,11 +141,19 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         kind = ViewKind::Agent;
         section = Some(AgentSection::Policies);
     }
+    // The feed a Workspace view was left on. One this version does not know,
+    // or on another kind, opens on Waiting on You rather than failing.
+    let feed = item
+        .get("view_feed")
+        .and_then(Value::as_str)
+        .and_then(Feed::parse)
+        .filter(|feed| kind == ViewKind::Reports && *feed != Feed::Waiting);
     let view = View {
         kind,
         agent,
         section,
         registration_id,
+        feed,
     };
     if !view.is_valid() {
         return Err(format!(
@@ -192,7 +204,16 @@ fn node(
         if socket.is_some() && session.is_none() {
             return Err(format!("{at}.source_socket: socket without an attachment"));
         }
-        let view = view(item, session.is_some() || empty, at)?;
+        // Earlier versions had a local Artifacts view; its pane opens on the
+        // chooser.
+        let retired = session.is_none()
+            && !empty
+            && item.get("view").and_then(Value::as_str) == Some("artifacts");
+        let view = if retired {
+            None
+        } else {
+            view(item, session.is_some() || empty, at)?
+        };
         // Previous schema-v2 readers show this extension as an empty chooser.
         // An occupied leaf written by an older reader takes precedence.
         let connections = empty && item.get("connections_pane") == Some(&Value::Bool(true));
@@ -201,7 +222,7 @@ fn node(
         } else {
             view
         };
-        let empty = empty && !connections;
+        let empty = (empty || retired) && !connections;
         let remote_profile = if socket.as_deref() == Some(REMOTE_SOURCE) {
             item.get("remote_profile")
                 .map(|value| {
@@ -255,6 +276,7 @@ fn node(
             "view_agent",
             "view_section",
             "view_registration_id",
+            "view_feed",
         ]
         .iter()
         .any(|key| item.contains_key(*key))

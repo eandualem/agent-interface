@@ -43,20 +43,15 @@ Partial scenario or fixture selections do not establish full recovery coverage.
 
 Component-level microbenchmarks for terminal screen extraction and key encoding
 (`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), bounded tmux
-command capture and cold attach (`perf_r2_load4_capture_limited`), streaming
-wrap handling, busy-neighbour input dispatch, and hidden-pane lifecycle
-(`perf_r2_load4_write_until_wrap`, `perf_r2_load4_busy_neighbour_input`,
-`perf_r2_load4_hidden_panes`, `perf_r2_load4_hidden_lifecycle`), plus Document
-decoding and reveal, tagged JSON and Git code figures, Browser reconciliation,
-live-roster diffing, run indexing, Access grouping, and local SSE cancellation
-are kept as ignored `perf_r2_*` unit tests so they run in release mode without
-opening a display window:
+command capture and cold attach (`perf_r2_load4_capture_limited`), Document
+decoding (`perf_r2_load2_doc_decode`), and local UDS transport and SSE
+cancellation (`perf_r2_load1_uds_transport`) are kept as ignored `perf_r2_*`
+unit tests so they run in release mode without opening a display window:
 
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-term --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-tmux --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
-LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 ```
 
 Run with `--test-threads=1` on a quiet machine and compare paired baseline and
@@ -186,8 +181,8 @@ URIs:
 ```
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
-the 4 MiB (4,194,304-byte) limit on a local artifact's UTF-8 HTML, inline images
-included; served Documents accept up to 32 MiB (33,554,432 bytes). Optional
+4 MiB (4,194,304 bytes) of UTF-8 HTML, inline images included; served Documents
+accept up to 32 MiB (33,554,432 bytes). Optional
 `--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-backbone-json="1">`
 blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
 tokenizer control. Use a different `--seed` for each Document that must differ.
@@ -207,8 +202,10 @@ while you drive and measure the app. It has three parts:
    to your account, as `stress launch` makes it; `stress guard` and
    `stress run` refuse any other.
 
-Build the app and the harness from the same commit, then start the
-supervisor and, once `guard-status.json` exists, the load:
+On macOS, build the app and the harness from the same commit, then start the
+supervisor (`stress launch`, which opens the app through Launch Services) and,
+once `guard-status.json` exists, the load (on Linux, run `stress guard` and
+`stress run` directly for fixture-only work):
 
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
@@ -332,8 +329,7 @@ cursor the app has already followed. `cursor`, `metadata-shrink` and
 
 These replies come from a stand-in shaped on purpose. What Agent Backbone
 itself admits, such as its 50,000-cell and storage limits, is tested in its own
-repository. The bench's tests read every case through the app's own Sheets
-reader.
+repository.
 
 ### The guard
 

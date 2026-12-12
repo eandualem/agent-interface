@@ -6,7 +6,7 @@ fixtures: the replies of `GET /api/browsers` (`browsers.json`),
 (`browser.json`) and `GET /api/browsers/{id}/sessions`
 (`browser-sessions.json`); the bodies of `POST /api/browsers`
 (`browser-create.json`), `.../save` (`browser-save.json`) and
-`PUT .../policies` (`browser-policies.json`); the push stream's
-`browser.changed` event (`browser-changed*.json`); a grant naming a browser
-(`agent-grant-browser.json`) and an agent's request for one
-(`access-request-browser.json`). Names are examples.
+`PUT .../policies` (`browser-policies.json`) with its refusal once the
+policies changed since (`error-browser-policies-stale.json`); the push stream's
+`browser.changed` event (`browser-changed*.json`); and a grant naming a
+browser (`agent-grant-browser.json`). Names are examples.

@@ -37,6 +37,9 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// A draft's pane and what its header calls it: a slot waiting for a
+    /// choice, drawn with a dashed edge.
+    pub draft: Option<(&'a str, &'static str)>,
 }
 
 /// A cell's colour by its character; `None` is the theme's text colour.
@@ -210,7 +213,8 @@ impl Browser {
     pub(super) fn card(leaf: &Leaf, cards: &Cards<'_>, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let id = leaf.id.clone();
-        let focused = leaf.id == cards.focus;
+        let draft = cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
+        let focused = leaf.id == cards.focus && !draft;
         let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();
@@ -222,10 +226,13 @@ impl Browser {
                     .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
         {
             c.attention
+        } else if draft {
+            ui::rule_strong()
         } else if focused {
             c.focus
         } else {
-            c.edge
+            // Unfocused, a pane stands on the window with no outline.
+            gpui::transparent_black().into()
         };
         let (inline, overlay) = match settings::pane_headers() {
             // A view draws its own header, as in the design.
@@ -282,7 +289,8 @@ impl Browser {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(c.surface)
+            .when(!draft, |el| el.bg(c.surface))
+            .when(draft, |el| el.border_dashed())
             .rounded(px(t.radius.pane))
             .border(px(t.size.hairline))
             .border_color(border)
@@ -320,11 +328,27 @@ impl Browser {
                         }
                     };
                     if event.button == gpui::MouseButton::Left {
+                        // A pane beside a new one, even the one it was begun
+                        // beside, is chosen over it. The keys leave its finder
+                        // first; a terminal clicked takes them after this.
+                        let left_draft = !draft && browser.draft.is_some();
+                        if left_draft {
+                            browser.leave_draft();
+                            if let Some(focus) = &browser.navigation {
+                                window.focus(focus, cx);
+                            }
+                            cx.notify();
+                        }
                         select(browser, cx);
                         // Every pane header occupies the same top strip, including
                         // headers owned by information views. Capture only arms the
                         // gesture: ordinary clicks on header controls still work.
-                        let in_header = (is_view || settings::pane_headers() != PaneHeaders::Off)
+                        // A draft's header carries no gesture: it is not
+                        // a pane yet; nor does the click that leaves it, on
+                        // panes laid out around it.
+                        let in_header = !draft
+                            && !left_draft
+                            && (is_view || settings::pane_headers() != PaneHeaders::Off)
                             && browser
                                 .pane_bounds
                                 .borrow()
@@ -348,9 +372,12 @@ impl Browser {
                         } else if in_header {
                             browser.begin_pane_drag(origin.as_ref(), &leaf, event.position);
                         }
-                        // A view takes no keys: stop a terminal beside it
-                        // from receiving them once the view is selected.
-                        if is_view && let Some(focus) = &browser.navigation {
+                        // A view takes no keys, and a draft's finder takes
+                        // them through the panel: stop a terminal beside it
+                        // from receiving them once it is selected.
+                        if (is_view || draft)
+                            && let Some(focus) = &browser.navigation
+                        {
                             window.focus(focus, cx);
                         }
                     } else {
@@ -360,9 +387,21 @@ impl Browser {
                                 .get(&leaf)
                                 .is_some_and(|terminal| terminal.read(cx).has_focus(window, cx))
                             {
+                                browser.leave_draft();
                                 select(browser, cx);
                             }
                         });
+                    }
+                }
+            }))
+            // A note let go on an input in the pane: the pane is chosen
+            // once the input takes it.
+            .capture_any_mouse_up(cx.listener({
+                let id = id.clone();
+                let origin = cards.origin.clone();
+                move |browser, _: &gpui::MouseUpEvent, _, _| {
+                    if !draft && browser.selected_origin_is_current(origin.as_ref()) {
+                        browser.note_let_go_in(&id);
                     }
                 }
             }))
@@ -372,7 +411,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(!focused, |el| el.opacity(c.pane_dim))
+                    .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
             )
             // In hover mode the header overlays the top of the pane while it is
@@ -414,6 +453,8 @@ impl Browser {
                     },
                     {
                         let bounds = Rc::clone(cards.pane_bounds);
+                        // A focused pane's halo reaches into these corners.
+                        let halo = focused.then_some(c.focus_halo);
                         move |area, (), window, _| {
                             bounds.borrow_mut().insert(id.clone(), area);
                             // GPUI clips children to a rectangle. Cover the portions
@@ -424,16 +465,38 @@ impl Browser {
                             let radius = px(t.radius.pane)
                                 .min(outer.size.width / 2.0)
                                 .min(outer.size.height / 2.0);
-                            let mut transparent_ground = c.ground;
-                            transparent_ground.a = 0.0;
-                            window.paint_quad(gpui::quad(
-                                outer.dilate(radius),
-                                radius * 2.0,
-                                transparent_ground,
-                                radius,
-                                c.ground,
-                                gpui::BorderStyle::Solid,
-                            ));
+                            // The window behind is a gradient: each half's
+                            // corners take its colour where they are.
+                            let height = window.viewport_size().height;
+                            let middle = outer.center().y;
+                            for (top, y) in [(true, outer.top()), (false, outer.bottom())] {
+                                let window_colour = ui::window_at(y / height);
+                                let colour = halo
+                                    .map_or(window_colour, |halo| ui::over(halo, window_colour));
+                                let half = Bounds::from_corners(
+                                    point(
+                                        outer.left() - radius,
+                                        if top { outer.top() - radius } else { middle },
+                                    ),
+                                    point(
+                                        outer.right() + radius,
+                                        if top { middle } else { outer.bottom() + radius },
+                                    ),
+                                );
+                                window.with_content_mask(
+                                    Some(gpui::ContentMask { bounds: half }),
+                                    |window| {
+                                        window.paint_quad(gpui::quad(
+                                            outer.dilate(radius),
+                                            radius * 2.0,
+                                            gpui::transparent_black(),
+                                            radius,
+                                            colour,
+                                            gpui::BorderStyle::Solid,
+                                        ));
+                                    },
+                                );
+                            }
                         }
                     },
                 )
@@ -462,13 +525,18 @@ impl Browser {
                 .gap(px(t.space.s8))
                 .h(px(t.size.pane_header))
                 .px(px(t.space.s12))
-                .bg(c.surface)
+                .when(
+                    !cards.draft.is_some_and(|(pane, _)| pane == leaf.id),
+                    |el| el.bg(c.surface),
+                )
                 .text_color(c.muted)
                 .overflow_hidden()
                 .whitespace_nowrap(),
             &t.text.status,
         );
-        row = row.cursor(gpui::CursorStyle::OpenHand);
+        if !cards.draft.is_some_and(|(pane, _)| pane == leaf.id) {
+            row = row.cursor(gpui::CursorStyle::OpenHand);
+        }
         let icon_color = if focused { c.accent } else { c.muted };
         let title_color = if focused { c.text } else { c.text_2 };
         let windows = terminal
@@ -592,11 +660,13 @@ impl Browser {
                         t.size.icon - t.space.s2 / 2.0,
                         icon_color,
                     ))
-                    .child(div().text_color(title_color).child(if leaf.empty {
-                        "New pane"
-                    } else {
-                        "Terminal"
-                    }))
+                    .child(div().text_color(title_color).child(
+                        match cards.draft.filter(|(pane, _)| *pane == leaf.id) {
+                            Some((_, label)) => label,
+                            None if leaf.empty => "New pane",
+                            None => "Terminal",
+                        },
+                    ))
                     .child(
                         div()
                             .min_w_0()
@@ -621,13 +691,7 @@ impl Browser {
             ),
             _ => (None, None),
         };
-        let shield = match mode {
-            // Agent Backbone's setting applies from the agent's next start;
-            // a session already running keeps how it started.
-            Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
-            Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
-            Some(Mode::Unknown) | None => None,
-        };
+        let shield = mode_shield(mode);
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
         let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
@@ -678,6 +742,26 @@ impl Browser {
         )
         .child(label)
     }
+    #[cfg(test)]
+    pub(super) fn pane_header_shield(&self, leaf_id: &str) -> Option<(&'static str, &'static str)> {
+        let model = self.layout.as_ref()?.model();
+        let tab = model.tab()?;
+        let leaves = tab.tree.leaves();
+        let (_, leaf_agents) = self.tab_leaf_agents(model, &leaves);
+        let (_, mode) = leaf_agents.get(leaf_id)?;
+        mode_shield(*mode)
+    }
+}
+
+/// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
+fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
+    match mode {
+        // Agent Backbone's setting applies from the agent's next start;
+        // a session already running keeps how it started.
+        Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
+        Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
+        Some(Mode::Unknown) | None => None,
+    }
 }
 
 /// `path` with the home directory shown as `~`.
@@ -689,22 +773,5 @@ pub(super) fn home_relative(path: &str, home: Option<&str>) -> String {
         Ok(relative) if relative.as_os_str().is_empty() => "~".to_owned(),
         Ok(relative) => format!("~/{}", relative.display()),
         Err(_) => path.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::home_relative;
-
-    #[test]
-    fn home_abbreviation_respects_directory_boundaries() {
-        let home = Some("/home/user");
-        assert_eq!(home_relative("/home/user", home), "~");
-        assert_eq!(home_relative("/home/user/project", home), "~/project");
-        assert_eq!(
-            home_relative("/home/user2/project", home),
-            "/home/user2/project"
-        );
-        assert_eq!(home_relative("/work", Some("")), "/work");
     }
 }

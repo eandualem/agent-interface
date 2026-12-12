@@ -260,6 +260,9 @@ pub(super) struct NameField {
     line_height: Pixels,
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
+    /// The caret, length and size a multiline field's lines last scrolled
+    /// to: the wheel scrolls them freely until one changes.
+    followed: Option<(usize, usize, gpui::Size<Pixels>)>,
     dragging: bool,
     cancel_on_blur: bool,
     read_only: bool,
@@ -270,6 +273,8 @@ pub(super) struct NameField {
     /// The height a multiline field is drawn at instead of a composer's; its
     /// lines scroll to the caret within it.
     height: Option<f32>,
+    /// A multiline field that takes the height its parent gives it.
+    fills: bool,
     _blur: Subscription,
 }
 
@@ -298,14 +303,23 @@ impl NameField {
             line_height: px(20.),
             bounds: None,
             scroll: px(0.),
+            followed: None,
             dragging: false,
             cancel_on_blur: true,
             read_only: false,
             bare: false,
             takes_images: false,
             height: None,
+            fills: false,
             _blur: blur,
         }
+    }
+
+    /// A focused inline rename with a frame supplied by its row.
+    pub fn inline(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(value, window, cx);
+        field.bare = true;
+        field
     }
 
     pub fn search(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -365,10 +379,23 @@ impl NameField {
         field
     }
 
+    /// Make the field multiline, where Enter starts a new line, or one line,
+    /// where Enter sends: for a field that serves a one-line form and a note.
+    pub fn set_multiline(&mut self, multiline: bool, cx: &mut Context<Self>) {
+        self.text.feedback = multiline;
+        cx.notify();
+    }
+
     /// The same multiline field drawn `height` tall, such as one line inside
     /// a caller's one-line frame.
     pub fn with_height(mut self, height: f32) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// The same multiline field taking all the height its parent gives it.
+    pub fn filling(mut self) -> Self {
+        self.fills = true;
         self
     }
 
@@ -386,8 +413,68 @@ impl NameField {
         self.text.anchor = text.len();
         self.text.cursor = text.len();
         self.text.marked = None;
+        // Another text: its caret is followed even at the same length.
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
+    }
+
+    /// Put `text` where the caret is, over what is selected, as a paste does.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.text.replace(None, text, false);
+        // Shown at the caret even when the length came out the same.
+        self.followed = None;
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
+        cx.notify();
+    }
+
+    /// Put `with` in place of the first `text` in the field, the caret and
+    /// any text being composed kept where they were around it, and announce
+    /// it; whether `text` was there.
+    pub fn replace_first(&mut self, text: &str, with: &str, cx: &mut Context<Self>) -> bool {
+        let Some(start) = self.text.value.find(text).filter(|_| !text.is_empty()) else {
+            return false;
+        };
+        let end = start + text.len();
+        let at = |offset: usize| match offset {
+            offset if offset >= end => offset - text.len() + with.len(),
+            offset if offset > start => start + with.len(),
+            offset => offset,
+        };
+        self.text.value.replace_range(start..end, with);
+        self.text.anchor = at(self.text.anchor);
+        self.text.cursor = at(self.text.cursor);
+        self.text.marked = self
+            .text
+            .marked
+            .take()
+            .map(|marked| at(marked.start)..at(marked.end))
+            .filter(|marked| !marked.is_empty());
+        self.followed = None;
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
+        cx.notify();
+        true
+    }
+
+    /// The text a paste replaces: what is being composed, else the
+    /// selection.
+    pub fn selected(&self) -> &str {
+        &self.text.value[self.replaced()]
+    }
+
+    /// The character before where a paste goes.
+    pub fn before_caret(&self) -> Option<char> {
+        self.text.value[..self.replaced().start].chars().next_back()
+    }
+
+    fn replaced(&self) -> Range<usize> {
+        self.text
+            .marked
+            .clone()
+            .unwrap_or_else(|| self.text.selection())
     }
 
     /// Whether a paste of images goes to the owner instead of the text.
@@ -535,6 +622,8 @@ impl NameField {
         if self.text.value != before {
             cx.emit(NameEvent::Changed(self.text.value.clone()));
         }
+        // A key that moves the caret shows it, even where it already was.
+        self.followed = None;
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
@@ -627,6 +716,34 @@ impl NameField {
         wrapped_position(&self.feedback_lines, self.line_height, index)
     }
 
+    /// How tall a multiline field's lines are, as last laid out.
+    fn feedback_height(&self) -> Pixels {
+        self.feedback_lines
+            .iter()
+            .map(|line| line.size(self.line_height).height)
+            .fold(px(0.), |sum, height| sum + height)
+    }
+
+    /// The wheel scrolls a multiline field's lines that do not fit, with no
+    /// bar; one whose lines fit leaves it to what is around it.
+    fn scroll_wheel(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let most = self.feedback_height() - bounds.size.height;
+        if most <= px(0.) {
+            return;
+        }
+        let by = event.delta.pixel_delta(self.line_height).y;
+        let scroll = (self.scroll - by).clamp(px(0.), most);
+        // At its end, the wheel goes on to what is around it.
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
     fn paint_feedback(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -677,10 +794,17 @@ impl NameField {
         self.feedback_lines = lines.into_vec();
         self.feedback_text.clone_from(&self.text.value);
         let caret = self.feedback_position(self.text.cursor).unwrap_or_default();
+        let shown = (self.text.cursor, self.text.value.len(), bounds.size);
+        if self.followed != Some(shown) {
+            self.followed = Some(shown);
+            self.scroll = self
+                .scroll
+                .min(caret.y)
+                .max(caret.y + self.line_height - bounds.size.height);
+        }
         self.scroll = self
             .scroll
-            .min(caret.y)
-            .max(caret.y + self.line_height - bounds.size.height)
+            .min(self.feedback_height() - bounds.size.height)
             .max(px(0.));
         let mut origin = bounds.origin - point(px(0.), self.scroll);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
@@ -763,6 +887,8 @@ impl EntityInputHandler for NameField {
             return;
         }
         self.text.replace(range, text, false);
+        // What is typed is shown, even at the same caret and length.
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }
@@ -778,6 +904,7 @@ impl EntityInputHandler for NameField {
             return;
         }
         self.text.compose(range, text, selection);
+        self.followed = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }
@@ -833,14 +960,17 @@ impl Render for NameField {
         div()
             .w_full()
             .min_w_0()
-            .h(px(if feedback {
-                self.height
-                    .unwrap_or(super::design::tokens().size.composer_field)
-            } else if search || self.bare {
-                super::design::tokens().size.jump_field
-            } else {
-                super::design::tokens().size.row - super::design::tokens().space.s8
-            }))
+            .when(self.fills, |field| field.flex_1().min_h_0())
+            .when(!self.fills, |field| {
+                field.h(px(if feedback {
+                    self.height
+                        .unwrap_or(super::design::tokens().size.composer_field)
+                } else if search || self.bare {
+                    super::design::tokens().size.jump_field
+                } else {
+                    super::design::tokens().size.row - super::design::tokens().space.s8
+                }))
+            })
             .text_color(super::design::colors().text)
             // A message field sits bare inside the conversation's composer frame.
             .when(!feedback && !self.bare, |field| {
@@ -889,6 +1019,11 @@ impl Render for NameField {
                 }
             })
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .when(feedback, |field| {
+                field.on_scroll_wheel(
+                    cx.listener(|field, event, _, cx| field.scroll_wheel(event, cx)),
+                )
+            })
             .track_focus(&self.focus)
             .cursor_text()
             .on_key_down(cx.listener(Self::key))
@@ -952,152 +1087,30 @@ impl Render for NameField {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_images_or_image_files_are_pasted_as_images() {
-        use gpui::{ClipboardEntry, ExternalPaths, Image, ImageFormat};
-        let files = |names: &[&str]| ClipboardItem {
-            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
-                names.iter().map(std::path::PathBuf::from).collect(),
-            ))],
-        };
-        assert!(holds_images(&files(&["Shot.PNG", "photo.jpeg"])));
-        assert!(!holds_images(&files(&["Shot.png", "notes.txt"])));
-        // The decoder's own names, and HEIC to say it can't be sent; a
-        // format the app doesn't decode stays text.
-        assert!(holds_images(&files(&["old.jfif", "Photo.HEIC"])));
-        assert!(!holds_images(&files(&["layers.psd"])));
-        assert!(holds_images(&ClipboardItem {
-            entries: vec![ClipboardEntry::Image(Image::from_bytes(
-                ImageFormat::Png,
-                vec![1]
-            ))],
-        }));
-        assert!(!holds_images(&ClipboardItem::new_string("text".into())));
-    }
+    #[gpui::test]
+    fn the_wheel_scrolls_a_long_note_and_it_stays_scrolled(cx: &mut gpui::TestAppContext) {
+        let (field, vcx) =
+            cx.add_window_view(|window, cx| NameField::feedback(window, cx).with_height(100.));
+        field.update(vcx, |field, cx| field.set_value(&"line\n".repeat(40), cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let (end, bounds) = field.read_with(vcx, |field, _| (field.scroll, field.bounds.unwrap()));
+        assert!(end > px(0.), "the caret at the end is scrolled to");
 
-    #[test]
-    fn feedback_preserves_paragraphs_and_unicode_without_a_length_limit() {
-        let mut text = Text {
-            feedback: true,
-            ..Text::default()
-        };
-        let message = format!("{}\nSecond paragraph 👩‍💻", "Long feedback. ".repeat(20));
-        text.replace(None, &message, false);
-        assert_eq!(text.value, message);
-        assert_eq!(text.cursor, message.len());
-        // Feedback has no local length limit; Backbone answers for its own.
-        text.replace(None, &"x".repeat(20_000), false);
-        assert_eq!(text.value.chars().count(), message.chars().count() + 20_000);
-    }
-
-    #[test]
-    fn a_chat_message_sends_on_enter_and_breaks_lines_on_shift_enter() {
-        let command = if cfg!(target_os = "macos") {
-            gpui::Modifiers::command()
-        } else {
-            gpui::Modifiers::control()
-        };
-        let (plain, shift) = (gpui::Modifiers::none(), gpui::Modifiers::shift());
-        let chat = Text {
-            feedback: true,
-            chat: true,
-            ..Text::default()
-        };
-        assert_eq!(enter(&chat, plain), Some(Enter::Send));
-        assert_eq!(enter(&chat, shift), Some(Enter::Newline));
-        assert_eq!(enter(&chat, command), Some(Enter::Send));
-        // Other multiline text, such as a brief, keeps Enter for new lines.
-        let brief = Text {
-            feedback: true,
-            ..Text::default()
-        };
-        assert_eq!(enter(&brief, plain), Some(Enter::Newline));
-        assert_eq!(enter(&brief, command), Some(Enter::Send));
-        // A one-line field sends on plain Enter, and a chord no field uses passes on.
-        let line = Text::default();
-        assert_eq!(enter(&line, plain), Some(Enter::Send));
-        assert_eq!(enter(&line, shift), None);
-        assert_eq!(enter(&chat, gpui::Modifiers::alt()), None);
-    }
-
-    #[test]
-    fn the_accessible_run_reports_the_selection_in_characters() {
-        let text = Text {
-            value: "a😀\nb".into(),
-            anchor: 1,
-            cursor: 6,
-            ..Text::default()
-        };
-        let (run, anchor, caret) = text.accessible_run();
-        assert_eq!(run.value(), Some("a😀\nb"));
-        assert_eq!(run.character_lengths(), &[1, 4, 1, 1]);
-        assert_eq!((anchor, caret), (1, 3));
-    }
-
-    #[test]
-    fn insertion_snaps_to_the_end_of_a_joined_grapheme_except_during_composition() {
-        let mut text = Text {
-            value: "🇸".into(),
-            ..Text::default()
-        };
-        text.replace(None, "🇺", false);
-        assert_eq!(text.value, "🇺🇸");
-        assert_eq!(text.cursor, text.value.len());
-        text.anchor = text.boundary(false);
-        text.replace(None, "", false);
-        assert!(text.value.is_empty());
-
-        text.value = "🇸".into();
-        text.compose(None, "🇺", Some(2..2));
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(60.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let (scroll, cursor) = field.read_with(vcx, |field, _| (field.scroll, field.text.cursor));
         assert_eq!(
-            text.cursor, 4,
-            "IME offsets retain their exact insertion position"
+            scroll,
+            end - px(60.),
+            "the wheel did not scroll, or drawing undid it"
         );
-        text.replace(None, "🇺", false);
-        assert_eq!(text.cursor, 8);
-    }
-
-    #[test]
-    fn composition_selection_is_relative_to_inserted_text_in_utf16() {
-        let mut text = Text {
-            value: "prefixZ".into(),
-            anchor: 6,
-            cursor: 7,
-            marked: None,
-            ..Text::default()
-        };
-        text.compose(None, "😀語", Some(2..3));
-        assert_eq!(text.value, "prefix😀語");
-        assert_eq!(text.selection(), 10..13);
-        assert_eq!(text.utf16(text.selection()), 8..9);
-        text.compose(None, "日本", Some(1..1));
-        assert_eq!(text.value, "prefix日本");
-        assert_eq!(text.cursor, 9);
-        text.replace(None, "日", false);
-        assert_eq!(text.value, "prefix日");
-        assert_eq!(text.cursor, text.value.len());
-        assert!(text.marked.is_none());
-    }
-
-    #[test]
-    fn a_field_with_its_own_limit_takes_that_many_characters() {
-        let mut text = Text {
-            limit: Some(256),
-            ..Text::default()
-        };
-        text.replace(None, &"a".repeat(300), false);
-        assert_eq!(text.value, "", "an edit that doesn't fit is refused whole");
-        text.replace(None, "abc", false);
-        text.replace(None, &"a".repeat(300), false);
-        assert_eq!(text.value, "", "and leaves nothing earlier to submit");
-        text.replace(
-            None,
-            &format!("{}{}", " ".repeat(950), "c".repeat(120)),
-            false,
-        );
-        assert_eq!(text.value, "c".repeat(120));
-        text.replace(None, " ", false);
-        assert!(text.value.ends_with(' '), "a typed space stays");
+        assert_eq!(cursor, "line\n".len() * 40, "the wheel moved the caret");
     }
 
     #[test]
@@ -1139,5 +1152,169 @@ mod tests {
         text.cursor = text.value.len();
         text.replace(None, " Straße\u{a0}\u{200b} ", false);
         assert_eq!(text.value, " Straße ");
+    }
+
+    #[test]
+    fn multiline_chat_and_limited_fields_enforce_enter_filtering_and_overflow_clearing() {
+        let plain = gpui::Modifiers::none();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..gpui::Modifiers::none()
+        };
+        let command = if cfg!(target_os = "macos") {
+            gpui::Modifiers {
+                platform: true,
+                ..gpui::Modifiers::none()
+            }
+        } else {
+            gpui::Modifiers {
+                control: true,
+                ..gpui::Modifiers::none()
+            }
+        };
+        let command_alt = gpui::Modifiers {
+            alt: true,
+            ..command
+        };
+
+        let single = Text::default();
+        assert_eq!(enter(&single, plain), Some(Enter::Send));
+        assert_eq!(enter(&single, shift), None);
+        assert_eq!(enter(&single, command), None);
+
+        let mut multi = Text::multiline("first");
+        assert_eq!(enter(&multi, plain), Some(Enter::Newline));
+        assert_eq!(enter(&multi, shift), Some(Enter::Newline));
+        assert_eq!(enter(&multi, command), Some(Enter::Send));
+        assert_eq!(enter(&multi, command_alt), None);
+
+        // Multiline keeps newlines and tabs, strips other control characters, and has no 80-char cap.
+        let long = format!("\n\t{}\r\x07", "x".repeat(100));
+        multi.cursor = multi.value.len();
+        multi.anchor = multi.cursor;
+        multi.replace(None, &long, false);
+        assert_eq!(multi.value, format!("first\n\t{}", "x".repeat(100)));
+
+        let chat = Text {
+            feedback: true,
+            chat: true,
+            ..Text::default()
+        };
+        assert_eq!(enter(&chat, plain), Some(Enter::Send));
+        assert_eq!(enter(&chat, shift), Some(Enter::Newline));
+        assert_eq!(enter(&chat, command), Some(Enter::Send));
+
+        // A limited field trims multi-character pastes, keeps a single typed space,
+        // and clears the entire value instead of truncating on overflow.
+        let mut limited = Text {
+            limit: Some(6),
+            ..Text::default()
+        };
+        limited.replace(None, "  ab12  ", false);
+        assert_eq!(limited.value, "ab12");
+        limited.replace(None, " ", false);
+        assert_eq!(limited.value, "ab12 ");
+        limited.replace(None, "too-long", false);
+        assert_eq!(limited.value, "");
+        assert_eq!((limited.anchor, limited.cursor), (0, 0));
+    }
+
+    #[test]
+    fn utf16_selection_accessible_run_ime_compose_and_image_paste_paths_stay_accurate() {
+        let mut text = Text {
+            value: "A😀e\u{301}語".into(),
+            anchor: 5,
+            cursor: 1,
+            ..Text::default()
+        };
+        // Reversed selection normalizes min..max and round-trips UTF-16 <-> bytes across surrogates.
+        assert_eq!(text.selection(), 1..5);
+        assert_eq!(text.utf16(1..5), 1..3);
+        assert_eq!(text.bytes(0..99), 0..text.value.len());
+
+        // Accessible run maps anchor and cursor to character indices.
+        text.anchor = 5;
+        text.cursor = 8;
+        let (_, anchor_idx, cursor_idx) = text.accessible_run();
+        assert_eq!((anchor_idx, cursor_idx), (2, 4));
+
+        // IME compose marks inserted text and applies its UTF-16 sub-selection.
+        text.compose(Some(1..3), "a😀b", Some(Range { start: 3, end: 1 }));
+        assert_eq!(text.value, "Aa😀be\u{301}語");
+        assert_eq!(text.marked, Some(1..7));
+        assert_eq!((text.anchor, text.cursor), (6, 2));
+        assert_eq!(text.selection(), 2..6);
+
+        // holds_images accepts only all-image external paths (including HEIC/HEIF).
+        let image_paths = ClipboardItem::new_string(String::new());
+        assert!(!holds_images(&image_paths));
+        let only_images = ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![
+                    std::path::PathBuf::from("/tmp/a.png"),
+                    std::path::PathBuf::from("/tmp/b.HEIC"),
+                ]
+                .into(),
+            ))],
+        };
+        assert!(holds_images(&only_images));
+        let mixed_paths = ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![
+                    std::path::PathBuf::from("/tmp/a.png"),
+                    std::path::PathBuf::from("/tmp/notes.txt"),
+                ]
+                .into(),
+            ))],
+        };
+        assert!(!holds_images(&mixed_paths));
+    }
+
+    #[gpui::test]
+    fn read_only_name_field_blocks_key_and_ime_edits(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|window, cx| {
+            let mut field = NameField::feedback(window, cx);
+            field.set_value("hello\nworld", cx);
+            field.set_read_only(true);
+            field
+        });
+        let field = window.root(cx).unwrap();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(0usize));
+        let counted = events.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&field, move |_, event: &NameEvent, _| {
+                if matches!(event, NameEvent::Changed(_)) {
+                    *counted.borrow_mut() += 1;
+                }
+            })
+        });
+
+        window
+            .update(cx, |field, window, cx| {
+                // Read-only blocks direct input handler mutations and key events.
+                field.replace_text_in_range(None, "blocked", window, cx);
+                field.replace_and_mark_text_in_range(None, "ime", None, window, cx);
+                field.key(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(field.value(), "hello\nworld");
+                assert!(!field.composing());
+
+                // Unlocking permits IME composition and unmark_text emits Changed for multiline fields.
+                field.set_read_only(false);
+                field.replace_and_mark_text_in_range(None, "!", None, window, cx);
+                assert!(field.composing());
+                assert_eq!(field.value(), "hello\nworld!");
+                field.unmark_text(window, cx);
+                assert!(!field.composing());
+            })
+            .unwrap();
+        assert_eq!(*events.borrow(), 2);
     }
 }

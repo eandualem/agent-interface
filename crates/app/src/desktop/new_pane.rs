@@ -39,6 +39,7 @@ mod tests;
 use catalog::*;
 
 /// What the person chose.
+#[derive(Clone)]
 pub(super) enum NewPaneEvent {
     OpenTerminal,
     Attach(String),
@@ -46,7 +47,7 @@ pub(super) enum NewPaneEvent {
     OpenView(View),
     /// The workspace pane, opening on one section.
     OpenSection(Section),
-    /// The settings window; the pane stays as it is.
+    /// Settings; the pane stays as it is.
     Settings,
     /// The Browser view of this agent's browser.
     Browser(String),
@@ -60,6 +61,59 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
     /// The workspace pane, opening this document or sheet in its section.
     OpenLink(Link),
+    /// Escape with nothing typed: a draft's finder drops its tab or pane.
+    Dismiss,
+}
+
+/// What the finder is open for: it says where Open terminal starts, what
+/// Escape does with nothing typed, and the line under the finder.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// A saved empty pane.
+    #[default]
+    Pane,
+    /// The first tab of the workspace so named, which has no tabs.
+    FirstTab(SharedString),
+    /// A new tab, made once something is chosen.
+    NewTab,
+    /// A new pane beside the selected one, made once something is chosen.
+    NewPane,
+}
+
+impl Purpose {
+    fn tab(&self) -> bool {
+        matches!(self, Self::FirstTab(_) | Self::NewTab)
+    }
+
+    /// The name of the workspace whose first tab it is for.
+    fn first_tab(&self) -> Option<&SharedString> {
+        match self {
+            Self::FirstTab(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// What Escape does with nothing typed, if anything.
+    fn escape(&self) -> Option<&'static str> {
+        match self {
+            Self::NewTab => Some("drop the new tab"),
+            Self::NewPane => Some("close the slot"),
+            // Its draft stays while the workspace has no tabs.
+            Self::FirstTab(_) | Self::Pane => None,
+        }
+    }
+
+    fn caption(&self) -> &'static str {
+        match self {
+            Self::FirstTab(_) => {
+                "Press ↵ straight away for a terminal. Nothing is created until you choose."
+            }
+            Self::NewTab => {
+                "The tab is created when you choose. Esc leaves your tabs as they were."
+            }
+            Self::NewPane | Self::Pane => "Nothing is created until you choose.",
+        }
+    }
 }
 
 pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
@@ -73,6 +127,7 @@ pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
 
 pub(super) struct NewPane {
     pub(super) placement: Option<(super::navigation_origin::Origin, String)>,
+    purpose: Purpose,
     agents: super::agent_status::LiveAgents,
     origin: Origin,
     /// The agent last chosen here, for the workspace to count as gone to
@@ -230,6 +285,7 @@ impl NewPane {
         });
         let mut chooser = Self {
             placement: None,
+            purpose: Purpose::default(),
             agents,
             pane,
             field,
@@ -310,6 +366,13 @@ impl NewPane {
                 | keep(&mut self.sheets_count, Some(count));
         }
         if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_purpose(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        if self.purpose != purpose {
+            self.purpose = purpose;
             cx.notify();
         }
     }
@@ -958,6 +1021,28 @@ impl NewPane {
         }
     }
 
+    /// Whether its prompt has the keys.
+    pub(super) fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.field.read(cx).focus.is_focused(window)
+    }
+
+    #[cfg(test)]
+    pub(super) fn focus_search_for_test(&self, window: &mut Window, cx: &mut gpui::App) {
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn offers_swarm(&self, name: &str) -> bool {
+        self.choices().into_iter().any(|row| {
+            matches!(
+                row,
+                Row::Tree(entry, true, _)
+                    if matches!(entry.as_ref(), agent_groups::Row::Swarm { name: n, .. } if n == name)
+            )
+        })
+    }
+
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
@@ -1014,6 +1099,16 @@ impl NewPane {
     pub fn pane(&self) -> &str {
         &self.pane
     }
+
+    #[cfg(test)]
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    #[cfg(test)]
+    pub(super) fn query_for_test(&self) -> &str {
+        &self.query
+    }
 }
 
 impl Drop for NewPane {
@@ -1054,6 +1149,7 @@ impl NewPane {
             "enter" => self.activate(cx),
             "escape" if !empty => self.clear(cx),
             "escape" | "backspace" if empty && self.scope.is_some() => self.leave(false, cx),
+            "escape" if empty && self.purpose.escape().is_some() => cx.emit(NewPaneEvent::Dismiss),
             digit if empty && self.scope.is_none() && digit.len() == 1 => {
                 match digit.parse::<usize>() {
                     Ok(number) if number > 0 => self.choose_number(number, cx),
@@ -1062,6 +1158,34 @@ impl NewPane {
             }
             _ => return false,
         }
+        true
+    }
+
+    /// Type to search: a printable key that reached the chooser while the
+    /// navigation holds the keyboard moves it to the prompt with that
+    /// character, so the prompt never looks focused yet ignores letters.
+    pub fn type_into(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = &key.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return false;
+        }
+        let Some(text) = key
+            .key_char
+            .as_deref()
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        else {
+            return false;
+        };
+        let query = format!("{}{text}", self.query);
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.field
+            .update(cx, |field, cx| field.set_value(&query, cx));
         true
     }
 }

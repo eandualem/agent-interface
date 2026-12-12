@@ -25,9 +25,9 @@ use gpui::{Context, EventEmitter, SharedString, Task, Window, div, prelude::*, p
 /// while it is chosen.
 pub(in crate::desktop) const PERSONAL: [&str; 4] = [
     "What agents write on GitHub appears as yours.",
-    "They read what your token reads.",
-    "GitHub can't narrow your token to each agent; only Agent Backbone's own checks bound it.",
-    "Searches and notifications don't work for them.",
+    "Their searches, notifications and granted repositories read with your token, so they read what it reads.",
+    "Agent Backbone refuses writes to repositories granted Read or not granted, pushes to those granted Read + issues, and writes naming no repository.",
+    "Other writes carry your token, so Read + issues doesn't stop code changes through GitHub's API: your token's own scope is the only limit there.",
 ];
 /// What bot mode is.
 const BOT: &str = "Agents act as the profile's GitHub App, its bot. GitHub narrows its tokens to each agent's repositories.";
@@ -86,31 +86,24 @@ impl Drop for Stream {
 impl Section {
     /// Connect to the profile and read who agents act as, on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let read = connection.github_identity();
-            Ok::<_, Error>((connection, read))
-        });
-        cx.spawn(async move |this, cx| {
-            let opened = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match opened {
-                    // Only a row that was read follows changes: a service
-                    // without the route has nothing to announce.
-                    Ok((connection, Ok(identity))) => {
-                        section.read = Read::Shown(identity);
-                        section.stream = Some(Stream::start(connection.clone(), cx));
-                        section.connection = Some(connection);
-                    }
-                    Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
-                    Err(error) => {
-                        section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
-                    }
+        super::connect_and_load(
+            profile,
+            |connection| connection.github_identity(),
+            |section, opened, cx| match opened {
+                // Only a row that was read follows changes: a service
+                // without the route has nothing to announce.
+                Ok((connection, Ok(identity))) => {
+                    section.read = Read::Shown(identity);
+                    section.stream = Some(Stream::start(connection.clone(), cx));
+                    section.connection = Some(connection);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
+                Err(error) => {
+                    section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             read: Read::Loading,
@@ -261,7 +254,10 @@ fn unread(error: Error) -> String {
 /// gave them, else a sentence of the app's.
 fn failed(failure: Failure) -> String {
     match failure {
-        Failure::Refused { message, .. } => message,
+        Failure::Refused(refused) => refused.message,
+        Failure::Stale(_) | Failure::StalePolicies(_) => {
+            "The record changed before this change was made.".into()
+        }
         Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => {
             super::secrets::CHANGED.into()
         }
@@ -433,6 +429,3 @@ impl Render for Section {
             .child(lines)
     }
 }
-
-#[cfg(test)]
-mod tests;

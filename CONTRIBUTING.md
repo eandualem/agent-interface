@@ -23,8 +23,10 @@ You need:
 - **A C toolchain**: the Xcode Command Line Tools on macOS
   (`xcode-select --install`), or your distribution's compiler package, such as
   `build-essential` on Debian and Ubuntu.
-- **Python 3.9 or newer** for preparing the native source. It uses only the
-  standard library; the app itself does not need Python.
+- **Python 3.9 or newer** for preparing the native source, sweeping `target/`
+  and packaging (3.11 or newer for `scripts/test-linux-desktop.py`, which uses
+  `tomllib`). It uses only the standard library; the app itself does not need
+  Python.
 - **git and network access** for the first build. The preparation script
   fetches Ghostty at a pinned commit, and Zig then fetches Ghostty's own
   dependencies. To build without a network, see
@@ -44,12 +46,38 @@ Check the versions with `zig version` and `tmux -V`.
 python3 scripts/prepare-native.py
 export LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 cargo build --workspace
-cargo test --workspace
+cargo nextest run --workspace
 cargo run -p agent-interface-app
 ```
 
-The first build takes a few minutes because it compiles Ghostty's core; later
-builds reuse it.
+Tests run with [cargo-nextest](https://nexte.st), which runs each test in a
+process of its own and all of them in parallel; install it with `cargo install
+cargo-nextest --locked`. `.config/nextest.toml` names a test still running
+after 30 seconds and stops it after 2 minutes. The workspace has no doc tests,
+which nextest does not run.
+
+Scenario tests in `crates/app/src/desktop/scenarios/` follow a person through
+the real main window across several parts at once: the library on disk, tmux
+on private test servers, the terminal screen, and Agent Backbone's protocol
+through the shared fake Agent Backbone in `desktop/tests.rs`. Run only them with
+`cargo nextest run -E 'test(/scenarios::/)'`. A new scenario crosses at least
+two of those parts and checks what a person sees or what tmux and Agent Backbone
+receive.
+
+The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
+`.native/zig-cache`, outside `target/`, so a later build, even after `cargo
+clean`, reuses it in about a second; the sweep below names it once it passes
+2 GiB, to be removed while no build runs. The development profile keeps line tables
+only, which is enough for backtraces and keeps `target/` small.
+
+`python3 scripts/sweep_target.py` defaults `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`,
+runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+`cargo test --no-run` and `cargo build`, removes unused build artifacts from
+`target/debug` (deleting `target/debug/incremental` once it passes 1 GiB), and
+then runs `cargo nextest run` (forwarding any arguments after `--`). If a
+pre-sweep step fails, it exits without pruning or running nextest; it skips
+pruning (and still runs nextest) when the target directory is outside the
+checkout, or another build holds its locks or writes to it before the sweep.
 
 Before submitting a change, run the local checks:
 
@@ -57,7 +85,7 @@ Before submitting a change, run the local checks:
 export LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
   cargo deny --locked --target "$target" check
@@ -75,30 +103,53 @@ all features enabled within each graph, as configured in `deny.toml`.
 Install the version CI
 uses with `cargo install cargo-deny --version 0.20.2 --locked`.
 
-The CI workflow defines the same checks with `--locked` for macOS
-(`macos-15`, arm64) and Linux (`ubuntu-24.04`, x86-64 and
-`ubuntu-24.04-arm`, arm64). Linux graphical checks include Documents under
-software Mesa and Xvfb, with interface zoom, display DPI, keyboard input,
-window teardown and process-isolation checks. The first-run check
-(`scripts/test-linux-onboarding.py`) clicks a fresh install through its first
-profile and orchestrator at 100 % and 150 % against a stand-in Agent Backbone
-(`scripts/tests/fixtures/fake_backbone.py`), in a private home with its own
-tmux server. Record local verification in the
-pull request alongside hosted CI.
+The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo nextest run --workspace --locked`, `cargo build --workspace --locked` and
+`cargo doc --workspace --no-deps --locked` on macOS (`macos-15`, arm64) and
+Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
+and `cargo deny` across the four release targets in a separate `checks` job on
+`ubuntu-24.04`. Each job stays under five minutes: lints, tests and the Linux
+graphical checks run on runners of their own, in parallel, and the graphical
+checks run the debug app that the Linux build job built (tests and build
+run side by side from `.github/workflows/ci-test.yml`; the test job compiles
+the workspace without debug information, which builds its test binaries
+faster). Each test job keeps Cargo's compile timings for its runner as the
+`cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only
+the dependencies' artifacts (`scripts/prune_ci_cache.py`), since every run
+rebuilds the workspace's own crates, and holds Zig's package cache,
+`.zig-cache`, too. Linux jobs install
+their Ubuntu packages through `.github/actions/linux-packages`: it keeps apt's
+package lists and downloaded archives in the Actions cache, so a job usually
+installs offline. Once a week it renews them from the network; when a slow
+mirror makes that fail, it installs offline from the older entry. Its time
+limits end a slow update or download within about three minutes instead of
+holding the job for its whole limit, and a new entry that a slow mirror cannot
+fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
+(`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
+and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
+(`linux_terminal_font_has_uniform_ascii_cells`), a real window smoke check with
+a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
+(`scripts/test-linux-documents.py`) across four interface zoom and display DPI
+settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
+network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
+navigation and popup denial and fail-closed sandbox override refusal. Record
+local verification in the pull request alongside hosted CI.
 
 ## The terminal engine's native build
 
 The `term` crate uses `libghostty-vt`, whose build script compiles Ghostty's
 core with Zig. Three settings matter:
 
-- **Build mode.** Whenever Cargo builds with debug information, as `cargo
-  build` and `cargo test` do by default, Ghostty's core is built in Zig's
-  Debug mode. Its additional full-page integrity scans can overwhelm the
-  deadlines of bulk-output tests. Development checks and CI use
-  `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`: optimized native code with runtime
-  safety checks, without those extra scans. Rust remains in its normal debug
-  profile. For release builds and every measurement, set
-  `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast`.
+- **Build mode.** Without `LIBGHOSTTY_VT_SYS_OPTIMIZE`, the build script
+  builds Ghostty's core in Zig's Debug mode when Cargo gives the crate debug
+  information, and in ReleaseFast otherwise. The development profile gives
+  dependencies no debug information, so plain `cargo build` and `cargo test`
+  get ReleaseFast. Zig's Debug mode adds full-page integrity scans that can
+  overwhelm the deadlines of bulk-output tests. Development checks,
+  `scripts/sweep_target.py` and CI use `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`:
+  optimized native code with runtime safety checks, without those extra
+  scans. Rust remains in its normal debug profile. For release builds and
+  every measurement, set `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast`.
 - **CPU target.** The default, `baseline`, runs on any CPU of the
   architecture and is what distributed builds use.
   `LIBGHOSTTY_VT_SYS_CPU=native` is for local experiments only, and any result

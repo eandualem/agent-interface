@@ -39,8 +39,7 @@ struct Entry {
 }
 
 pub(super) enum Route<'a> {
-    /// A workspace without a profile: no Agent Backbone; it holds terminals and
-    /// any existing Artifacts panes.
+    /// A workspace without a profile: no Agent Backbone; it holds terminals.
     Standalone,
     Bound(&'a Connection),
     Unavailable,
@@ -246,7 +245,7 @@ impl Registry {
             .unwrap_or(connection)
     }
 
-    /// Remember a profile's display name for the status row.
+    /// Remember a profile's display name for the panel.
     pub fn remember_name(&mut self, item: &agent_interface_roster::profiles::Item) {
         self.names
             .insert(item.profile_id.clone(), item.display_name.clone());
@@ -333,12 +332,17 @@ impl Registry {
 }
 
 impl Browser {
+    /// The workspace holding `pane`: the shown one for a draft's pane.
+    pub(super) fn pane_workspace(&self, pane: &str) -> Option<&Workspace> {
+        let model = self.layout.as_ref()?.model();
+        match self.draft_pane(pane) {
+            Some(_) => model.workspace(),
+            None => model.workspace_for_pane(pane),
+        }
+    }
+
     pub(super) fn pane_connection(&self, pane: &str) -> Result<Option<Connection>, ()> {
-        let space = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace_for_pane(pane))
-            .ok_or(())?;
+        let space = self.pane_workspace(pane).ok_or(())?;
         match self.workspace_profiles.route(space) {
             Route::Standalone => Ok(None),
             Route::Bound(connection) => Ok(Some(connection.clone())),
@@ -347,7 +351,7 @@ impl Browser {
     }
 
     pub(super) fn pane_owner(&self, pane: &str) -> Option<Owner> {
-        let space = self.layout.as_ref()?.model().workspace_for_pane(pane)?;
+        let space = self.pane_workspace(pane)?;
         self.workspace_owner(space)
     }
 
@@ -519,7 +523,11 @@ impl Browser {
         if self.profile_content_unavailable() {
             return None;
         }
-        self.layout.as_ref()?.model().pane()
+        // A draft's finder takes the keys while it is open.
+        match &self.draft {
+            Some(draft) => Some(&draft.leaf),
+            None => self.layout.as_ref()?.model().pane(),
+        }
     }
 
     pub(super) fn retire_profile_panes(&mut self) {
@@ -577,8 +585,13 @@ impl Browser {
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.views
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
-        self.new_panes
-            .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
+        // A draft's finder is not saved: it goes with its draft, which goes
+        // once its workspace's connection changes.
+        let draft = self.draft.as_ref().map(|draft| draft.leaf.id.as_str());
+        self.new_panes.retain(|id, _| {
+            draft == Some(id.as_str())
+                || self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id)
+        });
         self.pane_owners = owners;
         self.reconcile.retire_key = Some(key);
         if !changed.is_empty() {
@@ -653,12 +666,15 @@ impl Browser {
                 .iter()
                 .find(|space| space.id == id)
             {
-                Some(space) => {
+                Some(space)
+                    if space.profile_id.as_deref() == Some(&connection.identity().profile_id) =>
+                {
                     self.workspace_profiles.remember_name(&item);
                     self.workspace_profiles.bind(space, connection);
                 }
-                // A conflicting save dropped the new workspace: make it again.
-                None => {
+                // A conflicting save dropped the new workspace, or kept it
+                // without this profile (first run reuses a workspace): make it again.
+                _ => {
                     self.bind_workspace(item, connection, &name, cx);
                     return;
                 }
@@ -1115,6 +1131,36 @@ impl Browser {
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
         let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
+        self.attach_onboarding(onboarding, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_onboarding_with_probe(
+        &mut self,
+        probe: super::onboarding::probe::Probe,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self.directory.clone();
+        let onboarding = cx.new(|cx| {
+            super::onboarding::Onboarding::new_with_probe(
+                directory,
+                probe,
+                reduce_motion,
+                window,
+                cx,
+            )
+        });
+        self.attach_onboarding(onboarding, window, cx);
+    }
+
+    fn attach_onboarding(
+        &mut self,
+        onboarding: Entity<super::onboarding::Onboarding>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&onboarding, window, |browser, _, event, window, cx| {
             use super::onboarding::Event;
             match event {
@@ -1294,7 +1340,7 @@ impl Browser {
                         );
                     }
                 }
-                Event::Creating(..) | Event::Forgotten | Event::Adopted(..) | Event::Gone(_) => {}
+                Event::Adopted(..) | Event::Gone(_) => {}
                 Event::Close => {
                     browser.profile_flow = None;
                     if let Some(focus) = &browser.navigation {
@@ -1351,104 +1397,6 @@ fn rebind<'a>(
 mod tests {
     use super::*;
     use crate::roster::content::tests::provider_joined;
-
-    #[test]
-    fn browser_routes_hidden_panes_attention_and_failures_by_owning_workspace() {
-        use super::super::components::AgentState;
-        use crate::library::WindowLayout;
-        use agent_interface_store::Document;
-        let (_a_dir, a) = provider_joined("a");
-        let (_b_dir, b) = provider_joined("b");
-        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-        let path = std::path::Path::new("layouts.db");
-        let base = Document::parse(raw.into(), path).unwrap();
-        let mut model = Layout::initial("/tmp".into());
-        model.workspaces[0].profile_id = Some("profile-a".into());
-        let pane_a = model.pane().unwrap().id.clone();
-        model.add_workspace("B".into());
-        model.add_tab(None, "/tmp".into(), true);
-        model.workspaces[1].profile_id = Some("profile-b".into());
-        let pane_b = model.pane().unwrap().id.clone();
-        let mut browser = Browser {
-            layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
-            ..Browser::default()
-        };
-        assert!(browser.pane_connection(&pane_a).is_err());
-        assert!(browser.active_agents().is_none());
-        browser
-            .workspace_profiles
-            .bind(&model.workspaces[0], a.clone());
-        browser
-            .workspace_profiles
-            .bind(&model.workspaces[1], b.clone());
-        assert!(
-            browser
-                .pane_connection(&pane_a)
-                .unwrap()
-                .unwrap()
-                .identity()
-                == a.identity()
-        );
-        assert!(
-            browser
-                .pane_connection(&pane_b)
-                .unwrap()
-                .unwrap()
-                .identity()
-                == b.identity()
-        );
-        // Inject observations without launching workers; real bound-worker
-        // transport and refusal behavior have separate socket fixture coverage.
-        for (space, connection, state) in [
-            (&model.workspaces[0], &a, "waiting_for_human"),
-            (&model.workspaces[1], &b, "busy"),
-        ] {
-            let agents = agent_status::LiveAgents::default();
-            let mut snapshot = agent_interface_roster::Snapshot::default();
-            snapshot.update(
-                serde_json::json!({"items":[{"name":"same", "state":state}]})
-                    .to_string()
-                    .as_bytes(),
-            );
-            agents.update(snapshot);
-            browser
-                .workspace_rosters
-                .insert(space.id.clone(), (connection.connection_key(), agents));
-        }
-        assert_eq!(
-            browser.active_agents().unwrap().get("same").state,
-            AgentState::Working
-        );
-        let attachment = agent_interface_core::Attachment {
-            remote_profile: None,
-            session: "same".into(),
-            source_socket: None,
-        };
-        assert_eq!(
-            browser.attachment_state_in(&model.workspaces[0], &attachment),
-            Some(AgentState::NeedsYou)
-        );
-        browser.workspace_profiles.retry(&model.workspaces[1]);
-        assert!(browser.active_agents().is_none());
-        assert!(browser.profile_content_unavailable());
-        assert!(browser.web_content_occluded());
-        assert_eq!(
-            browser.attachment_state_in(&model.workspaces[0], &attachment),
-            Some(AgentState::NeedsYou)
-        );
-        browser
-            .layout
-            .as_mut()
-            .unwrap()
-            .model_mut()
-            .choose_workspace(&model.workspaces[0].id);
-        assert!(!browser.profile_content_unavailable());
-        assert!(!browser.web_content_occluded());
-        assert_eq!(
-            browser.active_agents().unwrap().get("same").state,
-            AgentState::NeedsYou
-        );
-    }
 
     #[test]
     fn transfers_and_new_windows_retain_exact_connection_ownership() {
@@ -1508,48 +1456,6 @@ mod tests {
     }
 
     #[test]
-    fn new_windows_retry_failed_lookups_without_replacing_successful_connections() {
-        let (root, connection) = provider_joined("a");
-        let mut layout = Layout::initial("/tmp".into());
-        layout.workspaces[0].profile_id = Some("profile-a".into());
-        layout.add_workspace("Unavailable".into());
-        layout.workspaces[1].profile_id = Some("profile-b".into());
-        let failed = layout.workspaces[1].id.clone();
-        let mut registry = Registry::default();
-        assert!(registry.bind(&layout.workspaces[0], connection.clone()));
-        registry.entries.insert(
-            failed.clone(),
-            Entry {
-                profile_id: "profile-b".into(),
-                selection: Selection::default(),
-                result: Some(Err(Error::Unavailable)),
-                reason: None,
-            },
-        );
-        let client = Client::new(root.path().join("provider"), "/usr/bin:/bin".into()).unwrap();
-        // The original window still waits for explicit Retry. A new window
-        // starts its own lookup, without probing again for the healthy sibling.
-        assert!(registry.reconcile(&layout, Some(&client)).is_empty());
-        let mut inherited = registry.inherit();
-        let work = inherited.reconcile(&layout, Some(&client));
-        assert_eq!(work.len(), 1);
-        assert_eq!(work[0].workspace, failed);
-        assert!(matches!(
-            inherited.route(&layout.workspaces[1]),
-            Route::Unavailable
-        ));
-        assert!(
-            matches!(inherited.route(&layout.workspaces[0]), Route::Bound(c)
-                if c.connection_key() == connection.connection_key())
-        );
-        assert!(matches!(
-            registry.entries[&failed].result,
-            Some(Err(Error::Unavailable))
-        ));
-        assert!(registry.entries[&failed].selection.pending().is_none());
-    }
-
-    #[test]
     fn saved_bindings_never_fall_back_and_reconciliation_invalidates_changed_owners() {
         let (_a_dir, a) = provider_joined("a");
         let (_b_dir, b) = provider_joined("b");
@@ -1602,51 +1508,185 @@ mod tests {
     }
 
     #[test]
-    fn first_run_waits_for_the_save_that_holds_its_guide_pane() {
-        let mut browser = super::super::Browser::default();
-        // Already shown, with nothing to save, or failed: first run hears at once.
-        assert_eq!(browser.first_open_answer(Ok(())), Some(Ok(())));
-        assert_eq!(browser.first_open_answer(Err("no")), Some(Err("no")));
-        assert!(!browser.first_open_saving);
-        // Queued to save: the answer waits for the save.
+    fn reconcile_caps_concurrency_shares_in_flight_profile_and_inherit_drops_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = crate::desktop::tests::write_test_script(
+            root.path(),
+            "provider",
+            "#!/bin/sh\nexit 1\n",
+        );
+        let client = Client::new(bin, "/usr/bin:/bin".into()).unwrap();
+
+        let mut layout = Layout::initial("/work".into());
+        layout.workspaces[0].profile_id = Some("profile-a".into());
+        layout.add_workspace("A-copy".into());
+        layout.workspaces[1].profile_id = Some("profile-a".into());
+        layout.add_workspace("B".into());
+        layout.workspaces[2].profile_id = Some("profile-b".into());
+        layout.add_workspace("C".into());
+        layout.workspaces[3].profile_id = Some("profile-c".into());
+
+        let mut registry = Registry::default();
+        // Workspaces 0 and 1 share profile-a (1 attempt); concurrency cap is 2 so profile-c waits.
+        let work = registry.reconcile(&layout, Some(&client));
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].workspace, layout.workspaces[0].id);
+        assert_eq!(work[1].workspace, layout.workspaces[2].id);
+
+        // Failing profile-a propagates the failure to both waiting workspaces on profile-a.
+        let mut iter = work.into_iter();
+        let first = iter.next().unwrap().run();
+        assert!(registry.accept(first));
+        assert!(registry.failure(&layout.workspaces[0]).is_some());
+        assert!(registry.failure(&layout.workspaces[1]).is_some());
+
+        // Inheriting drops failed results so a new window retries them fresh, while keeping Ok bindings.
+        let (_dir, conn_b) = provider_joined("b");
+        assert!(registry.bind(&layout.workspaces[2], conn_b.clone()));
+        let inherited = registry.inherit();
+        assert!(inherited.failure(&layout.workspaces[0]).is_none());
+        assert!(matches!(
+            inherited.route(&layout.workspaces[2]),
+            Route::Bound(c) if c.connection_key() == conn_b.connection_key()
+        ));
+
+        // rebind matches exact workspace id and previous profile_id; standalone stays None for adoption.
+        let mut plain = Layout::initial("/work".into());
+        let ws_id = plain.workspaces[0].id.clone();
+        assert!(rebind(&mut plain, &ws_id, Some("profile-a"), "profile-b").is_none());
+        assert!(
+            rebind(&mut plain, &ws_id, None, "profile-b")
+                .unwrap()
+                .profile_id
+                .is_none()
+        );
+        plain.workspaces[0].profile_id = Some("profile-a".into());
+        assert_eq!(
+            rebind(&mut plain, &ws_id, Some("profile-a"), "profile-b")
+                .unwrap()
+                .profile_id
+                .as_deref(),
+            Some("profile-b")
+        );
+    }
+
+    #[test]
+    fn browser_profile_scoping_folders_retire_panes_and_first_open_gating() {
+        let (_a_dir, conn_a) = provider_joined("a");
+        let (_b_dir, conn_b) = provider_joined("b");
+        let directory = tempfile::tempdir().unwrap();
+        drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
+        let mut store =
+            agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(None, "/".into(), true);
+        model.add_tab(None, "/repo/one".into(), true);
+        model.add_tab(None, "/repo/one".into(), true);
+        model.add_workspace("Second".into());
+        model.add_tab(None, "/repo/two".into(), true);
+        let first_ws = model.workspaces[0].id.clone();
+        model.choose_workspace(&first_ws);
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+        let mut browser = Browser {
+            layout: Some(crate::library::WindowLayout::new(store.load().unwrap())),
+            ..Default::default()
+        };
+        // workspace_folders excludes "/" and deduplicates repeated cwds in layout order.
+        assert_eq!(
+            browser.workspace_folders(),
+            vec![
+                std::path::PathBuf::from("/repo/one"),
+                std::path::PathBuf::from("/repo/two"),
+            ]
+        );
+
+        // Standalone workspace is available and owns its focused pane.
+        let focused_pane = browser
+            .layout
+            .as_ref()
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .id
+            .clone();
+        assert!(!browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_some());
+        assert!(matches!(
+            browser.pane_owner(&focused_pane),
+            Some(Owner::Standalone)
+        ));
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "standalone-agent".into());
+        browser.retire_profile_panes();
+        assert_eq!(
+            browser.browser_panes.get(&focused_pane).map(String::as_str),
+            Some("standalone-agent")
+        );
+
+        // Switching the workspace to a profile without a connection makes it unavailable
+        // and hides keyboard_pane; profile_failure reports missing Backbone client first.
+        browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
+            Some("profile-a".into());
+        assert!(browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_none());
+        browser.profile_client = Some(Err(()));
+        assert!(
+            browser
+                .profile_failure()
+                .unwrap()
+                .contains("could not be found")
+        );
+        browser.profile_client = None;
+
+        // Binding the workspace changes pane owners from Standalone -> Bound(A),
+        // retiring tracked panes, resetting focus, and surfacing any binding report.
+        let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+        assert!(browser.workspace_profiles.bind(&space, conn_a.clone()));
+        assert!(!browser.profile_content_unavailable());
+        assert!(browser.keyboard_pane().is_some());
+        browser.binding_report = Some((first_ws.clone(), "1 earlier shell keeps running.".into()));
+        browser.reset_focus = false;
+        browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
+        assert!(browser.reset_focus);
+        let notice = browser.save_notice.as_deref().unwrap();
+        assert!(notice.contains("workspace binding changed"), "{notice}");
+        assert!(
+            notice.contains("1 earlier shell keeps running."),
+            "{notice}"
+        );
+        assert!(browser.binding_report.is_none());
+
+        // Rebinding to another profile changes Owner(A) -> Owner(B) and retires panes again.
+        browser.save_notice = None;
+        browser.reset_focus = false;
+        browser
+            .browser_panes
+            .insert(focused_pane.clone(), "profile-a-agent".into());
+        browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
+            Some("profile-b".into());
+        let space_b = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
+        assert!(browser.workspace_profiles.bind(&space_b, conn_b));
+        browser.retire_profile_panes();
+        assert!(browser.browser_panes.is_empty());
+        assert!(browser.reset_focus);
+        assert!(browser.save_notice.is_some());
+
+        // first_open_answer defers Ok while a save is running and suppresses further answers until saved.
         browser.saving = true;
         assert_eq!(browser.first_open_answer(Ok(())), None);
         assert!(browser.first_open_saving);
-        // A second request refused during that save does not answer for it.
-        assert_eq!(browser.first_open_answer(Err("no")), None);
-        assert!(browser.first_open_saving);
-    }
-
-    #[test]
-    fn shells_left_running_are_listed_by_server() {
-        use std::path::PathBuf;
-        assert_eq!(shells_left(&[]), None);
-        let (a, b) = (PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b"));
+        assert_eq!(browser.first_open_answer(Err("late")), None);
+        browser.first_open_saving = false;
+        browser.saving = false;
+        assert_eq!(browser.first_open_answer(Ok(())), Some(Ok(())));
         assert_eq!(
-            shells_left(std::slice::from_ref(&a)).as_deref(),
-            Some("1 earlier shell keeps running: tmux -S /tmp/a ls.")
+            browser.first_open_answer(Err("failed")),
+            Some(Err("failed"))
         );
-        assert_eq!(
-            shells_left(&[b.clone(), a.clone(), b]).as_deref(),
-            Some("3 earlier shells keep running: tmux -S /tmp/a ls and tmux -S /tmp/b ls.")
-        );
-    }
-
-    #[test]
-    fn a_changed_profile_keeps_the_workspaces_panes() {
-        let mut layout = Layout::initial("/tmp".into());
-        layout.workspaces[0].profile_id = Some("missing".into());
-        let id = layout.workspaces[0].id.clone();
-        let tabs = layout.workspaces[0].tabs.clone();
-        // Its profile changed meanwhile: nothing is rebound.
-        assert!(rebind(&mut layout, &id, None, "main").is_none());
-        assert!(rebind(&mut layout, &id, Some("other"), "main").is_none());
-        let space = rebind(&mut layout, &id, Some("missing"), "main").unwrap();
-        assert_eq!(space.profile_id.as_deref(), Some("main"));
-        assert_eq!(space.tabs, tabs);
-        // One without a profile is left to be bound.
-        layout.workspaces[0].profile_id = None;
-        let space = rebind(&mut layout, &id, None, "main").unwrap();
-        assert_eq!(space.profile_id, None);
     }
 }

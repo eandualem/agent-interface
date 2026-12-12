@@ -448,9 +448,13 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
             .child(ui::badge(item.runtime.clone()))
             .child(ui::agent_status(&status));
         if item.latest.is_none() {
+            // The note gives way before the agent's name.
             title = title.child(ui::text(
                 div()
                     .min_w_0()
+                    .flex_shrink(100.0)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
                     .child(empty_agent(item)),
@@ -578,6 +582,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .id("interaction-agents")
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .track_scroll(&view.scroll)
         .child(column)
@@ -594,6 +599,7 @@ fn message_row(
     let item = &view.items()[index];
     let agent = view.agent.as_deref().unwrap_or_default();
     let sent = outgoing(item, agent);
+    let status = item.status.value.replace('_', " ");
     let peer = counterparty(item, agent);
     let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
     let (t, c) = (tokens(), colors());
@@ -613,7 +619,7 @@ fn message_row(
         if sent { "Sent to" } else { "Received from" },
         actor_name(peer),
         time(epoch(&item.accepted_at)),
-        item.status.value,
+        status,
         item.preview
     ))
     .when(linked && !selected, |el| {
@@ -695,13 +701,15 @@ fn message_row(
         div()
             .w(px(t.size.interaction_status))
             .flex_shrink_0()
+            .overflow_hidden()
+            .text_ellipsis()
             .text_right()
             .text_color(if item.status.value == "failed" {
                 c.attention_text
             } else {
                 c.muted
             })
-            .child(item.status.value.clone()),
+            .child(status),
         &t.text.meta,
     ))
     .child(ui::icon("chevron-right", t.size.icon, c.faint))
@@ -851,6 +859,9 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     let mut hour = Local::at(start)
         .map(|t| t.hour_start() + 3600.)
         .unwrap_or(start);
+    // Whole hours, but never more than about 2,000 steps: a custom window
+    // can span years, and this runs on every render.
+    let step = ((view.window.end - start) / 2000. / 3600.).ceil().max(1.) * 3600.;
     while hour < view.window.end {
         let y = rail.upper(hour);
         if labels
@@ -859,7 +870,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         {
             labels.push((y, hour));
         }
-        hour += 3600.;
+        hour += step;
     }
     for (y, at) in labels {
         rail_layer = rail_layer.child(ui::text(
@@ -1408,8 +1419,7 @@ impl Interactions {
                         .child(reader),
                 );
                 if let Some(conversation) = self.conversation.clone() {
-                    content =
-                        content.child(conversation.update(cx, |c, cx| c.panel(None, window, cx)));
+                    content = content.child(conversation.update(cx, |c, cx| c.panel(window, cx)));
                 }
             }
             content.into_any_element()
@@ -1433,7 +1443,14 @@ impl Interactions {
                 &[
                     ("↑↓", "move"),
                     ("↵", "read"),
-                    ("⌥↵", "ask"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "⌥↵"
+                        } else {
+                            "Alt↵"
+                        },
+                        "ask",
+                    ),
                     ("P", "center peer"),
                     ("Esc", "back"),
                 ],

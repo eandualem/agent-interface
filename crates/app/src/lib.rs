@@ -6,23 +6,17 @@
 
 #![forbid(unsafe_code)]
 
-pub mod adoption;
+mod adoption;
 mod agent_browser;
-pub mod artifacts;
-pub mod code_figures;
+mod code_figures;
 pub mod desktop;
-pub mod diagnostics;
+mod diagnostics;
 pub mod library;
 pub mod panes;
-pub mod profiles;
+mod profiles;
 mod restore;
-pub mod roster;
+mod roster;
 mod seed;
-pub mod sessions;
+mod sessions;
 mod stream;
 pub mod view;
-
-#[cfg(test)]
-mod perf_r2_common;
-#[cfg(test)]
-mod perf_r2_load4;

@@ -59,7 +59,7 @@ impl Environment {
     }
 
     /// As [`Self::capture`], from these variables and working directory.
-    fn from_variables(
+    pub fn from_variables(
         all: impl IntoIterator<Item = (OsString, OsString)>,
         current: PathBuf,
     ) -> io::Result<Self> {
@@ -392,7 +392,7 @@ impl Drop for Held {
     }
 }
 
-/// A shell that defines the Backbone guard for `claude`, `codex` and `agy`.
+/// A shell that defines the Backbone guard for `claude`, `codex`, `opencode` and `agy`.
 #[derive(Clone, Copy)]
 enum Guarded {
     Zsh,
@@ -455,12 +455,22 @@ fn install_guard(parent: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-/// The shell a new ordinary terminal runs: SHELL when it names a file, else `/bin/sh`.
+/// The shell a new ordinary terminal runs: SHELL when it names a file, else
+/// the user's login shell from the account database, as tmux chooses, else
+/// `/bin/sh`.
 fn login_shell(variables: &BTreeMap<OsString, OsString>) -> PathBuf {
     variables
         .get(OsStr::new("SHELL"))
         .map(PathBuf::from)
-        .filter(|shell| shell.is_file())
+        .into_iter()
+        // The account database is asked only when SHELL names no file.
+        .chain(
+            std::iter::once_with(|| {
+                uzers::get_user_by_uid(uzers::get_current_uid()).map(|user| user.shell().to_owned())
+            })
+            .flatten(),
+        )
+        .find(|shell| shell.is_file())
         .unwrap_or_else(|| "/bin/sh".into())
 }
 

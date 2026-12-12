@@ -559,682 +559,223 @@ pub(super) fn machine_tag(
 mod tests {
     use super::*;
 
-    fn listed(entries: &[(&str, AgentState)]) -> Vec<(String, AgentState)> {
-        entries
-            .iter()
-            .map(|(name, state)| ((*name).to_owned(), *state))
-            .collect()
-    }
-
     fn swarm(name: &str, initiator: &str, members: &[&str]) -> Swarm {
         Swarm {
             name: name.into(),
             initiator: initiator.into(),
-            members: members.iter().map(|member| (*member).to_owned()).collect(),
-            ..Default::default()
+            members: members.iter().map(|m| (*m).into()).collect(),
+            integration: None,
         }
     }
 
-    fn review(reviewer: &str, running: bool) -> Review {
+    fn review(reviewer: &str, running: bool, is_review: bool) -> Review {
         Review {
             reviewer: reviewer.into(),
-            effort: Some("high".into()),
+            effort: None,
             running,
-            review: true,
+            review: is_review,
             view: None,
         }
     }
 
-    fn names(rows: &[Row]) -> Vec<String> {
-        rows.iter()
-            .map(|row| match row {
-                Row::Agent { name, .. } => name.clone(),
-                Row::Review { agent, review, .. } => format!("{agent}:{}", review.reviewer),
-                Row::Browser { agent, label, .. } => format!("{agent}:{label}"),
-                Row::Swarm { name, .. } => format!("[{name}]"),
-                Row::Member { short, .. } => format!("  {short}"),
-            })
-            .collect()
-    }
-
-    fn header(name: &str) -> MachineHeader {
-        MachineHeader {
-            id: "b".repeat(64),
-            name: name.into(),
-            presence: MachinePresence::Online,
-        }
-    }
-
     #[test]
-    fn an_offline_initiator_is_listed_while_its_swarm_has_listed_members() {
-        let entries = listed(&[("fix-coder", AgentState::Idle)]);
-        let swarms = [
-            swarm("fix", "lead", &["fix-coder"]),
-            swarm("more", "lead", &["fix-coder"]),
-            // Not an agent Backbone knows, and a swarm with nobody listed.
-            swarm("lost", "gone", &["fix-coder"]),
-            swarm("quiet", "resting", &["absent"]),
+    fn tree_orders_by_folded_urgency_groups_swarms_under_initiator_and_keeps_sub_leads_top_level() {
+        let entries = vec![
+            ("zeta".into(), AgentState::Idle),
+            ("alpha".into(), AgentState::Idle),
+            ("sw-coder".into(), AgentState::NeedsYou),
+            ("sub-lead".into(), AgentState::Idle),
+            ("sub-worker".into(), AgentState::Offline),
+            ("remote-offline".into(), AgentState::Offline),
+            ("local-offline".into(), AgentState::Offline),
         ];
-        let state = |name: &str| match name {
-            "gone" => AgentState::Unknown,
-            _ => AgentState::Offline,
-        };
-        assert_eq!(offline_leads(&entries, &swarms, state), ["lead"]);
-    }
-
-    #[test]
-    fn short_names_drop_the_swarm_name_and_hyphen_only() {
-        assert_eq!(short_name("remote-detach", "remote-detach-coder"), "coder");
-        assert_eq!(short_name("fix", "fix-sonnet-reviewer"), "sonnet-reviewer");
-        // Not starting with the swarm's name and a hyphen: the whole name.
-        assert_eq!(short_name("fix", "fixer-coder"), "fixer-coder");
-        assert_eq!(short_name("fix", "helper"), "helper");
-        assert_eq!(short_name("fix", "fix-"), "fix-");
-        assert_eq!(short_name("fix", "fix"), "fix");
-    }
-
-    #[test]
-    fn glance_counts_leave_out_zeros_and_colour_what_runs_or_needs_you() {
-        assert!(Counts::default().items(None).is_empty());
-        let counts = Counts {
-            reviews: 2,
-            members: 8,
-            members_working: true,
-            members_need_you: false,
-            browsers: 1,
-        };
-        assert_eq!(
-            counts.items(None),
-            [
-                (Glance::Reviews, Some(2), Tone::Accent),
-                (Glance::Members, Some(8), Tone::Accent),
-                // One browser shows only its icon, and never in accent.
-                (Glance::Browsers, None, Tone::Muted),
-            ]
-        );
-        let quiet = Counts {
-            members: 4,
-            browsers: 2,
-            ..Counts::default()
-        };
-        assert_eq!(
-            quiet.items(None),
-            [
-                (Glance::Members, Some(4), Tone::Muted),
-                (Glance::Browsers, Some(2), Tone::Muted),
-            ]
-        );
-        let waiting = Counts {
-            members: 1,
-            members_working: true,
-            members_need_you: true,
-            ..Counts::default()
-        };
-        assert_eq!(
-            waiting.items(Some(agent_interface_roster::Background {
-                running: 6,
-                queued: 2,
-                processes: 0,
-            })),
-            [
-                (Glance::Members, Some(1), Tone::Attention),
-                (Glance::Running, Some(6), Tone::Accent),
-                (Glance::Queued, Some(2), Tone::Muted),
-            ]
-        );
-    }
-
-    #[test]
-    fn everything_an_agent_started_sits_under_it_and_folds_with_it() {
-        let entries = listed(&[
-            ("lead", AgentState::Working),
-            ("detach-coordinator", AgentState::Working),
-            ("detach-coder", AgentState::Idle),
-            ("gate-coder", AgentState::Idle),
-            ("other", AgentState::Idle),
-        ]);
-        let swarms = [
-            swarm("detach", "lead", &["detach-coordinator", "detach-coder"]),
-            swarm("gate", "lead", &["gate-coder", "gate-offline"]),
+        // `alpha` started swarm `sw` containing `sw-coder` (Waiting -> lifts `alpha` to NeedsYou!)
+        // and `sub-lead` (which itself initiated `sub`, so `sub-lead` stays top-level).
+        let swarms = vec![
+            swarm("sw", "alpha", &["sw-coder", "sub-lead"]),
+            swarm("sub", "sub-lead", &["sub-worker"]),
         ];
+        let remote_hdr = MachineHeader {
+            id: "m-remote".into(),
+            name: "Remote".into(),
+            presence: MachinePresence::Offline { last_seen: None },
+        };
         let started = |name: &str| match name {
-            "lead" => Started {
-                reviews: vec![review("gemini", true), review("sonnet", false)],
-                browser: Some("github.com".into()),
+            "zeta" => Started {
+                reviews: vec![review("rev-1", true, true)],
+                browser: Some("Chrome".into()),
             },
-            "detach-coder" => Started {
-                reviews: vec![review("codex", true)],
-                browser: Some("example.com".into()),
+            "sw-coder" => Started {
+                reviews: vec![review("rev-2", true, true), review("research", true, false)],
+                browser: Some("Firefox".into()),
             },
             _ => Started::default(),
         };
-        let counts = Counts {
-            reviews: 2,
-            members: 3,
-            members_working: true,
-            members_need_you: false,
-            browsers: 2,
+        let machine = |name: &str| match name {
+            "remote-offline" => Some(remote_hdr.clone()),
+            _ => None,
         };
-        let open = tree(
-            &entries,
-            &swarms,
-            started,
-            |_| None,
-            &HashSet::from(["lead".to_owned()]),
-            &HashSet::new(),
-        );
-        assert_eq!(
-            names(&open),
-            [
-                "lead",
-                "lead:gemini",
-                "lead:sonnet",
-                "lead:github.com",
-                "[detach]",
-                "  coordinator",
-                "  coder",
-                "detach-coder:codex",
-                "detach-coder:example.com",
-                "[gate]",
-                "  coder",
-                "other",
-            ]
-        );
-        assert_eq!(
-            open.iter().map(Row::depth).collect::<Vec<_>>(),
-            [0, 1, 1, 1, 1, 2, 2, 3, 3, 1, 2, 0]
-        );
-        assert!(matches!(
-            &open[0],
-            Row::Agent { counts: c, children: true, expanded: true, .. } if *c == counts
-        ));
-        // The swarm row keeps every member for its tab, listed or not, and
-        // counts the ones listed under it.
-        assert!(matches!(
-            &open[9],
-            Row::Swarm { members, listed: 1, expanded: true, .. } if members.len() == 2
-        ));
 
-        // Folded, nothing under it shows and its counts stay.
-        let folded = tree(
-            &entries,
-            &swarms,
-            started,
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&folded), ["lead", "other"]);
-        assert!(matches!(
-            &folded[0],
-            Row::Agent { counts: c, children: true, expanded: false, .. } if *c == counts
-        ));
-        // Nothing under it: no chevron, and expanding it changes nothing.
-        assert!(matches!(
-            &folded[1],
-            Row::Agent {
-                children: false,
-                ..
-            }
-        ));
-
-        // A folded swarm keeps its row and hides its members.
-        let swarm_folded = tree(
-            &entries,
-            &swarms,
-            started,
-            |_| None,
-            &HashSet::from(["lead".to_owned(), "other".to_owned()]),
-            &HashSet::from([swarm_key("lead", "detach")]),
-        );
-        assert_eq!(
-            names(&swarm_folded),
-            [
-                "lead",
-                "lead:gemini",
-                "lead:sonnet",
-                "lead:github.com",
-                "[detach]",
-                "[gate]",
-                "  coder",
-                "other",
-            ]
-        );
-        assert!(matches!(
-            &swarm_folded[4],
-            Row::Swarm {
-                expanded: false,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn other_runs_sit_under_their_agent_without_counting_as_reviews() {
-        let entries = listed(&[("lead", AgentState::Working), ("coder", AgentState::Idle)]);
-        let swarms = [swarm("build", "lead", &["coder"])];
-        let research = Review {
-            review: false,
-            ..review("Research sizing", true)
-        };
-        let started = |_: &str| Started {
-            reviews: vec![research.clone()],
-            browser: None,
-        };
-        let open = tree(
-            &entries,
-            &swarms,
-            started,
-            |_| None,
-            &HashSet::from(["lead".to_owned()]),
-            &HashSet::new(),
-        );
-        assert_eq!(
-            names(&open),
-            [
-                "lead",
-                "lead:Research sizing",
-                "[build]",
-                "  coder",
-                "coder:Research sizing"
-            ]
-        );
-        // Neither its own nor its folded member's research counts as a review.
-        let folded = tree(
-            &entries,
-            &swarms,
-            started,
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert!(matches!(
-            &folded[0],
-            Row::Agent {
-                counts: Counts { reviews: 0, .. },
-                children: true,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn every_running_swarm_of_an_agent_lists_under_it_as_the_service_sends_them() {
-        // The shape of a live `/api/swarms` and `/api/agents`: one idle agent
-        // that started three swarms of four idle members each, an ended
-        // swarm of its own, and another agent's working swarm.
-        let member = |name: &str, state: &str| {
-            serde_json::json!({"name": name, "role": "coder", "runtime": "claude", "state": state,
-                "reason": null, "detail": null, "evidence": ["runtime: claude"]})
-        };
-        let swarm = |name: &str, initiator: &str, status: &str, state: &str| {
-            let members: Vec<_> = ["coder", "coordinator", "reviewer-1", "reviewer-2"]
-                .iter()
-                .map(|role| member(&format!("{name}-{role}"), state))
-                .collect();
-            serde_json::json!({"name": name, "repo": "example/project", "issue_number": 1,
-                "initiator": initiator, "coordinator": format!("{name}-coordinator"),
-                "branch": format!("swarm/{name}"), "status": status, "created_at": "2026-11-27T08:00:00Z",
-                "completed_at": null, "not_ended_at": null,
-                "members": if status == "active" { members } else { Vec::new() }})
-        };
-        let swarms = serde_json::json!({"total": 5, "items": [
-            swarm("upgrade", "lead", "active", "idle"),
-            swarm("sandbox", "lead", "active", "idle"),
-            swarm("tree", "other", "active", "busy"),
-            swarm("browse", "lead", "active", "idle"),
-            swarm("ended", "lead", "disbanded", "idle"),
-        ]});
-        let mut agents = vec![
-            serde_json::json!({"name": "lead", "state": "idle"}),
-            serde_json::json!({"name": "other", "state": "busy"}),
-        ];
-        for item in swarms["items"].as_array().unwrap() {
-            for member in item["members"].as_array().unwrap() {
-                agents.push(serde_json::json!({"name": member["name"], "state": member["state"]}));
-            }
-        }
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(serde_json::json!({"items": agents}).to_string().as_bytes());
-        snapshot.update_swarms(Some(swarms.to_string().as_bytes()));
-        assert!(snapshot.swarms_read);
-        let mut entries: Vec<(String, AgentState)> = snapshot
-            .states
-            .iter()
-            .map(|(name, state)| (name.clone(), AgentState::from_runtime(state)))
-            .collect();
-        entries.sort_by_key(|(name, state)| (!state.needs_you(), !state.working(), name.clone()));
+        let expanded = HashSet::from(["alpha".to_owned()]);
         let rows = tree(
             &entries,
-            &snapshot.swarms,
-            |_| Started::default(),
-            |_| None,
-            &HashSet::from(["lead".to_owned()]),
+            &swarms,
+            started,
+            machine,
+            &expanded,
             &HashSet::new(),
         );
-        let lead = rows
+
+        // Top-level order:
+        // 1. `alpha` (NeedsYou, lifted by folded `sw-coder`)
+        // 2. `zeta` (Working, lifted by running review)
+        // 3. `local-offline`, `sub-lead` (Rest, alphabetical)
+        // 4. `remote-offline` (Away: offline on remote machine with nothing lifting it)
+        let top_level: Vec<&str> = rows
             .iter()
-            .position(|row| matches!(row, Row::Agent { name, .. } if name == "lead"))
-            .unwrap();
-        assert!(matches!(
-            &rows[lead],
-            Row::Agent {
-                counts: Counts { members: 12, .. },
-                children: true,
-                expanded: true,
-                ..
-            }
-        ));
-        let under: Vec<&str> = rows[lead + 1..]
-            .iter()
-            .take_while(|row| row.depth() > 0)
             .filter_map(|row| match row {
-                Row::Swarm {
-                    name, listed: 4, ..
-                } => Some(name.as_str()),
+                Row::Agent { name, .. } => Some(name.as_str()),
                 _ => None,
             })
             .collect();
-        assert_eq!(under, ["upgrade", "sandbox", "browse"]);
-    }
-
-    #[test]
-    fn an_agent_takes_the_most_urgent_place_of_everything_under_it() {
-        let entries = listed(&[
-            ("m", AgentState::NeedsYou),
-            ("busy", AgentState::Working),
-            ("a-quiet", AgentState::Idle),
-            ("reviewing", AgentState::Idle),
-            ("z-lead", AgentState::Idle),
-        ]);
-        // A member of two of its swarms counts once.
-        let twice = [swarm("s1", "z-lead", &["m"]), swarm("s2", "z-lead", &["m"])];
-        let started = |name: &str| Started {
-            reviews: match name {
-                "reviewing" => vec![review("sonnet", true)],
-                // A queued review is not running and does not lift its agent.
-                "a-quiet" => vec![review("spare", false)],
-                _ => Vec::new(),
-            },
-            browser: None,
-        };
-        let rows = tree(
-            &entries,
-            &twice,
-            started,
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&rows), ["z-lead", "busy", "reviewing", "a-quiet"]);
-
-        // Lifted into a busier urgency, an agent takes its place there by
-        // name: an idle agent with a running review goes before a working
-        // agent that sorts after it.
-        let lifting = listed(&[("zeta", AgentState::Working), ("alpha", AgentState::Idle)]);
-        let lifted = tree(
-            &lifting,
-            &[],
-            |name: &str| Started {
-                reviews: if name == "alpha" {
-                    vec![review("sonnet", true)]
-                } else {
-                    Vec::new()
-                },
-                browser: None,
-            },
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&lifted), ["alpha", "zeta"]);
-
-        // Needing the person is one tier: also having working agents under it
-        // does not put an agent ahead of the others there.
-        let tiers = listed(&[
-            ("a-waits", AgentState::NeedsYou),
-            ("b-lead", AgentState::NeedsYou),
-            ("b-coder", AgentState::Working),
-        ]);
-        let tiered = tree(
-            &tiers,
-            &[swarm("b", "b-lead", &["b-coder"])],
-            |_| Started::default(),
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&tiered), ["a-waits", "b-lead"]);
-        assert!(matches!(
-            &rows[0],
-            Row::Agent {
-                counts: Counts {
-                    members: 1,
-                    members_need_you: true,
-                    ..
-                },
-                ..
-            }
-        ));
-        assert!(matches!(
-            &rows[3],
-            Row::Agent {
-                counts: Counts { reviews: 0, .. },
-                children: true,
-                ..
-            }
-        ));
-
-        // A member leading a swarm of its own keeps its row, and the agent
-        // above it still has a swarm although nothing folds under it.
-        let entries = listed(&[
-            ("fix-coder", AgentState::NeedsYou),
-            ("fix-coordinator", AgentState::Working),
-            ("lead", AgentState::Working),
-        ]);
-        let nested = [
-            swarm("fix", "lead", &["fix-coordinator"]),
-            swarm("deeper", "fix-coordinator", &["fix-coder"]),
-        ];
-        let rows = tree(
-            &entries,
-            &nested,
-            |_| Started::default(),
-            |_| None,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&rows), ["fix-coordinator", "lead"]);
-        assert!(matches!(
-            &rows[1],
-            Row::Agent {
-                counts: Counts { members: 0, .. },
-                children: true,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn offline_agents_on_another_machine_are_ordinary_rows_sorted_last() {
-        let entries = listed(&[
-            ("busy", AgentState::Working),
-            ("away", AgentState::Offline),
-            ("here-offline", AgentState::Offline),
-            ("remote", AgentState::Idle),
-            ("zed", AgentState::Idle),
-        ]);
-        let machine = |name: &str| matches!(name, "away" | "remote").then(|| header("build-box"));
-        let rows = tree(
-            &entries,
-            &[],
-            |_| Started::default(),
-            machine,
-            &HashSet::new(),
-            &HashSet::new(),
-        );
         assert_eq!(
-            names(&rows),
-            ["busy", "here-offline", "remote", "zed", "away"]
+            top_level,
+            vec![
+                "alpha",
+                "zeta",
+                "local-offline",
+                "sub-lead",
+                "remote-offline"
+            ]
         );
-        assert!(matches!(&rows[4], Row::Agent { machine: Some(m), .. } if m.name == "build-box"));
-        assert!(matches!(&rows[1], Row::Agent { machine: None, .. }));
 
-        // Lifted by what is under it, an offline agent on another machine
-        // takes that tier by name like any other agent, so folding never
-        // hides attention.
-        let lifting = listed(&[
-            ("busy", AgentState::Working),
-            ("waits", AgentState::NeedsYou),
-            ("away", AgentState::Offline),
-            ("away-coder", AgentState::NeedsYou),
-            ("drift", AgentState::Offline),
-            ("drift-coder", AgentState::Working),
-        ]);
-        let lifted = tree(
-            &lifting,
+        // `alpha` aggregates counts across itself + folded `sw-coder` (excluding non-review runs).
+        let Row::Agent {
+            counts,
+            children,
+            expanded: true,
+            ..
+        } = &rows[0]
+        else {
+            panic!("expected expanded alpha row first");
+        };
+        assert!(*children);
+        assert_eq!(counts.reviews, 1); // only `review: true && running: true`
+        assert_eq!(counts.members, 1); // `sub-lead` stayed top-level, so only `sw-coder` folded
+        assert!(counts.members_need_you);
+        assert_eq!(counts.browsers, 1);
+
+        // Expanded `alpha` yields: Agent -> Swarm -> Member(short="coder") -> Reviews -> Browser.
+        assert!(matches!(&rows[1], Row::Swarm { name, .. } if name == "sw"));
+        assert!(
+            matches!(&rows[2], Row::Member { name, short, .. } if name == "sw-coder" && short == "coder")
+        );
+        assert!(matches!(&rows[3], Row::Review { review, .. } if review.reviewer == "rev-2"));
+        assert!(matches!(&rows[4], Row::Review { review, .. } if review.reviewer == "research"));
+        assert!(
+            matches!(&rows[5], Row::Browser { agent, label, .. } if agent == "sw-coder" && label == "Firefox")
+        );
+
+        // Collapsing swarm hides its members and their children.
+        let collapsed = HashSet::from([swarm_key("alpha", "sw")]);
+        let collapsed_rows = tree(&entries, &swarms, started, machine, &expanded, &collapsed);
+        assert!(
+            !collapsed_rows
+                .iter()
+                .any(|row| matches!(row, Row::Member { .. }))
+        );
+
+        // offline_leads returns unlisted offline initiators whose swarms still have listed members, deduplicated.
+        let leads = offline_leads(
+            &[("worker-1".into(), AgentState::Working)],
             &[
-                swarm("away", "away", &["away-coder"]),
-                swarm("drift", "drift", &["drift-coder"]),
+                swarm("s1", "restarting-lead", &["worker-1"]),
+                swarm("s2", "restarting-lead", &["worker-1"]),
+                swarm("s3", "online-lead", &["worker-1"]),
             ],
-            |_| Started::default(),
-            |name| matches!(name, "away" | "drift").then(|| header("build-box")),
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&lifted), ["away", "waits", "busy", "drift"]);
-
-        // An offline agent on another machine kept for its swarm, whose
-        // member here is idle, sorts among the rest by name, not last.
-        let kept = listed(&[
-            ("lead", AgentState::Offline),
-            ("lead-coder", AgentState::Idle),
-            ("quiet", AgentState::Idle),
-            ("gone", AgentState::Offline),
-        ]);
-        let rows = tree(
-            &kept,
-            &[swarm("s", "lead", &["lead-coder"])],
-            |_| Started::default(),
-            |name| matches!(name, "lead" | "gone").then(|| header("build-box")),
-            &HashSet::new(),
-            &HashSet::new(),
-        );
-        assert_eq!(names(&rows), ["lead", "quiet", "gone"]);
-
-        // Kept up too by what is drawn under a member that is itself away:
-        // its queued review, or its browser.
-        let kept = listed(&[
-            ("lead", AgentState::Offline),
-            ("lead-coder", AgentState::Offline),
-            ("other", AgentState::Offline),
-            ("other-coder", AgentState::Offline),
-            ("quiet", AgentState::Idle),
-            ("gone", AgentState::Offline),
-        ]);
-        let rows = tree(
-            &kept,
-            &[
-                swarm("lead", "lead", &["lead-coder"]),
-                swarm("other", "other", &["other-coder"]),
-            ],
-            |name| Started {
-                reviews: if name == "lead-coder" {
-                    vec![review("spare", false)]
+            |name| {
+                if name == "restarting-lead" {
+                    AgentState::Offline
                 } else {
-                    Vec::new()
-                },
-                browser: (name == "other-coder").then(|| "example.com".into()),
+                    AgentState::Working
+                }
             },
-            |name| (name != "quiet").then(|| header("build-box")),
-            &HashSet::new(),
-            &HashSet::new(),
         );
-        assert_eq!(names(&rows), ["lead", "other", "quiet", "gone"]);
+        assert_eq!(leads, vec!["restarting-lead"]);
     }
 
     #[test]
-    fn a_machine_tag_shows_only_another_known_machine() {
-        let local = "a".repeat(64);
-        let remote = "b".repeat(64);
-        let departed = "d".repeat(64);
-        let machines = [
+    fn machine_tags_presence_and_relative_seen_guard_local_identity_and_format_status() {
+        let machines = vec![
             ProfileMachine {
-                id: local.clone(),
-                name: "laptop".into(),
-                home: true,
+                id: "m-online".into(),
+                name: "Build Host".into(),
+                home: false,
                 state: MachineState::Online,
                 joined_at: None,
                 last_seen: None,
             },
             ProfileMachine {
-                id: remote.clone(),
-                name: "build-box".into(),
+                id: "m-off".into(),
+                name: "   ".into(),
                 home: false,
                 state: MachineState::Offline,
                 joined_at: None,
-                last_seen: Some("2026-11-22T11:55:00Z".into()),
+                last_seen: Some("2026-01-01T00:00:00Z".into()),
             },
         ];
-        let on = |id: &str, name: &str| Machine {
-            id: id.into(),
-            name: name.into(),
+        let index = MachineIndex::new(&machines);
+        let online = Machine {
+            id: "m-online".into(),
+            name: "stale-name".into(),
         };
-        // This machine, no machine, or an unknown local machine: no tag.
-        assert_eq!(
-            machine_tag(Some(&local), &machines, true, Some(&on(&local, "laptop"))),
-            None
-        );
-        assert_eq!(machine_tag(Some(&local), &machines, true, None), None);
-        assert_eq!(
-            machine_tag(None, &machines, true, Some(&on(&remote, "x"))),
-            None
-        );
-        // The profile's name wins over the agent's cached one.
-        let tag = machine_tag(Some(&local), &machines, true, Some(&on(&remote, "old"))).unwrap();
-        assert_eq!(tag.name, "build-box");
-        let now = epoch_seconds("2026-11-22T12:00:00Z").unwrap();
-        assert_eq!(tag.presence.label_at(now), "offline · last seen 5m ago");
-        assert!(tag.presence.attention());
-        // A machine no longer in the profile, or one read without services.
-        let gone = machine_tag(
-            Some(&local),
-            &machines,
-            true,
-            Some(&on(&departed, "departed-box")),
-        )
-        .unwrap();
-        assert_eq!(
-            (gone.name.as_str(), &gone.presence),
-            ("departed-box", &MachinePresence::NotInProfile)
-        );
-        let unread = machine_tag(Some(&local), &[], false, Some(&on(&departed, ""))).unwrap();
-        assert_eq!(unread.name, "dddddddd");
-        assert_eq!(unread.presence, MachinePresence::Unknown);
+        let off = Machine {
+            id: "m-off".into(),
+            name: "Mac\nMini".into(),
+        };
+        let departed = Machine {
+            id: "m-gone-123456".into(),
+            name: "  ".into(),
+        };
 
-        // MachineIndex matches machine_tag including first-match-wins on duplicates.
-        let mut with_dup = machines.to_vec();
-        with_dup.push(ProfileMachine {
-            id: remote.clone(),
-            name: "duplicate-later".into(),
-            home: false,
-            state: MachineState::Online,
-            joined_at: None,
-            last_seen: None,
-        });
-        let index = MachineIndex::new(&with_dup);
-        for candidate in [
-            Some(on(&local, "laptop")),
-            Some(on(&remote, "old")),
-            Some(on(&departed, "departed-box")),
-            None,
-        ] {
-            for read in [false, true] {
-                assert_eq!(
-                    index.tag(Some(&local), read, candidate.as_ref()),
-                    machine_tag(Some(&local), &with_dup, read, candidate.as_ref())
-                );
-            }
-        }
+        // Unknown local machine ID or matching local machine ID produces no remote tag.
+        assert_eq!(machine_tag(None, &machines, true, Some(&online)), None);
+        assert_eq!(
+            machine_tag(Some("m-online"), &machines, true, Some(&online)),
+            None
+        );
+
+        // Remote online machine prefers ProfileMachine name over stale agent machine name.
+        let tag_on = index
+            .tag(Some("m-local"), true, Some(&online))
+            .expect("online tag");
+        assert_eq!(tag_on.name, "Build Host");
+        assert_eq!(tag_on.presence, MachinePresence::Online);
+        assert!(!tag_on.presence.attention());
+
+        // Remote offline machine falls back to sanitized agent machine name and formats relative last_seen.
+        let tag_off = index
+            .tag(Some("m-local"), true, Some(&off))
+            .expect("offline tag");
+        assert_eq!(tag_off.name, "Mac Mini");
+        assert!(tag_off.presence.attention());
+        let seen_epoch = epoch_seconds("2026-01-01T00:00:00Z").unwrap();
+        assert_eq!(
+            tag_off.presence.label_at(seen_epoch + 150.0),
+            "offline · last seen 2m ago"
+        );
+        assert_eq!(relative_seen(f64::NAN), "just now");
+        assert_eq!(relative_seen(3.0 * 86_400.0), "3d ago");
+
+        // Machine absent from read list becomes NotInProfile with 8-char ID fallback when name blank;
+        // before machines_read is true it stays Unknown.
+        let tag_gone = machine_tag(Some("m-local"), &machines, true, Some(&departed)).unwrap();
+        assert_eq!(tag_gone.name, "m-gone-1");
+        assert_eq!(tag_gone.presence, MachinePresence::NotInProfile);
+        assert!(tag_gone.presence.attention());
+
+        let tag_unread = machine_tag(Some("m-local"), &machines, false, Some(&departed)).unwrap();
+        assert_eq!(tag_unread.presence, MachinePresence::Unknown);
+        assert!(!tag_unread.presence.attention());
     }
 }

@@ -60,11 +60,6 @@ fn key(origin: &Identity, id: &str) -> String {
 }
 
 impl Pins {
-    #[cfg(test)]
-    fn document(&self, origin: &Identity, document_id: &str) -> bool {
-        self.documents.contains_key(&key(origin, document_id))
-    }
-
     fn documents(&self, origin: &Identity) -> Vec<DocumentMetadata> {
         let prefix = key(origin, "");
         self.documents
@@ -107,11 +102,6 @@ impl Pins {
             kept.agent_name = metadata.agent_name.clone();
         }
         true
-    }
-
-    #[cfg(test)]
-    fn sheet(&self, origin: &Identity, sheet_id: &str) -> bool {
-        self.sheets.contains(&key(origin, sheet_id))
     }
 
     /// Pin a workbook, or unpin it; whether it is now pinned.
@@ -219,26 +209,6 @@ fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
     true
 }
 
-/// The numbers of the responses `origin_key` pinned by number alone.
-pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
-    super::response_marks::numbered(&lock().responses, origin_key)
-}
-
-/// Give each pin `origin_key` keeps by number alone to the chain of that
-/// number among `chains`, each with the time its first answer was published.
-pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
-    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
-        changed(cx);
-    }
-}
-
-/// Drop every pin `origin_key` keeps for a response by number alone.
-pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
-    if super::response_marks::forget(&mut lock().responses, origin_key) {
-        changed(cx);
-    }
-}
-
 /// Pin or unpin a workbook.
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);
@@ -249,24 +219,24 @@ pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App
 mod tests {
     use super::*;
 
-    fn origin(profile: &str) -> Identity {
+    fn identity(profile_id: &str) -> Identity {
         Identity {
-            profile_id: profile.into(),
-            installation_id: "i".into(),
-            lifecycle_id: "l".into(),
+            profile_id: profile_id.into(),
+            installation_id: "inst-1".into(),
+            lifecycle_id: "life-1".into(),
         }
     }
 
-    fn metadata(id: u64, document_id: &str) -> DocumentMetadata {
+    fn doc(id: u64, doc_id: &str, title: &str, author: &str) -> DocumentMetadata {
         DocumentMetadata {
             id,
-            document_id: document_id.into(),
-            author_id: "b".repeat(32),
-            author_name: "worker".into(),
-            agent_name: Some("worker".into()),
-            title: "Tracker".into(),
-            created_at: "2026-11-28T10:00:00Z".into(),
-            content_bytes: 2,
+            document_id: doc_id.into(),
+            author_id: "author-1".into(),
+            author_name: author.into(),
+            agent_name: Some(author.into()),
+            title: title.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            content_bytes: 12,
             content_sha256: "0".repeat(64),
             supersedes_id: None,
             superseded_by: None,
@@ -276,45 +246,72 @@ mod tests {
     }
 
     #[test]
-    fn pins_belong_to_one_profile_and_survive_a_restart() {
-        let (a, b) = (origin("a"), origin("b"));
+    fn pins_scope_by_profile_and_follow_document_revisions() {
         let mut pins = Pins::default();
-        assert!(pins.toggle_document(&a, &metadata(7, &"d".repeat(32))));
-        assert!(pins.toggle_sheet(&a, "sheet-1"));
-        assert!(pins.document(&a, &"d".repeat(32)) && pins.sheet(&a, "sheet-1"));
-        assert!(!pins.document(&b, &"d".repeat(32)) && !pins.sheet(&b, "sheet-1"));
-        // A newer revision of a pinned document is kept; an older one is not.
-        assert!(pins.keep_document(&a, &metadata(9, &"d".repeat(32)), true));
-        assert!(!pins.keep_document(&a, &metadata(8, &"d".repeat(32)), true));
-        assert!(!pins.keep_document(&a, &metadata(9, &"e".repeat(32)), true));
-        // The history's view of the revision kept changes only its names.
-        let mut late = metadata(9, &"d".repeat(32));
-        late.title = "Older title".into();
-        late.agent_name = Some("renamed".into());
-        assert!(pins.keep_document(&a, &late, false));
-        let kept = &pins.documents(&a)[0];
-        assert_eq!(
-            (kept.title.as_str(), kept.agent_name.as_deref()),
-            ("Tracker", Some("renamed"))
-        );
-        late.agent_name = Some("worker".into());
-        assert!(pins.keep_document(&a, &late, false));
-        let restored: Pins = serde_json::from_slice(&serde_json::to_vec(&pins).unwrap()).unwrap();
-        assert_eq!(restored.documents(&a), vec![metadata(9, &"d".repeat(32))]);
-        assert!(restored.documents(&b).is_empty());
-        assert!(restored.sheet(&a, "sheet-1"));
-        let a_key = super::super::seen::origin_key(&a);
-        let b_key = super::super::seen::origin_key(&b);
-        let mut a_lookup = Lookup::new(&restored, &a_key);
-        assert!(a_lookup.document(&"d".repeat(32)));
-        assert!(!a_lookup.document(&"e".repeat(32)));
-        assert!(a_lookup.sheet("sheet-1"));
-        assert!(!a_lookup.sheet("sheet-2"));
-        let mut b_lookup = Lookup::new(&restored, &b_key);
-        assert!(!b_lookup.document(&"d".repeat(32)));
-        assert!(!b_lookup.sheet("sheet-1"));
-        // Unpinning removes it.
-        assert!(!pins.toggle_document(&a, &metadata(9, &"d".repeat(32))));
-        assert!(pins.documents(&a).is_empty());
+        let prof_a = identity("prof-a");
+        let prof_b = identity("prof-b");
+
+        let rev1 = doc(10, "doc-1", "Spec v1", "alice");
+        assert!(pins.toggle_document(&prof_a, &rev1));
+        assert_eq!(pins.documents(&prof_a).len(), 1);
+        assert!(pins.documents(&prof_b).is_empty());
+
+        // Older revision is ignored.
+        let older = doc(9, "doc-1", "Spec v0", "alice");
+        assert!(!pins.keep_document(&prof_a, &older, true));
+        assert_eq!(pins.documents(&prof_a)[0].id, 10);
+
+        // Same revision with full=false updates only author names, leaving title intact.
+        let history_same = doc(10, "doc-1", "Ignored Title", "alice-renamed");
+        assert!(pins.keep_document(&prof_a, &history_same, false));
+        let kept = &pins.documents(&prof_a)[0];
+        assert_eq!(kept.title, "Spec v1");
+        assert_eq!(kept.author_name, "alice-renamed");
+        assert_eq!(kept.agent_name.as_deref(), Some("alice-renamed"));
+
+        // Newer revision replaces metadata even when full=false.
+        let rev2 = doc(11, "doc-1", "Spec v2", "alice-renamed");
+        assert!(pins.keep_document(&prof_a, &rev2, false));
+        assert_eq!(pins.documents(&prof_a)[0].title, "Spec v2");
+        assert_eq!(pins.documents(&prof_a)[0].id, 11);
+
+        // Unpinned document is never added by keep_document.
+        assert!(!pins.keep_document(&prof_b, &rev2, true));
+
+        // Sheets, responses, and Lookup stay scoped to the profile origin.
+        assert!(pins.toggle_sheet(&prof_a, "sheet-7"));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_a,
+            "42@2026-01-01T00:00:00Z"
+        ));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_a,
+            "99@2026-01-01T00:00:00Z"
+        ));
+        assert!(toggle_response_in(
+            &mut pins,
+            &prof_b,
+            "42@2026-01-01T00:00:00Z"
+        ));
+
+        let origin_a = super::super::seen::origin_key(&prof_a);
+        let origin_b = super::super::seen::origin_key(&prof_b);
+        {
+            let mut look = Lookup::new(&pins, &origin_a);
+            assert!(look.document("doc-1"));
+            assert!(look.sheet("sheet-7"));
+            assert!(look.response("42@2026-01-01T00:00:00Z"));
+            assert!(look.response("99@2026-01-01T00:00:00Z"));
+            assert!(!look.sheet("sheet-other"));
+        }
+        {
+            let mut look = Lookup::new(&pins, &origin_b);
+            assert!(!look.document("doc-1"));
+            assert!(!look.sheet("sheet-7"));
+            assert!(look.response("42@2026-01-01T00:00:00Z"));
+            assert!(!look.response("99@2026-01-01T00:00:00Z"));
+        }
     }
 }

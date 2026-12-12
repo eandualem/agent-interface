@@ -3,193 +3,6 @@
 use super::*;
 use agent_interface_roster::conversations::Body;
 
-#[test]
-fn only_long_messages_of_your_own_are_folded() {
-    assert_eq!(folded("short\n\nstill short\n"), None);
-    let lines = "line\n".repeat(OWN_LINES + 2);
-    assert_eq!(
-        folded(&lines),
-        Some(format!("{}…", "line\n".repeat(OWN_LINES).trim_end()))
-    );
-    let long = "é".repeat(OWN_LINES * OWN_LINE_CHARS + 1);
-    assert_eq!(
-        folded(&long),
-        Some(format!("{}…", "é".repeat(OWN_LINES * OWN_LINE_CHARS)))
-    );
-}
-
-#[test]
-fn interaction_recipient_follows_focused_identity_in_either_direction() {
-    let candidates = vec!["sender renamed".into(), "receiver renamed".into()];
-    let roles = HashMap::from([
-        (
-            "sender renamed".into(),
-            ("sender-id".into(), "sent it".into()),
-        ),
-        (
-            "receiver renamed".into(),
-            ("receiver-id".into(), "received it".into()),
-        ),
-    ]);
-    assert_eq!(
-        interaction_recipient(&candidates, &roles, "sender-id"),
-        Some("sender renamed".into())
-    );
-    assert_eq!(
-        interaction_recipient(&candidates, &roles, "receiver-id"),
-        Some("receiver renamed".into())
-    );
-    assert_eq!(
-        interaction_recipient(&candidates, &roles, "unavailable-id"),
-        None
-    );
-    assert_eq!(
-        interaction_recipient(&candidates[..1], &roles, "unavailable-id"),
-        Some("sender renamed".into())
-    );
-    assert_eq!(interaction_recipient(&[], &roles, "receiver-id"), None);
-}
-
-#[test]
-fn failed_read_receipts_wait_for_the_poll_interval_despite_repaints() {
-    let attempt = std::time::Instant::now();
-    assert!(read_marker_due(None, attempt));
-    for frame in 0..300 {
-        assert!(!read_marker_due(
-            Some(attempt),
-            attempt + Duration::from_millis(frame * 16),
-        ));
-    }
-    assert!(read_marker_due(
-        Some(attempt),
-        attempt + Duration::from_secs(5)
-    ));
-}
-
-#[test]
-fn arrivals_are_unread_until_the_scrolled_view_reaches_them() {
-    // A 300px panel is following a 900px thread. Another 100px reply
-    // arrives: the old offset must not qualify for a read receipt.
-    assert!(at_latest(px(300.), px(-600.), px(600.)));
-    assert!(!at_latest(px(300.), px(-600.), px(700.)));
-    assert!(at_latest(px(300.), px(-700.), px(700.)));
-    // A reader back in history, and a panel not yet laid out, cannot
-    // acknowledge the newest entry. Short threads need no scrolling.
-    assert!(!at_latest(px(300.), px(-200.), px(700.)));
-    assert!(!at_latest(px(0.), px(0.), px(0.)));
-    assert!(at_latest(px(300.), px(0.), px(0.)));
-}
-
-#[test]
-fn a_failed_first_read_leaves_a_waiting_message_unsent() {
-    // A 404 that isn't the service's not_found is an error: nothing is
-    // sent, and the message is not rerouted one-way.
-    let error = stored::Error::Unavailable;
-    assert_eq!(
-        waiting_send(None, Some(error)),
-        Waiting::NotSent(format!("{} Nothing was sent.", error.message()))
-    );
-    // Only a record Backbone keeps no conversation for goes one-way.
-    assert_eq!(waiting_send(Some(false), None), Waiting::Route);
-    assert_eq!(waiting_send(Some(true), None), Waiting::Post);
-}
-
-#[test]
-fn stored_times_read_as_seconds_since_the_epoch() {
-    assert_eq!(epoch("1970-01-01T00:01:00.5Z"), Some(60.5));
-    assert_eq!(epoch("2026-10-27T14:41:03+02:00"), Some(1_793_104_863.0));
-    assert_eq!(epoch("yesterday"), None);
-}
-
-fn with_image(delivery: Delivery) -> Message {
-    let mut png = Vec::new();
-    image::DynamicImage::new_rgba8(2, 2)
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .unwrap();
-    let picked = images::load(images::Source::Bytes(png)).unwrap();
-    Message {
-        request_id: "first".into(),
-        via: Some(Via::Stored),
-        recipient: None,
-        text: "See this".into(),
-        anchor: None,
-        stored_anchor: None,
-        images: vec![images::Picked {
-            uploaded: Some("kept".into()),
-            ..picked
-        }],
-        at: 0.0,
-        delivery,
-    }
-}
-
-#[test]
-fn send_waits_for_images_being_read_or_going_up() {
-    assert_eq!(images_busy(1, false), Some("Adding images…"));
-    assert_eq!(images_busy(0, true), Some("Sending images…"));
-    assert_eq!(images_busy(0, false), None);
-}
-
-#[test]
-fn every_view_of_a_conversation_waits_for_its_images() {
-    use crate::roster::content::tests::provider;
-
-    let (_dir, connection, _server) = provider("a", Vec::new());
-    let origin = connection.identity().clone();
-    let client = |id: &str| {
-        stored::Client::new(connection.clone(), &origin, Kind::Document, id.into()).unwrap()
-    };
-    // Two views of one revision's conversation name the same thread.
-    let (one, other, elsewhere) = (
-        client("d").thread(),
-        client("d").thread(),
-        client("e").thread(),
-    );
-    let mut sends = ImageSends::default();
-    sends.begin(one.clone());
-    sends.begin(one.clone());
-    assert!(sends.busy(&other) && !sends.busy(&elsewhere));
-    sends.end(&one);
-    assert!(sends.busy(&other));
-    sends.end(&one);
-    assert!(!sends.busy(&other));
-}
-
-#[test]
-fn an_image_backbone_lost_goes_up_again_under_a_new_request() {
-    let mut message = with_image(Delivery::NotSent("lost".into()));
-    upload_again(&mut message);
-    assert_eq!(message.images[0].uploaded, None);
-    assert_ne!(message.request_id, "first");
-    // Even after an unknown outcome: that refusal says nothing was stored.
-    let mut message = with_image(Delivery::Unconfirmed("lost".into()));
-    let delivery = refused(&mut message, "unknown_attachment", "gone".into(), true);
-    assert_eq!(delivery, Delivery::NotSent("gone".into()));
-    assert_eq!(message.images[0].uploaded, None);
-    // Any other refusal after an unknown outcome stays unknown, same request.
-    let mut message = with_image(Delivery::Unconfirmed("lost".into()));
-    let delivery = refused(&mut message, "rate_limited", "later".into(), true);
-    assert_eq!(delivery, Delivery::Unconfirmed("later".into()));
-    assert_eq!(message.request_id, "first");
-}
-
-#[test]
-fn a_thread_keeps_thumbnails_of_its_newest_images_and_those_asked_for() {
-    let ids: Vec<String> = (0..60).map(|n| format!("i{n}")).collect();
-    let held: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
-    let kept = kept_images(&held, &VecDeque::new());
-    assert_eq!(kept.len(), SHOWN_IMAGES);
-    assert_eq!(
-        (kept[0].as_str(), kept[SHOWN_IMAGES - 1].as_str()),
-        ("i59", "i12")
-    );
-    // Older images asked for come first, latest first; gone ones drop.
-    let requested = VecDeque::from(["i0".to_owned(), "gone".to_owned(), "i3".to_owned()]);
-    let kept = kept_images(&held, &requested);
-    assert_eq!(&kept[..3], ["i3", "i0", "i59"]);
-    assert_eq!(kept.len(), SHOWN_IMAGES + 2);
-}
-
 fn page(ids: &[u64], older: Option<&str>) -> stored::Conversation {
     let entries: Vec<_> = ids
         .iter()
@@ -205,40 +18,6 @@ fn page(ids: &[u64], older: Option<&str>) -> stored::Conversation {
         "entries": entries, "older": older, "newer": null
     }))
     .unwrap()
-}
-
-#[test]
-fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
-    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-    let revision = |id: u64| {
-        super::super::documents::item(agent_interface_roster::views::DocumentMetadata {
-            id,
-            document_id: "a".repeat(32),
-            author_id: "b".repeat(32),
-            author_name: "worker".into(),
-            agent_name: None,
-            title: "Title".into(),
-            created_at: "2026-11-19T00:00:00Z".into(),
-            content_bytes: 0,
-            content_sha256: format!("{id:0>64}"),
-            supersedes_id: None,
-            superseded_by: None,
-            summary: None,
-            origin: None,
-        })
-    };
-    let key = |item: ReportItem| {
-        let (kind, id) = item.conversation().unwrap();
-        assert_eq!(kind, Kind::Document);
-        document_key(connection.identity(), &id)
-    };
-    let (first, newer) = (key(revision(1)), key(revision(2)));
-    assert_eq!(first, newer);
-    assert!(!panel_left_open(&newer));
-    leave_panel(&first, true);
-    assert!(panel_left_open(&newer));
-    leave_panel(&newer, false);
-    assert!(!panel_left_open(&first));
 }
 
 #[test]
@@ -303,64 +82,6 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     assert_ne!(attempt(&mut states, 1).0, original.0);
     assert!(matches!(states[&1], Redelivery::Queued(_)));
     server.join().unwrap();
-}
-
-#[test]
-fn polling_keeps_the_thread_continuous() {
-    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-    let origin = connection.identity().clone();
-    let mut stored = Stored {
-        supported: Some(true),
-        ..Stored::new(
-            stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
-            Kind::Response,
-        )
-    };
-    let ids = |entries: &[stored::Entry]| entries.iter().map(|e| e.id).collect::<Vec<_>>();
-    stored.receive(page(&[2, 3, 4], Some("before-2")));
-    // The newest page moved on by one: entry 2 joins the earlier ones and
-    // paging still continues from before it.
-    stored.receive(page(&[3, 4, 5], Some("before-3")));
-    assert_eq!(ids(&stored.earlier), [2]);
-    assert_eq!(stored.earlier_cursor.as_deref(), Some("before-2"));
-    // Nothing shared: entries in between may be missing, so start again.
-    stored.receive(page(&[9, 10], Some("before-9")));
-    assert!(stored.earlier.is_empty());
-    assert_eq!(stored.earlier_cursor.as_deref(), Some("before-9"));
-    assert_eq!(stored.entry_mut(10).map(|e| e.id), Some(10));
-    // An entry a send added survives a poll read before it, and does not
-    // stand in for continuity.
-    stored
-        .page
-        .as_mut()
-        .unwrap()
-        .entries
-        .push(page(&[11], None).entries.remove(0));
-    stored.receive(page(&[9, 10], Some("before-9")));
-    assert_eq!(ids(&stored.page.as_ref().unwrap().entries), [9, 10, 11]);
-    // The read marker stops at what Backbone returned, not the sent entry.
-    assert_eq!(stored.last(), Some(10));
-    // More than 50 older messages awaiting delivery are checked in turns.
-    stored.earlier = (1..=60)
-        .map(|id| {
-            serde_json::from_value(serde_json::json!({"id": id, "kind": "message",
-                "created_at": "2026-10-27T14:00:00Z", "author": {"type": "owner"},
-                "text": "hi", "delivery": "pending"}))
-            .unwrap()
-        })
-        .collect();
-    let first = stored.unsettled();
-    let second = stored.unsettled();
-    assert_eq!((first.len(), first[0], second[0]), (50, 1, 51));
-    assert!(second.contains(&60));
-    stored
-        .page
-        .as_mut()
-        .unwrap()
-        .entries
-        .push(page(&[30], None).entries.remove(0));
-    stored.receive(page(&[29, 30], Some("before-29")));
-    assert_eq!(stored.earlier_cursor.as_deref(), Some("before-29"));
 }
 
 #[test]
@@ -466,223 +187,1059 @@ fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
 }
 
 #[test]
-fn should_defer_mark_read_preserves_new_watermarks_and_suppresses_noops() {
-    let now = std::time::Instant::now();
-    let recent = now.checked_sub(Duration::from_secs(1));
-    let expired = now.checked_sub(Duration::from_secs(10));
-
-    // Closed or hidden never defers.
-    assert!(!should_defer_mark_read(
-        false,
-        true,
-        None,
-        10,
-        Some(10),
-        None,
-        None,
-        None,
-        now
-    ));
-    assert!(!should_defer_mark_read(
-        true,
-        false,
-        None,
-        10,
-        Some(10),
-        None,
-        None,
-        None,
-        now
-    ));
-
-    // Newly painted higher ID ALWAYS defers even during cooldown or in-flight marking,
-    // so the higher painted watermark is never lost.
-    assert!(should_defer_mark_read(
-        true,
-        true,
-        None,
-        10,
-        Some(10),
-        Some(10),
-        Some(10),
-        recent,
-        now
-    ));
-    assert!(should_defer_mark_read(
-        true,
-        true,
-        Some(9),
-        10,
-        Some(10),
-        Some(9),
-        Some(9),
-        recent,
-        now
-    ));
-
-    // Already recorded watermark suppresses defer when throttled, acknowledged, or in flight.
-    assert!(!should_defer_mark_read(
-        true,
-        true,
-        Some(10),
-        10,
-        Some(10),
-        Some(5),
-        None,
-        recent,
-        now
-    ));
-    assert!(!should_defer_mark_read(
-        true,
-        true,
-        Some(10),
-        10,
-        Some(10),
-        Some(10),
-        None,
-        expired,
-        now
-    ));
-    assert!(!should_defer_mark_read(
-        true,
-        true,
-        Some(10),
-        10,
-        Some(10),
-        Some(5),
-        Some(10),
-        expired,
-        now
-    ));
-
-    // Already recorded watermark retries once cooldown expires and entry is still unacked and not in flight.
-    assert!(should_defer_mark_read(
-        true,
-        true,
-        Some(10),
-        10,
-        Some(10),
-        Some(5),
-        None,
-        expired,
-        now
-    ));
-}
-
-#[test]
-fn poll_interval_pauses_while_hidden_and_slows_when_closed() {
-    // Hidden or inactive conversations pause polling completely until woken.
-    assert_eq!(poll_interval(false, true, Some(true)), None);
-    assert_eq!(poll_interval(false, false, Some(true)), None);
-    assert_eq!(poll_interval(false, true, None), None);
-    // Unsupported conversations never poll even when shown.
-    assert_eq!(poll_interval(true, true, Some(false)), None);
-    assert_eq!(poll_interval(true, false, Some(false)), None);
-    // Shown + closed sleeps CLOSED_POLL (25s); shown + open sleeps OPEN_POLL (5s).
-    assert_eq!(poll_interval(true, false, Some(true)), Some(CLOSED_POLL));
-    assert_eq!(poll_interval(true, false, None), Some(CLOSED_POLL));
-    assert_eq!(poll_interval(true, true, Some(true)), Some(OPEN_POLL));
-    assert_eq!(poll_interval(true, true, None), Some(OPEN_POLL));
-}
-
-#[test]
-fn duplicate_failed_stored_entries_get_distinct_spinner_ids_for_same_logical_id() {
-    let mut seen = HashMap::new();
-    let next = |seen: &mut HashMap<u64, usize>, id: u64| {
-        let count = seen.entry(id).or_insert(0);
-        let occ = *count;
-        *count += 1;
-        stored_spinner_id(id, occ)
-    };
-    let first = next(&mut seen, 42);
-    let duplicate = next(&mut seen, 42);
-    let third = next(&mut seen, 42);
-    let other = next(&mut seen, 99);
-    assert_eq!(first, SharedString::from("sending-stored-42"));
-    assert_eq!(duplicate, SharedString::from("sending-stored-42-1"));
-    assert_eq!(third, SharedString::from("sending-stored-42-2"));
-    assert_eq!(other, SharedString::from("sending-stored-99"));
-    assert_ne!(first, duplicate);
-    assert_ne!(duplicate, third);
-}
-
-#[test]
-fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
-    // Drives the in-flight overlap state transitions synchronously without
-    // spawning background worker threads.
-    let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
-
+fn stored_receive_preserves_locally_sent_entries_bridges_overlap_and_drops_earlier_on_gap() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
     let origin = connection.identity().clone();
-    let mut stored = Stored {
-        supported: Some(true),
-        ..Stored::new(
-            stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
-            Kind::Response,
-        )
-    };
-
-    // 1. Start read #1 while shown (even when the panel is closed — 25s cadence).
-    assert_eq!(
-        poll_interval(true, false, stored.supported),
-        Some(CLOSED_POLL)
+    let mut stored = Stored::new(
+        stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+        Kind::Response,
     );
-    assert!(stored.begin_refresh());
 
-    // Hide the pane while read #1 is in flight, then reveal before read #1 lands.
-    assert_eq!(poll_interval(false, false, stored.supported), None);
-    // Reveal calls refresh() while reading == true -> queues pending_refresh instead of dropping it!
-    assert!(!stored.begin_refresh());
-    assert!(stored.pending_refresh);
+    // Initial page sets earlier_cursor and fetched IDs.
+    stored.receive(page(&[10, 11], Some("cur-1")));
+    assert_eq!(stored.last(), Some(11));
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-1"));
 
-    // Delayed response #1 lands while still shown: finish_refresh MUST request immediate replacement!
-    stored.receive(page(&[1], None));
-    assert!(stored.finish_refresh(true));
-    assert!(!stored.reading);
-    assert!(!stored.pending_refresh);
+    // Simulate a locally sent entry (id 15, not in `fetched`) appended to the page.
+    let local_sent = page(&[15], None).entries.pop().unwrap();
+    stored.page.as_mut().unwrap().entries.push(local_sent);
 
-    // 2. Replacement read #2 launches immediately without waiting CLOSED_POLL (25s).
-    assert!(stored.begin_refresh());
+    // Next overlapping poll (11, 12) preserves local entry 15 (newer than 12) and moves scrolled-off 10 into `earlier`.
+    stored.receive(page(&[11, 12], Some("cur-2")));
+    assert_eq!(stored.last(), Some(12));
+    assert_eq!(
+        stored.earlier.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![10]
+    );
+    assert_eq!(
+        stored
+            .page
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![11, 12, 15]
+    );
+    // Continuity preserved: earlier_cursor stays at the older page's cursor.
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-1"));
 
-    // Rapid hide -> show -> hide while read #2 is in flight: pending_refresh is queued
-    // during the brief reveal, then discarded on completion because the pane is hidden again.
-    assert!(!stored.begin_refresh());
-    assert!(stored.pending_refresh);
-    stored.receive(page(&[1, 2], None));
-    assert_eq!(stored.fetched, [1, 2]);
-    assert!(!stored.finish_refresh(false));
-    assert!(!stored.pending_refresh);
-
-    // 3. A single idle refresh while shown completes without queuing a replay.
-    assert!(stored.begin_refresh());
-    assert!(stored.reading);
-    assert!(!stored.pending_refresh);
-    assert!(!stored.finish_refresh(true));
-    assert!(!stored.reading);
-    assert!(!stored.pending_refresh);
+    // A non-overlapping page with `older: Some(...)` indicates a gap: clears `earlier` and resets `earlier_cursor`.
+    stored.receive(page(&[40, 41], Some("cur-gap")));
+    assert!(stored.earlier.is_empty());
+    assert_eq!(stored.earlier_cursor.as_deref(), Some("cur-gap"));
+    // Entry 15 is older than newest (41), so it is no longer carried as unsynced local tail.
+    assert_eq!(
+        stored
+            .page
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![40, 41]
+    );
 }
 
 #[test]
-fn next_poll_wait_sleeps_only_remaining_time_after_off_cycle_read() {
-    // Closed conversation (25s cadence) with an off-cycle read 10s ago sleeps only
-    // the remaining 15s instead of another full 25s.
-    assert_eq!(
-        next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(10))),
-        Duration::from_secs(15)
+fn stored_unsettled_rotates_in_chunks_of_fifty_and_kept_images_prioritize_requested() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let mut stored = Stored::new(
+        stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+        Kind::Response,
     );
-    // Replay read 2s before the next tick sleeps only 2s until the 25s mark.
-    assert_eq!(
-        next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(23))),
-        Duration::from_secs(2)
-    );
-    // Once due or overdue (or before any read), sleep a full cadence (never zero-spin).
-    assert_eq!(next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL)), CLOSED_POLL);
-    assert_eq!(
-        next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL + Duration::from_secs(5))),
-        CLOSED_POLL
-    );
-    assert_eq!(next_poll_wait(CLOSED_POLL, None), CLOSED_POLL);
-    assert_eq!(
-        next_poll_wait(OPEN_POLL, Some(Duration::from_secs(3))),
-        Duration::from_secs(2)
-    );
+
+    // 60 unsettled entries (Pending / Held / tracked in redelivery) plus 10 delivered entries.
+    for id in 1..=70u64 {
+        let delivery = if id <= 30 {
+            "pending"
+        } else if id <= 55 {
+            "held"
+        } else {
+            "delivered"
+        };
+        stored.earlier.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": "msg",
+                "delivery": delivery,
+            }))
+            .unwrap(),
+        );
+    }
+    for id in 56..=60u64 {
+        stored
+            .redelivery
+            .insert(id, Redelivery::Note("retry me".into()));
+    }
+
+    let first = stored.unsettled();
+    assert_eq!(first.len(), 50);
+    assert_eq!(first[0], 1);
+    assert_eq!(first[49], 50);
+
+    // Second poll rotates through the remaining 10 and wraps around to fill 50.
+    let second = stored.unsettled();
+    assert_eq!(second.len(), 50);
+    assert_eq!(second[0], 51);
+    assert_eq!(second[9], 60);
+    assert_eq!(second[10], 1);
+
+    // kept_images puts still-held requested IDs latest-first, then newest held IDs up to SHOWN_IMAGES without duplicates.
+    let total_held = SHOWN_IMAGES + 10;
+    let held_owned: Vec<String> = (1..=total_held).map(|i| format!("img-{i}")).collect();
+    let held: Vec<&str> = held_owned.iter().map(String::as_str).collect();
+    let tail_a = format!("img-{}", SHOWN_IMAGES + 3);
+    let tail_b = format!("img-{}", SHOWN_IMAGES + 7);
+    let requested = VecDeque::from([
+        tail_a.clone(),
+        "img-gone".to_owned(),
+        "img-2".to_owned(),
+        tail_b.clone(),
+    ]);
+    let kept = attachments::kept_images(&held, &requested);
+    let mut expected = vec![tail_b, "img-2".to_owned(), tail_a, "img-1".to_owned()];
+    expected.extend((3..=SHOWN_IMAGES).map(|i| format!("img-{i}")));
+    assert_eq!(kept, expected);
+}
+
+mod view_tests {
+    use super::*;
+    use crate::desktop::views::{
+        Data, Section, ViewEvent,
+        test_backbone::{
+            BoundViewHarness, FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+            drive_until_request, open_window, wait_until,
+        },
+    };
+    use gpui::{VisualTestContext, WindowHandle};
+    use serde_json::{Value, json};
+
+    const DOC_ID: &str = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+
+    fn conversation_page(
+        entries: Vec<Value>,
+        read_through: Option<u64>,
+        older: Option<&str>,
+    ) -> Value {
+        let total = entries.len();
+        json!({
+            "kind": "document",
+            "artifact_id": DOC_ID,
+            "responsible": {
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder",
+                "status": "active",
+                "responsible": true
+            },
+            "participants": [{
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder",
+                "status": "active",
+                "responsible": true
+            }],
+            "total": total,
+            "unread": if read_through.is_some() { 0 } else { total },
+            "read_through": read_through,
+            "entries": entries,
+            "older": older,
+            "newer": null
+        })
+    }
+
+    fn entry_json(id: u64, author_owner: bool, text: &str, delivery: Option<&str>) -> Value {
+        let author = if author_owner {
+            json!({ "type": "owner" })
+        } else {
+            json!({
+                "type": "agent",
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "name": "builder"
+            })
+        };
+        let mut val = json!({
+            "id": id,
+            "kind": "message",
+            "created_at": "2026-11-10T10:00:00Z",
+            "author": author,
+            "text": text
+        });
+        if let Some(delivery) = delivery {
+            val["delivery"] = json!(delivery);
+        }
+        val
+    }
+
+    struct ConvHarness {
+        backbone: FakeBackbone,
+        window: WindowHandle<Conversation>,
+        visual: VisualTestContext,
+    }
+
+    impl ConvHarness {
+        fn open(
+            label: &str,
+            setup: impl FnOnce(&FakeBackbone),
+            cx: &mut gpui::TestAppContext,
+        ) -> Self {
+            let backbone = FakeBackbone::start(label);
+            setup(&backbone);
+            let connection = backbone.connection();
+            let visible = Rc::new(Cell::new(true));
+            let (window, mut visual) = open_window(cx, move |window, cx| {
+                let mut conv = Conversation::about_reference(
+                    ReferenceTarget {
+                        connection,
+                        kind: Kind::Document,
+                        id: DOC_ID.into(),
+                    },
+                    visible,
+                    window,
+                    cx,
+                );
+                conv.set_active(true, cx);
+                conv
+            });
+            wait_until(&mut visual, window, TEST_TIMEOUT, |c, _| {
+                c.stored.as_ref().is_some_and(|s| s.page.is_some())
+            });
+            draw_window(&mut visual);
+            Self {
+                backbone,
+                window,
+                visual,
+            }
+        }
+
+        fn finish(mut self) {
+            let _ = self.window.update(&mut self.visual, |c, _, cx| {
+                c.visible.set(false);
+                c.set_active(false, cx);
+            });
+            close_window(&mut self.visual, self.window);
+            self.visual.run_until_parked();
+            drop(self.backbone);
+        }
+    }
+
+    fn tiny_png_bytes() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&[255u8; 2 * 2 * 4])
+            .expect("png pixels");
+        drop(writer);
+        out
+    }
+
+    #[gpui::test]
+    fn opening_stored_conversation_posts_read_through_marker(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let expected_read_path = read_path.clone();
+        let initial = conversation_page(
+            vec![
+                entry_json(10, false, "First reply", None),
+                entry_json(11, false, "Second reply", None),
+            ],
+            Some(10),
+            None,
+        );
+
+        let mut harness = ConvHarness::open(
+            "conv-read-through",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+                );
+            },
+            cx,
+        );
+        // Drawing the open thread defers mark_read(11) -> POST .../read.
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            0,
+            "POST",
+            &expected_read_path,
+            TEST_TIMEOUT,
+        );
+        let body: Value = serde_json::from_slice(&req.body).expect("read body");
+        assert_eq!(body, json!({ "read_through": 11 }));
+
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|p| p.read_through == Some(11) && p.unread == 0)
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn closing_from_inside_with_nowhere_to_return_gives_the_keys_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let mut harness = ConvHarness::open(
+            "conv-close-give-back",
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    &path,
+                    FakeReply::ok(conversation_page(vec![], None, None)),
+                );
+            },
+            cx,
+        );
+        let given = Rc::new(Cell::new(false));
+        let seen = given.clone();
+        harness.visual.update(|_, cx| {
+            cx.on_action(move |_: &crate::desktop::GiveKeysBack, _| seen.set(true));
+        });
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                // Opened without a toggle, then typed into.
+                assert!(c.open && c.return_focus.is_none());
+                let field = c.field.read(cx).focus.clone();
+                window.focus(&field, cx);
+                c.toggle(window, cx);
+            })
+            .unwrap();
+        harness.visual.run_until_parked();
+        assert!(given.get(), "the window was left with no keys");
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn closing_from_the_readers_toolbar_leaves_the_keys_where_they_are(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let mut harness = ConvHarness::open(
+            "conv-close-focus",
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    &path,
+                    FakeReply::ok(conversation_page(vec![], None, None)),
+                );
+            },
+            cx,
+        );
+        // Opened without a toggle, as a remembered Document panel is: there is
+        // no focus to return to.
+        let reader = harness.visual.update(|_, cx| cx.focus_handle());
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                assert!(c.open && c.return_focus.is_none());
+                window.focus(&reader, cx);
+                c.toggle(window, cx);
+                assert!(!c.open);
+                assert!(reader.is_focused(window), "the reader lost its keys");
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn sending_conversation_message_clears_draft_on_acceptance(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let read_path = format!("{base}/read");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let accepted = entry_json(11, true, "Looks solid", Some("delivered"));
+
+        let mut harness = ConvHarness::open(
+            "conv-send-accept",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 10, "unread": 0, "total": 1 })),
+                );
+                backbone.route(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Looks solid", cx);
+            })
+            .unwrap();
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        assert!(req.header("x-backbone-request-id").is_some());
+        let body: Value = serde_json::from_slice(&req.body).expect("message json");
+        assert_eq!(body["text"], json!("Looks solid"));
+
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| {
+                c.draft(cx).is_empty()
+                    && c.messages
+                        .first()
+                        .is_some_and(|m| m.delivery == Delivery::Stored)
+                    && c.stored
+                        .as_ref()
+                        .and_then(|s| s.page.as_ref())
+                        .is_some_and(|p| p.entries.iter().any(|e| e.id == 11))
+            },
+        );
+        draw_window(&mut harness.visual);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn refused_conversation_send_moves_back_into_composer_on_edit(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+
+        let mut harness = ConvHarness::open(
+            "conv-send-refused",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &msg_path,
+                    FakeReply::json(
+                        422,
+                        json!({
+                            "result": "refused",
+                            "error": "too_long",
+                            "message": "Message too long."
+                        }),
+                    ),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Oversized note", cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| m.delivery == Delivery::NotSent("Message too long.".into()))
+        });
+        draw_window(&mut harness.visual);
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| c.edit(0, window, cx))
+            .unwrap();
+        draw_window(&mut harness.visual);
+        let (draft, delivery) = harness
+            .window
+            .read_with(&harness.visual, |c, cx| {
+                (c.draft(cx).to_owned(), c.messages[0].delivery.clone())
+            })
+            .unwrap();
+        assert_eq!(draft, "Oversized note");
+        assert_eq!(delivery, Delivery::Moved);
+
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn unknown_conversation_send_retries_with_same_request_id(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let accepted = entry_json(12, true, "Retry me", Some("delivered"));
+
+        let mut harness = ConvHarness::open(
+            "conv-send-retry",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::json(500, json!({ "error": "server_error" })),
+                );
+                backbone.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
+                );
+            },
+            cx,
+        );
+
+        let since1 = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.submit_draft("Retry me", cx);
+            })
+            .unwrap();
+        let req1 = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since1,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
+        });
+
+        let since2 = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        let req2 = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since2,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        let id1 = req1
+            .header("x-backbone-request-id")
+            .expect("first X-Backbone-Request-ID");
+        let id2 = req2
+            .header("x-backbone-request-id")
+            .expect("retry X-Backbone-Request-ID");
+        assert_eq!(id1, id2);
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| m.delivery == Delivery::Stored)
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn loading_older_conversation_page_prepends_entries_via_cursor(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let before_path = format!("{base}?limit=50&before=cur-10");
+        let expected_before = before_path.clone();
+        let newest = conversation_page(
+            vec![entry_json(20, false, "Newest", None)],
+            Some(20),
+            Some("cur-10"),
+        );
+        let older = conversation_page(
+            vec![
+                entry_json(8, true, "Older one", Some("delivered")),
+                entry_json(9, false, "Older two", None),
+            ],
+            Some(20),
+            None,
+        );
+
+        let mut harness = ConvHarness::open(
+            "conv-older-cursor",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(newest));
+                backbone.route("GET", &before_path, FakeReply::ok(older));
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.load_earlier(cx))
+            .unwrap();
+        drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "GET",
+            &expected_before,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .is_some_and(|s| s.earlier.len() == 2 && s.earlier_cursor.is_none())
+        });
+        draw_window(&mut harness.visual);
+        let ids: Vec<u64> = harness
+            .window
+            .read_with(&harness.visual, |c, _| {
+                c.stored
+                    .as_ref()
+                    .unwrap()
+                    .earlier
+                    .iter()
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(ids, vec![8, 9]);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn redelivering_failed_stored_entry_posts_to_redeliver_route(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let redeliver_path = format!("{base}/messages/42/redeliver");
+        let expected_redeliver = redeliver_path.clone();
+        let initial = conversation_page(
+            vec![entry_json(42, true, "Missed message", Some("failed"))],
+            Some(42),
+            None,
+        );
+        let queued = entry_json(42, true, "Missed message", Some("pending"));
+
+        let mut harness = ConvHarness::open(
+            "conv-redeliver",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+                backbone.route(
+                    "POST",
+                    &redeliver_path,
+                    FakeReply::ok(json!({ "result": "queued", "entry": queued })),
+                );
+            },
+            cx,
+        );
+
+        let since = harness.backbone.requests().len();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.redeliver(42, cx))
+            .unwrap();
+        let req = drive_until_request(
+            &harness.backbone,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_redeliver,
+            TEST_TIMEOUT,
+        );
+        assert!(req.header("x-backbone-request-id").is_some());
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(|s| {
+                matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
+                    && s.page.as_ref().is_some_and(|p| {
+                        p.entries.iter().any(|e| {
+                            e.id == 42
+                                && matches!(
+                                    e.body,
+                                    stored::Body::Message {
+                                        delivery: Some(stored::Delivery::Pending),
+                                        ..
+                                    }
+                                )
+                        })
+                    })
+            })
+        });
+        draw_window(&mut harness.visual);
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_valid_png_file_adds_draft_image(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-png",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images[0].media_type,
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            ("image/png", None)
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn dropping_an_image_file_on_the_conversation_adds_it_to_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ExternalPaths, FileDropEvent, point, px};
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-drop-png",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        let position = point(px(40.0), px(120.0));
+        let paths = ExternalPaths([file.path().to_path_buf()].into_iter().collect());
+        harness
+            .visual
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        harness
+            .visual
+            .simulate_event(FileDropEvent::Submit { position });
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_note_dropped_on_the_conversation_goes_into_the_draft_at_the_caret(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-drop-note",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+        let drag = crate::desktop::notes::NoteDrag::of_new_note_for_test("Plan", "ship it");
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                c.field.update(cx, |f, cx| f.set_value("See: ", cx));
+                c.drop_note(&drag, window, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, cx| c.draft(cx).to_owned())
+                .unwrap(),
+            "See: Note: Plan\n\nship it"
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_unsupported_file_surfaces_inline_format_error(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-bad-type",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+        file.write_all(b"not an image").unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.image_note.is_some()
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images.len(),
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            (
+                0,
+                Some("Only PNG, JPEG, GIF and WebP images can be sent.".into())
+            )
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn attaching_oversized_image_surfaces_inline_size_error(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-attach-oversize",
+            move |backbone| {
+                backbone.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+
+        let mut bytes = tiny_png_bytes();
+        bytes.resize(stored::IMAGE_LIMIT + 1, 0);
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.image_note.is_some()
+        });
+        draw_window(&mut harness.visual);
+
+        assert_eq!(
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| (
+                    c.draft_images.len(),
+                    c.image_note.clone()
+                ))
+                .unwrap(),
+            (0, Some("An image can be at most 10 MB.".into()))
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn leaving_pane_with_unsent_conversation_draft_warns_before_leaving(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = BoundViewHarness::open_section(
+            "conv-leave-warn",
+            Section::Responses,
+            |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/responses?limit=50",
+                    FakeReply::ok(json!({
+                        "items": [{
+                            "id": 7,
+                            "author_name": "builder",
+                            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "agent_name": "builder",
+                            "created_at": "2026-11-10T10:00:00Z",
+                            "conversation_id": "7",
+                            "response": {
+                                "question": "Status?",
+                                "answer": "All green.",
+                                "action": "Proceed."
+                            },
+                            "superseded_by": null
+                        }],
+                        "has_more": false,
+                        "next_before_id": null
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/responses/7",
+                    FakeReply::ok(json!({
+                        "id": 7,
+                        "author_name": "builder",
+                        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "agent_name": "builder",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "conversation_id": "7",
+                        "response": {
+                            "question": "Status?",
+                            "answer": "All green.",
+                            "action": "Proceed."
+                        },
+                        "superseded_by": null
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/conversations/response/7?limit=50",
+                    FakeReply::ok(json!({
+                        "kind": "response",
+                        "artifact_id": "7",
+                        "responsible": {
+                            "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "name": "builder",
+                            "status": "active",
+                            "responsible": true
+                        },
+                        "participants": [],
+                        "total": 0,
+                        "unread": 0,
+                        "read_through": null,
+                        "entries": [],
+                        "older": null,
+                        "newer": null
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+        harness.draw();
+
+        // Open the response so its Conversation entity is created, then enter a draft.
+        let response_item = harness.read(|pane, _| match &pane.data {
+            Some(Data::Reports(page)) => page.items[0].clone(),
+            _ => panic!("expected responses"),
+        });
+        harness.update(|pane, _, cx| {
+            crate::desktop::views::reports::open_record(pane, response_item, cx);
+        });
+        harness.draw();
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("response conversation");
+            conv.update(cx, |c, cx| {
+                c.field
+                    .update(cx, |f, cx| f.set_value("Unfinished follow-up", cx));
+            });
+        });
+
+        // First leave sets leave_warned (showing LEAVE_WARNING) without emitting ViewEvent::Leave.
+        harness.update(|pane, _, cx| pane.leave(cx));
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.leave_warned));
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .all(|e| !matches!(e, ViewEvent::Leave))
+        );
+
+        // Second leave confirms and emits ViewEvent::Leave.
+        harness.update(|pane, _, cx| pane.leave(cx));
+        harness.draw();
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, ViewEvent::Leave))
+        );
+
+        harness.finish();
+    }
+}
+
+#[gpui::test]
+fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui::TestAppContext) {
+    use gpui::{Bounds, point, size};
+    let window = gpui::WindowId::from(1u64);
+    let visible = Rc::new(Cell::new(true));
+    let rect = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(300.), px(200.)));
+    // Where the pad lies as last measured, moved after the cover was set.
+    let panel = Rc::new(Cell::new(None));
+    let lies = panel.clone();
+    cx.update(|cx| {
+        ReadCover::set(window, true, None, Some(Rc::new(move || lies.get())), cx);
+        // Not measured yet: covered.
+        assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        panel.set(Some(rect(400., 400.)));
+        // The pad over the bottom of the thread hides its latest message.
+        assert!(ReadCover::covers(
+            window,
+            &visible,
+            Some(rect(350., 350.)),
+            cx
+        ));
+        // Beside it, the thread is in plain sight.
+        assert!(!ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        // Moved over it since, as in a resize: where it lies now counts.
+        panel.set(Some(rect(0., 0.)));
+        assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        // Where the thread lies is not known yet: covered.
+        assert!(ReadCover::covers(window, &visible, None, cx));
+        // Settings, or a quick view with the keys, covers the whole window.
+        ReadCover::set(window, true, None, None, cx);
+        assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
+        ReadCover::set(window, false, None, None, cx);
+        assert!(!ReadCover::covers(
+            window,
+            &visible,
+            Some(rect(350., 350.)),
+            cx
+        ));
+    });
 }

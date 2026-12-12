@@ -85,8 +85,42 @@ fn summarize_usage<'a>(usage: &'a Usage, by: UsageBy) -> (Vec<Row<'a>>, usize) {
 }
 
 /// The range and grouping controls, drawn with or without data so a range
-/// that fails to load can be changed.
+/// that fails to load can be changed; a quick view has them in its header.
 pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let t = tokens();
+    let (ranges, by, cost) = controls(pane, cx);
+    if pane.quick {
+        return ui::quick_header("Usage")
+            .child(div().flex_1())
+            .child(ranges)
+            .child(by)
+            .child(cost.child("Cost").child(switch(pane.cost)));
+    }
+    // A narrow pane takes the grouping and the cost switch to more lines.
+    ui::wrapping_view_toolbar()
+        .gap(px(t.space.s14))
+        .px(px(t.space.s18))
+        .child(ranges)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s14))
+                .child("by")
+                .child(by),
+        )
+        .child(
+            cost.ml_auto()
+                .child("Estimated cost")
+                .child(switch(pane.cost)),
+        )
+}
+
+/// The range, the grouping and the cost switch, without its words.
+fn controls(
+    pane: &ViewPane,
+    cx: &mut Context<ViewPane>,
+) -> (gpui::Div, gpui::Div, gpui::Stateful<gpui::Div>) {
     let t = tokens();
     let mut ranges = ui::segments();
     for choice in Range::ALL {
@@ -118,27 +152,19 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             })),
         );
     }
-    ui::view_toolbar()
-        .gap(px(t.space.s14))
-        .px(px(t.space.s18))
-        .child(ranges)
-        .child("by")
-        .child(by)
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("usage-cost")
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .cursor_pointer()
-                .child("Estimated cost")
-                .child(switch(pane.cost))
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.cost = !pane.cost;
-                    cx.notify();
-                })),
-        )
+    let cost = div()
+        .id("usage-cost")
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .whitespace_nowrap()
+        .gap(px(t.space.s8))
+        .cursor_pointer()
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.cost = !pane.cost;
+            cx.notify();
+        }));
+    (ranges, by, cost)
 }
 
 fn switch(on: bool) -> gpui::Div {
@@ -190,7 +216,11 @@ fn dollars(usd: f64, priced: bool) -> String {
 
 pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::header("chart-line", "Usage", cx).child("tokens as each CLI recorded them");
+    // A quick view's header holds the controls.
+    let header = (!pane.quick).then(|| {
+        super::view_header(pane, "chart-line", "Usage", cx)
+            .child("tokens as each CLI recorded them")
+    });
 
     let (rows, agents) = summarize_usage(usage, pane.usage_by);
     let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
@@ -374,14 +404,16 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
+        .children(header)
         .child(toolbar(pane, cx))
         .child(headline)
         .child(table)
-        .child(ui::view_footer(
-            &[("click", "sessions of a row")],
-            "unavailable is not zero: no readable record was found",
-        ))
+        .when(!pane.quick, |el| {
+            el.child(ui::view_footer(
+                &[("click", "sessions of a row")],
+                "unavailable is not zero: no readable record was found",
+            ))
+        })
         .into_any_element()
 }
 
@@ -435,8 +467,20 @@ pub(super) fn coverage(coverage: &str) -> AnyElement {
         .items_center()
         .gap(px(tokens().space.s6))
         .text_color(color)
-        .child(div().size(px(tokens().size.dot)).rounded_full().bg(color))
-        .child(coverage.replace('_', " "))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(tokens().size.dot))
+                .rounded_full()
+                .bg(color),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(coverage.replace('_', " ")),
+        )
         .into_any_element()
 }
 
@@ -454,7 +498,12 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
         &t.text.status,
     );
     for (cell, width) in cells.into_iter().zip(widths) {
-        let frame = div().min_w_0().overflow_hidden();
+        // A narrow column cuts its text rather than breaking a word.
+        let frame = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis();
         row = row.child(if width == 0.0 {
             frame.flex_1().child(cell)
         } else {
@@ -467,67 +516,169 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::views::{
+        Data,
+        test_backbone::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_core::{View, ViewKind};
+    use agent_interface_roster::views::{Session, Tokens, Usage, epoch_seconds};
+    use serde_json::json;
+
+    fn usage_payload() -> serde_json::Value {
+        json!({
+            "totals": {
+                "input": 1000,
+                "output": 500,
+                "cache_read": 200,
+                "cache_write": 0,
+                "total": 1700,
+                "coverage": "measured",
+                "estimated_usd": "1.25"
+            },
+            "items": [
+                {
+                    "agent_name": "builder",
+                    "runtime": "claude",
+                    "models": ["claude-opus"],
+                    "input": 600,
+                    "output": 300,
+                    "cache_read": 100,
+                    "cache_write": 0,
+                    "total": 1000,
+                    "coverage": "measured",
+                    "estimated_usd": "0.80"
+                }
+            ],
+            "unavailable": [],
+            "has_more": false
+        })
+    }
 
     #[test]
-    fn summarize_usage_preserves_grouping_order_coverage_and_unpriced_state() {
+    fn summarize_usage_merges_sessions_summing_tokens_cost_weakest_coverage_sorted() {
         let usage = Usage {
             sessions: vec![
                 Session {
-                    id: "s1".into(),
-                    agent: "alpha".into(),
+                    agent: "builder".into(),
                     runtime: "claude".into(),
-                    models: vec!["m1".into(), "m2".into()],
-                    tokens: Tokens {
-                        total: 100,
-                        ..Tokens::default()
-                    },
-                    estimated_usd: None,
+                    models: vec!["claude-opus".into()],
                     coverage: "measured".into(),
-                    parent: None,
-                    first_seen: "2026-11-23T00:00:00Z".into(),
-                    current: false,
+                    estimated_usd: Some("0.80".into()),
+                    tokens: Tokens {
+                        input: 600,
+                        cache_read: 100,
+                        cache_write: 0,
+                        output: 300,
+                        total: 1000,
+                    },
+                    ..Session::default()
                 },
                 Session {
-                    id: "s2".into(),
-                    agent: "alpha".into(),
-                    runtime: "codex".into(),
-                    models: vec![],
-                    tokens: Tokens {
-                        total: 200,
-                        ..Tokens::default()
-                    },
-                    estimated_usd: Some("0.50".into()),
+                    agent: "builder".into(),
+                    runtime: "claude".into(),
+                    models: vec!["claude-opus".into()],
                     coverage: "partial".into(),
-                    parent: None,
-                    first_seen: "2026-11-23T00:01:00Z".into(),
-                    current: true,
+                    estimated_usd: Some("0.20".into()),
+                    tokens: Tokens {
+                        input: 200,
+                        cache_read: 50,
+                        cache_write: 0,
+                        output: 100,
+                        total: 350,
+                    },
+                    ..Session::default()
+                },
+                Session {
+                    agent: "researcher".into(),
+                    runtime: "codex".into(),
+                    models: vec!["gpt-a".into(), "gpt-b".into()],
+                    coverage: "measured".into(),
+                    estimated_usd: Some("1.50".into()),
+                    tokens: Tokens {
+                        input: 1200,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 400,
+                        total: 1600,
+                    },
+                    ..Session::default()
                 },
             ],
-            totals: Tokens {
-                total: 300,
-                ..Tokens::default()
-            },
-            estimated_usd: Some("0.50".into()),
-            coverage: "partial".into(),
-            unmeasured: Vec::new(),
-            more: false,
+            ..Usage::default()
         };
-        let (rows, agents) = summarize_usage(&usage, UsageBy::Agent);
-        assert_eq!(agents, 1);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].key.as_ref(), "alpha");
-        assert_eq!(rows[0].runtimes, vec!["claude", "codex"]);
-        assert_eq!(rows[0].models, vec!["m1", "m2"]);
-        assert_eq!(rows[0].coverage, "partial");
-        assert!(rows[0].priced);
-        let (model_rows, _) = summarize_usage(&usage, UsageBy::Model);
+
+        let (by_agent, _) = summarize_usage(&usage, UsageBy::Agent);
+        assert_eq!(by_agent.len(), 2);
+        // Sorted descending by total tokens (researcher 1600 before builder 1350).
+        assert_eq!(by_agent[0].key, "researcher");
+        assert_eq!(by_agent[0].tokens.total, 1600);
+        assert_eq!(by_agent[1].key, "builder");
+        assert_eq!(by_agent[1].tokens.total, 1350);
+        assert_eq!(by_agent[1].tokens.input, 800);
+        assert_eq!(by_agent[1].coverage, "partial");
+        assert!((by_agent[1].usd - 1.0).abs() < 1e-9);
+
+        let (by_model, _) = summarize_usage(&usage, UsageBy::Model);
         assert_eq!(
-            model_rows
-                .iter()
-                .map(|r| r.key.as_ref())
-                .collect::<Vec<_>>(),
-            vec!["unknown model", "m1 + m2"]
+            by_model.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            vec!["gpt-a + gpt-b", "claude-opus"]
         );
-        assert!(!model_rows[1].priced);
+
+        let (by_cli, _) = summarize_usage(&usage, UsageBy::Cli);
+        assert_eq!(
+            by_cli.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            vec!["codex", "claude"]
+        );
+    }
+
+    #[gpui::test]
+    fn changing_usage_range_refetches_with_earlier_since_timestamp(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "usage-range-switch",
+            View::of(ViewKind::Usage),
+            |backbone| {
+                backbone.route_prefix(
+                    "GET",
+                    "/api/usage?refresh=false&limit=1000&since=",
+                    FakeReply::ok(usage_payload()),
+                );
+            },
+            cx,
+        );
+        let day_req = harness.drive_until_request_prefix(
+            0,
+            "GET",
+            "/api/usage?refresh=false&limit=1000&since=",
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
+        harness.draw();
+
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| pane.set_range(Range::Week, cx));
+        let week_req = harness.drive_until_request_prefix(
+            since,
+            "GET",
+            "/api/usage?refresh=false&limit=1000&since=",
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
+        harness.draw();
+
+        let day_since = day_req
+            .path
+            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
+            .expect("day request includes since=");
+        let week_since = week_req
+            .path
+            .strip_prefix("/api/usage?refresh=false&limit=1000&since=")
+            .expect("week request includes since=");
+        let day_secs = epoch_seconds(day_since).expect("valid RFC3339 day since");
+        let week_secs = epoch_seconds(week_since).expect("valid RFC3339 week since");
+        let delta = day_secs - week_secs;
+        assert!(
+            (6.0 * 86_400.0 - 120.0..=6.0 * 86_400.0 + 120.0).contains(&delta),
+            "expected ~6 day delta between Day and Week ranges, got {delta}s ({week_since} vs {day_since})"
+        );
+        assert_eq!(harness.read(|pane, _| pane.range), Range::Week);
+        harness.finish();
     }
 }

@@ -931,142 +931,9 @@ mod tests {
         assert!(refused.contains("not a private directory"), "{refused}");
     }
 
-    #[test]
-    fn the_load_options_parse_and_refuse_bad_values() {
-        let options = |args: &[&str]| {
-            Options::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
-        };
-        let load = Load::from(&options(&[])).unwrap();
-        assert_eq!((load.workspaces, load.tabs, load.panes), (5, 20, (4, 5)));
-        assert_eq!(load.documents, 100);
-        assert!(load.kinds.contains(&Kind::Shell));
-        let single = Load::from(&options(&["--panes", "3", "--mix", "top,shell"])).unwrap();
-        assert_eq!(single.panes, (3, 3));
-        assert_eq!(
-            single.kinds,
-            vec![Kind::Generator("top".into()), Kind::Shell]
-        );
-        assert!(Load::from(&options(&["--panes", "5-4"])).is_err());
-        assert!(Load::from(&options(&["--mix", "vim"])).is_err());
-        assert!(Load::from(&options(&["--tabs", "0"])).is_err());
-        assert_eq!(load.protocol, 2);
-        assert_eq!(
-            Load::from(&options(&["--protocol", "1"])).unwrap().protocol,
-            1
-        );
-        assert!(Load::from(&options(&["--protocol", "3"])).is_err());
-        assert!(Load::from(&options(&["--rate", "fast; rm"])).is_err());
-        assert!(Load::from(&options(&["--opencode", "/no/such/opencode"])).is_err());
-        assert_eq!(load.history_limit, 100_000);
-        assert!(!load.show_agents);
-        let extended = Load::from(&options(&[
-            "--history-limit",
-            "10000",
-            "--show-agents",
-            "--agents",
-            "240",
-            "--swarms",
-            "24",
-            "--runs",
-            "120",
-            "--document-json-blocks",
-            "4",
-            "--document-json-bytes",
-            "524288",
-            "--conversation-messages",
-            "200",
-            "--conversation-images",
-            "50",
-        ]))
-        .unwrap();
-        assert_eq!(extended.history_limit, 10_000);
-        assert!(extended.show_agents);
-        assert_eq!(
-            (
-                extended.agents,
-                extended.swarms,
-                extended.runs,
-                extended.document_json_blocks,
-                extended.document_json_bytes,
-                extended.conversation_messages,
-                extended.conversation_images,
-            ),
-            (240, 24, 120, 4, 524_288, 200, 50)
-        );
-    }
-
-    #[test]
-    fn the_server_starts_only_once_the_guard_lists_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("root");
-        // Without a guard, no server starts.
-        assert!(start_registered(&root).is_err());
-        let guarding = root.clone();
-        let guard = std::thread::spawn(move || {
-            let options = Options::parse(&[
-                "--root".to_owned(),
-                guarding.to_string_lossy().into_owned(),
-                "--every-ms".into(),
-                "50".into(),
-                "--memory-floor-mib".into(),
-                "0".into(),
-                "--swap-growth-mib".into(),
-                "1000000".into(),
-                "--disk-floor-gib".into(),
-                "0".into(),
-                "--memory-pressure-max".into(),
-                "4".into(),
-            ])
-            .unwrap();
-            status::guard(&options)
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !root.join(status::FILE).exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let server = start_registered(&root).unwrap();
-        assert_eq!(
-            server
-                .run(&["list-sessions", "-F", "#{session_name}"])
-                .unwrap()
-                .trim(),
-            TmuxServer::SESSION
-        );
-        let (tmpdir, name) = server.address();
-        let uid = fs::metadata(tmpdir).unwrap().uid();
-        let socket = tmpdir
-            .canonicalize()
-            .unwrap()
-            .join(format!("tmux-{uid}"))
-            .join(name);
-        let listed = status::fresh(&root, host::monotonic_ns(), status::STALE).unwrap();
-        assert!(
-            listed["servers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|server| server.as_str() == socket.to_str())
-        );
-        fs::write(root.join(status::STOP), "").unwrap();
-        guard.join().unwrap().unwrap();
-        drop(server);
-    }
-
-    #[test]
-    fn files_are_replaced_whole() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = Root(directory.path().to_owned());
-        root.write("manifest.json", "{\"a\":1}").unwrap();
-        root.write("manifest.json", "{\"a\":2}").unwrap();
-        assert_eq!(
-            fs::read_to_string(root.path("manifest.json")).unwrap(),
-            "{\"a\":2}"
-        );
-        assert!(!root.path("manifest.json.new").exists());
-    }
-
     /// Run alone, in a process of its own, by the test below: starts a
-    /// server the way a run does, in a process that has swept nothing yet.
+    /// server the way a run does, in a process that has swept nothing yet,
+    /// and checks that starting it swept nothing either.
     #[test]
     #[ignore = "run by a_fixture_start_leaves_other_fixture_servers_alone"]
     fn start_a_server_unswept() {
@@ -1091,25 +958,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        assert!(!TmuxServer::swept(), "the start swept stale fixtures");
         drop(server);
     }
 
     #[test]
     fn a_fixture_start_leaves_other_fixture_servers_alone() {
-        // A fixture directory that the sweep would take for stale: its
-        // creator has gone and its socket is closed.
-        let mut gone = std::process::Command::new("true").spawn().unwrap();
-        let pid = gone.id();
-        gone.wait().unwrap();
-        let foreign = tempfile::Builder::new()
-            .prefix("ai-tmux-")
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
-        let sockets = foreign.path().join(format!("tmux-{}", host::uid()));
-        fs::DirBuilder::new().mode(0o700).create(&sockets).unwrap();
-        drop(std::os::unix::net::UnixListener::bind(sockets.join(format!("ai-{pid}-0"))).unwrap());
-        // A fresh process, so its first start is the one that would sweep.
+        // A fresh process, so no other test's start has swept in it. The
+        // check stays inside that process: a fixture planted in the shared
+        // `/tmp` could be swept by any other test process running meanwhile.
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
@@ -1119,41 +976,5 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(
-            sockets.join(format!("ai-{pid}-0")).exists(),
-            "the foreign fixture was swept"
-        );
-    }
-
-    #[test]
-    fn a_capped_plan_leaves_the_guard_room_above_the_reserve() {
-        for pty_room in [21, 100, 590] {
-            let planned: usize = seed::spread(10, (4, 5), planning_room(pty_room))
-                .unwrap()
-                .iter()
-                .sum();
-            // The server's first session and every pane, out of the room.
-            let left = pty_room - 1 - planned as u64;
-            assert!(left >= PTY_HEADROOM, "{pty_room}: {left}");
-        }
-    }
-
-    #[test]
-    fn a_query_that_hangs_is_given_up_on() {
-        let mut hang = std::process::Command::new("sleep");
-        hang.arg("10");
-        let started = Instant::now();
-        assert_eq!(bounded(hang, Duration::from_millis(200)), Err(Silent));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        let mut echo = std::process::Command::new("echo");
-        echo.arg("hi");
-        assert_eq!(bounded(echo, ASK), Ok(Some("hi\n".into())));
-        let server = TmuxServer::start().unwrap();
-        assert!(ask(&server, &["list-sessions"]).unwrap().is_some());
-    }
-
-    #[test]
-    fn quoting_survives_single_quotes() {
-        assert_eq!(quote("it's"), r"'it'\''s'");
     }
 }

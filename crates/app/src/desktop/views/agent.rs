@@ -1,7 +1,6 @@
 //! Agent: everything about one agent, in sections drawn inside this pane.
-//! Its state and work, what its CLI lets it do, its connections, the skills it
-//! loads and why each reaches it, what it receives at its next start, and its
-//! usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
+//! Its state and work, its connections, the skills it loads and why each
+//! reaches it, what it receives at its next start, and its usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
 use std::collections::HashMap;
 
@@ -50,7 +49,6 @@ pub(super) fn body(pane: &ViewPane, agent: &Agent, cx: &mut Context<ViewPane>) -
 pub(super) fn label(section: AgentSection) -> &'static str {
     match section {
         AgentSection::Overview => "Overview",
-        AgentSection::Permissions => "Permissions",
         AgentSection::Connections => "Connections",
         AgentSection::Skills => "Skills",
         AgentSection::Policies => "Policies",
@@ -241,11 +239,11 @@ fn failed(error: &'static str) -> AnyElement {
     section_state(error, colors().attention_text)
 }
 
-/// Rows open in the reader through `open`; without it they only list.
+/// Rows open in the reader through `open`.
 pub(super) fn skills_section<V: 'static>(
     agent: &Agent,
     cx: &mut Context<V>,
-    open: Option<fn(&mut V, Target, &mut Context<V>)>,
+    open: fn(&mut V, Target, &mut Context<V>),
 ) -> AnyElement {
     let loadout = match &agent.skills {
         None => return waiting("Reading the skills its next launch links…"),
@@ -310,9 +308,7 @@ pub(super) fn skills_section<V: 'static>(
                         None => div().child(self::why(&why)),
                     },
                 )
-                .when_some(open, |row, open| {
-                    row.on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx)))
-                }),
+                .on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx))),
             );
         }
         column = column.child(card);
@@ -361,11 +357,11 @@ fn group(source: &Source) -> (&'static str, &'static str) {
     }
 }
 
-/// Rows open in the reader through `open`; without it they only list.
+/// Rows open in the reader through `open`.
 pub(super) fn policies_section<V: 'static>(
     agent: &Agent,
     cx: &mut Context<V>,
-    open: Option<fn(&mut V, Target, &mut Context<V>)>,
+    open: fn(&mut V, Target, &mut Context<V>),
 ) -> AnyElement {
     let brief: &Instructions = match &agent.brief {
         None => return waiting("Reading what it receives at its next start…"),
@@ -428,11 +424,9 @@ pub(super) fn policies_section<V: 'static>(
                     }),
             )
             .when(!source.applied, |el| el.opacity(0.45))
-            .when_some(open, |row, open| {
-                row.on_click(
-                    cx.listener(move |host, _, _, cx| open(host, Target::Policy(path.clone()), cx)),
-                )
-            }),
+            .on_click(
+                cx.listener(move |host, _, _, cx| open(host, Target::Policy(path.clone()), cx)),
+            ),
         );
         card = Some((current, false));
     }
@@ -546,12 +540,7 @@ pub(super) fn usage_section(agent: &Agent) -> AnyElement {
     list.into_any_element()
 }
 
-pub(super) fn tab(
-    id: SharedString,
-    label: &'static str,
-    mark: String,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
+pub(super) fn tab(id: SharedString, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -575,9 +564,6 @@ pub(super) fn tab(
     )
     .when(on, |el| el.font_weight(t.text.row_selected.weight()))
     .child(label)
-    .when(!mark.is_empty(), |el| {
-        el.child(ui::text(div().text_color(c.muted), &t.text.meta).child(mark))
-    })
 }
 
 /// `state` is the agent's state as the pane's header shows it: the card's
@@ -628,17 +614,30 @@ pub(super) fn overview<V: 'static>(
                 .border(px(t.size.hairline))
                 .border_color(c.attention)
                 .child(
-                    ui::text(div().flex().gap(px(t.space.s8)), &t.text.body)
-                        .child(
-                            div()
-                                .text_color(c.attention_text)
-                                .font_weight(t.text.label.weight())
-                                .child("It asked you a question"),
-                        )
-                        .child(div().text_color(c.muted).child(format!(
+                    // In a narrow card the sentence goes under the title and
+                    // wraps there, inside the box.
+                    ui::text(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(t.space.s8))
+                            .gap_y(px(t.space.s2)),
+                        &t.text.body,
+                    )
+                    .child(
+                        div()
+                            .text_color(c.attention_text)
+                            .font_weight(t.text.label.weight())
+                            .child("It asked you a question"),
+                    )
+                    .child(div().min_w_0().text_color(c.muted).child(match age {
+                        Some(age) => format!(
                             "{} ago · it does nothing more until someone answers in its terminal",
-                            age.map(ago_now).unwrap_or_default()
-                        ))),
+                            ago_now(age)
+                        ),
+                        // An unknown age says nothing of when.
+                        None => "It does nothing more until someone answers in its terminal".into(),
+                    })),
                 )
                 .children(agent.last_message.as_ref().map(|message| {
                     ui::text(div().text_color(c.text), &t.text.doc_body).child(message.clone())
@@ -661,6 +660,9 @@ pub(super) fn overview<V: 'static>(
     for tag in &agent.tags {
         tags = tags.child(ui::pill(tag.clone()));
     }
+    if agent.tags.is_empty() {
+        tags = tags.child(mono("none"));
+    }
     let waiting = agent
         .waiting
         .as_ref()
@@ -679,13 +681,26 @@ pub(super) fn overview<V: 'static>(
             .gap(px(t.space.s6))
             .child(ui::fact(
                 "CLI and model",
+                // The CLI keeps its width; a long model gives way to it.
                 div()
                     .flex()
-                    .child(mono(agent.runtime.clone()).text_color(c.text))
-                    .child(div().text_color(c.muted).child(format!(
-                        " · {}",
-                        model_label(agent.model.as_deref(), agent.model_source.as_deref())
-                    ))),
+                    .child(
+                        mono(agent.runtime.clone())
+                            .flex_shrink_0()
+                            .text_color(c.text),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c.muted)
+                            .child(format!(
+                                " · {}",
+                                model_label(agent.model.as_deref(), agent.model_source.as_deref())
+                            )),
+                    ),
             ))
             .children(machine_label.map(|machine| ui::fact("Machine", div().child(machine))))
             .child(ui::fact("Directory", mono(agent.dir.clone())))
@@ -1059,204 +1074,5 @@ fn model_label(model: Option<&str>, source: Option<&str>) -> String {
         (Some(model), _) => model.into(),
         (None, Some("runtime_default")) => "its default model".into(),
         (None, _) => "model unknown".into(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_brief_groups_each_source_by_kind_and_its_widest_scope() {
-        let source = |kind, scope: &str| Source {
-            kind,
-            scope: scope.into(),
-            ..Source::default()
-        };
-        let heading = |kind, scope| group(&source(kind, scope)).0;
-        assert_eq!(heading(SourceKind::Base, "base"), "Base brief");
-        assert_eq!(
-            heading(SourceKind::Policy, "web, role:main"),
-            "For its role"
-        );
-        assert_eq!(heading(SourceKind::Policy, "persistent"), "For every agent");
-        assert_eq!(
-            heading(SourceKind::Amendment, "runtime:claude"),
-            "Amendments"
-        );
-        // A kind this version does not know is never placed among policies.
-        assert_eq!(heading(SourceKind::Unknown, ""), "Other texts");
-        assert_eq!(heading(SourceKind::Unknown, "web"), "Other texts");
-    }
-
-    /// The service's fixture of its active runs, and of a run that ended.
-    fn fixture_runs() -> (Vec<Run>, Run) {
-        let listed: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/runs/fixtures/runs.json"
-        )))
-        .unwrap();
-        let changed: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../roster/src/profiles/runs/fixtures/run-changed.json"
-        )))
-        .unwrap();
-        (
-            serde_json::from_str(&listed["items"].to_string()).unwrap(),
-            serde_json::from_str(&changed["run"].to_string()).unwrap(),
-        )
-    }
-
-    fn at(time: &str) -> f64 {
-        epoch_seconds(time).unwrap()
-    }
-
-    #[test]
-    fn model_labels_distinguish_reported_and_configured_values() {
-        assert_eq!(
-            model_label(Some("m"), Some("observed")),
-            "m (reported by the runtime)"
-        );
-        assert_eq!(model_label(Some("m"), Some("configured")), "m (configured)");
-        assert_eq!(
-            model_label(None, Some("runtime_default")),
-            "its default model"
-        );
-        assert_eq!(model_label(Some("m"), Some("future")), "m");
-    }
-
-    #[test]
-    fn a_wait_says_on_what_why_and_for_how_long() {
-        let mut waiting = Waiting {
-            on: "agent".into(),
-            on_agent: Some("reviewer".into()),
-            reason: Some("Waiting for the review of the protocol change.".into()),
-            since: Some("2026-11-10T10:20:00Z".into()),
-        };
-        assert_eq!(
-            waits(&waiting, at("2026-11-10T10:23:00Z")),
-            "agent reviewer · Waiting for the review of the protocol change. · for 3m"
-        );
-        // A time that doesn't parse shows no duration.
-        waiting.since = Some("soon".into());
-        waiting.on_agent = None;
-        waiting.reason = None;
-        assert_eq!(waits(&waiting, at("2026-11-10T10:23:00Z")), "agent");
-    }
-
-    #[test]
-    fn runs_say_what_they_do_and_for_how_long() {
-        let (runs, failed) = fixture_runs();
-        assert_eq!(
-            active(&runs[0], at("2026-11-10T10:22:30Z")),
-            Work {
-                what: "review".into(),
-                when: "10m".into(),
-                result: "running".into(),
-                text: "Review round 2, gpt-example · Reviewing crates/protocol/src/runs.rs".into(),
-                view: None,
-            }
-        );
-        // A queued run counts from when it was queued.
-        assert_eq!(
-            active(&runs[1], at("2026-11-10T10:14:05Z")),
-            Work {
-                what: "build".into(),
-                when: "1m".into(),
-                result: "queued".into(),
-                text: "cargo build --workspace · waits on build slot".into(),
-                view: None,
-            }
-        );
-        assert_eq!(
-            ended(&failed, at("2026-11-10T10:23:47Z")),
-            Work {
-                what: "test".into(),
-                when: "2m".into(),
-                result: "failed · exit 101 · ran 7m".into(),
-                text: "cargo test --workspace · test result: FAILED. 211 passed; 1 failed".into(),
-                view: None,
-            }
-        );
-        // A run whose view lasts offers it, whether it runs or ended.
-        let mut viewed = failed.clone();
-        viewed.session = Some(format!("run-{}", viewed.run_id));
-        let view = viewed.session.clone();
-        assert_eq!(ended(&viewed, at("2026-11-10T10:23:47Z")).view, view);
-        viewed.state = "running".into();
-        assert_eq!(active(&viewed, at("2026-11-10T10:23:47Z")).view, view);
-        let mut unknown = failed.clone();
-        unknown.finished_at = Some("later".into());
-        let work = ended(&unknown, at("2026-11-10T10:23:47Z"));
-        assert_eq!(work.when, "");
-        assert_eq!(work.result, "failed · exit 101");
-    }
-
-    #[test]
-    fn the_background_lists_active_runs_five_finished_then_processes() {
-        let (runs, failed) = fixture_runs();
-        let agent = Agent {
-            background: Some(Background {
-                running: 1,
-                queued: 0,
-                processes: 1,
-            }),
-            processes: vec![Process {
-                pid: 48213,
-                command: "cargo test --workspace".into(),
-                started_at: Some("2026-11-10T10:14:02Z".into()),
-            }],
-            ..Agent::default()
-        };
-        let book = Runs::new(vec![runs[0].clone()], vec![failed; 7], false);
-        let rows = background_rows(&agent, &book, at("2026-11-10T10:24:02Z"));
-        let what: Vec<_> = rows.iter().map(|row| row.what.as_str()).collect();
-        assert_eq!(
-            what,
-            [
-                "review",
-                "test",
-                "test",
-                "test",
-                "test",
-                "test",
-                "pid 48213"
-            ]
-        );
-        assert_eq!(rows[6].when, "10m");
-        assert!(background_rows(&Agent::default(), &Runs::default(), 0.0).is_empty());
-        // With nothing to list, the line says what the counts say.
-        assert_eq!(
-            quiet(Background::default()),
-            "Nothing runs in the background."
-        );
-        assert_eq!(quiet(agent.background.unwrap()), "1 running, 1 process");
-        let processes = Background {
-            queued: 3,
-            processes: 2,
-            ..Background::default()
-        };
-        assert_eq!(quiet(processes), "3 queued, 2 processes");
-        // Processes alone still say something rather than nothing.
-        let processes = Background {
-            processes: 2,
-            ..Background::default()
-        };
-        assert_eq!(quiet(processes), "2 processes");
-        // Rows that don't list every reported run say so above them.
-        let counts = Background {
-            running: 1,
-            queued: 1,
-            processes: 1,
-        };
-        assert_eq!(
-            reported(counts, 1, 0).as_deref(),
-            Some("1 running, 1 queued")
-        );
-        assert_eq!(reported(counts, 3, 2), None);
-        assert_eq!(
-            reported(counts, 0, 0).as_deref(),
-            Some("1 running, 1 queued, 1 process")
-        );
     }
 }

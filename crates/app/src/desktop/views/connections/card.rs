@@ -1,5 +1,5 @@
 //! One message in a thread: a card at about nine tenths of the column, the
-//! sender's at its side, with a header, a Markdown body cut at six lines and a
+//! sender's at its side, with a header, a Markdown body cut at four lines and a
 //! line saying where it stands. A message waiting for review adds a strip
 //! and the person's choices.
 use super::live::{self, Change, DecisionKind, Form, ShareAction};
@@ -45,66 +45,6 @@ impl Pane {
         };
         let meta =
             |text: String, color| ui::text(div().text_color(color), &t.text.meta).child(text);
-        let mut card = div()
-            .flex_shrink_0()
-            .min_w_0()
-            .w(relative(if self.width == peers::Width::Narrow {
-                0.92
-            } else {
-                0.9
-            }))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(t.radius.card))
-            .border(px(t.size.hairline))
-            .bg(if outgoing {
-                c.outgoing_surface
-            } else {
-                c.panel
-            })
-            .border_color(match (waiting, outgoing) {
-                (true, _) => c.focus,
-                (false, true) => c.outgoing_border,
-                (false, false) => c.line,
-            })
-            .map(|el| {
-                if outgoing {
-                    el.self_end()
-                } else {
-                    el.self_start()
-                }
-            });
-        if waiting {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .h(px(t.size.review_strip))
-                    .px(px(t.space.s14))
-                    .bg(c.accent_soft)
-                    .whitespace_nowrap()
-                    .child(ui::icon("clock", t.size.icon - 1.0, c.accent_text))
-                    .child(
-                        ui::text(div().text_color(c.accent_text), &t.text.status)
-                            .font_weight(t.text.row_selected.weight())
-                            .child("Waiting for your review"),
-                    )
-                    .child(div().flex_1())
-                    .when(outgoing, |el| {
-                        el.child(
-                            meta(
-                                "Nothing is sent until you pass it through.".into(),
-                                c.text_2,
-                            )
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                        )
-                    }),
-            );
-        }
         let name = |text: &str, agent: bool, color| {
             // A long name ends in an ellipsis before the time is pushed out.
             let el = div()
@@ -119,22 +59,40 @@ impl Pane {
                 ui::text(el, &t.text.status)
             }
         };
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .pt(px(t.space.s10))
-                .px(px(t.space.s14))
-                .whitespace_nowrap()
-                .child(ui::conversation_avatar(sender, t.size.message_avatar, true))
-                .child(name(sender, outgoing, c.text))
+        let names = |el: Div| {
+            el.child(name(sender, outgoing, c.text))
                 .child(ui::icon("arrow-right", t.size.icon - 2.0, c.muted))
                 .child(name(recipient, !outgoing, c.text_2))
+        };
+        // Narrow, a waiting message's strip carries its sender line instead
+        // of the note, which saves a row.
+        let mut card = if waiting && self.width == peers::Width::Narrow {
+            let line = names(div().flex().items_center().gap(px(t.space.s6)).min_w_0());
+            self.card_frame(outgoing, waiting, Some(line))
+        } else {
+            let note = (waiting && outgoing).then(|| {
+                ui::text(div().text_color(c.text_2), &t.text.meta)
+                    .child("Nothing is sent until you pass it through.".to_owned())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+            });
+            self.card_frame(outgoing, waiting, note).child(
+                names(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .pt(px(t.space.s10))
+                        .px(px(t.space.s14))
+                        .whitespace_nowrap()
+                        .child(ui::conversation_avatar(sender, t.size.message_avatar, true)),
+                )
                 .children(rules::revision(m).map(|n| ui::pill(format!("revision {n}"))))
                 .child(div().flex_1())
                 .child(meta(rules::clock(&m.submitted_at), c.muted).flex_shrink_0()),
-        );
+            )
+        };
         let cut = rules::cut(&m.text);
         let open = self.expanded.contains(&key);
         let shown = match &cut {
@@ -149,12 +107,23 @@ impl Pane {
             compact: true,
             quiet_head: false,
         };
+        let collapsed = cut.is_some() && !open;
+        let opens = key.clone();
         card = card.child(
             div()
+                .id(SharedString::from(format!("body-{}", m.message_id)))
                 .pt(px(t.space.s8))
                 .px(px(t.space.s14))
                 .min_w_0()
-                .child(markdown::render_in(&markdown::authored(shown), &look, self, cx).min_w_0()),
+                .child(markdown::render_in(&markdown::authored(shown), &look, self, cx).min_w_0())
+                // A click on the cut text opens it, as Show more does.
+                .when(collapsed, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.expanded.insert(opens.clone());
+                            cx.notify();
+                        }))
+                }),
         );
         let toggle = cut.as_ref().map(|(_, more)| {
             let key = key.clone();
@@ -182,43 +151,26 @@ impl Pane {
             }));
             self.in_view(toggle, None, &self.thread_scroll, window, cx)
         });
+        // Show more stands on its own line under the text, at its left.
+        card = card.children(toggle.map(|toggle| {
+            div()
+                .flex()
+                .pt(px(t.space.s6))
+                .px(px(t.space.s14))
+                .child(toggle)
+        }));
         if waiting {
-            return card
-                .children(toggle.map(|toggle| {
-                    div()
-                        .flex()
-                        .pt(px(t.space.s6))
-                        .px(px(t.space.s14))
-                        .child(toggle)
-                }))
-                .child(self.review_bar(peer, m, actions, held, window, cx));
+            return card.child(self.review_bar(peer, m, actions, held, window, cx));
         }
         let mut row = ui::message_meta()
             .pt(px(t.space.s8))
             .pb(px(t.space.s10))
             .px(px(t.space.s14))
             .flex_nowrap();
-        if let Some(state) = rules::state_line(m, local) {
-            let (icon, text) = match state.tone {
-                Tone::Muted => (c.muted, c.muted),
-                Tone::Ok => (c.ok, c.muted),
-                Tone::Attention => (c.attention, c.attention_text),
-            };
-            row = row
-                .child(ui::icon(state.icon, t.size.icon - 2.0, icon))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(text)
-                        .child(state.text),
-                );
-        }
+        row = state(row, rules::state_line(m, local));
         let copy = self.copy_text(format!("copy-{key}"), "Copy", m.text.clone(), cx);
         let copy = self.in_view(copy, None, &self.thread_scroll, window, cx);
-        card.child(row.child(div().flex_1()).children(toggle).child(copy))
+        card.child(row.child(div().flex_1()).child(copy))
     }
 
     /// Under a waiting message: the decisions it offers, a confirmation, or
@@ -272,15 +224,10 @@ impl Pane {
                 let confirm = self.in_view(confirm, None, &scroll, window, cx);
                 let cancel = self.cancel_button(cx);
                 let cancel = self.in_view(cancel, Some(&self.confirm_focus), &scroll, window, cx);
-                bar.on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        pane.cancel_form(window, cx);
-                    }
-                }))
-                .child(meta("Decline this message? It will not be delivered.".into()).flex_1())
-                .child(confirm)
-                .child(cancel)
+                cancels_on_escape(bar, cx)
+                    .child(meta("Decline this message? It will not be delivered.".into()).flex_1())
+                    .child(confirm)
+                    .child(cancel)
             }
             Some(false) => {
                 let note = self.input.read(cx).value().trim().to_owned();
@@ -304,14 +251,8 @@ impl Pane {
                 let cancel = self.cancel_button(cx);
                 let cancel = self.in_view(cancel, None, &scroll, window, cx);
                 let field = self.input.read(cx).focus.clone();
-                div()
-                    // Escape closes the note from its buttons too.
-                    .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            pane.cancel_form(window, cx);
-                        }
-                    }))
+                // Escape closes the note from its buttons too.
+                cancels_on_escape(div(), cx)
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s6))
@@ -355,6 +296,16 @@ impl Pane {
                                         cx,
                                     )
                                 },
+                            )
+                            // Narrow, what it does is its tooltip.
+                            .when(
+                                self.width == peers::Width::Narrow,
+                                |el| {
+                                    let note = rules::pass_note(m.direction, local, peer);
+                                    el.tooltip(move |_, cx| {
+                                        cx.new(|_| live::tip(note.clone())).into()
+                                    })
+                                },
                             ),
                             None,
                         ),
@@ -391,6 +342,9 @@ impl Pane {
                     };
                     bar = bar.child(self.in_view(control, focus, &scroll, window, cx));
                 }
+                if self.width == peers::Width::Narrow {
+                    return bar;
+                }
                 bar.child(div().flex_1())
                     .child(meta(rules::pass_note(m.direction, local, peer)))
             }
@@ -420,54 +374,7 @@ impl Pane {
         let noun = live::share_noun(share.kind);
         let meta =
             |text: String, color| ui::text(div().text_color(color), &t.text.meta).child(text);
-        let mut card = div()
-            .flex_shrink_0()
-            .min_w_0()
-            .w(relative(if self.width == peers::Width::Narrow {
-                0.92
-            } else {
-                0.9
-            }))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(t.radius.card))
-            .border(px(t.size.hairline))
-            .bg(if outgoing {
-                c.outgoing_surface
-            } else {
-                c.panel
-            })
-            .border_color(match (waiting, outgoing) {
-                (true, _) => c.focus,
-                (false, true) => c.outgoing_border,
-                (false, false) => c.line,
-            })
-            .map(|el| {
-                if outgoing {
-                    el.self_end()
-                } else {
-                    el.self_start()
-                }
-            });
-        if waiting {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .h(px(t.size.review_strip))
-                    .px(px(t.space.s14))
-                    .bg(c.accent_soft)
-                    .whitespace_nowrap()
-                    .child(ui::icon("clock", t.size.icon - 1.0, c.accent_text))
-                    .child(
-                        ui::text(div().text_color(c.accent_text), &t.text.status)
-                            .font_weight(t.text.row_selected.weight())
-                            .child("Waiting for your review"),
-                    ),
-            );
-        }
+        let mut card = self.card_frame(outgoing, waiting, None);
         let said = if outgoing {
             format!("You shared a {noun} with {peer}")
         } else {
@@ -529,24 +436,7 @@ impl Pane {
             .pb(px(t.space.s10))
             .px(px(t.space.s14))
             .flex_nowrap();
-        if let Some(state) = rules::share_line(share, peer) {
-            let (icon, text) = match state.tone {
-                Tone::Muted => (c.muted, c.muted),
-                Tone::Ok => (c.ok, c.muted),
-                Tone::Attention => (c.attention, c.attention_text),
-            };
-            row = row
-                .child(ui::icon(state.icon, t.size.icon - 2.0, icon))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(text)
-                        .child(state.text),
-                );
-        }
+        row = state(row, rules::share_line(share, peer));
         let action = match share.state {
             _ if outgoing => None,
             // The service reviews a share only while its connection is up.
@@ -598,13 +488,7 @@ impl Pane {
             let cancel = self.cancel_button(cx);
             let cancel = self.in_view(cancel, Some(&self.confirm_focus), &scroll, window, cx);
             return card.child(row).child(
-                card_bar(outgoing)
-                    .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            pane.cancel_form(window, cx);
-                        }
-                    }))
+                cancels_on_escape(card_bar(outgoing), cx)
                     .child(meta(question, c.muted).flex_1())
                     .child(confirm)
                     .child(cancel),
@@ -774,15 +658,9 @@ impl Pane {
                 );
             }
         }
-        div()
+        cancels_on_escape(div(), cx)
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    pane.cancel_form(window, cx);
-                }
-            }))
             .child(
                 card_bar(outgoing)
                     .child(
@@ -829,20 +707,82 @@ impl Pane {
                     );
                     el.child(self.in_view(retry, None, &scroll, window, cx))
                 })
-                // As in the band, giving up on it frees the pane's actions.
-                .child({
-                    let dismiss = self.live_button(
-                        format!("dismiss-{id}"),
-                        "Dismiss",
-                        ui::Button::Secondary,
-                        cx,
-                        |p, w, cx| {
-                            p.keep_focus(&p.thread_focus.clone(), w, cx);
-                            p.dismiss_retry(cx)
-                        },
-                    );
-                    self.in_view(dismiss, None, &scroll, window, cx)
+                // As in the band, giving up on it frees the pane's actions;
+                // not while the retry is in flight, whose answer it would lose.
+                .when(!self.live.sending, |el| {
+                    el.child({
+                        let dismiss = self.live_button(
+                            format!("dismiss-{id}"),
+                            "Dismiss",
+                            ui::Button::Secondary,
+                            cx,
+                            |p, w, cx| {
+                                p.keep_focus(&p.thread_focus.clone(), w, cx);
+                                p.dismiss_retry(cx)
+                            },
+                        );
+                        self.in_view(dismiss, None, &scroll, window, cx)
+                    })
                 }),
+        )
+    }
+
+    /// A message or share card, on the side it came from, opening with the
+    /// strip that says it is `waiting` for review. With `sent_note`, an
+    /// outgoing one's strip adds that nothing is sent until then.
+    fn card_frame(&self, outgoing: bool, waiting: bool, strip_end: Option<Div>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let card = div()
+            .flex_shrink_0()
+            .min_w_0()
+            .w(relative(if self.width == peers::Width::Narrow {
+                0.92
+            } else {
+                0.9
+            }))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(t.radius.card))
+            .border(px(t.size.hairline))
+            .bg(if outgoing {
+                c.outgoing_surface
+            } else {
+                c.panel
+            })
+            .border_color(match (waiting, outgoing) {
+                (true, _) => c.focus,
+                (false, true) => c.outgoing_border,
+                (false, false) => c.line,
+            })
+            .map(|el| {
+                if outgoing {
+                    el.self_end()
+                } else {
+                    el.self_start()
+                }
+            });
+        if !waiting {
+            return card;
+        }
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .h(px(t.size.review_strip))
+                .px(px(t.space.s14))
+                .bg(c.accent_soft)
+                .whitespace_nowrap()
+                .child(ui::icon("clock", t.size.icon - 1.0, c.accent_text))
+                .child(
+                    ui::text(div().text_color(c.accent_text), &t.text.status)
+                        .font_weight(t.text.row_selected.weight())
+                        .child("Waiting for your review"),
+                )
+                .children(
+                    strip_end.map(|end| div().flex_1().min_w_0().flex().justify_end().child(end)),
+                ),
         )
     }
 
@@ -855,6 +795,40 @@ impl Pane {
             |pane, window, cx| pane.cancel_form(window, cx),
         )
     }
+}
+
+/// `element`, where Escape cancels the open form and goes no further.
+fn cancels_on_escape(element: Div, cx: &Context<Pane>) -> Div {
+    element.on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            pane.cancel_form(window, cx);
+        }
+    }))
+}
+
+/// `row` with the state `line`, when there is one, its icon and text in the
+/// line's tone.
+fn state(row: Div, line: Option<rules::StateLine>) -> Div {
+    let Some(line) = line else {
+        return row;
+    };
+    let (t, c) = (tokens(), colors());
+    let (icon, text) = match line.tone {
+        Tone::Muted => (c.muted, c.muted),
+        Tone::Ok => (c.ok, c.muted),
+        Tone::Attention => (c.attention, c.attention_text),
+    };
+    row.child(ui::icon(line.icon, t.size.icon - 2.0, icon))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(text)
+                .child(line.text),
+        )
 }
 
 /// The line across a card's foot that holds its choices.

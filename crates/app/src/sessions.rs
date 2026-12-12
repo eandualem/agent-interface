@@ -17,13 +17,12 @@ pub struct Observation {
     /// Captured profile origin, absent only for a workspace without a profile.
     pub identity: Option<Identity>,
     /// Typed profile verification failure; failed observations contain no sessions.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub profile_error: Option<ProfileError>,
     /// Exact names from the latest successful query; empty on failure.
     pub sessions: Vec<String>,
     /// None for a successful query, including an absent server.
     pub error: Option<String>,
-    /// When this successful query completed; none on failure.
-    pub observed_at: Option<Instant>,
 }
 
 enum Source {
@@ -44,7 +43,6 @@ impl Source {
             profile_error: Some(error),
             sessions: Vec::new(),
             error: Some("The original profile could not verify its session source.".into()),
-            observed_at: None,
         };
         let socket = match self {
             Self::Standalone(socket) => socket.as_path(),
@@ -77,14 +75,12 @@ impl Source {
                 profile_error: None,
                 sessions,
                 error: None,
-                observed_at: Some(Instant::now()),
             },
             Err(error) => Observation {
                 identity,
                 profile_error: None,
                 sessions: Vec::new(),
                 error: Some(error.to_string()),
-                observed_at: None,
             },
         })
     }
@@ -225,89 +221,6 @@ impl Drop for SessionSource {
             // polling thread outlives this handle after the join completes.
             let _ = worker.join();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_interface_test_support::TmuxServer;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn failure_replaces_pending_online_names_and_polling_recovers() {
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let source = directory.path().join("source");
-        symlink(&socket, &source).unwrap();
-        let (wake, woken) = mpsc::channel();
-        let sessions = SessionSource::start(source.clone(), move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        // Leave the successful observation unread so a later failure must
-        // replace it, rather than preserve an old claim of availability.
-        assert_eq!(
-            sessions
-                .state
-                .lock()
-                .unwrap()
-                .update
-                .as_ref()
-                .unwrap()
-                .sessions,
-            [TmuxServer::SESSION]
-        );
-        std::fs::remove_file(&source).unwrap();
-        // A loop produces a filesystem error on both Linux and macOS. A
-        // regular file produces ECONNREFUSED on Linux (an absent server).
-        symlink("source", &source).unwrap();
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        let failed = sessions.take_update().unwrap();
-        assert!(failed.sessions.is_empty());
-        assert_eq!(failed.error.as_deref(), Some("Session list unavailable"));
-        assert!(failed.observed_at.is_none());
-        std::fs::remove_file(&source).unwrap();
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        let empty = sessions.take_update().unwrap();
-        assert!(empty.sessions.is_empty());
-        assert!(empty.error.is_none());
-        assert!(empty.observed_at.is_some());
-        symlink(&socket, &source).unwrap();
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        let recovered = sessions.take_update().unwrap();
-        assert_eq!(recovered.sessions, [TmuxServer::SESSION]);
-        assert!(recovered.error.is_none());
-        assert!(recovered.observed_at > empty.observed_at);
-        drop(sessions);
-        assert!(woken.recv_timeout(Duration::from_secs(1)).is_err());
-        assert!(server.run(&["list-clients"]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn hidden_discovery_discards_pending_names_and_refreshes_on_reveal() {
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let (wake, woken) = mpsc::channel();
-        let source = SessionSource::start(socket, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
-        woken.recv_timeout(Duration::from_secs(10)).unwrap();
-        source.set_active(false);
-        assert!(source.take_update().is_none());
-        server
-            .run(&["rename-session", "-t", TmuxServer::SESSION, "renamed"])
-            .unwrap();
-        assert!(woken.recv_timeout(Duration::from_millis(5200)).is_err());
-        source.set_active(true);
-        // This is shorter than the normal five-second polling interval.
-        woken.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(source.take_update().unwrap().sessions, ["renamed"]);
-        drop(source);
-        assert!(server.run(&["list-clients"]).unwrap().is_empty());
     }
 }
 

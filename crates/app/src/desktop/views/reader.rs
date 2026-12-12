@@ -173,7 +173,7 @@ pub(super) fn render(
         .children(
             pane.conversation
                 .clone()
-                .and_then(|conversation| conversation.update(cx, |c, cx| c.collapsed(cx))),
+                .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
         );
     let content: AnyElement = match page.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)

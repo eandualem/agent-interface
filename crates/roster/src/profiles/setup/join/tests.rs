@@ -1,14 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
 
-const DISCOVER: &str = include_str!("../fixtures/setup-discover-profiles.json");
-const DISCOVERED: &str = include_str!("../fixtures/setup-event-discovered.json");
-const JOIN_NUMBER: &str = include_str!("../fixtures/setup-join-profile-discovery.json");
-const JOIN_CODE: &str = include_str!("../fixtures/setup-join-profile-code.json");
-const CANCEL: &str = include_str!("../fixtures/setup-cancel-join-profile.json");
-const CONFIRMATION: &str = include_str!("../fixtures/setup-event-confirmation-required.json");
-const APPROVAL: &str = include_str!("../fixtures/setup-event-approval-required.json");
-
 const HOME: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const JOIN: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72";
 
@@ -23,12 +15,13 @@ fn line(fixture: &str) -> Vec<u8> {
     line
 }
 
-fn by_number() -> Request {
+fn from_discovery() -> Request {
     Request::join(
         JOIN,
-        &Start::Number {
+        &Start::Headless {
             profile_id: "1a2b3c4d5e6f".into(),
             home: HOME.into(),
+            addresses: vec!["203.0.113.5:7480".into()],
         },
     )
     .unwrap()
@@ -54,210 +47,8 @@ fn outcome(request: &Request, action: Action, line: &[u8]) -> Result<Outcome, Er
 }
 
 #[test]
-fn requests_are_the_fixtures_exactly() {
-    let discover = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
-    assert_eq!(
-        value(discover.bytes(Action::Discover).unwrap()),
-        value(DISCOVER.as_bytes())
-    );
-    assert_eq!(discover.bytes(Action::Cancel), None);
-    let number = by_number();
-    assert_eq!(
-        value(number.bytes(Action::Join).unwrap()),
-        value(JOIN_NUMBER.as_bytes())
-    );
-    assert_eq!(
-        value(number.bytes(Action::Cancel).unwrap()),
-        value(CANCEL.as_bytes())
-    );
-    let code = Request::join(
-        "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71",
-        &Start::Code {
-            code: "bbj1-placeholder".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        value(code.bytes(Action::Join).unwrap()),
-        value(JOIN_CODE.as_bytes())
-    );
-}
-
-#[test]
-fn refuses_requests_the_contract_does_not_take() {
-    let home = |home: &str| Start::Number {
-        profile_id: "1a2b3c4d5e6f".into(),
-        home: home.into(),
-    };
-    for start in [
-        home("short"),
-        home(&HOME.to_uppercase()),
-        Start::Code { code: "".into() },
-        Start::Code {
-            code: "with space".into(),
-        },
-    ] {
-        assert!(Request::join(JOIN, &start).is_err());
-    }
-    assert!(Request::join("not-a-uuid", &home(HOME)).is_err());
-    assert!(Request::discover("019a8f3e7c2b6d4e9a1f2b3c4d5e6f72").is_err());
-}
-
-#[test]
-fn reads_the_profiles_open_for_joining() {
-    let request = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
-    let Outcome::Discovered(profiles) =
-        outcome(&request, Action::Discover, &line(DISCOVERED)).unwrap()
-    else {
-        panic!("not discovered");
-    };
-    assert_eq!(profiles.len(), 1);
-    assert_eq!(profiles[0].profile_name, "Team");
-    assert_eq!(profiles[0].home, HOME);
-}
-
-#[test]
-fn the_number_waits_for_confirmation_then_for_the_owner() {
-    let request = by_number();
-    let confirm = outcome(&request, Action::Join, &line(CONFIRMATION)).unwrap();
-    let approve = outcome(&request, Action::Join, &line(APPROVAL)).unwrap();
-    let Outcome::ConfirmNumber(pending) = confirm else {
-        panic!("not a confirmation");
-    };
-    assert_eq!(pending.number, "042137");
-    assert_eq!(pending.join_id, JOIN);
-    assert_eq!(pending.exchange, "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90");
-    assert!(matches!(approve, Outcome::AwaitApproval(_)));
-}
-
-#[test]
-fn a_number_for_another_join_or_not_six_digits_poisons_the_run() {
-    let request = by_number();
-    for (from, to) in [
-        (
-            "\"join_id\": \"019a8f3e7c2b7d4e9a1f2b3c4d5e6f72\"",
-            "\"join_id\": \"019a8f3e7c2b7d4e9a1f2b3c4d5e6f00\"",
-        ),
-        ("\"number\": \"042137\"", "\"number\": \"42137\""),
-        (
-            "\"exchange\": \"019a8f3e7c2b7d4e9a1f2b3c4d5e6f90\"",
-            "\"exchange\": \"x\"",
-        ),
-    ] {
-        assert!(CONFIRMATION.contains(from));
-        let changed = CONFIRMATION.replace(from, to);
-        assert!(outcome(&request, Action::Join, &line(&changed)).is_err());
-    }
-}
-
-#[test]
-fn reads_each_ending_of_a_join() {
-    let request = by_number();
-    let not_served =
-        json!({"backbone_dir": "/b", "profile": null, "service_state": "running", "health": "ok"});
-    for (status, code, retry, data, expected) in [
-        (
-            "completed",
-            "joined",
-            "none",
-            not_served,
-            Outcome::Joined { served: false },
-        ),
-        (
-            "failed",
-            "join_failed",
-            "new_request",
-            json!({"reason": "code_used"}),
-            Outcome::Failed {
-                reason: "code_used".into(),
-            },
-        ),
-        (
-            "failed",
-            "service_unavailable",
-            "same_request",
-            json!({}),
-            Outcome::Other,
-        ),
-    ] {
-        assert_eq!(
-            outcome(
-                &request,
-                Action::Join,
-                &result("join_profile", status, code, retry, data)
-            )
-            .unwrap(),
-            expected,
-            "{code}"
-        );
-    }
-}
-
-#[test]
-fn reads_each_answer_to_a_cancellation() {
-    let request = by_number();
-    for (status, code, retry, data, expected) in [
-        (
-            "completed",
-            "joined",
-            "none",
-            json!({"backbone_dir": "/b", "profile": null, "service_state": "running", "health": "ok"}),
-            Outcome::Joined { served: false },
-        ),
-        (
-            "failed",
-            "join_failed",
-            "new_request",
-            json!({"reason": "pro_required"}),
-            Outcome::ProRequired {
-                feature: "machines".into(),
-            },
-        ),
-    ] {
-        assert_eq!(
-            outcome(
-                &request,
-                Action::Cancel,
-                &result("cancel_join_profile", status, code, retry, data)
-            )
-            .unwrap(),
-            expected,
-            "{code}"
-        );
-    }
-    // A cancellation of another request confirms nothing.
-    let other = json!({"cancelled_request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f00", "can_start_new_request": true});
-    assert!(
-        outcome(
-            &request,
-            Action::Cancel,
-            &result(
-                "cancel_join_profile",
-                "completed",
-                "join_cancelled",
-                "new_request",
-                other
-            )
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn a_result_of_another_action_or_request_poisons_the_run() {
-    let request = by_number();
-    let foreign = result("first_agent", "completed", "joined", "none", json!({}));
-    assert!(outcome(&request, Action::Join, &foreign).is_err());
-    let other_request = String::from_utf8(line(APPROVAL)).unwrap().replace(
-        &format!("\"request_id\":\"{JOIN}\""),
-        "\"request_id\":\"019a8f3e7c2b7d4e9a1f2b3c4d5e6f00\"",
-    );
-    assert!(outcome(&request, Action::Join, other_request.as_bytes()).is_err());
-}
-
-#[test]
 fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
-    let request = by_number();
+    let request = from_discovery();
     let profile = json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"});
     for (status, code, retry, data) in [
         ("completed", "join_denied", "new_request", profile.clone()),
@@ -334,21 +125,8 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
 }
 
 #[test]
-fn a_number_for_another_profile_poisons_the_run() {
-    let request = Request::join(
-        JOIN,
-        &Start::Number {
-            profile_id: "0a0b0c0d0e0f".into(),
-            home: HOME.into(),
-        },
-    )
-    .unwrap();
-    assert!(outcome(&request, Action::Join, &line(CONFIRMATION)).is_err());
-}
-
-#[test]
 fn reads_backbones_result_fixtures() {
-    let request = by_number();
+    let request = from_discovery();
     for (action, fixture, expected) in [
         (
             Action::Join,
@@ -383,6 +161,18 @@ fn reads_backbones_result_fixtures() {
             Outcome::Cancelled,
         ),
         (
+            Action::Join,
+            include_str!("../fixtures/setup-event-approval-required.json"),
+            Outcome::AwaitApproval(Pending {
+                join_id: JOIN.into(),
+                profile_id: "1a2b3c4d5e6f".into(),
+                profile_name: "Team".into(),
+                fingerprint: "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57".into(),
+                exchange: "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90".into(),
+                expires_at: "2026-11-17T12:05:00Z".into(),
+            }),
+        ),
+        (
             Action::Cancel,
             include_str!("../fixtures/setup-event-cancel-join-outcome-unknown.json"),
             Outcome::Other,
@@ -394,6 +184,21 @@ fn reads_backbones_result_fixtures() {
             "{fixture}"
         );
     }
+    let discover = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
+    assert_eq!(
+        outcome(
+            &discover,
+            Action::Discover,
+            &line(include_str!("../fixtures/setup-event-discovered.json")),
+        )
+        .unwrap(),
+        Outcome::Discovered(vec![Announced {
+            profile_id: "0190c3a2c1107a3b8c9d0e1f2a3b4c5d".into(),
+            profile_name: "Team".into(),
+            home: HOME.into(),
+            addresses: vec!["192.168.1.20:7480".into()],
+        }])
+    );
     let failed = outcome(
         &request,
         Action::Join,
@@ -406,4 +211,185 @@ fn reads_backbones_result_fixtures() {
             reason: "home_unreachable".into(),
         }
     );
+}
+
+#[test]
+fn request_bytes_match_service_fixtures_and_expose_cancel_only_for_join() {
+    let discover = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
+    assert_eq!(
+        value(discover.bytes(Action::Discover).unwrap()),
+        value(include_bytes!("../fixtures/setup-discover-profiles.json"))
+    );
+    assert!(discover.bytes(Action::Cancel).is_none());
+
+    let join = from_discovery();
+    assert_eq!(
+        value(join.bytes(Action::Join).unwrap()),
+        value(include_bytes!(
+            "../fixtures/setup-join-profile-discovery.json"
+        ))
+    );
+    assert_eq!(
+        value(join.bytes(Action::Cancel).unwrap()),
+        value(include_bytes!("../fixtures/setup-cancel-join-profile.json"))
+    );
+}
+
+#[test]
+fn request_constructors_reject_invalid_ids_homes_and_codes() {
+    assert!(Request::discover("").is_err());
+    assert!(Request::discover("bad id with spaces").is_err());
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Headless {
+                profile_id: "1a2b3c4d5e6f".into(),
+                home: "short".into(),
+                addresses: vec!["203.0.113.5:7480".into()],
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Code {
+                code: "x".repeat(257),
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Request::join(
+            JOIN,
+            &Start::Code {
+                code: "bad code".into(),
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn stream_rejects_non_increasing_sequence_numbers() {
+    let request = from_discovery();
+    let mut seq_stream = request.stream(Action::Join);
+    let step2 = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 2,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert_eq!(seq_stream.push(step2.as_bytes()).unwrap().len(), 1);
+    assert!(seq_stream.push(step2.as_bytes()).is_err());
+}
+
+#[test]
+fn stream_rejects_line_with_foreign_request_id() {
+    let request = from_discovery();
+    let mut foreign = request.stream(Action::Join);
+    let other_req = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f99", "seq": 1,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert!(foreign.push(other_req.as_bytes()).is_err());
+}
+
+#[test]
+fn stream_rejects_trailing_line_after_result() {
+    let request = from_discovery();
+    let mut trailing = request.stream(Action::Join);
+    let denied = result(
+        "join_profile",
+        "failed",
+        "join_denied",
+        "new_request",
+        json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"}),
+    );
+    assert_eq!(trailing.push(&denied).unwrap().len(), 1);
+    let after = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 8,
+            "type": "step", "action": "join_profile", "step": "extra", "status": "done",
+        })
+    );
+    assert!(trailing.push(after.as_bytes()).is_err());
+}
+
+#[test]
+fn stream_finish_after_progress_without_result_returns_invalid() {
+    let request = from_discovery();
+    let mut stream = request.stream(Action::Join);
+    let progress = format!(
+        "{}\n",
+        json!({
+            "schema_version": 3, "request_id": JOIN, "seq": 1,
+            "type": "step", "action": "join_profile", "step": "connect", "status": "running",
+        })
+    );
+    assert_eq!(stream.push(progress.as_bytes()).unwrap().len(), 1);
+    assert!(stream.finish().is_err());
+}
+
+#[test]
+fn stream_rejects_discovered_profile_with_invalid_home() {
+    let discover = Request::discover(JOIN).unwrap();
+    let bad_home = result(
+        "discover_profiles",
+        "completed",
+        "discovered",
+        "same_request",
+        json!({
+            "profiles": [{
+                "profile_id": "1a2b3c4d5e6f",
+                "profile_name": "Team",
+                "home": "not-64-hex",
+                "addresses": [],
+            }]
+        }),
+    );
+    assert!(outcome(&discover, Action::Discover, &bad_home).is_err());
+}
+
+#[test]
+fn stream_rejects_approval_required_with_foreign_profile_or_bad_fingerprint() {
+    let request = from_discovery();
+    let exchange = "0123456789abcdef0123456789abcdef";
+
+    let foreign_profile = result(
+        "join_profile",
+        "action_required",
+        "approval_required",
+        "same_request",
+        json!({
+            "join_id": JOIN,
+            "profile_id": "0a0b0c0d0e0f",
+            "profile_name": "Other",
+            "fingerprint": "SHA256:aa:bb:cc:dd",
+            "exchange": exchange,
+            "expires_at": "2026-12-09T12:00:00Z",
+        }),
+    );
+    assert!(outcome(&request, Action::Join, &foreign_profile).is_err());
+
+    let bad_fp = result(
+        "join_profile",
+        "action_required",
+        "approval_required",
+        "same_request",
+        json!({
+            "join_id": JOIN,
+            "profile_id": "1a2b3c4d5e6f",
+            "profile_name": "Team",
+            "fingerprint": "MD5:aa:bb",
+            "exchange": exchange,
+            "expires_at": "2026-12-09T12:00:00Z",
+        }),
+    );
+    assert!(outcome(&request, Action::Join, &bad_fp).is_err());
 }

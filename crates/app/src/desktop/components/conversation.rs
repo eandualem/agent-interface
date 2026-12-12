@@ -1,4 +1,4 @@
-//! Shared conversation UI primitives: avatar, pill, panel, thread items,
+//! Shared conversation UI primitives: avatar, Chat toggle, panel, thread items,
 //! message bubbles, composer and sending spinner.
 
 use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
@@ -44,82 +44,57 @@ pub fn conversation_avatar(name: &str, size: f32, round: bool) -> Div {
     }
 }
 
-/// A closed conversation: a pill that opens it, with the agent's mark and
-/// name, then how many replies are new or the agent's state. It sits at the
-/// end of its reader's toolbar or header.
-pub fn conversation_pill(
+/// The word in its reader's toolbar or header that opens and closes a
+/// conversation: "Chat", then how many replies are new, or the agent's state
+/// while it works or needs the person. Pressed while the conversation is open.
+pub fn conversation_toggle(
     button: Stateful<Div>,
-    agent: &str,
-    label: impl Into<SharedString>,
+    open: bool,
     unread: u64,
     state: AgentState,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let height = t.size.icon_button;
-    // The mark sits the same distance from the pill's top, bottom and left.
-    let inset = t.space.s2 + 1.0;
-    let badge = height - 2.0 * (inset + t.space.s2 + 1.0);
-    let tail = if unread > 0 {
+    // Open, the card itself shows the thread and the agent's state.
+    let tail = if open {
+        None
+    } else if unread > 0 {
         Some(
             text(
                 div()
-                    .flex_shrink_0()
-                    .min_w(px(badge))
-                    .h(px(badge))
-                    .px(px(t.space.s6))
-                    .rounded_full()
-                    .bg(c.accent)
-                    .text_color(c.on_accent)
-                    .flex()
-                    .items_center()
-                    .justify_center(),
+                    .font_family(t.font.mono.clone())
+                    .text_color(c.accent_text),
                 &t.text.label,
             )
-            .font_weight(gpui::FontWeight::BOLD)
-            .child(unread.to_string()),
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(unread.to_string())
+            .into_any_element(),
         )
     } else if state.working() || state.needs_you() {
-        Some(agent_symbol(state))
+        Some(agent_symbol(state).into_any_element())
     } else {
         None
     };
     text(
         button
             .flex()
-            .min_w_0()
-            .max_w(px(t.size.conversation_width / 2.0))
+            .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s6))
-            .h(px(height))
-            .pl(px(inset))
-            .pr(px(if tail.is_some() {
-                inset + t.space.s2
-            } else {
-                t.space.s10
-            }))
-            .rounded_full()
-            .bg(c.field)
-            .border(px(t.size.hairline))
-            .border_color(if state.needs_you() && unread == 0 {
-                c.attention
-            } else {
-                rule_strong()
-            })
+            .h(px(t.size.icon_button + t.space.s2))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.icon_button))
             .cursor_pointer()
-            .hover(|el| el.bg(colors().selected))
-            .font_family(t.font.mono.clone())
-            .text_color(c.text),
+            .map(|el| {
+                if open {
+                    el.bg(c.selected).text_color(c.text)
+                } else {
+                    el.text_color(c.text_2)
+                        .hover(|el| el.bg(colors().hover).text_color(colors().text))
+                }
+            }),
         &t.text.status,
     )
-    .child(conversation_avatar(agent, height - 2.0 * inset, true))
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(label.into()),
-    )
+    .child("Chat")
     .children(tail)
 }
 
@@ -165,8 +140,8 @@ pub fn conversation_card() -> Div {
         .overflow_hidden()
         .rounded(px(t.radius.card))
         .border(px(t.size.hairline))
-        .border_color(rule_strong())
-        .bg(c.panel)
+        .border_color(c.line_strong)
+        .bg(c.field)
         .shadow(vec![BoxShadow {
             color: c.shadow.into(),
             offset: point(px(0.0), px(t.size.popover_shadow_offset)),
@@ -176,42 +151,62 @@ pub fn conversation_card() -> Div {
         }])
 }
 
-/// The top of an open conversation: the agent's mark and name, its state
-/// while it works or needs the person, and the button that minimizes it.
+/// The top of an open conversation: "Chat", who it is with and what it is
+/// about, the agent's state while it works or needs the person, and the
+/// button that minimizes it.
 pub fn conversation_header(
     agent: &str,
-    label: impl Into<SharedString>,
+    about: &str,
     status: Option<Div>,
     minimize: Stateful<Div>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let with = (!agent.is_empty()).then(|| {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .font_family(t.font.mono.clone())
+            .text_color(c.text_2)
+            .child(SharedString::from(agent.to_owned()))
+    });
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(t.space.s8))
         .h(px(t.size.conversation_header))
-        .pl(px(t.space.s12))
+        .pl(px(t.space.s16))
         .pr(px(t.space.s8))
-        .border_b(px(t.size.hairline))
-        .border_color(rule())
-        .child(conversation_avatar(
-            agent,
-            t.size.conversation_avatar,
-            false,
-        ))
+        .child(
+            text(div().flex_shrink_0().text_color(c.text), &t.text.body)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Chat"),
+        )
         .child(
             text(
                 div()
+                    .flex()
                     .min_w_0()
+                    .gap(px(t.space.s4))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_family(t.font.mono.clone())
-                    .text_color(c.text),
-                &t.text.body,
+                    .text_color(c.muted),
+                &t.text.meta,
             )
-            .child(label.into()),
+            .children(with)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(SharedString::from(
+                        match (agent.is_empty(), about.is_empty()) {
+                            (false, false) => format!("· {about}"),
+                            _ => about.to_owned(),
+                        },
+                    )),
+            ),
         )
         .children(status.map(|status| {
             text(
@@ -482,28 +477,15 @@ pub fn composer_reference(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s4 + 1.0))
-            .h(px(t.size.conversation_chip))
             .min_w_0()
-            .max_w_full()
-            .px(px(t.space.s8))
-            .rounded(px(t.radius.slot))
-            .bg(c.accent_soft)
-            .font_family(t.font.mono.clone())
-            .text_color(c.accent_text),
-        &t.text.meta,
-    )
-    .child(icon("corner-down-right", t.size.icon - 2.0, c.accent_text))
-    .child(
-        div()
-            .min_w_0()
+            .px(px(t.space.s4))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .child(label.into()),
+            .text_color(c.muted),
+        &t.text.label,
     )
+    .child(SharedString::from(format!("About {}", label.into())))
 }
 
 /// In the message box: one agent the person may ask, filled while chosen.
@@ -569,14 +551,14 @@ pub fn composer(
                 .border(px(t.size.hairline))
                 .map(|el| match (held, focused) {
                     (true, _) => el.bg(c.surface).border_color(rule()),
-                    (false, true) => el.bg(c.field).border_color(c.focus).shadow(vec![BoxShadow {
+                    (false, true) => el.bg(c.panel).border_color(c.focus).shadow(vec![BoxShadow {
                         color: c.focus_halo.into(),
                         offset: point(px(0.0), px(0.0)),
                         blur_radius: px(0.0),
                         spread_radius: px(t.size.focus_halo),
                         inset: false,
                     }]),
-                    (false, false) => el.bg(c.field).border_color(rule_strong()),
+                    (false, false) => el.bg(c.panel).border_color(rule()),
                 })
                 .children(above)
                 .child(div().px(px(t.space.s4)).pt(px(t.space.s4)).child(field))
@@ -604,17 +586,11 @@ pub fn send_button(id: impl Into<SharedString>, enabled: bool) -> Stateful<Div> 
         .id(id.into())
         .flex_shrink_0()
         .size(px(t.size.send_button))
-        .rounded(px(t.radius.pane))
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .map(|el| {
-            if enabled {
-                el.bg(c.accent).cursor_pointer()
-            } else {
-                el.bg(c.selected)
-            }
-        })
+        .when(enabled, |el| el.bg(c.accent).cursor_pointer())
         .child(icon(
             "send",
             t.size.icon + 1.0,

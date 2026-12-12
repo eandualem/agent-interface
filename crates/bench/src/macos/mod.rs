@@ -13,7 +13,6 @@ pub mod gate3;
 pub mod gate4;
 pub mod keys;
 pub mod pixels;
-pub mod probe;
 pub mod report;
 pub mod targets;
 pub mod vtebench;
