@@ -172,6 +172,12 @@ impl GitHub {
                     {
                         view.replacing = None;
                     }
+                    // Neither a token nor an App left: no credential to replace.
+                    if read.identity.as_ref().is_some_and(|identity| {
+                        !identity.personal_token_stored && !app_configured(Some(identity))
+                    }) {
+                        view.replacing_token = None;
+                    }
                     view.read = Some(read);
                 }
                 if std::mem::take(&mut view.again) {
