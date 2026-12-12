@@ -31,32 +31,26 @@ impl Route {
 
 enum Source {
     Path(PathBuf),
-    Image(Vec<u8>),
+    Image(gpui::Image),
 }
 
 const LARGE: &str = "The file exceeds 32 MiB.";
 
 impl Source {
-    fn name(&self) -> &str {
+    fn name(&self) -> String {
         match self {
             Self::Path(path) => path
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("Unnamed file"),
-            Self::Image(bytes) => match image::guess_format(bytes) {
-                Ok(image::ImageFormat::Jpeg) => "Clipboard.jpg",
-                Ok(image::ImageFormat::Tiff) => "Clipboard.tiff",
-                Ok(image::ImageFormat::Gif) => "Clipboard.gif",
-                Ok(image::ImageFormat::WebP) => "Clipboard.webp",
-                Ok(image::ImageFormat::Png) => "Clipboard.png",
-                _ => "Clipboard image",
-            },
+                .unwrap_or("Unnamed file")
+                .to_owned(),
+            Self::Image(image) => format!("Clipboard.{}", image.format.extension()),
         }
     }
 
     fn read(self) -> Result<Vec<u8>, String> {
         let bytes = match self {
-            Self::Image(bytes) => bytes,
+            Self::Image(image) => image.bytes,
             Self::Path(path) => {
                 if path.file_name().and_then(|s| s.to_str()).is_none() {
                     return Err("The file name is not valid UTF-8.".into());
@@ -135,19 +129,32 @@ impl TerminalView {
         item: ClipboardItem,
         cx: &mut Context<Self>,
     ) {
+        if self.file_route.is_some()
+            && self.panes().read_only()
+            && item.entries().iter().any(|e| {
+                matches!(
+                    e,
+                    ClipboardEntry::ExternalPaths(_) | ClipboardEntry::Image(_)
+                )
+            })
+        {
+            self.input_rejection = Some("Watch-only terminal. Files cannot be pasted.".into());
+            cx.notify();
+            return;
+        }
         if let Some(paths) = clipboard::copied_paths(&item) {
             self.receive_paths(pane, paths, cx);
             return;
         }
         if let Some(text) = item.text() {
             self.send_input(pane, Input::Paste(text), cx);
-        } else if let Some(bytes) = item.entries.into_iter().find_map(|entry| match entry {
-            ClipboardEntry::Image(image) => Some(image.bytes),
+        } else if let Some(image) = item.entries.into_iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image),
             _ => None,
         }) {
             let route = self.destination(cx);
             if !matches!(route, Route::Local) {
-                self.transfer(pane, route, vec![Source::Image(bytes)], cx);
+                self.transfer(pane, route, vec![Source::Image(image)], cx);
             }
         }
     }
@@ -213,9 +220,12 @@ impl TerminalView {
                 if !live() {
                     break;
                 }
-                let name = file.name().to_owned();
+                let name = file.name();
+                let mime = match &file {
+                    Source::Image(image) => image.format.mime_type(),
+                    Source::Path(_) => media_type(&name),
+                };
                 let answer = file.read().and_then(|bytes| {
-                    let mime = media_type(&name);
                     connection
                         .drop_file(
                             &agent,

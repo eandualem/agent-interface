@@ -281,6 +281,17 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
     });
     vcx.simulate_keystrokes(paste_chord());
     vcx.run_until_parked();
+    window
+        .read_with(&vcx, |b, cx| {
+            let view = b.terminals[&pane_id].read(cx).terminal_view().unwrap();
+            assert!(
+                view.read(cx)
+                    .input_error()
+                    .unwrap()
+                    .contains("Files cannot be pasted")
+            );
+        })
+        .unwrap();
     assert!(
         !backbone
             .requests()
@@ -773,6 +784,8 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .unwrap()
                 .contains("already in progress")
         );
+        // A background poll must not restore the old destination.
+        service.route("GET", "/api/agents", FakeReply::ok(json!({"items":[]})));
         roster.update(agent_interface_roster::Snapshot::default());
         assert!(!drop_file(w, cx, position, &shot));
         assert!(

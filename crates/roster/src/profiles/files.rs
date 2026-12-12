@@ -32,7 +32,10 @@ impl Connection {
         if !crate::valid_agent(agent)
             || name.is_empty()
             || name.contains('/')
-            || request_id.is_empty()
+            || request_id.len() != 32
+            || !request_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         {
             return Err(Error::Invalid.into());
         }
