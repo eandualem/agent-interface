@@ -29,6 +29,7 @@ use std::{
 mod agents;
 mod browsers;
 mod bulk;
+mod github;
 mod model;
 mod scope;
 #[cfg(test)]
@@ -46,6 +47,8 @@ type Read = (Result<Overview, Error>, Option<Browsers>, Option<Detail>);
 enum Shown {
     Agents,
     Browsers,
+    /// The profile's GitHub App and the owner's GitHub sign-in.
+    GitHub,
 }
 
 /// Which small menu is open.
@@ -274,6 +277,8 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
+    /// The GitHub view, read while it is shown.
+    github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 4],
@@ -535,6 +540,7 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
+        let github = cx.new(|_| github::GitHub::new(connection.clone()));
         let mut pane = Self {
             connection,
             visible,
@@ -581,6 +587,7 @@ impl Pane {
             reading_newest: false,
             name_field,
             opens_field,
+            github,
             _poll: None,
             _stream: stream,
             _fields: [changed, added, named, opened],
@@ -634,6 +641,8 @@ impl Pane {
         if !self.visible.get() {
             return;
         }
+        // Shown again after being hidden: what was read before is read again.
+        self.github.update(cx, |github, _| github.stale());
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -654,6 +663,9 @@ impl Pane {
     fn read(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
+        }
+        if self.shown == Shown::GitHub {
+            self.github.update(cx, |github, cx| github.read(cx));
         }
         if self.reading {
             self.again = true;
@@ -1800,6 +1812,11 @@ impl Pane {
     /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.save_add_draft(cx);
+        // Entering or leaving the GitHub tab ends its visit: what a read made
+        // meanwhile in the background found is not shown on return.
+        if (self.shown == Shown::GitHub) != (shown == Shown::GitHub) {
+            self.github.update(cx, |github, _| github.leave());
+        }
         self.shown = shown;
         self.menu = None;
         self.adding = None;
@@ -1855,7 +1872,7 @@ impl Pane {
             match self.shown {
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                Shown::Browsers => self.show(Shown::Agents, window, cx),
+                Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
             }
             cx.notify();
             return true;
@@ -2336,6 +2353,14 @@ impl Render for Pane {
                 }),
             (Some(_), Shown::Agents) => self.agents_view(cx),
             (Some(_), Shown::Browsers) => self.browsers_view(cx),
+            (Some(_), Shown::GitHub) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.header("Access", cx))
+                .children(self.notice_band(cx))
+                .child(self.github.clone()),
         };
         div()
             .size_full()

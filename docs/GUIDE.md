@@ -314,7 +314,8 @@ credential is missing. It also says what GitHub last said of the App:
 connected (with its bot account), suspended, uninstalled, refused, or that
 its state couldn't be told, and why. Only the profile's owner can change it. When a
 credential an agent needs is missing or GitHub refused it, the **Secrets** list
-shows why under that secret.
+shows why under that secret. Set up the App, or sign in with your own account,
+in **Access → GitHub**.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
@@ -949,7 +950,7 @@ answers.
 **Access** shows what each agent in a profile may reach and who it answers
 to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
-between **Agents** and **Browsers**.
+between **Agents**, **Browsers** and **GitHub**.
 
 The agent list, under a find field, shows one line per agent, grouped with
 counts under **ORCHESTRATORS**, **COORDINATORS**,
@@ -1079,6 +1080,39 @@ wrong-agent reply, omitted bulk result or uncertain (`outcome_unknown` /
 `internal`) refusal, Access keeps the affected agent read-only until a fresh
 read replaces it (an HTTP refusal with an unreadable error body reports its
 status without locking the record).
+
+### The GitHub tab
+
+**GitHub** is where the profile's GitHub App is set up and checked, and where
+you sign in with your own GitHub account. Both happen only on the profile's
+home machine; on another machine the tab names the machine to open instead.
+
+**GITHUB APP** shows the App's bot, what GitHub last said of it (**Connected**,
+**Suspended**, **Uninstalled** and so on) and any problem. Without an App,
+choose **Set up a new App** or **Connect an existing App**. A new App asks
+GitHub for the permissions listed with it; two switches let it also write
+Actions or change workflow files, each with its risk. Setup opens Agent
+Backbone's own page in your browser to register the App on GitHub, then walks
+through three steps, shown as a card with the step and the one thing to do
+next: install the App on your account or an organization (**Install on
+GitHub**), wait for an organization admin's approval (**Copy the approval
+link** to send them), and confirm the installation. Before **Confirm**, the
+tab lists each installation with the repositories it covers, and what
+confirming changes: who each agent acts as before and after, and repositories
+granted to it that the App still doesn't reach. If that changed after it was shown, the
+tab shows it again and asks you to confirm once more. **Cancel setup** stops
+an attempt at any step; a connected App stays. With an App, **Verify again**
+checks it, and **Replace with a new App** asks first; the old App stays in
+use until the new one is confirmed, and the same two switches say what the new
+one may write. The App's private key never passes
+through Agent Interface.
+
+**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
+with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
+GitHub**) and which agents act as you once you do; the tab follows it until
+you are signed in, then shows your account and its scopes, or why the sign-in
+didn't finish, until you leave the tab. When the profile already has a GitHub
+credential, signing in asks first and says what Agent Backbone changes.
 
 ## Pro
 

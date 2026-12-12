@@ -103,6 +103,7 @@ impl Pane {
         ui::segments()
             .child(tab(Shown::Agents, "Agents", 0))
             .child(tab(Shown::Browsers, "Browsers", browsers))
+            .child(tab(Shown::GitHub, "GitHub", 0))
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
