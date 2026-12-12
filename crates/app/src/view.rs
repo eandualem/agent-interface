@@ -34,6 +34,7 @@ pub(crate) mod backend;
 pub(crate) mod remote;
 use backend::Backend;
 mod clipboard;
+pub(crate) mod files;
 mod scroll;
 mod selection;
 use scroll::WheelGesture;
@@ -201,6 +202,8 @@ pub struct TerminalView {
     failure_reported: bool,
     embedded: bool,
     input_queue: InputQueue,
+    file_route: Option<files::Destination>,
+    transferring: bool,
     input_error: Option<String>,
     input_rejection: Option<String>,
     /// Whether an ended session's message is left unpainted, while its
@@ -480,6 +483,8 @@ impl TerminalView {
             input_queue,
             input_error: None,
             input_rejection: None,
+            file_route: None,
+            transferring: false,
             quiet_end: false,
             closed_reported: false,
             wheel: None,
@@ -626,7 +631,9 @@ impl TerminalView {
 
     #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
-        self.input_error.clone()
+        self.input_rejection
+            .clone()
+            .or_else(|| self.input_error.clone())
     }
 
     #[cfg(test)]
@@ -825,9 +832,10 @@ impl TerminalView {
             Some(Input::Scroll(scroll))
         } else if paste {
             cx.stop_propagation();
-            cx.read_from_clipboard()
-                .and_then(clipboard::text)
-                .map(Input::Paste)
+            if let Some(item) = cx.read_from_clipboard() {
+                self.paste_clipboard(input, item, cx);
+            }
+            None
         } else {
             input_key(key, event.is_held)
         };
@@ -909,12 +917,12 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = clipboard::paths(paths) else {
-            return;
-        };
-        if self.paste_at_pointer(text, window, cx) {
+        if let Some(input) = self.drop_target(window.mouse_position())
+            && self.receive_paths(input, paths, cx)
+        {
+            self.focus_drop(input, window, cx);
             // GPUI consumes every on_drop invocation, including a rejected one.
-            // Mark native acceptance only after this terminal queued the paste.
+            // Mark native acceptance only after this terminal accepted the files.
             window.prevent_default();
         }
         cx.stop_propagation();
@@ -972,12 +980,16 @@ impl TerminalView {
         // Only a paste taken moves the keys to the pane.
         let pasted = self.send_input(input, text, cx);
         if pasted {
-            self.input = Some(input);
-            window.focus(&self.focus, cx);
-            cx.emit(Focus);
+            self.focus_drop(input, window, cx);
         }
-        cx.notify();
         pasted
+    }
+
+    fn focus_drop(&mut self, input: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.input = Some(input);
+        window.focus(&self.focus, cx);
+        cx.emit(Focus);
+        cx.notify();
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -1296,7 +1308,9 @@ impl Render for TerminalView {
         let embedded = self.embedded;
         let panes = self.panes.clone();
         let message = painted(
-            self.input_rejection.as_deref(),
+            self.input_rejection
+                .as_deref()
+                .or(self.transferring.then_some("Sending files to the agent…")),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),

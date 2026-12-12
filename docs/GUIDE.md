@@ -74,8 +74,19 @@ terminal's edge or on the line between its panes goes to the pane you were
 typing in. On macOS,
 you can also drag the floating screenshot thumbnail into a terminal. Temporary
 screenshots and image-only drops are received as private temporary PNG files,
-so the program in that terminal can read them. Keys follow the destination pane's
-application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
+so the program in that terminal can read them.
+
+For a sandboxed agent or an agent on another machine, drop files or paste
+copied files or image data into its terminal. Agent Backbone gives that
+agent a private, read-only copy of each file, up to 32 MiB per file. Wait
+for the quoted paths to appear before sending your message. The terminal
+names any files it could not transfer and inserts only successful paths.
+Copies expire when the agent’s current launch ends. A watch-only terminal
+cannot receive files. Plain terminals and local unsandboxed agents continue
+to use local paths. If the app can’t confirm the agent’s destination,
+check the profile and machine, then drop or paste again.
+
+Keys follow the destination pane's application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;

@@ -11,6 +11,7 @@ use std::{
 pub mod access;
 pub mod agent_browser;
 pub mod browsers;
+pub mod files;
 pub mod github_identity;
 pub mod operations;
 
@@ -777,7 +778,8 @@ impl Connection {
             self.socket.to_str().ok_or(Error::Invalid)?,
             path,
             &self.identity.profile_id,
-            body,
+            body.into(),
+            None,
             content_type,
             limit,
             wait,

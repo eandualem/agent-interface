@@ -241,18 +241,20 @@ pub(crate) fn profile_write(
 
 /// Post `body`, a file of type `content_type` such as `image/png`, on a
 /// verified profile connection.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn profile_upload(
     socket: &str,
     path: &str,
     profile_id: &str,
-    body: Vec<u8>,
+    body: Bytes,
+    request_id: Option<&str>,
     content_type: &str,
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
     let auth = Authentication {
         profile_id: Some(profile_id),
-        request_id: None,
+        request_id,
     };
     exchange_if(
         socket,
@@ -314,7 +316,7 @@ fn exchange(
         method,
         path,
         auth,
-        body,
+        body.map(Bytes::from),
         JSON,
         &|| true,
         limit,
@@ -332,7 +334,7 @@ fn exchange_if(
     method: &'static str,
     path: &str,
     auth: Authentication<'_>,
-    body: Option<Vec<u8>>,
+    body: Option<Bytes>,
     content_type: &str,
     live: &dyn Fn() -> bool,
     limit: usize,
@@ -372,7 +374,7 @@ fn exchange_if(
                 request = request.header("X-Backbone-Request-ID", id);
             }
             let request = request
-                .body(Full::new(Bytes::from(body.unwrap_or_default())))
+                .body(Full::new(body.unwrap_or_default()))
                 .map_err(|_| None)?;
             let (mut sender, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))

@@ -1258,6 +1258,12 @@ impl Default for Source {
 }
 
 impl LiveAgents {
+    /// Keep a test snapshot stable even if a poll already queued a wake.
+    #[cfg(test)]
+    pub(super) fn stop_updates(&self) {
+        self.0.updates.borrow_mut().take();
+    }
+
     #[cfg(test)]
     pub(super) fn for_identity(origin: Identity, snapshot: Snapshot) -> Self {
         let agents = Self(Rc::new(Source {

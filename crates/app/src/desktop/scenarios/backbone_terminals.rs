@@ -270,6 +270,35 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
             })
     });
 
+    let file = dir.path().join("watch.txt");
+    std::fs::write(&file, b"watch only").unwrap();
+    vcx.simulate_mouse_move(inside_grid, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|w, cx| assert!(!drop_file(w, cx, inside_grid, &file)));
+    vcx.write_to_clipboard(ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            [file].into_iter().collect(),
+        ))],
+    });
+    vcx.simulate_keystrokes(paste_chord());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |b, cx| {
+            let view = b.terminals[&pane_id].read(cx).terminal_view().unwrap();
+            assert!(
+                view.read(cx)
+                    .input_error()
+                    .unwrap()
+                    .contains("Files cannot be pasted")
+            );
+        })
+        .unwrap();
+    assert!(
+        !backbone
+            .requests()
+            .iter()
+            .any(|r| r.path.contains("/files?"))
+    );
+
     // Switch to the first tab (hiding the remote pane, which sends `pause` on
     // the remote stream) and wait until FakeBackbone's reader records `pause`,
     // fencing any bytes on the ordered Unix socket before checking zero inputs.
@@ -570,4 +599,289 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
     drop(backbone);
     drop(tmux);
     drop(dir);
+}
+
+fn drop_file(
+    w: &mut gpui::Window,
+    cx: &mut gpui::App,
+    position: gpui::Point<gpui::Pixels>,
+    file: &std::path::Path,
+) -> bool {
+    use gpui::{FileDropEvent, InputEvent};
+    let paths = gpui::ExternalPaths([file.to_owned()].into_iter().collect());
+    w.dispatch_event(
+        FileDropEvent::Entered { position, paths }.to_platform_input(),
+        cx,
+    );
+    w.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx)
+        .default_prevented
+}
+
+#[gpui::test]
+fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut TestAppContext) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let service = FakeBackbone::start("bt-files");
+    route_default_backbone(&service);
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    let worker = agents["items"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|a| a["name"] == "worker")
+        .unwrap();
+    worker["machine"]["id"] = json!("remote");
+    worker["mode"] = json!("unsandboxed");
+    worker["state"] = json!("busy");
+    service.route("GET", "/api/agents", FakeReply::ok(agents));
+    let frames = service.enable_remote_terminal("worker", "type", 80, 20, b"FILE_READY".to_vec());
+    let (dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+    wait_until(&mut vcx, window, |b, _| {
+        b.agent_target("worker")
+            .is_some_and(|t| t.remote_profile.is_some())
+    });
+    window
+        .update(&mut vcx, |b, w, cx| {
+            let target = b.agent_target("worker").unwrap();
+            b.go_to_agent_target(&target, w, cx);
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let pane = window
+        .read_with(&vcx, |b, _| {
+            b.layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+    wait_for_terminal_text(window, &mut vcx, &pane, "FILE_READY");
+    focus_terminal_pane(window, &mut vcx, &pane);
+
+    let path = dir.path().join("a b.txt");
+    let refused = dir.path().join("busy.txt");
+    let oversized = dir.path().join("large");
+    std::fs::write(&path, b"BM\0").unwrap();
+    std::fs::write(&refused, b"no").unwrap();
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(32 * 1024 * 1024 + 1)
+        .unwrap();
+    let root = "/api/agents/worker/files?name=";
+    service.route(
+        "POST",
+        &format!("{root}a%20b.txt"),
+        FakeReply::json(
+            201,
+            json!({"path":"/copy/a b.txt","bytes":3,"media_type":"text/plain"}),
+        ),
+    );
+    service.route(
+        "POST",
+        &format!("{root}busy.txt"),
+        FakeReply::refused(409, "conflict", "Machine unreachable."),
+    );
+    let mut item = ClipboardItem::new_string("display names".into());
+    item.entries
+        .push(gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            [path, refused, oversized].into_iter().collect(),
+        )));
+    vcx.write_to_clipboard(item);
+    vcx.simulate_keystrokes(paste_chord());
+    let received = |expected: &[u8]| {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "input" && f["data_b64"] == STANDARD.encode(expected))
+    };
+    wait_until(&mut vcx, window, |_, _| received(b"'/copy/a b.txt'"));
+    let notice = window
+        .read_with(&vcx, |b, cx| {
+            b.terminals[&pane]
+                .read(cx)
+                .terminal_view()
+                .unwrap()
+                .read(cx)
+                .input_error()
+                .unwrap()
+        })
+        .unwrap();
+    assert!(
+        notice.contains("busy.txt: Machine unreachable.")
+            && notice.contains("large: The file exceeds 32 MiB.")
+    );
+    let png = b"\x89PNG\r\n\x1a\n";
+    service.route(
+        "POST",
+        &format!("{root}Clipboard.png"),
+        FakeReply::json(
+            201,
+            json!({"path":"/copy/image.png","bytes":png.len(),"media_type":"image/png"}),
+        ),
+    );
+    vcx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png.to_vec(),
+    )));
+    vcx.simulate_keystrokes(paste_chord());
+    wait_until(&mut vcx, window, |_, _| received(b"'/copy/image.png'"));
+    let files: Vec<_> = service
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with(root))
+        .collect();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].body, b"BM\0");
+    assert_eq!(files[0].header("content-type"), Some("text/plain"));
+    assert_eq!(files[2].body, png);
+    assert_eq!(files[2].header("content-type"), Some("image/png"));
+    let ids: std::collections::HashSet<_> = files
+        .iter()
+        .map(|r| r.header("x-backbone-request-id").unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.iter().all(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }));
+
+    // Submit a staged screenshot, then invalidate the roster in the same
+    // foreground turn, before the successful reply can paste its path.
+    let (view, roster) = window
+        .read_with(&vcx, |b, cx| {
+            (
+                b.terminals[&pane].read(cx).terminal_view().unwrap(),
+                b.active_agents().unwrap().clone(),
+            )
+        })
+        .unwrap();
+    let position = view.read_with(&vcx, |v, _| v.grid_bounds_and_cell().unwrap().0.center());
+    let shot = dir.path().join("Shot.png");
+    std::fs::write(&shot, png).unwrap();
+    service.route(
+        "POST",
+        &format!("{root}Shot.png"),
+        FakeReply::json(
+            201,
+            json!({"path":"/copy/shot.png","bytes":png.len(),"media_type":"image/png"}),
+        ),
+    );
+    // Test windows bypass zoom::drop_pointer, which switches GPUI from
+    // keyboard to pointer input when a file enters a native window.
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|w, cx| {
+        assert!(drop_file(w, cx, position, &shot));
+        assert!(!drop_file(w, cx, position, &shot));
+        assert!(
+            view.read(cx)
+                .input_error()
+                .unwrap()
+                .contains("already in progress")
+        );
+        roster.stop_updates();
+        roster.update(agent_interface_roster::Snapshot::default());
+        assert!(!drop_file(w, cx, position, &shot));
+        assert!(
+            view.read(cx)
+                .input_error()
+                .unwrap()
+                .contains("File not sent")
+        );
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        view.read(cx)
+            .input_error()
+            .is_some_and(|e| e.contains("No paths were pasted"))
+    });
+    let shots: Vec<_> = service
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("name=Shot.png"))
+        .collect();
+    assert_eq!(shots.len(), 1);
+    assert_eq!(shots[0].body, png);
+    assert_eq!(shots[0].header("content-type"), Some("image/png"));
+    assert!(!received(b"'/copy/shot.png'"));
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
+    for mode in ["sandboxed", "unsandboxed"] {
+        let tmux = TmuxServer::start().unwrap();
+        start_tmux_session(&tmux, "worker", "TRANSFER_READY");
+        let service = FakeBackbone::start_with_tmux("bt-local-file", Some(tmux.socket().unwrap()));
+        route_default_backbone(&service);
+        let mut agents = local_agents_fixture(&service, "busy");
+        for agent in agents["items"].as_array_mut().unwrap() {
+            agent["mode"] = json!(mode);
+        }
+        service.route("GET", "/api/agents", FakeReply::ok(agents));
+        service.route(
+            "POST",
+            "/api/agents/worker/files?name=local.txt",
+            FakeReply::json(
+                201,
+                json!({"path":"/copy/destination.txt","bytes":3,"media_type":"text/plain"}),
+            ),
+        );
+        let (dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+        wait_until(&mut vcx, window, |b, _| {
+            b.active_agents()
+                .is_some_and(|a| a.registered("worker") == Some(true))
+        });
+        let pane = window
+            .update(&mut vcx, |b, w, cx| {
+                let id = b
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone();
+                assert!(b.attach_into(&id, "worker", None, w, cx));
+                id
+            })
+            .unwrap();
+        wait_for_save(window, &mut vcx);
+        wait_for_sh_prompt_ready(window, &mut vcx, &pane);
+        focus_terminal_pane(window, &mut vcx, &pane);
+        let file = dir.path().join("local.txt");
+        std::fs::write(&file, b"abc").unwrap();
+        let position = window
+            .read_with(&vcx, |b, cx| {
+                let view = b.terminals[&pane].read(cx).terminal_view().unwrap();
+                view.read(cx).grid_bounds_and_cell().unwrap().0.center()
+            })
+            .unwrap();
+        vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+        vcx.update(|w, cx| assert!(drop_file(w, cx, position, &file)));
+        let sandboxed = mode == "sandboxed";
+        wait_for_terminal_text(
+            window,
+            &mut vcx,
+            &pane,
+            if sandboxed {
+                "'/copy/destination.txt'"
+            } else {
+                "local.txt'"
+            },
+        );
+        assert_eq!(
+            service
+                .requests()
+                .iter()
+                .any(|r| r.path.contains("/files?")),
+            sandboxed
+        );
+        close_browser(window, &mut vcx);
+    }
 }
