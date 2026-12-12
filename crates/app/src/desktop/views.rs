@@ -50,7 +50,8 @@ mod decisions;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
-        Badge, Entry, badge, badge_color, display_name, entries, hinted, name_color, peer_mark,
+        Badge, Entry, badge, badge_color, display_name, entries, fingerprint, hinted, name_color,
+        peer_mark, short_id,
     };
 }
 mod conversation;
@@ -1060,6 +1061,17 @@ impl ViewPane {
             pane.update(cx, |p, cx| p.pick_peer(selection, cx));
         }
     }
+    pub(super) fn ask_disconnect(
+        &self,
+        peer: agent_interface_roster::profiles::peers::Generation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = &self.connections {
+            pane.update(cx, |p, cx| p.ask_disconnect(peer, window, cx));
+        }
+    }
+
     /// Open a Connections pane's connect popover.
     pub(super) fn open_connect(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = &self.connections {

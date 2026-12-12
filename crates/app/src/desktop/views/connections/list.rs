@@ -999,6 +999,11 @@ impl Pane {
         };
         let mut menu = self
             .menu_frame(cx)
+            .child(ui::menu_subject(
+                rules::display_name(self.name_of(row)).to_owned(),
+                ui::mono(rules::fingerprint(row.peer_id())),
+            ))
+            .child(ui::menu_rule())
             .min_w(px(t.size.popover_min_width))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         // The name turns into a field where it is: on the row, or in the

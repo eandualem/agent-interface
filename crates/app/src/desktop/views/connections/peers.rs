@@ -105,6 +105,8 @@ pub(in crate::desktop) struct Entry {
     pub name: Option<String>,
     pub peer_id: String,
     pub connected: bool,
+    pub local_name: Option<String>,
+    pub renamable: bool,
     pub badge: Option<(String, Badge)>,
     /// Whether it waits on the person: a review or a request, never a
     /// refusal, which only takes the attention colour.
@@ -130,13 +132,15 @@ pub(super) fn next_waiting(rows: &[Entry], shown: Option<&Selection>) -> Option<
         .map(|e| e.selection.clone())
 }
 
-/// The rows for `summary`: requests not yet accepted, then connections.
+/// Navigation shortcuts prefer the live connection over its history.
+/// Keep pending requests and reviews reachable even after pairing again.
 pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
     let overview = &summary.overview;
     let requests = overview
         .invitations
         .iter()
         .filter(|r| r.state != "accepted")
+        .filter(|r| r.state == "pending" || !summary.is_connected(&r.peer_id))
         .map(|r| {
             let badge = match (r.direction, r.state.as_str()) {
                 (Direction::Incoming, "pending") => ("request".to_owned(), Badge::Waiting),
@@ -149,12 +153,17 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
                 name: r.name().map(str::to_owned),
                 peer_id: r.peer_id.clone(),
                 connected: false,
+                local_name: r.local_name.clone(),
+                renamable: r.direction == Direction::Outgoing && r.state == "pending",
                 needs: badge.1 == Badge::Waiting,
                 badge: Some(badge),
             }
         });
-    let connections = overview.connections.iter().map(|p| {
+    let connections = overview.connections.iter().filter_map(|p| {
         let count = summary.count(&p.connection.generation);
+        if p.state == "disconnected" && count == 0 && summary.is_connected(&p.connection.peer_id) {
+            return None;
+        }
         let badge = if count > 0 {
             Some((format!("{count} to review"), Badge::Waiting))
         } else if p.state == "connected" {
@@ -172,14 +181,16 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
         } else {
             Some((p.state.replace('_', " "), Badge::Quiet))
         };
-        Entry {
+        Some(Entry {
             selection: Selection::Peer(p.connection.clone()),
             name: p.name().map(str::to_owned),
             peer_id: p.connection.peer_id.clone(),
             connected: p.state == "connected",
+            local_name: p.local_name.clone(),
+            renamable: p.state == "connected",
             badge,
             needs: count > 0,
-        }
+        })
     });
     requests.chain(connections).collect()
 }
@@ -309,6 +320,39 @@ mod tests {
     }
 
     #[test]
+    fn navigation_prefers_the_live_generation_by_full_id_and_keeps_pending_work() {
+        let live = peer("1234", None, "connected", None, None);
+        let mut old = peer("old", None, "disconnected", None, None);
+        old.connection.peer_id = live.connection.peer_id.clone();
+        let mut other = peer("other", None, "disconnected", None, None);
+        other.connection.peer_id = format!("v1:0000{}1234", "f".repeat(56));
+        let mut requests = vec![
+            invitation("past", "declined", Direction::Outgoing, None),
+            invitation("sent", "pending", Direction::Outgoing, None),
+            invitation("received", "pending", Direction::Incoming, None),
+        ];
+        for request in &mut requests {
+            request.peer_id = live.connection.peer_id.clone();
+        }
+        let overview = api::Overview {
+            local_id: format!("v1:{}", "a".repeat(64)),
+            connections: vec![old, live.clone(), other.clone()],
+            invitations: requests,
+            pending_reviews: 0,
+            pending_share_reviews: 0,
+            relay: None,
+        };
+        let summary = Summary::from_overview(overview);
+        assert_eq!(summary.declined_outgoing(), 0);
+        let rows = entries(&summary);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].renamable && rows[1].needs);
+        assert_eq!(rows[2].selection, Selection::Peer(live.connection));
+        assert!(rows[2].renamable);
+        assert_eq!(rows[3].selection, Selection::Peer(other.connection));
+    }
+
+    #[test]
     fn peer_entries_filter_accepted_invitations_flag_waiting_match_and_pick_next_waiting() {
         let mut overview = api::Overview {
             local_id: format!("v1:{}", "0".repeat(64)),
@@ -373,6 +417,11 @@ mod tests {
         let peer_b = Selection::Peer(overview.connections[1].connection.clone());
         let peer_d = Selection::Peer(overview.connections[2].connection.clone());
 
+        assert!(entry_of(&req_out).renamable);
+        assert!(entry_of(&peer_a).renamable);
+        for closed in [&req_in, &req_dec, &peer_b, &peer_d] {
+            assert!(!entry_of(closed).renamable);
+        }
         assert!(entry_of(&req_in).needs);
         assert!(!entry_of(&req_out).needs);
         assert!(!entry_of(&req_dec).needs);

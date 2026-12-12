@@ -315,6 +315,13 @@ impl NameField {
         }
     }
 
+    /// A focused inline rename with a frame supplied by its row.
+    pub fn inline(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(value, window, cx);
+        field.bare = true;
+        field
+    }
+
     pub fn search(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new("", window, cx);
         field.text.search = true;

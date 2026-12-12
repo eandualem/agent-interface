@@ -58,6 +58,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
         register_app_actions(cx);
         terms::show(
             Ok(None),
+            true,
             move |cx| {
                 let shell_environment = Some(test_shell_environment());
                 let handle = cx
@@ -99,7 +100,8 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
         .update(|cx| cx.windows().into_iter().next())
         .expect("Terms window open");
     let mut terms_vcx = VisualTestContext::from_window(terms_window, cx);
-    terms_vcx.refresh().expect("draw Terms");
+    terms::exercise_skip(terms_window, &mut terms_vcx);
+    assert!(terms::pending() && browser_slot.borrow().is_none());
     terms_vcx.simulate_keystrokes("enter");
 
     let deadline = std::time::Instant::now() + SCENARIO_TIMEOUT;
@@ -118,6 +120,10 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
     // Verify `[terms]` persisted to the private test settings file.
     settings::finish_saves(SCENARIO_TIMEOUT);
     let persisted = settings::load();
+    assert!(
+        persisted.intro_seen,
+        "the scene must not replay after Accept"
+    );
     assert!(
         terms::accepted(&persisted),
         "accepted Terms version must persist to test settings file"

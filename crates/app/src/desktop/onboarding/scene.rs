@@ -301,7 +301,7 @@ fn lerp(from: f32, to: f32, t: f32) -> f32 {
 }
 
 /// Where the scene is after a skip: the handoff, unless it is already past it.
-pub(super) fn skipped(ms: f32) -> f32 {
+pub(in crate::desktop) fn skipped(ms: f32) -> f32 {
     ms.max(tokens().motion.scene_handoff_ms)
 }
 
@@ -424,7 +424,7 @@ pub(in crate::desktop) fn mark(size: f32, face: Face, shown: f32) -> Div {
             linear_color_stop(c.mark_from, 0.0),
             linear_color_stop(c.mark_to, 1.0),
         ))
-        .border(px(t.size.hairline * 1.5))
+        .border(px(t.size.hairline.max(size * 3.0 / ICON_SPAN)))
         .border_color(c.mark_edge)
         .shadow(vec![BoxShadow {
             color: c.shadow.into(),

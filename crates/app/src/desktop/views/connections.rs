@@ -24,8 +24,8 @@ mod peers;
 mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
-pub(in crate::desktop) use rules::display_name;
 pub(super) use rules::known_as;
+pub(in crate::desktop) use rules::{display_name, fingerprint, short_id};
 
 pub(super) struct Pane {
     live: live::Live,

@@ -81,7 +81,7 @@ gpui_macos = { package = "gpui-pre-macos", version = "=0.3.9", default-features 
 # macOS Reduce Motion without spawning a subprocess
 # (objc2: MIT; objc2-app-kit: Zlib OR Apache-2.0 OR MIT).
 objc2.workspace = true
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "NSAccessibility", "NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "NSAccessibility", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

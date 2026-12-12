@@ -14,7 +14,7 @@
 [color.dark]
 outgoing_surface = "#1d1f24"
 outgoing_border = "#2a2d34"
-ground = "#0f1012"          # the setup screens' window, veils over the window, recessed wells
+ground = "#0f1012"          # veils over the window, recessed wells
 chrome = "#292a2e"          # window colour behind the navigation panel, panes and status row; fades 7 % toward accent at the bottom
 panel = "#141518"           # Settings navigation, bars and cards inside views
 surface = "#18191d"         # panes and Settings pages
@@ -43,9 +43,9 @@ violet = "#c39bd3"          # cache writes in usage
 green = "#a9c77e"           # output tokens in usage
 code = "#e8c27a"            # inline code in a document
 shadow = "#00000073"        # popover shadow
-mark_from = "#2a2d33"       # the app mark's tile, top; the mark keeps the icon's colours in both themes
-mark_to = "#121315"         # the app mark's tile, bottom
-mark_edge = "#ffffff12"     # the hairline inside the mark's tile (7 %)
+mark_from = "#44464c"       # the app mark's tile, top; the mark keeps the icon's colours in both themes
+mark_to = "#2a2b2f"         # the app mark's tile, bottom
+mark_edge = "#ffffff1f"     # the hairline inside the mark's tile (12 %)
 mark_glyph = "#e7e8eb"      # the mark's closed eye and mouth
 mark_eye = "#e8a85f"        # the mark's open eyes
 mark_glow = "#e8a85f8c"     # the glow around the mark's cursor eye (55 %)
@@ -86,9 +86,9 @@ violet = "#7f4fa0"
 green = "#4f7a1f"
 code = "#8a6000"
 shadow = "#281e1424"
-mark_from = "#2a2d33"
-mark_to = "#121315"
-mark_edge = "#ffffff12"
+mark_from = "#44464c"
+mark_to = "#2a2b2f"
+mark_edge = "#ffffff1f"
 mark_glyph = "#e7e8eb"
 mark_eye = "#e8a85f"
 mark_glow = "#e8a85f8c"
@@ -189,6 +189,10 @@ weight = 700
 
 [text.scene_title]          # the app's name in the opening scene
 size = 26.0
+weight = 600
+
+[text.setup_title]
+size = 22.0
 weight = 600
 
 [text.scene_line]           # the line under the name in the opening scene
@@ -293,7 +297,7 @@ window_min_width = 640.0
 window_min_height = 420.0
 caret = 1.0                 # text caret and composition underline
 settings_width = 860.0       # Settings, lifted over the window
-settings_height = 620.0      # its height at most; shorter pages fit their content
+settings_height = 680.0      # its height at most; shorter pages fit their content
 settings_min_height = 420.0  # and at least
 quick_width = 1000.0        # a quick view lifted over the panes, at most
 quick_height = 700.0
@@ -303,12 +307,12 @@ notes_width = 780.0         # the Notes pad, lifted over the panes, at most
 notes_height = 520.0
 notes_list = 248.0          # its list of notes beside the open one
 scene_mark = 152.0          # the app mark in the opening scene
-setup_column = 420.0        # the column every first-run screen sits in
-setup_stage = 464.0         # the tallest first-run screen, used to place the column
-setup_mark = 48.0           # the app mark once the scene has settled
+setup_column = 460.0        # the column every first-run screen sits in
+setup_stage = 576.0         # the first-run column’s vertical allowance
+setup_mark = 56.0           # the app mark once the scene has settled
 setup_control = 36.0        # fields and the main button on first-run screens
 settings_nav = 188.0
-setting_row = 44.0          # a setting in Settings: its name and line, its control at the end
+setting_row = 48.0          # a setting in Settings: its name and line, its control at the end
 setting_name = 122.0        # the name column of Settings lists such as the status row's
 theme_card = 50.0            # a theme card's swatch on the Appearance page
 empty_icon = 40.0           # tile above empty and error messages
@@ -422,4 +426,4 @@ scene_words_ms = 1700       # when the name rises; the line follows 200 ms later
 scene_handoff_ms = 4500     # when setup takes over; Skip jumps here
 scene_settle_ms = 500       # the face shrinking and rising into the column
 step_ms = 220               # title, line and body cross-fading between screens
-reveal_ms = 320             # the first-run stage fading as the workspace arrives
+reveal_ms = 320             # the first-run card opening into the workspace

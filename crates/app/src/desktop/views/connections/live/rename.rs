@@ -183,13 +183,11 @@ impl Pane {
         if let Some(renaming) = &mut self.renaming {
             renaming.state = RenameState::Saving(name.clone());
         }
-        let service = self.live.connection.clone();
-        let key = request_key();
-        let sent = name.clone();
-        let operation = cx.background_executor().spawn({
-            let peer_id = peer_id.clone();
-            async move { service.rename_peer(&peer_id, sent.as_deref(), &key) }
-        });
+        let operation = self
+            .live
+            .inbox
+            .read(cx)
+            .rename(peer_id.clone(), name.clone(), cx);
         cx.spawn(async move |this, cx| {
             let result = operation.await;
             let _ = this.update(cx, |pane, cx| {
@@ -200,12 +198,8 @@ impl Pane {
                     return;
                 };
                 renaming.state = match result {
-                    Ok(renamed) => RenameState::Saved(renamed.local_name),
-                    Err(AddError::Refused(reason)) => RenameState::Failed(reason),
-                    Err(AddError::NeedsPro(feature)) => {
-                        RenameState::Failed(feature.needs_pro().into())
-                    }
-                    Err(AddError::Connection(error)) => RenameState::Failed(failure(error)),
+                    Ok(name) => RenameState::Saved(name),
+                    Err(reason) => RenameState::Failed(reason),
                 };
                 pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                 if pane.live.visible.get() {

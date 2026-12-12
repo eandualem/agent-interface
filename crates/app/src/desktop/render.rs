@@ -18,6 +18,7 @@ impl Render for Browser {
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
@@ -82,6 +83,11 @@ impl Render for Browser {
                 self.pane_drag = None;
             }
         }
+        let arriving_card = self.onboarding.as_ref().and_then(|(view, _)| {
+            let pane = self.layout.as_ref()?.model().pane()?;
+            let bounds = *self.pane_bounds.borrow().get(&pane.id)?;
+            view.read(cx).arriving_card(bounds, cx)
+        });
         self.pane_bounds.borrow_mut().clear();
         self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
@@ -623,6 +629,9 @@ impl Render for Browser {
                     peer_inbox::Opening::Peer(selection) => {
                         view.update(cx, |v, cx| v.pick_peer(selection, cx))
                     }
+                    peer_inbox::Opening::Disconnect(peer) => {
+                        view.update(cx, |v, cx| v.ask_disconnect(peer, window, cx))
+                    }
                     peer_inbox::Opening::Connect => {
                         view.update(cx, |v, cx| v.open_connect(window, cx))
                     }
@@ -1110,7 +1119,7 @@ impl Render for Browser {
         };
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
-        let status = self.status_bar(cx);
+        let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
@@ -1160,6 +1169,7 @@ impl Render for Browser {
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
+                browser.peer_click = None;
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
                 for (view, _) in browser.views.values() {
@@ -1168,6 +1178,14 @@ impl Render for Browser {
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
+                    browser.peer_click = None;
+                    if browser
+                        .peer_edit
+                        .as_ref()
+                        .is_some_and(|e| e.field.read(cx).focus.is_focused(window))
+                    {
+                        return;
+                    }
                     // Settings and the profile picker have the keyboard.
                     if browser.profile_picker.is_some() || browser.settings.is_some() {
                         return;
@@ -1259,6 +1277,7 @@ impl Render for Browser {
                     }
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
+                        || browser.peer_menu.is_some()
                         || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
@@ -1434,6 +1453,7 @@ impl Render for Browser {
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
+                        && browser.peer_menu.is_none()
                         && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
@@ -1539,6 +1559,7 @@ impl Render for Browser {
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
             )
+            .children(arriving_card)
             .children(
                 // Deferred above the panes' own popovers and the image
                 // viewer, which a shortcut opening Settings leaves open.

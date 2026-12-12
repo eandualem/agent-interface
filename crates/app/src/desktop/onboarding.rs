@@ -382,6 +382,40 @@ impl Onboarding {
         })
     }
 
+    /// Expand the last setup card into the actual focused pane. Both bounds
+    /// are in window coordinates, including any scroll offset or caption.
+    pub(super) fn arriving_card(
+        &self,
+        target: gpui::Bounds<gpui::Pixels>,
+        cx: &gpui::App,
+    ) -> Option<gpui::Div> {
+        let progress = self.reveal().filter(|p| *p < 1.)?;
+        let start = self.flow.as_ref()?.0.read(cx).card.get()?;
+        let t = gpui::ease_in_out(progress);
+        let mix = |a: gpui::Pixels, b: gpui::Pixels| a + (b - a) * t;
+        let page = super::design::with_lifted(|| colors().surface);
+        let pane = colors().surface;
+        let blend = |a: f32, b: f32| a + (b - a) * t;
+        let color = gpui::Rgba {
+            r: blend(page.r, pane.r),
+            g: blend(page.g, pane.g),
+            b: blend(page.b, pane.b),
+            a: 1.,
+        };
+        // Cover the fading form, then uncover the running pane.
+        Some(
+            div()
+                .absolute()
+                .left(mix(start.left(), target.left()))
+                .top(mix(start.top(), target.top()))
+                .w(mix(start.size.width, target.size.width))
+                .h(mix(start.size.height, target.size.height))
+                .bg(color)
+                .rounded(px(tokens().radius.pane))
+                .opacity((progress * 4.).min(1.).min((1. - progress) * 2.)),
+        )
+    }
+
     /// First run is over: save that, and fade away.
     fn leave(&mut self, cx: &mut Context<Self>) {
         if self.leaving.is_some() {
@@ -795,25 +829,21 @@ impl Onboarding {
         };
         match self.needs_screen()? {
             NeedsScreen::OpenFailed { open, reason } => {
-                let body = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ui::setup_button("open-again", "Try again", true, false).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
-                            }),
-                        ),
-                    )
-                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
-                            }),
-                        ),
-                    ))
-                    .into_any_element();
+                let body = ui::setup_card(div().w_full().flex().flex_col().child(
+                    ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
+                        },
+                    )),
+                ))
+                .child(ui::setup_actions().justify_end().child(
+                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
+                        }),
+                    ),
+                ))
+                .into_any_element();
                 Some((
                     "Your orchestrator couldn\u{2019}t open".into(),
                     reason.into(),
@@ -844,55 +874,58 @@ impl Onboarding {
                 } else {
                     format!("Install {what}")
                 };
-                let body = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ui::setup_button("install-missing", label, true, busy).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::InstallMissing, cx)
-                            }),
-                        ),
-                    )
-                    .children(match &self.installing {
-                        Some(Installing::Opened) => Some(note(
-                            "Finish the installer that opened. This screen moves on by itself."
-                                .into(),
-                            false,
-                        )),
-                        Some(Installing::Failed(reason)) => Some(note(reason.clone().into(), true)),
-                        _ => None,
-                    })
-                    .child(
-                        div()
-                            .pt(px(t.space.s12))
-                            .flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(px(t.space.s16))
-                            // Installed from a terminal meanwhile: found
-                            // without running the installer again.
-                            .when(!busy, |row| {
-                                row.child(ui::text_action("missing-again", "Check again").on_click(
-                                    cx.listener(|view, _, _, cx| {
-                                        view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                                    }),
-                                ))
-                            })
-                            .when(allows_terminals, |row| {
-                                row.child(
-                                    ui::text_action("terminals-only", "Continue with terminals")
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.apply_choice(
-                                                NeedsChoice::ContinueWithTerminals,
-                                                cx,
-                                            )
-                                        })),
-                                )
-                            }),
-                    )
-                    .into_any_element();
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            ui::setup_button("install-missing", label, true, busy).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::InstallMissing, cx)
+                                }),
+                            ),
+                        )
+                        .children(match &self.installing {
+                            Some(Installing::Opened) => Some(note(
+                                "Finish the installer that opened. This screen moves on by itself."
+                                    .into(),
+                                false,
+                            )),
+                            Some(Installing::Failed(reason)) => {
+                                Some(note(reason.clone().into(), true))
+                            }
+                            None => Some(note(
+                                "If you’ve already installed it, choose Check again.".into(),
+                                false,
+                            )),
+                            _ => None,
+                        }),
+                )
+                .child(
+                    ui::setup_actions()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(px(t.space.s16))
+                        // Installed from a terminal meanwhile: found
+                        // without running the installer again.
+                        .when(!busy, |row| {
+                            row.child(ui::text_action("missing-again", "Check again").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                }),
+                            ))
+                        })
+                        .when(allows_terminals, |row| {
+                            row.child(
+                                ui::text_action("terminals-only", "Continue with terminals")
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element();
                 Some((
                     format!("Install {what} to continue").into(),
                     line.into(),
@@ -900,22 +933,20 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::BackboneMissing => {
-                let body = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
+                let body = ui::setup_card(
+                    div().w_full().flex().flex_col().child(
                         ui::setup_button("terminals-only", "Continue with terminals", true, false)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
                             })),
-                    )
-                    .child(div().pt(px(t.space.s12)).flex().justify_center().child(
-                        ui::text_action("service-again", "Check again").on_click(cx.listener(
-                            |view, _, _, cx| view.apply_choice(NeedsChoice::CheckBackboneAgain, cx),
-                        )),
-                    ))
-                    .into_any_element();
+                    ),
+                )
+                .child(ui::setup_actions().justify_end().child(
+                    ui::text_action("service-again", "Check again").on_click(cx.listener(
+                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckBackboneAgain, cx),
+                    )),
+                ))
+                .into_any_element();
                 Some((
                     "Agent Backbone isn\u{2019}t installed".into(),
                     "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
@@ -923,65 +954,73 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, outdated } => {
-                let body = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ui::setup_button("service-again", "Try again", true, false).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::RetryService, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .pt(px(t.space.s12))
-                            .flex()
-                            .justify_center()
-                            .gap(px(t.space.s20))
-                            .child(
-                                ui::text_action("terminals-only", "Continue with terminals")
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                                    })),
-                            )
-                            .child(
-                                ui::text_action("service-details", "Details")
-                                    .child(ui::icon(
-                                        if self.details {
-                                            "chevron-down"
-                                        } else {
-                                            "chevron-right"
-                                        },
-                                        t.size.icon - t.space.s2,
-                                        c.muted,
-                                    ))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.apply_choice(NeedsChoice::ToggleDetails, cx)
-                                    })),
-                            ),
-                    )
-                    .when(self.details, |body| {
-                        body.child(
-                            div().pt(px(t.space.s10)).child(
-                                ui::text(
-                                    div()
-                                        .px(px(t.space.s10))
-                                        .py(px(t.space.s8))
-                                        .rounded(px(t.radius.row))
-                                        .bg(c.field)
-                                        .border(px(t.size.hairline))
-                                        .border_color(c.line)
-                                        .text_color(c.muted)
-                                        .font_family(t.font.mono.clone()),
-                                    &t.text.meta,
-                                )
-                                .child(reason),
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            ui::setup_button("service-again", "Try again", true, false).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::RetryService, cx)
+                                }),
                             ),
                         )
-                    })
-                    .into_any_element();
+                        .when(self.details, |body| {
+                            body.child(
+                                div().pt(px(t.space.s10)).child(
+                                    ui::text(
+                                        div()
+                                            .px(px(t.space.s10))
+                                            .py(px(t.space.s8))
+                                            .rounded(px(t.radius.row))
+                                            .bg(c.field)
+                                            .border(px(t.size.hairline))
+                                            .border_color(c.line)
+                                            .text_color(c.muted)
+                                            .font_family(t.font.mono.clone()),
+                                        &t.text.meta,
+                                    )
+                                    .child(reason),
+                                ),
+                            )
+                        }),
+                )
+                .child(
+                    ui::setup_actions()
+                        .justify_between()
+                        .gap(px(t.space.s20))
+                        .child(
+                            ui::text_action("terminals-only", "Continue with terminals").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            ui::text_action(
+                                "service-details",
+                                if self.details {
+                                    "Hide details"
+                                } else {
+                                    "Details"
+                                },
+                            )
+                            .child(ui::icon(
+                                if self.details {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                t.size.icon - t.space.s2,
+                                c.muted,
+                            ))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::ToggleDetails, cx)
+                            })),
+                        ),
+                )
+                .into_any_element();
                 // An older Backbone is not a failure to start: say what to do.
                 let line = match outdated {
                     Some(reason) => reason.into(),
@@ -991,64 +1030,18 @@ impl Onboarding {
             }
         }
     }
-
-    /// Skip, during the scene, and the interface size, throughout.
-    fn corners(&self, scene: Option<&scene::Scene>, cx: &mut Context<Self>) -> [AnyElement; 2] {
-        let t = tokens();
-        let percent = Settings::current().interface_size;
-        let sizes = super::zoom::SIZES;
-        let at = sizes.iter().position(|size| *size == percent).unwrap_or(1);
-        let step = |id: &'static str, label: &'static str, next: Option<u32>| {
-            ui::text_action(id, label)
-                .border(px(t.size.hairline))
-                .border_color(colors().line_strong)
-                .opacity(if next.is_some() { 1.0 } else { 0.4 })
-                .when_some(next, |el, next| {
-                    el.on_click(cx.listener(move |_, _, _, cx| {
-                        remember(|settings| settings.interface_size = next);
-                        cx.refresh_windows();
-                    }))
-                })
-        };
-        let corner = |left: bool| {
-            ui::text(
-                div()
-                    .absolute()
-                    .bottom(px(t.space.s14))
-                    .when(left, |el| el.left(px(t.space.s18)))
-                    .when(!left, |el| el.right(px(t.space.s18)))
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .text_color(colors().muted),
-                &t.text.meta,
-            )
-        };
-        let skip = corner(true)
-            .when_some(scene.copied(), |el, scene| {
-                el.opacity(scene.controls).child(
-                    ui::text_action("skip-scene", "Skip")
-                        .child(ui::keycap("esc"))
-                        .on_click(cx.listener(|view, _, _, cx| view.skip(cx))),
-                )
-            })
-            .into_any_element();
-        let size = corner(false)
-            .child("Interface size")
-            .child(step(
-                "setup-smaller",
-                "\u{2212}",
-                at.checked_sub(1).map(|at| sizes[at]),
-            ))
-            .child(format!("{percent}%"))
-            .child(step("setup-larger", "+", sizes.get(at + 1).copied()))
-            .into_any_element();
-        [skip, size]
-    }
 }
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::design::with_lifted(|| {
+            super::design::Lifted(self.screen(window, cx).into_any_element())
+        })
+    }
+}
+
+impl Onboarding {
+    fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
@@ -1088,17 +1081,8 @@ impl Render for Onboarding {
             }
         }
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
-        // Without the scene, an unknown next screen waits on the settled face.
-        let getting_ready = waiting || (scene.is_none() && next.is_none());
         let height = f32::from(window.viewport_size().height);
         let setup_top = ui::setup_top(height);
-        // The scene's face and words, centred.
-        let scene_block = t.size.scene_mark
-            + t.space.s16
-            + t.space.s6
-            + f32::from(t.text.scene_title.size()) * 1.3
-            + f32::from(t.text.scene_line.size()) * 1.6;
-        let scene_top = ((height - scene_block) / 2.0).max(setup_top);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
         let content: AnyElement = match (&scene, next, flow) {
@@ -1117,90 +1101,16 @@ impl Render for Onboarding {
                     }),
                     _ => None,
                 };
-                let shown = scene.map_or(1.0, |scene| scene.into);
-                let form = scene.map_or(1.0, |scene| scene.form);
-                let (title, line, body) = match parts {
-                    Some((title, line, body)) => (
-                        ui::setup_title(title).opacity(shown).into_any_element(),
-                        ui::setup_line(line).opacity(shown).into_any_element(),
-                        div()
-                            .relative()
-                            .top(px(scene::WORDS_PX * (1.0 - form)))
-                            .opacity(form)
-                            .child(body)
-                            .into_any_element(),
-                    ),
-                    None => (
-                        div().into_any_element(),
-                        div().into_any_element(),
-                        div().into_any_element(),
-                    ),
-                };
-                // The app's name and tagline sit where the screen's words will.
-                let (name, tagline, mark, top) = match scene {
-                    Some(scene) => (
-                        scene.name,
-                        scene.line,
-                        scene::mark(scene.mark_size(), scene.face, scene.tile),
-                        scene.top(scene_top, setup_top),
-                    ),
-                    // Without the scene, the name stays while things get ready.
-                    None => (
-                        if getting_ready { 1.0 } else { 0.0 },
-                        0.0,
-                        settled(),
-                        setup_top,
-                    ),
-                };
-                let (tagline, tagline_shown): (AnyElement, f32) = if getting_ready {
-                    (
-                        div()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .child(ui::sending_spinner("onboarding-ready"))
-                            .child(
-                                ui::text(div().text_color(c.muted), &t.text.scene_line)
-                                    .child("Getting things ready\u{2026}"),
-                            )
-                            .into_any_element(),
-                        1.0,
-                    )
-                } else {
-                    (ui::setup_line(TAGLINE).into_any_element(), tagline)
-                };
-                let swap = |under: AnyElement, over: AnyElement, shown: f32| {
-                    div().relative().w_full().child(under).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .opacity(shown)
-                            .child(over),
-                    )
-                };
-                ui::setup_stage(
-                    "first-run",
-                    top,
-                    mark,
-                    swap(
-                        title,
-                        ui::setup_title("Agent Interface").into_any_element(),
-                        name,
-                    ),
-                    swap(line, tagline, tagline_shown),
-                    div().when(form < 1.0, |el| el.occlude()).child(body),
-                )
-                .into_any_element()
+                opening_content("first-run", height, *scene, parts, waiting)
             }
         };
-        let [skip, size] = self.corners(scene.as_ref(), cx);
+        let skip = scene.map(|s| {
+            skip_control(s.controls).on_click(cx.listener(|view, _, _, cx| view.skip(cx)))
+        });
         div()
             .absolute()
             .inset_0()
-            .bg(c.ground)
+            .bg(ui::window_fill())
             .text_color(c.text)
             .font_family(t.font.ui.clone())
             .occlude()
@@ -1214,16 +1124,191 @@ impl Render for Onboarding {
                             cx.stop_propagation();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, _, cx| view.skip(cx)),
-                    )
                     .child(scene::ticker(self.clock.clone()))
             })
             .child(content)
-            .child(skip)
-            .child(size)
+            .when(scene.is_some(), |root| {
+                root.child(div().absolute().inset_0().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| view.skip(cx)),
+                ))
+            })
+            .children(skip)
+            .child(interface_size())
     }
+}
+
+/// The opening can settle on Terms or on a setup screen for a returning user.
+pub(super) fn opening_content(
+    id: &'static str,
+    height: f32,
+    scene: Option<scene::Scene>,
+    parts: Option<(SharedString, SharedString, AnyElement)>,
+    waiting: bool,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let setup_top = ui::setup_top(height);
+    let scene_top = (height * (150. / 720.)).max(setup_top);
+    let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
+    let getting_ready = waiting || (scene.is_none() && parts.is_none());
+    let shown = scene.map_or(1.0, |scene| scene.into);
+    let form = scene.map_or(1.0, |scene| scene.form);
+    let (title, line, body) = match parts {
+        Some((title, line, body)) => (
+            ui::setup_title(title).opacity(shown).into_any_element(),
+            ui::setup_line(line).opacity(shown).into_any_element(),
+            div()
+                .relative()
+                .top(px(scene::WORDS_PX * (1.0 - form)))
+                .opacity(form)
+                .child(body)
+                .into_any_element(),
+        ),
+        None => (
+            div().h(px(t.space.s28)).into_any_element(),
+            div().into_any_element(),
+            div().into_any_element(),
+        ),
+    };
+    // The app's name and tagline sit where the screen's words will.
+    let (name, tagline, mark, top) = match scene {
+        Some(scene) => (
+            scene.name,
+            scene.line,
+            scene::mark(scene.mark_size(), scene.face, scene.tile),
+            scene.top(scene_top, setup_top),
+        ),
+        // Without the scene, the name stays while things get ready.
+        None => (
+            if getting_ready { 1.0 } else { 0.0 },
+            0.0,
+            settled(),
+            setup_top,
+        ),
+    };
+    let (tagline, tagline_shown): (AnyElement, f32) = if getting_ready {
+        (
+            div()
+                .flex()
+                .justify_center()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(ui::sending_spinner("onboarding-ready"))
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.scene_line)
+                        .child("Getting things ready\u{2026}"),
+                )
+                .into_any_element(),
+            1.0,
+        )
+    } else {
+        (ui::setup_line(TAGLINE).into_any_element(), tagline)
+    };
+    let swap = |under: AnyElement, over: AnyElement, shown: f32| {
+        div().relative().w_full().child(under).child(
+            div()
+                .absolute()
+                .top(px(scene.map_or(0., |s| {
+                    (1. - s.settle) * t.space.s10 + scene::WORDS_PX * (1. - shown)
+                })))
+                .left_0()
+                .w_full()
+                .opacity(shown)
+                .child(over),
+        )
+    };
+    ui::setup_stage(
+        id,
+        top,
+        mark,
+        swap(
+            title,
+            ui::text(
+                div().w_full().text_center().text_color(c.text),
+                &t.text.scene_title,
+            )
+            .child("Agent Interface")
+            .into_any_element(),
+            name,
+        ),
+        swap(line, tagline, tagline_shown),
+        div().child(body),
+    )
+    .into_any_element()
+}
+
+pub(super) fn corner(left: bool) -> gpui::Div {
+    let t = tokens();
+    ui::text(
+        div()
+            .absolute()
+            .bottom(px(t.space.s16))
+            .when(left, |el| el.left(px(t.space.s20)))
+            .when(!left, |el| el.right(px(t.space.s20)))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .text_color(colors().muted),
+        &t.text.status,
+    )
+}
+
+pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
+    corner(true)
+        .id("skip-scene")
+        .opacity(shown)
+        .cursor_pointer()
+        .child("Skip")
+        .child(ui::keycap("esc"))
+}
+
+pub(super) fn interface_size() -> gpui::Div {
+    let t = tokens();
+    let percent = super::zoom::percent();
+    let sizes = super::zoom::SIZES;
+    let at = sizes.iter().position(|v| *v == percent).unwrap_or(1);
+    let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
+        div()
+            .id(id)
+            .size(px(t.size.revision_step))
+            .rounded(px(t.radius.icon_button))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::icon(icon, t.size.icon, colors().muted))
+            .opacity(if next.is_some() { 1. } else { 0.4 })
+            .when_some(next, |el, next| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(ui::wash(true)))
+                    .on_click(move |_, _, cx| {
+                        if super::terms::pending() {
+                            // Persist together with acceptance, never before a folder choice.
+                            super::zoom::set(next);
+                        } else {
+                            remember(|s| s.interface_size = next);
+                        }
+                        super::zoom::relayout(cx);
+                    })
+            })
+    };
+    corner(false).occlude().child("Interface size").child(
+        div()
+            .flex()
+            .items_center()
+            .bg(ui::wash(false))
+            .rounded(px(t.radius.icon_button))
+            .child(step(
+                "setup-smaller",
+                "minus",
+                at.checked_sub(1).map(|i| sizes[i]),
+            ))
+            .child(
+                ui::mono(format!("{percent}%"))
+                    .w(px(t.space.s24 * 2.))
+                    .text_center(),
+            )
+            .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
+    )
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one

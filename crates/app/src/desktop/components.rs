@@ -348,16 +348,16 @@ pub fn over(top: Rgba, under: Rgba) -> Rgba {
 
 /// The frame of a popover menu.
 pub fn menu() -> Div {
-    let (t, c) = (tokens(), colors());
+    let (t, c) = (tokens(), super::design::with_lifted(colors));
     text(
         div()
             .flex()
             .flex_col()
             .min_w(px(t.size.popover_min_width))
             .p(px(t.size.popover_padding))
-            .bg(c.field)
+            .bg(c.surface)
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(c.line)
             .rounded(px(t.radius.popover))
             .shadow(popover_shadow())
             .font_family(t.font.ui.clone())
@@ -397,7 +397,30 @@ pub fn menu_item(
         .children(right.map(key_hint))
 }
 
-/// A heading inside a menu.
+/// A menu about one item keeps its name in sentence case beside its status.
+pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .h(px(t.size.row))
+        .px(px(t.space.s10))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(t.size.popover_min_width))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(name.into()),
+        )
+        .child(text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(detail))
+}
+
+/// A section heading inside a menu.
 pub fn menu_heading(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(

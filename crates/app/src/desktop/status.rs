@@ -149,7 +149,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn status_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn status_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         // Left: presence and background runs, or the mode you are in.
         // Its end is cut where the right side begins, never drawn under it.
@@ -179,6 +179,13 @@ impl Browser {
                             None => "Changes not saved".to_owned(),
                         }),
                 );
+        } else if self
+            .peer_edit
+            .as_ref()
+            .is_some_and(|e| e.field.read(cx).focus.is_focused(window))
+        {
+            left = left.child("Only you see this name");
+            keys = vec![("↵".into(), "save"), ("esc".into(), "cancel")];
         } else if let Some((tab, new)) = editing {
             let (doing, hint) = match (tab, new) {
                 (true, _) => ("Rename tab", "type a new name"),

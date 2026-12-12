@@ -37,6 +37,7 @@ mod pane_cards;
 mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
+mod peer_panel;
 mod pro;
 mod profile_join;
 mod profile_management;
@@ -547,6 +548,9 @@ struct Browser {
     sidebar_drag: Option<(gpui::Pixels, gpui::Pixels, Option<u32>)>,
     agents_collapsed: bool,
     connections_collapsed: bool,
+    peer_menu: Option<peer_panel::Target>,
+    peer_edit: Option<peer_panel::Edit>,
+    peer_click: Option<Task<()>>,
     peer_inboxes: HashMap<
         String,
         (

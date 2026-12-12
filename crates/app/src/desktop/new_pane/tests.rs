@@ -533,6 +533,8 @@ mod gpui_tests {
             name: Some(name.into()),
             peer_id: peer_id.into(),
             connected: true,
+            local_name: None,
+            renamable: true,
             badge: None,
             needs: false,
         }

@@ -81,7 +81,7 @@ impl Page {
         }
     }
 
-    /// Its icon, for the rail a narrow window shows.
+    /// Its icon also identifies the page on the narrow rail.
     fn icon(self) -> &'static str {
         match self {
             Self::General => "settings",
@@ -107,8 +107,10 @@ pub struct SettingsWindow {
     /// The command waiting for its new keys, and why the last keys were refused.
     recording: Option<shortcuts::Command>,
     refusal: Option<String>,
-    /// Every theme, with its colours for a preview, or none when it cannot be read.
-    themes: Vec<(themes::Entry, Option<design::Colors>)>,
+    /// Only themes whose colours can be previewed.
+    themes: Vec<Preview>,
+    import_open: bool,
+    import_dismissed: Option<((), std::time::Instant)>,
     /// The colour theme chosen in VS Code on this machine, if it is found.
     vscode: Option<themes::vscode::Chosen>,
     /// What the last theme action did, or why it failed.
@@ -133,15 +135,33 @@ struct Editing {
     _events: gpui::Subscription,
 }
 
-/// Every theme, with the colours its card previews.
-fn theme_list() -> Vec<(themes::Entry, Option<design::Colors>)> {
-    themes::list()
+struct Preview {
+    entry: themes::Entry,
+    light: bool,
+    colors: design::Colors,
+}
+
+/// Group by the resolved appearance, including themes that inherit their type.
+fn theme_list() -> Vec<Preview> {
+    let mut previews: Vec<_> = themes::list()
         .into_iter()
-        .map(|entry| {
-            let colours = themes::resolve(&entry.id).ok().map(|design| design.colors);
-            (entry, colours)
+        .filter_map(|entry| {
+            let theme = themes::resolve(&entry.id).ok()?;
+            Some(Preview {
+                entry,
+                light: theme.light,
+                colors: theme.colors,
+            })
         })
-        .collect()
+        .collect();
+    previews.sort_by_key(|p| {
+        (
+            p.light,
+            p.entry.origin != themes::Origin::BuiltIn,
+            p.entry.name.to_lowercase(),
+        )
+    });
+    previews
 }
 
 /// Settings asks the window it is over to close it, by its close button or
@@ -369,7 +389,7 @@ const RAIL: f32 = 44.0;
 /// How far down the window Settings starts, as a share of its height.
 const SETTINGS_TOP: f32 = 0.14;
 /// The theme cards in a row on the Appearance page.
-const THEME_COLUMNS: u16 = 7;
+const THEME_COLUMNS: u16 = 5;
 
 fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().width) < COMPACT
@@ -507,6 +527,8 @@ impl SettingsWindow {
             recording: None,
             refusal: None,
             themes: theme_list(),
+            import_open: false,
+            import_dismissed: None,
             vscode,
             theme_note: None,
             editing: None,
@@ -565,30 +587,7 @@ impl SettingsWindow {
         next.apply();
         // A theme may move the native window buttons, as a new scale does.
         if resized || controls(&tokens().size) != before {
-            // Each window takes the new scale and lays out again; deferred so
-            // this window is no longer borrowed.
-            cx.defer(|cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_root, window, cx| {
-                        // Native window buttons keep their place: in the main
-                        // window's controls row, else in the top strip.
-                        #[cfg(target_os = "macos")]
-                        {
-                            let size = &tokens().size;
-                            let y = if _root.downcast::<super::Browser>().is_ok() {
-                                size.controls_row_y
-                            } else {
-                                size.window_controls_y
-                            };
-                            window.set_traffic_light_position(gpui::point(
-                                px(size.window_controls_x),
-                                px(y),
-                            ));
-                        }
-                        window.bounds_changed(cx)
-                    });
-                }
-            });
+            super::zoom::relayout(cx);
         }
         super::configure_menu(cx);
         // Apply at once; save on a worker and report the outcome when it ends.
@@ -660,6 +659,7 @@ impl SettingsWindow {
         {
             pro.update(cx, |pro, cx| pro.refresh(cx));
         }
+        self.import_open = false;
         self.page = page;
     }
 
@@ -850,17 +850,32 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// A group of settings: its name, quiet, above them.
-    fn group(label: impl Into<SharedString>) -> gpui::Div {
+    fn group(label: &'static str) -> gpui::Div {
         let t = tokens();
         ui::text(
             div()
-                .pt(px(t.space.s20))
-                .pb(px(t.space.s4))
+                .h(px(t.size.row))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .px(px(t.space.s4))
                 .text_color(colors().muted),
             &t.text.status,
         )
-        .child(label.into())
+        .child(div().flex_1().child(label))
+    }
+
+    fn row(first: bool) -> gpui::Div {
+        let t = tokens();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .px(px(t.space.s14))
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(colors().line)
+            })
     }
 
     fn note(text: impl Into<SharedString>) -> gpui::Div {
@@ -869,12 +884,15 @@ impl SettingsWindow {
     }
 
     /// A setting: its name and a line on what it does, then its control.
-    fn setting(name: impl Into<SharedString>, line: Option<SharedString>) -> gpui::Div {
+    fn setting(
+        first: bool,
+        name: impl Into<SharedString>,
+        line: Option<SharedString>,
+    ) -> gpui::Div {
         let t = tokens();
-        div()
+        Self::row(first)
             .min_h(px(t.size.setting_row))
-            .flex()
-            .items_center()
+            .py(px(t.space.s6))
             .gap(px(t.space.s24))
             .child(
                 div()
@@ -917,7 +935,7 @@ impl SettingsWindow {
         let (t, c) = (tokens(), colors());
         let blank = || {
             div()
-                .size(px(t.size.icon_button))
+                .size(px(t.size.chip + t.space.s4))
                 .flex_shrink_0()
                 .into_any_element()
         };
@@ -926,12 +944,13 @@ impl SettingsWindow {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s8))
+            .rounded(px(t.radius.icon_button))
+            .bg(ui::rule())
             .child(less.unwrap_or_else(blank))
             .child(
                 ui::text(
                     div()
-                        .min_w(px(t.size.button + t.space.s10))
+                        .min_w(px(t.size.button + t.space.s20))
                         .flex()
                         .justify_center()
                         .font_family(t.font.mono.clone())
@@ -948,13 +967,12 @@ impl SettingsWindow {
         let t = tokens();
         div()
             .id(id)
-            .size(px(t.size.icon_button))
+            .size(px(t.size.chip + t.space.s4))
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
             .rounded(px(t.radius.icon_button))
-            .bg(ui::wash(false))
             .cursor_pointer()
             .hover(|el| el.bg(ui::wash(true)))
             .child(ui::icon(icon, t.size.icon, colors().text))
@@ -968,7 +986,8 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
         choose: impl Fn(&mut Settings, T) + Copy + 'static,
     ) -> gpui::Div {
-        let mut frame = ui::segments();
+        let t = tokens();
+        let mut frame = ui::segments().bg(ui::rule());
         for (option, label) in options {
             frame = frame.child(
                 ui::segment(
@@ -976,6 +995,8 @@ impl SettingsWindow {
                     label,
                     option == current,
                 )
+                .h(px(t.size.chip))
+                .when(option == current, |el| el.bg(ui::wash(true)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.change(|settings| choose(settings, option), cx)
                 })),
@@ -1007,11 +1028,10 @@ impl SettingsWindow {
             .child(label)
             .on_click(move |_, _, cx| cx.open_url(url))
         };
-        div()
-            .flex()
-            .flex_col()
+        let library = ui::group_card()
             .child(
                 Self::setting(
+                    true,
                     "Library",
                     Some(
                         "The folder that holds layouts.db. Each window can open a different one."
@@ -1029,52 +1049,24 @@ impl SettingsWindow {
                         .gap(px(t.space.s10))
                         .child(Self::value(library))
                         .child(
-                    ui::button("open-library", "Open another", ui::Button::Quiet)
-                        .h(px(t.size.button - t.space.s4))
-                        .px(px(t.space.s10))
-                        .child(ui::key_hint(
-                            shortcuts::Chord::parse(shortcuts::platform_key("cmd-o"))
-                                .unwrap()
-                                .label(),
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(super::OpenLibrary), cx)
-                        }),
+                            ui::button("open-library", "Open another", ui::Button::Quiet)
+                                .h(px(t.size.button - t.space.s4))
+                                .px(px(t.space.s10))
+                                .child(ui::key_hint(
+                                    shortcuts::Chord::parse(shortcuts::platform_key("cmd-o"))
+                                        .unwrap()
+                                        .label(),
+                                ))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(super::OpenLibrary), cx)
+                                }),
+                        ),
                 ),
-                ),
             )
-            .child(Self::setting("Settings file", None).child(Self::value(file)))
+            .child(Self::setting(false, "Settings file", None).child(Self::value(file)));
+        let diagnostics = ui::group_card()
             .child(
-                Self::setting("Version", None).child(Self::value(concat!(
-                    "Agent Interface ",
-                    env!("CARGO_PKG_VERSION")
-                ))),
-            )
-            .child(
-                Self::setting(
-                    "Terms",
-                    Some(match Settings::current().terms {
-                        Some((version, at)) => format!(
-                            "Accepted version {version} on {}.",
-                            super::pro::copy::day(&at)
-                        )
-                        .into(),
-                        None => "Not accepted yet.".into(),
-                    }),
-                )
-                .child(link(
-                    "terms-of-service",
-                    "Terms of Service",
-                    super::terms::TERMS_URL,
-                ))
-                .child(link(
-                    "privacy-policy",
-                    "Privacy Policy",
-                    super::terms::PRIVACY_URL,
-                )),
-            )
-            .child(
-                Self::setting(
+                Self::setting(true,
                     "Diagnostic logging",
                     Some(
                         match current {
@@ -1097,15 +1089,58 @@ impl SettingsWindow {
                 )),
             )
             .child(
-                Self::setting(
+                Self::setting(false,
                     "Log files",
                     Some("At most 16 MiB, never uploaded. Detailed logs can show identifiers; read them before you share them.".into()),
                 )
                 .child(Self::value(logs)),
+            );
+        let about = ui::group_card()
+            .child(
+                Self::setting(true, "Version", None).child(Self::value(concat!(
+                    "Agent Interface ",
+                    env!("CARGO_PKG_VERSION")
+                ))),
             )
+            .child(
+                Self::setting(
+                    false,
+                    "Terms",
+                    Some(match Settings::current().terms {
+                        Some((version, at)) => format!(
+                            "Accepted version {version} on {}.",
+                            super::pro::copy::day(&at)
+                        )
+                        .into(),
+                        None => "Not accepted yet.".into(),
+                    }),
+                )
+                .child(link(
+                    "terms-of-service",
+                    "Terms of Service",
+                    super::terms::TERMS_URL,
+                ))
+                .child(link(
+                    "privacy-policy",
+                    "Privacy Policy",
+                    super::terms::PRIVACY_URL,
+                )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::group("Library"))
+            .child(library)
+            .child(div().h(px(t.space.s8)))
+            .child(Self::group("Diagnostics"))
+            .child(diagnostics)
             .when_some(crate::diagnostics::problem(), |el, error| {
                 el.child(Self::note(error).text_color(c.attention_text))
             })
+            .child(div().h(px(t.space.s8)))
+            .child(Self::group("About"))
+            .child(about)
     }
 
     /// The open theme file in the JSON editor, with Save, Revert and Back.
@@ -1115,8 +1150,8 @@ impl SettingsWindow {
         let name = self
             .themes
             .iter()
-            .find(|(entry, _)| entry.id == editing.id)
-            .map_or(editing.id.clone(), |(entry, _)| entry.name.clone());
+            .find(|p| p.entry.id == editing.id)
+            .map_or_else(|| editing.id.clone(), |p| p.entry.name.clone());
         let file = themes::file(&editing.id)
             .map(|path| {
                 super::pane_cards::home_relative(
@@ -1247,24 +1282,78 @@ impl SettingsWindow {
             .child(status)
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn import_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let mut button = ui::button("theme-import", "Import", ui::Button::Quiet)
+            .h(px(t.size.icon_button))
+            .child(ui::icon("chevron-down", t.space.s12, c.muted))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.import_open =
+                    !view.import_open && !ui::just_dismissed(&mut view.import_dismissed, ());
+                cx.notify();
+            }));
+        if self.import_open {
+            let mut menu = ui::menu()
+                .absolute()
+                .top(px(t.size.icon_button + t.space.s4))
+                .right_0()
+                .id("theme-import-menu")
+                .occlude()
+                .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                    view.import_open = false;
+                    view.import_dismissed = Some(((), std::time::Instant::now()));
+                    cx.stop_propagation();
+                    cx.notify();
+                }));
+            if let Some(chosen) = self.vscode.clone() {
+                let name = format!("Import \"{}\", the theme VS Code uses", chosen.name);
+                menu = menu.child(
+                    ui::menu_item("theme-import-current", None, "From VS Code", None)
+                        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.import_open = false;
+                            view.import_theme(&chosen.path, chosen.light, Some(&chosen.name), cx);
+                        })),
+                );
+            }
+            menu = menu.child(
+                ui::menu_item("theme-import-file", None, "VS Code theme file…", None).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.import_open = false;
+                        view.import_theme_file(cx);
+                        cx.notify();
+                    }),
+                ),
+            );
+            // Paint above Settings itself, deferred at priority 3 by the window.
+            button = button
+                .relative()
+                .child(gpui::deferred(menu).with_priority(4));
+        }
+        button
+    }
+
+    fn appearance(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let current = Settings::current();
-        let own = self
-            .themes
-            .iter()
-            .any(|(entry, _)| entry.id == current.theme && entry.origin == themes::Origin::User);
-        // A card: the theme's ground with its text and accent as lines, and
-        // its name under it.
-        let card = |entry: &themes::Entry, colours: &design::Colors| {
+        // A broken theme has no preview but its JSON can still be repaired.
+        let own = themes::file(&current.theme).is_some();
+        let card = |preview: &Preview| {
+            let entry = &preview.entry;
+            let colours = &preview.colors;
             let theme = entry.id.clone();
             let chosen = current.theme == theme;
-            let bar = |fill: gpui::Rgba, width: f32| {
+            let bar = |width: f32, alpha: f32| {
                 div()
-                    .h(px(t.space.s2 + 1.0))
+                    .h(px(t.space.s2))
                     .w(gpui::relative(width))
                     .rounded(px(t.space.s2))
-                    .bg(fill)
+                    .bg(gpui::Rgba {
+                        a: alpha,
+                        ..colours.text
+                    })
             };
             div()
                 .id(SharedString::from(format!("theme-card-{theme}")))
@@ -1277,39 +1366,66 @@ impl SettingsWindow {
                     div()
                         .h(px(t.size.theme_card))
                         .flex()
-                        .flex_col()
-                        .gap(px(t.space.s4))
-                        .p(px(t.space.s8))
+                        .gap(px(t.space.s6))
+                        .p(px(t.space.s6))
                         .rounded(px(t.radius.row))
-                        .bg(colours.surface)
+                        .bg(colours.chrome)
                         .border(px(if chosen {
                             t.size.focus_ring
                         } else {
                             t.size.hairline
                         }))
                         .border_color(if chosen { c.accent } else { ui::rule_strong() })
-                        .child(bar(colours.text, 0.5))
-                        .child(bar(
-                            gpui::Rgba {
-                                a: 0.35,
-                                ..colours.text
-                            },
-                            0.85,
-                        ))
-                        .child(bar(colours.accent, 0.3)),
+                        .child(
+                            div()
+                                .w(px(t.space.s16))
+                                .pt(px(t.space.s4))
+                                .flex()
+                                .flex_col()
+                                .gap(px(t.space.s2))
+                                .child(bar(1.0, 0.55))
+                                .child(bar(0.7, 0.3))
+                                .child(bar(0.85, 0.3)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .rounded(px(t.space.s4))
+                                .bg(colours.surface)
+                                .p(px(t.space.s6))
+                                .flex()
+                                .flex_col()
+                                .gap(px(t.space.s4))
+                                .child(bar(0.5, 1.0).h(px(3.0)))
+                                .child(bar(0.82, 0.35).h(px(3.0)))
+                                .child(bar(0.3, 1.0).h(px(3.0)).bg(colours.accent)),
+                        ),
                 )
                 .child(
                     ui::text(
                         div()
                             .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s4))
+                            .text_color(if chosen { c.text } else { c.text_2 })
+                            .when(chosen, |el| {
+                                el.font_weight(t.text.row_selected.weight()).child(ui::icon(
+                                    "check",
+                                    t.space.s12,
+                                    c.accent,
+                                ))
+                            }),
+                        &t.text.status,
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(if chosen { c.text } else { c.text_2 })
-                            .when(chosen, |el| el.font_weight(t.text.row_selected.weight())),
-                        &t.text.status,
-                    )
-                    .child(entry.name.clone()),
+                            .child(entry.name.clone()),
+                    ),
                 )
                 // A long name is cut short under its card; the whole one
                 // shows on hover.
@@ -1346,96 +1462,37 @@ impl SettingsWindow {
                     .into_any_element()
             })
         };
-        div()
-            .flex()
-            .flex_col()
-            .child(Self::group("Theme").pt_0())
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(THEME_COLUMNS)
-                    .gap(px(t.space.s10))
-                    .pt(px(t.space.s6))
-                    .children(self.themes.iter().filter_map(|(entry, colours)| {
-                        Some(card(entry, colours.as_ref()?))
-                    })),
-            )
-            .child(
+        let width = f32::from(window.viewport_size().width);
+        let (nav, inset) = if compact(window) {
+            (RAIL, t.space.s8)
+        } else {
+            (t.size.settings_nav, t.space.s24)
+        };
+        let page = (width - 2.0 * inset).min(t.size.settings_width) - nav - 2.0 * inset;
+        // Reserve room for a full bundled name and both levels of padding.
+        let columns = ((page / 132.0) as u16).clamp(1, THEME_COLUMNS);
+        let mut themes = ui::group_card().p(px(t.space.s14)).gap(px(t.space.s16));
+        for (light, name) in [(false, "DARK"), (true, "LIGHT")] {
+            themes = themes.child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
+                    .flex_col()
                     .gap(px(t.space.s8))
-                    .pt(px(t.space.s12))
+                    .child(ui::text(div().text_color(c.muted), &t.text.label).child(name))
                     .child(
-                        ui::button("theme-customize", "Customize…", ui::Button::Quiet)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.customize_theme(window, cx)
-                            })),
-                    )
-                    .when(own, |el| {
-                        el.child(
-                            ui::button("theme-edit", "Edit JSON", ui::Button::Quiet)
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.edit_theme(&themes::current(), window, cx)
-                                })),
-                        )
-                    })
-                    .when_some(self.vscode.clone(), |el, chosen| {
-                        el.child(
-                            ui::button(
-                                "theme-import-current",
-                                "Import from VS Code",
-                                ui::Button::Quiet,
-                            )
-                            .tooltip({
-                                let name = format!("Import \"{}\", the theme VS Code uses", chosen.name);
-                                move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into()
-                            })
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.import_theme(
-                                        &chosen.path,
-                                        chosen.light,
-                                        Some(&chosen.name),
-                                        cx,
-                                    )
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        ui::button(
-                            "theme-import",
-                            "Import VS Code theme file…",
-                            ui::Button::Quiet,
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| view.import_theme_file(cx))),
-                    )
-                    // Beside the buttons, cut short when they leave it little room.
-                    .child({
-                        let line = if own {
-                            "Your theme is a JSON file you can edit here. Unset values come from the theme it extends."
-                        } else {
-                            "Customize copies this theme into a JSON file of your own to edit."
-                        };
-                        Self::note(line)
-                            .id("theme-note")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(line)).into())
-                    }),
-            )
-            .when_some(
-                self.theme_note.clone().or_else(themes::problem),
-                |el, note| el.child(Self::note(note).pt(px(t.space.s8)).text_color(c.attention_text)),
-            )
-            .child(div().h(px(t.space.s12)))
+                        div()
+                            .grid()
+                            .grid_cols(columns)
+                            .gap_x(px(t.space.s10))
+                            .gap_y(px(t.space.s12))
+                            .children(self.themes.iter().filter(|p| p.light == light).map(card)),
+                    ),
+            );
+        }
+        let controls = ui::group_card()
             .child(
                 Self::setting(
+                    true,
                     "Interface size",
                     Some("Scales the whole window, terminals included.".into()),
                 )
@@ -1456,8 +1513,12 @@ impl SettingsWindow {
             )
             .child(
                 Self::setting(
+                    false,
                     "Terminal text size",
-                    Some(format!("Terminals resize their sessions to fit. {min} to {max} pt.").into()),
+                    Some(
+                        format!("Terminals resize their sessions to fit. {min} to {max} pt.")
+                            .into(),
+                    ),
                 )
                 .child(Self::stepper(
                     "terminal-size",
@@ -1468,6 +1529,7 @@ impl SettingsWindow {
             )
             .child(
                 Self::setting(
+                    false,
                     "Pane headers",
                     Some(
                         match current.pane_headers {
@@ -1486,12 +1548,43 @@ impl SettingsWindow {
                 )
                 .child(Self::choices(
                     "pane-headers",
-                    PaneHeaders::ALL.into_iter().map(|(mode, _, label)| (mode, label)),
+                    PaneHeaders::ALL
+                        .into_iter()
+                        .map(|(mode, _, label)| (mode, label)),
                     current.pane_headers,
                     cx,
                     |settings, mode| settings.pane_headers = mode,
                 )),
+            );
+        let actions = Self::group("Theme")
+            .child(
+                ui::button("theme-customize", "Customize…", ui::Button::Quiet)
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(|view, _, window, cx| view.customize_theme(window, cx))),
             )
+            .when(own, |el| {
+                el.child(
+                    ui::button("theme-edit", "Edit JSON", ui::Button::Quiet)
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.edit_theme(&themes::current(), window, cx)
+                        })),
+                )
+            })
+            .child(self.import_button(cx));
+        div().flex().flex_col().child(actions).child(themes)
+            .child(Self::note(if own {
+                "Your theme is a JSON file you can edit here. Unset values come from the theme it extends."
+            } else {
+                "Customize copies the chosen theme into a JSON file you can edit."
+            }).pt(px(t.space.s6)).px(px(t.space.s4)))
+            .when_some(
+                self.theme_note.clone().or_else(themes::problem),
+                |el, note| el.child(Self::note(note).pt(px(t.space.s8)).text_color(c.attention_text)),
+            )
+            .child(div().h(px(t.space.s8)))
+            .child(Self::group("Window"))
+            .child(controls)
     }
 
     /// What the status row shows: the quick views, dragged into their order
@@ -1499,46 +1592,48 @@ impl SettingsWindow {
     fn status_row(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let chosen = settings::status_row();
-        let item =
-            |id: SharedString, name: &'static str, about: &'static str, on: bool, grip: bool| {
-                div()
-                    .id(id)
-                    .h(px(t.size.button + t.space.s6))
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .px(px(t.space.s2))
-                    .rounded(px(t.radius.row))
-                    .child(div().w(px(t.size.icon)).flex_shrink_0().when(grip, |el| {
-                        el.child(ui::icon("grip-vertical", t.size.icon, c.faint))
-                    }))
-                    .child(
-                        div()
-                            .w(px(t.size.setting_name))
-                            .flex_shrink_0()
-                            .text_color(if on { c.text } else { c.muted })
-                            .font_weight(t.text.row_selected.weight())
-                            .child(name),
-                    )
-                    .child(
-                        Self::note(about)
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis(),
-                    )
-            };
+        let item = |first: bool,
+                    id: SharedString,
+                    name: &'static str,
+                    about: &'static str,
+                    on: bool,
+                    grip: bool| {
+            Self::row(first)
+                .id(id)
+                .h(px(t.size.group_row))
+                .gap(px(t.space.s8))
+                .child(div().w(px(t.size.icon)).flex_shrink_0().when(grip, |el| {
+                    el.child(ui::icon("grip-vertical", t.size.icon, c.faint))
+                }))
+                .child(
+                    div()
+                        .w(px(t.size.setting_name))
+                        .flex_shrink_0()
+                        .text_color(if on { c.text } else { c.muted })
+                        .font_weight(t.text.row_selected.weight())
+                        .child(name),
+                )
+                .child(
+                    Self::note(about)
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis(),
+                )
+        };
         let mut page = div()
             .flex()
             .flex_col()
             .child(Self::note(
                 "What sits in the row under your panes. Drag to reorder. A view you switch off still opens in a pane, except Notes.",
             ))
-            .child(Self::group("Quick views").pt(px(t.space.s14)));
-        for (kind, on) in chosen.views.iter().copied() {
-            page = page.child(
+            .child(Self::group("Quick views"));
+        let mut views = ui::group_card();
+        for (index, (kind, on)) in chosen.views.iter().copied().enumerate() {
+            views = views.child(
                 item(
+                    index == 0,
                     SharedString::from(format!("status-row-{}", kind.id())),
                     kind.label(),
                     kind.about(),
@@ -1568,7 +1663,7 @@ impl SettingsWindow {
                 ),
             );
         }
-        page = page.child(Self::group("Also in the row"));
+        page = page.child(views).child(Self::group("Also in the row"));
         let extras: [(&str, &str, &str, bool, SetItem); 3] = [
             (
                 "presence",
@@ -1592,9 +1687,11 @@ impl SettingsWindow {
                 |row, on| row.saved = on,
             ),
         ];
-        for (id, name, about, on, set) in extras {
-            page = page.child(
+        let mut other = ui::group_card();
+        for (index, (id, name, about, on, set)) in extras.into_iter().enumerate() {
+            other = other.child(
                 item(
+                    index == 0,
                     SharedString::from(format!("status-row-{id}")),
                     name,
                     about,
@@ -1610,7 +1707,7 @@ impl SettingsWindow {
                 ),
             );
         }
-        page
+        page.child(other)
     }
 
     fn shortcuts(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1643,13 +1740,7 @@ impl SettingsWindow {
             )
             .child(label)
         };
-        let row = || {
-            div()
-                .h(px(t.size.slot))
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-        };
+        let row = |first| Self::row(first).h(px(t.size.slot)).gap(px(t.space.s10));
         for section in [
             "Workspaces",
             "Tabs",
@@ -1658,7 +1749,9 @@ impl SettingsWindow {
             "Terminal",
             "Application",
         ] {
-            page = page.child(Self::group(section).pt(px(t.space.s14)));
+            page = page.child(Self::group(section));
+            let mut card = ui::group_card();
+            let mut first = true;
             for (command, id, label, _, _) in shortcuts::COMMANDS
                 .iter()
                 .filter(|(_, _, _, group, _)| *group == section)
@@ -1666,7 +1759,7 @@ impl SettingsWindow {
                 let command = *command;
                 let recording = self.recording == Some(command);
                 let changed = bindings.chord(command) != defaults.chord(command);
-                let line = row()
+                let line = row(first)
                     .child(div().flex_1().min_w_0().child(*label))
                     .when(changed && !recording, |el| {
                         el.child(
@@ -1737,7 +1830,8 @@ impl SettingsWindow {
                                 cx.notify();
                             })),
                     );
-                page = page.child(div().child(line).when(recording, |el| {
+                first = false;
+                card = card.child(div().flex_shrink_0().child(line).when(recording, |el| {
                     el.when_some(self.refusal.clone(), |el, refusal| {
                         el.child(
                             Self::note(refusal)
@@ -1748,14 +1842,16 @@ impl SettingsWindow {
                 }));
             }
             for (action, key, _) in FIXED.iter().filter(|(_, _, group)| *group == section) {
-                page = page.child(
-                    row()
+                card = card.child(
+                    row(first)
                         .id(SharedString::from(format!("fixed-{action}")))
                         .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Fixed")).into())
                         .child(div().flex_1().min_w_0().child(*action))
                         .child(keycap((*key).into(), false, true)),
                 );
+                first = false;
             }
+            page = page.child(card);
         }
         page.child(
             div().pt(px(t.space.s16)).child(
@@ -1792,11 +1888,9 @@ impl SettingsWindow {
                 })
             })
             .unwrap_or(true);
-        let mark = |state: ui::AgentState, means: &'static str| {
-            div()
-                .h(px(t.size.button))
-                .flex()
-                .items_center()
+        let mark = |first, state: ui::AgentState, means: &'static str| {
+            Self::row(first)
+                .min_h(px(t.size.group_row))
                 .gap(px(t.space.s10))
                 .child(ui::agent_symbol(state))
                 .child(
@@ -1812,43 +1906,59 @@ impl SettingsWindow {
                 )
                 .child(Self::note(means))
         };
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                Self::setting(
-                    "Show agents in the panel",
-                    Some("The same as the Agents switch in the status row. Saved with the library.".into()),
-                )
-                .child(ui::switch("show-agents", shown).on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        // One requested value for every window, so their
-                        // libraries agree with the switch. Deferred: the
-                        // window Settings is over is busy with this click
-                        // until it returns.
-                        cx.defer(move |cx| {
-                            for window in cx
-                                .windows()
-                                .into_iter()
-                                .filter_map(|w| w.downcast::<Browser>())
-                            {
-                                let _ = window.update(cx, |browser, _, cx| {
-                                    browser.set_show_agents(!shown, cx)
-                                });
-                            }
-                        });
-                        cx.notify();
-                    },
-                ))),
+        let navigation = ui::group_card().child(
+            Self::setting(
+                true,
+                "Show agents in the panel",
+                Some(
+                    "The same as the Agents switch in the status row. Saved with the library."
+                        .into(),
+                ),
             )
-            .child(Self::group("What the marks mean"))
-            .child(mark(ui::AgentState::NeedsYou, "It asked for a decision and is waiting."))
-            .child(mark(ui::AgentState::Working, "It is running a turn."))
-            .child(mark(ui::AgentState::Idle, "It is ready for a message."))
+            .child(ui::switch("show-agents", shown).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    // One requested value for every window, so their
+                    // libraries agree with the switch. Deferred: the
+                    // window Settings is over is busy with this click
+                    // until it returns.
+                    cx.defer(move |cx| {
+                        for window in cx
+                            .windows()
+                            .into_iter()
+                            .filter_map(|w| w.downcast::<Browser>())
+                        {
+                            let _ = window
+                                .update(cx, |browser, _, cx| browser.set_show_agents(!shown, cx));
+                        }
+                    });
+                    cx.notify();
+                },
+            ))),
+        );
+        let marks = ui::group_card()
             .child(mark(
+                true,
+                ui::AgentState::NeedsYou,
+                "It asked for a decision and is waiting.",
+            ))
+            .child(mark(
+                false,
+                ui::AgentState::Working,
+                "It is running a turn.",
+            ))
+            .child(mark(
+                false,
+                ui::AgentState::Idle,
+                "It is ready for a message.",
+            ))
+            .child(mark(
+                false,
                 ui::AgentState::Unknown,
                 "Agent Backbone has not seen its state lately.",
-            ))
+            ));
+        div().flex().flex_col()
+            .child(Self::group("Navigation")).child(navigation)
+            .child(Self::group("What the marks mean")).child(marks)
             .child(
                 Self::note(
                     "A workspace with a profile shows its agents. States change as Agent Backbone reports them.",
@@ -1890,18 +2000,17 @@ impl Render for SettingsWindow {
             let chosen = self.page == page;
             let name = page.name();
             pages = pages.child(
-                ui::row(SharedString::from(name), chosen)
+                ui::nav_row(SharedString::from(name), chosen)
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
-                    // A narrow window shows each page by its icon alone.
+                    .child(ui::icon(
+                        page.icon(),
+                        t.size.icon,
+                        if chosen { c.accent } else { c.muted },
+                    ))
                     .when(rail, |row| {
                         row.justify_center()
                             .px_0()
-                            .child(ui::icon(
-                                page.icon(),
-                                t.size.icon,
-                                if chosen { c.accent } else { c.muted },
-                            ))
                             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name)).into())
                     })
                     .when(!rail, |row| row.child(name))
@@ -1918,7 +2027,7 @@ impl Render for SettingsWindow {
             Page::General => self.general(cx),
             Page::Appearance => match &self.editing {
                 Some(editing) => self.theme_editor(editing, cx),
-                None => self.appearance(cx),
+                None => self.appearance(window, cx),
             },
             Page::StatusRow => self.status_row(cx),
             Page::Shortcuts => self.shortcuts(cx),
@@ -1947,6 +2056,8 @@ impl Render for SettingsWindow {
             }
         };
         let header = div()
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
             .h(px(t.size.quick_header))
             .flex_shrink_0()
             .flex()
@@ -1974,7 +2085,7 @@ impl Render for SettingsWindow {
             .min_h_0()
             .pt(px(t.space.s4))
             .pl(px(t.space.s20))
-            .pr(px(t.space.s28))
+            .pr(px(t.space.s20))
             .pb(px(t.space.s20))
             // The editor scrolls itself and fills the page; any other page
             // is as tall as it needs, and scrolls past Settings' height.
@@ -2002,6 +2113,9 @@ impl Render for SettingsWindow {
                         // Escape first lets go of a dragged row where it began.
                         if cx.has_active_drag() {
                             cx.stop_active_drag(window);
+                        } else if view.import_open {
+                            view.import_open = false;
+                            cx.notify();
                         } else if !view.keeps_open(cx) {
                             cx.emit(Dismiss);
                         }
@@ -2016,6 +2130,9 @@ impl Render for SettingsWindow {
         .child(
             div()
                 .w(px(if rail { RAIL } else { t.size.settings_nav }))
+                .bg(c.panel)
+                .border_r(px(t.size.hairline))
+                .border_color(c.line)
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -2099,7 +2216,15 @@ mod tests {
                 .unwrap()
         };
 
-        open(vcx);
+        let view = open(vcx);
+        view.update(vcx, |settings, cx| {
+            settings.select_page(Page::Appearance, cx);
+            settings.import_open = true;
+            cx.notify();
+        });
+        vcx.simulate_keystrokes("escape");
+        assert!(!closed(vcx), "Escape dismisses Import before Settings");
+        assert!(!view.read_with(vcx, |settings, _| settings.import_open));
         vcx.simulate_keystrokes("escape");
         assert!(closed(vcx), "Esc closes Settings");
         assert!(
