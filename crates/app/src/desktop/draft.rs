@@ -100,7 +100,6 @@ impl Browser {
     /// it on draft `pane`'s terminal row while that draft is open.
     fn follow_beside(&self, beside: Leaf, pane: String, cx: &mut Context<Self>) {
         let (profile_shells, directory) = (self.profile_shells(), self.directory.clone());
-        // A bound shell in "/" shows no folder, as its placeholder does not.
         let bound = profile_shells.is_some();
         let read = cx.background_executor().spawn(async move {
             super::layout_edit::live_directory(
@@ -110,10 +109,7 @@ impl Browser {
             )
         });
         cx.spawn(async move |this, cx| {
-            let Some(cwd) = read
-                .await
-                .filter(|cwd| !cwd.is_empty() && !(bound && cwd == "/"))
-            else {
+            let Some(cwd) = read.await.filter(|cwd| !cwd.is_empty()) else {
                 return;
             };
             let _ = this.update(cx, |browser, cx| {
@@ -122,6 +118,17 @@ impl Browser {
                     return;
                 };
                 draft.leaf.cwd = Some(cwd.clone());
+                // A bound shell in "/" starts in the profile's home: no
+                // folder is shown for it, nor the one read before.
+                if bound && cwd == "/" {
+                    if let Some((chooser, _)) = browser.new_panes.get(&pane) {
+                        chooser.update(cx, |chooser, cx| {
+                            chooser.ask_folder(cwd);
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 browser.fill_folder(&pane, cwd, cx);
             });
         })

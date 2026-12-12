@@ -70,6 +70,8 @@ impl Selection {
         self.anchor = None;
         self.cursor = None;
         self.dragging = false;
+        // A link whose text went opens nothing on release.
+        self.pressed_link = None;
     }
 
     fn register(&mut self, text: &str, links: &[Link]) -> usize {
