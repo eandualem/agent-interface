@@ -20,8 +20,11 @@ pub(in crate::desktop::views::connections) enum RenameState {
     Editing,
     /// Sent: the new name shows at once, with an arc.
     Saving(Option<String>),
-    /// Taken: shown until a read lists it.
-    Saved(Option<String>),
+    /// Keep the saved name until an overview started after the reply arrives.
+    Saved {
+        name: Option<String>,
+        after_read: u64,
+    },
     /// Refused or not answered, and why; the field keeps what was typed.
     Failed(String),
 }
@@ -106,7 +109,7 @@ impl Pane {
         match &self.renaming {
             Some(Renaming {
                 peer_id,
-                state: RenameState::Saving(name) | RenameState::Saved(name),
+                state: RenameState::Saving(name) | RenameState::Saved { name, .. },
                 ..
             }) if peer_id == row.peer_id() => name.as_deref().or(row.display_name()),
             _ => row.name(),
@@ -198,7 +201,10 @@ impl Pane {
                     return;
                 };
                 renaming.state = match result {
-                    Ok(name) => RenameState::Saved(name),
+                    Ok(name) => RenameState::Saved {
+                        name,
+                        after_read: pane.live.inbox.read(cx).read_started,
+                    },
                     Err(reason) => RenameState::Failed(reason),
                 };
                 pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
@@ -322,27 +328,4 @@ fn record_name<'a>(overview: &'a api::Overview, peer_id: &str) -> Option<&'a str
                 .map(api::Invitation::name)
         })
         .flatten()
-}
-
-/// Whether every record of the saved rename's profile now carries its
-/// name, so the read shows it and the rename can go.
-pub(super) fn settled(renaming: Option<&Renaming>, overview: &api::Overview) -> bool {
-    let Some(Renaming {
-        peer_id,
-        state: RenameState::Saved(name),
-        ..
-    }) = renaming
-    else {
-        return false;
-    };
-    overview
-        .connections
-        .iter()
-        .filter(|p| &p.connection.peer_id == peer_id)
-        .all(|p| &p.local_name == name)
-        && overview
-            .invitations
-            .iter()
-            .filter(|r| &r.peer_id == peer_id)
-            .all(|r| &r.local_name == name)
 }

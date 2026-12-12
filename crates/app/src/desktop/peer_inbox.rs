@@ -200,6 +200,10 @@ impl Global for Sources {}
 
 pub(super) struct Inbox {
     pub summary: Option<Arc<Summary>>,
+    /// Serial of the latest overview request, including any still in flight.
+    pub read_started: u64,
+    /// Request that supplied the current summary. Failed reads never advance it.
+    pub summary_read: u64,
     pub error: Option<String>,
     pub read_at: Option<String>,
     /// Whether `error` is a read or stream that could not be made, not a
@@ -298,6 +302,8 @@ impl Inbox {
         });
         Self {
             summary: None,
+            read_started: 0,
+            summary_read: 0,
             error: worker.err().map(|e| e.to_string()),
             read_at: None,
             lost: false,
@@ -349,6 +355,7 @@ impl Inbox {
             return;
         }
         self.reading = true;
+        self.read_started += 1;
         let c = self.service.clone();
         let read = cx
             .background_executor()
@@ -369,6 +376,7 @@ impl Inbox {
                             changed =
                                 inbox.summary.as_deref() != Some(&summary) || inbox.error.is_some();
                             inbox.summary = Some(Arc::new(summary));
+                            inbox.summary_read = inbox.read_started;
                             inbox.error = None;
                             inbox.lost = false;
                             inbox.read_at = Some(chrono::Local::now().format("%H:%M").to_string());

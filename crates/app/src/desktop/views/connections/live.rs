@@ -889,7 +889,9 @@ impl Pane {
             self.live.dirty = true;
             return;
         }
-        let Some(summary) = self.live.inbox.read(cx).summary.clone() else {
+        let inbox = self.live.inbox.read(cx);
+        let summary_read = inbox.summary_read;
+        let Some(summary) = inbox.summary.clone() else {
             return;
         };
         let connection = self.live.connection.clone();
@@ -908,7 +910,11 @@ impl Pane {
                 if live.selected == expected && live.stream_ok {
                     match result {
                         Ok(snapshot) => {
-                            if rename::settled(pane.renaming.as_ref(), &snapshot.summary.overview) {
+                            // A later edit can supersede our save before we ever read it.
+                            // Judge the overview we actually used, not a newer one in the inbox.
+                            if matches!(pane.renaming.as_ref().map(|r| &r.state),
+                                Some(RenameState::Saved { after_read, .. }) if summary_read > *after_read)
+                            {
                                 pane.renaming = None;
                             }
                             let connected = |id: &str| {
@@ -2494,6 +2500,16 @@ mod tests {
                 cx,
             );
             select_example_peer(&mut harness);
+            // The save succeeds while hidden. The first overview after it
+            // already reflects a second rename from another window.
+            harness.update(|pane, _, cx| {
+                pane.set_visible(false, false, cx);
+            });
+            let mut later = peer_overview();
+            later["connections"][0]["local_name"] = json!("Newer name");
+            harness
+                .backbone
+                .route("GET", "/api/peer-connections", FakeReply::ok(later));
             let since = harness.backbone.requests().len();
             rename_example_peer(&mut harness, "  Harbor team ");
             let req = harness.drive_until_request(since, "PATCH", &rename_path());
@@ -2503,10 +2519,10 @@ mod tests {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 matches!(
                     c.renaming.as_ref().map(|r| &r.state),
-                    Some(RenameState::Saved(_))
+                    Some(RenameState::Saved { after_read, .. }) if c.live.inbox.read(cx).summary_read > *after_read
                 )
             });
-            // The read still lists the old name, so the one saved shows.
+            // Until the pane applies that overview, the saved name shows.
             let shown = harness.read(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 let summary = c.summary().unwrap();
@@ -2515,7 +2531,18 @@ mod tests {
                 c.name_of(row).map(str::to_owned)
             });
             assert_eq!(shown.as_deref(), Some("Harbor team"));
+            harness.update(|pane, _, cx| {
+                pane.set_visible(true, false, cx);
+                pane.wake(cx);
+            });
             harness.draw();
+            harness.wait_until(|pane, cx| {
+                let c = pane.connections.as_ref().unwrap().read(cx);
+                let summary = c.summary().unwrap();
+                list::rows(&summary)
+                    .iter()
+                    .any(|row| row.peer_id() == PEER_ID && c.name_of(row) == Some("Newer name"))
+            });
             harness.finish();
         }
 
