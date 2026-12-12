@@ -240,8 +240,8 @@ fn also(tags: &[String], group: &str) -> String {
 /// What the list can open, in its order, for previous and next.
 pub(super) fn targets(pane: &ViewPane, library: &SkillLibrary) -> Vec<Target> {
     let mut sections = sections(pane, library);
-    // A quick view lists one shelf at a time.
-    if pane.quick {
+    // Side by side, a quick view lists one shelf at a time.
+    if pane.split_shown() {
         let shelf = pane.shelf.index();
         sections = sections.into_iter().skip(shelf).take(1).collect();
     }

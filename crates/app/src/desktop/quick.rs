@@ -794,6 +794,16 @@ impl Browser {
             }
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
+            views::ViewEvent::Decide(decision) => {
+                self.open_quick(Quick::Decisions, window, cx);
+                if self.quick.open == Some(Quick::Decisions)
+                    && let Some(pane) = self.quick.shown()
+                {
+                    pane.update(cx, |pane, cx| {
+                        pane.show_waiting(decision.as_deref(), window, cx)
+                    });
+                }
+            }
         }
     }
 

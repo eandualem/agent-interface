@@ -167,6 +167,7 @@ impl gpui::EventEmitter<Answer> for Interactions {}
 pub struct Returned;
 
 impl gpui::EventEmitter<Returned> for Interactions {}
+impl gpui::EventEmitter<super::KeysBack> for Interactions {}
 
 impl Selectable for Interactions {
     fn selection(&self) -> &RefCell<Selection> {
@@ -251,10 +252,11 @@ impl Interactions {
             Some(previous) => window.focus(&previous, cx),
             None => window.blur(cx),
         }
-        let searched = cx.subscribe(&find, |_, _, event, cx| {
-            if let crate::desktop::name::NameEvent::Changed(_) = event {
-                cx.notify();
-            }
+        let searched = cx.subscribe(&find, |_, _, event, cx| match event {
+            crate::desktop::name::NameEvent::Changed(_) => cx.notify(),
+            // Escape leaves the search: the keys go back to the view.
+            crate::desktop::name::NameEvent::Cancel => cx.emit(super::KeysBack),
+            _ => {}
         });
         let poll = cx.spawn(async move |this, cx| {
             loop {
@@ -1016,6 +1018,7 @@ impl Interactions {
         }
         if self.custom_start.read(cx).focus.is_focused(window)
             || self.custom_end.read(cx).focus.is_focused(window)
+            || self.find.read(cx).focus.is_focused(window)
             || self
                 .conversation
                 .as_ref()
@@ -1048,12 +1051,16 @@ impl Interactions {
             {
                 return false;
             }
-            // Side by side, Escape closes the open message, then the view.
+            // Side by side, Escape closes the open message, then goes back
+            // to the view that opened this one, else leaves.
             "escape" if self.split() => {
-                if self.selected.is_none() {
+                if self.selected.is_some() {
+                    self.close_message(cx);
+                } else if self.return_on_back {
+                    self.back_agent(cx);
+                } else {
                     return false;
                 }
-                self.close_message(cx);
             }
             "escape" => self.go_back(cx),
             "p" => self.pivot(cx),

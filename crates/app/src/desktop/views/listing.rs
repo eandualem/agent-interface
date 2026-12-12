@@ -391,6 +391,7 @@ pub(super) struct Reveal {
 enum Target {
     Item,
     Search,
+    Opened,
 }
 
 impl Reveal {
@@ -407,6 +408,16 @@ impl Reveal {
     /// Back to the top, for another page of the list.
     pub(super) fn to_top(&self) {
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+    }
+
+    /// Bring what was just opened to the top the next time it is drawn.
+    pub(super) fn request_opened(&self) {
+        self.pending.set(Some(Target::Opened));
+    }
+
+    /// Put inside what was just opened.
+    pub(super) fn mark_opened(&self) -> impl IntoElement {
+        self.marker(Target::Opened)
     }
 
     /// Show the search the next time it is drawn.
@@ -430,7 +441,7 @@ impl Reveal {
                 let view = scroll.bounds();
                 let margin = px(tokens().space.s12);
                 let mut offset = scroll.offset();
-                if bounds.top() - margin < view.top() {
+                if target == Target::Opened || bounds.top() - margin < view.top() {
                     offset.y += view.top() - (bounds.top() - margin);
                 } else if bounds.bottom() + margin > view.bottom() {
                     offset.y -= bounds.bottom() + margin - view.bottom();

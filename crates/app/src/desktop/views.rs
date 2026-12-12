@@ -170,6 +170,9 @@ pub(super) enum ViewEvent {
     Connect,
     /// A Workspace pane now shows another feed, kept in its view to save.
     Feed,
+    /// From a quick view: show Waiting on You as its own quick view, on
+    /// this decision when one is named.
+    Decide(Option<String>),
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -1353,15 +1356,18 @@ impl ViewPane {
                 _ => NameField::bare_filter(window, cx),
             });
             pane._search
-                .push(cx.subscribe(&field, |pane, _, event, cx| {
+                .push(cx.subscribe(&field, move |pane, _, event, cx| {
                     match event {
                         NameEvent::Changed(query) => {
                             pane.query = query.clone();
                             cx.notify();
                         }
-                        // Escape in Find agent closes the agent list and
-                        // gives the keys back to the pane.
-                        NameEvent::Cancel if pane.reports.dismiss_agents() => {
+                        // Escape in Find agent closes the agent list, and in
+                        // a skill or policy search leaves it: either gives
+                        // the keys back to the pane.
+                        NameEvent::Cancel
+                            if kind != ViewKind::Reports || pane.reports.dismiss_agents() =>
+                        {
                             cx.emit(ViewEvent::Focus);
                             cx.notify();
                         }
@@ -1517,6 +1523,22 @@ impl ViewPane {
             Section::Documents => views::ReportQuery::Documents(None, None),
         };
         self.show_records(query, cx);
+    }
+
+    /// Show Waiting on You, on `decision` when one is named.
+    pub(super) fn show_waiting(
+        &mut self,
+        decision: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.reports.waiting;
+        match decision {
+            Some(id) => state.point_at(id),
+            None if state.history => state.show_history(false),
+            None => {}
+        }
+        self.open_section(Section::Waiting, window, cx);
     }
 
     /// Open on what a new pane chose. A document or sheet opens as a link to
@@ -1787,6 +1809,8 @@ impl ViewPane {
                 interactions::Interactions::new(source, visible, self.agents.clone(), window, cx)
             });
             self._search.push(cx.observe(&view, |_, _, cx| cx.notify()));
+            self._search
+                .push(cx.subscribe(&view, |_, _, _: &KeysBack, cx| cx.emit(ViewEvent::Focus)));
             self._search.push(
                 cx.subscribe(&view, |pane, _, _: &interactions::Returned, cx| {
                     if pane.shown == Shown::Interactions {
@@ -2213,7 +2237,14 @@ impl ViewPane {
                 match result {
                     Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
                         if accepted {
-                            pane.close(cx);
+                            // Side by side, the policy beside it takes its
+                            // place: the list read before still holds it,
+                            // and its first would open it again.
+                            let next = pane.split_shown().then(|| pane.neighbour()).flatten();
+                            match next {
+                                Some(next) => pane.open(next, cx),
+                                None => pane.close(cx),
+                            }
                         }
                     }
                     // The reply's text is the default, shown as Backbone
@@ -2315,6 +2346,17 @@ impl ViewPane {
         self.open = None;
         self.carriers_of = None;
         cx.notify();
+    }
+
+    /// The document after the open one in its list, else the one before.
+    fn neighbour(&self) -> Option<Target> {
+        let open = &self.open.as_ref()?.target;
+        let targets = self.targets();
+        let at = targets.iter().position(|target| target == open)?;
+        targets
+            .get(at + 1)
+            .or_else(|| targets.get(at.checked_sub(1)?))
+            .cloned()
     }
 
     /// Open the previous or next document of the list that opened this one.

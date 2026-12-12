@@ -15,6 +15,13 @@ fn terminal_row_names_the_folder_under_home_and_its_branch() {
     // A detached head names no branch.
     std::fs::write(repo.join(".git/HEAD"), "0123abcd\n").unwrap();
     assert_eq!(shown(&repo), "~/ws/app");
+    // A submodule's `.git` names its git folder relative to itself.
+    let module = repo.join("vendor/lib");
+    std::fs::create_dir_all(repo.join(".git/modules/lib")).unwrap();
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join(".git"), "gitdir: ../../.git/modules/lib\n").unwrap();
+    std::fs::write(repo.join(".git/modules/lib/HEAD"), "ref: refs/heads/dev\n").unwrap();
+    assert_eq!(shown(&module), "~/ws/app/vendor/lib · dev");
 }
 
 #[test]
@@ -153,7 +160,7 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
         members_working: true,
         ..Default::default()
     };
-    let (shown, note) = first_agents(
+    let shown = first_agents(
         vec![
             agent_row("idle-1", AgentState::Idle, Default::default()),
             agent_row("waiter", AgentState::NeedsYou, Default::default()),
@@ -180,10 +187,6 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
     assert_eq!(
         shown_names,
         vec!["waiter", "worker", "idle-lifted", "idle-recent", "idle-1"]
-    );
-    assert_eq!(
-        note,
-        "1 needs you · 1 working · 5 others · type a name for the rest"
     );
 
     // Filtered agent_rows keeps matching descendants and opens only their ancestor path.

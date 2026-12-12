@@ -274,6 +274,27 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
             );
         }
     }
+    // Amendments that could not be read say so, as the pane does.
+    if let Some(unread) = library
+        .amendments_unread
+        .filter(|_| pane.audience.is_none())
+    {
+        rows = rows
+            .child(
+                super::reader::list_heading(
+                    div()
+                        .flex_1()
+                        .font_weight(t.text.label.weight())
+                        .child("AMENDMENTS"),
+                    String::new(),
+                )
+                .text_size(px(t.text.label.size)),
+            )
+            .child(
+                ui::text(div().px(px(t.space.s8)).text_color(c.muted), &t.text.status)
+                    .child(unread),
+            );
+    }
     if groups.is_empty() {
         rows = rows.child(
             ui::text(

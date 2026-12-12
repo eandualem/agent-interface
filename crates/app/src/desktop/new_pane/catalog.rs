@@ -338,9 +338,8 @@ pub(super) fn capped(found: usize) -> String {
 /// that needs you or works, in the tree's order, then [`QUIET_AGENTS`] of
 /// the others: first those the tree lifts for what runs under them, then
 /// those gone to last, as `recent` names them, the one gone to last first,
-/// then the rest in the tree's order. A note counts them all.
-pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (Vec<Row>, String) {
-    let (mut needs, mut working) = (0, 0);
+/// then the rest in the tree's order.
+pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Vec<Row> {
     let mut shown = Vec::new();
     // The others, each by whether nothing under it lifts it, then by how
     // long ago it was gone to.
@@ -359,8 +358,7 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             _ => None,
         };
         match agent {
-            Some((_, state, _)) if state.needs_you() => needs += 1,
-            Some((_, state, _)) if state.working() => working += 1,
+            Some((_, state, _)) if state.needs_you() || state.working() => {}
             _ => {
                 let lifted = agent.is_some_and(|(.., counts)| {
                     counts.members_need_you || counts.members_working || counts.reviews > 0
@@ -374,7 +372,6 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
         }
         shown.extend(rows);
     }
-    let others = quiet.len();
     quiet.sort_by_key(|(order, _)| *order);
     shown.extend(
         quiet
@@ -382,24 +379,7 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             .take(QUIET_AGENTS)
             .flat_map(|(_, rows)| rows),
     );
-    let mut note = Vec::new();
-    match needs {
-        0 => {}
-        1 => note.push("1 needs you".to_owned()),
-        count => note.push(format!("{count} need you")),
-    }
-    if working > 0 {
-        note.push(format!("{working} working"));
-    }
-    match others {
-        0 => {}
-        1 => note.push("1 other".to_owned()),
-        count => note.push(format!("{count} others")),
-    }
-    if others > QUIET_AGENTS {
-        note.push("type a name for the rest".to_owned());
-    }
-    (shown, note.join(" · "))
+    shown
 }
 
 /// What a configuration or monitoring entry opens.
@@ -1199,7 +1179,8 @@ fn branch(folder: &std::path::Path) -> Option<String> {
     // A linked worktree's `.git` is a file naming its own git folder.
     let dir = if git.is_file() {
         let named = std::fs::read_to_string(&git).ok()?;
-        std::path::PathBuf::from(named.strip_prefix("gitdir:")?.trim())
+        // Relative, as a submodule's is, it starts from the file's folder.
+        git.parent()?.join(named.strip_prefix("gitdir:")?.trim())
     } else {
         git
     };

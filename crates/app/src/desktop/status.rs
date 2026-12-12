@@ -394,11 +394,10 @@ impl Browser {
             };
             grip + words + t.space.s2
         };
+        // The group just unfolded stays open, even when that leaves the
+        // row too narrow for Notes.
         let mut order = vec![Group::Fleet, Group::Setup, Group::ForYou];
-        if let Some(peek) = self.row_peek {
-            order.retain(|group| *group != peek);
-            order.push(peek);
-        }
+        order.retain(|group| Some(*group) != self.row_peek);
         let fits = |groups: &[Drawn], measure: &mut Measure| {
             fixed
                 + groups
@@ -781,9 +780,23 @@ impl Browser {
                 let open = self.quick.open();
                 centre.extend(notes.map(|kind| quick_item(kind, open == Some(kind), 0, cx)));
             }
-            for drawn in groups.iter().filter(|drawn| drawn.group != Group::ForYou) {
-                right.extend(self.group_items(drawn, cx));
-            }
+            // A group unfolded in a row too narrow for it is cut at the
+            // end; the edit control keeps its place.
+            right.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s2))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(
+                        groups
+                            .iter()
+                            .filter(|drawn| drawn.group != Group::ForYou)
+                            .flat_map(|drawn| self.group_items(drawn, cx)),
+                    )
+                    .into_any_element(),
+            );
             right.push(row_rule());
             right.push(
                 word_frame("row-edit", false)
@@ -923,8 +936,27 @@ impl Browser {
         .child(follow_grip)
         .child(
             side()
-                .when(clip_left, |el| el.min_w_0().overflow_hidden())
-                .children(left),
+                .when(clip_left || self.row_editing, |el| {
+                    el.min_w_0().overflow_hidden()
+                })
+                // Too many words to edit for the row: they scroll, and the
+                // panel's sections and Done keep their place.
+                .map(|el| {
+                    if self.row_editing {
+                        el.child(
+                            div()
+                                .id("row-edit-views")
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s2))
+                                .min_w_0()
+                                .overflow_x_scroll()
+                                .children(left),
+                        )
+                    } else {
+                        el.children(left)
+                    }
+                }),
         )
         .child(
             div()
@@ -938,7 +970,13 @@ impl Browser {
                 .children(centre)
                 .when(has_keys, |el| el.child(keys_line)),
         )
-        .child(side().justify_end().children(right))
+        .child(
+            side()
+                .justify_end()
+                // Only the row's groups give way; Done and Retry never do.
+                .when(!self.row_editing && !self.save_failed, |el| el.min_w_0())
+                .children(right),
+        )
         .into_any_element()
     }
 

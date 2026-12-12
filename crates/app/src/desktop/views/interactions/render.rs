@@ -226,6 +226,18 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             .border_color(ui::rule()),
         &t.text.status,
     )
+    // Side by side the toolbar is gone: opened from Decisions, its way back
+    // leads the header.
+    .when(view.split() && view.return_on_back, |el| {
+        el.child(
+            ui::interaction_back_button("interactions-return", "Decisions")
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.back.clear();
+                    view.back_agent(cx);
+                })),
+        )
+    })
     .child(
         ui::text(
             div().flex_shrink_0().text_color(c.text),

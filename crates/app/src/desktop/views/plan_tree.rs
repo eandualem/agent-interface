@@ -181,13 +181,13 @@ fn waiting(
     decision: Option<String>,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
     move |pane, _, window, cx| {
-        let state = &mut pane.reports.waiting;
-        match &decision {
-            Some(id) => state.point_at(id),
-            None if state.history => state.show_history(false),
-            None => {}
+        // A quick view stays on what it shows: Decisions is a quick view
+        // of its own.
+        if pane.quick {
+            cx.emit(super::ViewEvent::Decide(decision.clone()));
+            return;
         }
-        pane.open_section(super::Section::Waiting, window, cx);
+        pane.show_waiting(decision.as_deref(), window, cx);
     }
 }
 
@@ -1086,7 +1086,9 @@ fn open_agent(
     let (t, c) = (tokens(), colors());
     let author = &plan.author_id;
     card(SharedString::from(format!("plans-open-{author}")))
+        .relative()
         .my(px(t.space.s10))
+        .child(tree.sight.mark_opened())
         .child(
             hit(
                 tree,

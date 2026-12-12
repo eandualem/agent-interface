@@ -570,8 +570,12 @@ impl Plans {
         if entered {
             self.frame.details = None;
         }
-        // Each place in the plans starts at its top.
+        // Each place in the plans starts at its top; in a quick view, the
+        // agent opened in its place among the others comes to the top.
         self.frame.sight.to_top();
+        if self.frame.focus.is_some() {
+            self.frame.sight.request_opened();
+        }
         // A finished direction entered is read again: the copy kept from an
         // earlier visit may be older than its page.
         let read = self

@@ -59,6 +59,11 @@ impl Browser {
                 .as_ref()
                 .is_some_and(|layout| layout.model().pane().is_some())
         });
+        // A split starts where the pane beside it is, as its creation does.
+        let cwd = split
+            .and_then(|_| self.layout.as_ref()?.model().pane()?.cwd.clone())
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or(cwd);
         self.draft = Some(Draft {
             leaf: Leaf::new(cwd, true),
             split,

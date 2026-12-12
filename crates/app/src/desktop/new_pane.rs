@@ -663,7 +663,7 @@ impl NewPane {
             .connection()
             .map(|connection| super::recent_agents::of(&connection.identity().profile_id))
             .unwrap_or_default();
-        let (agents, _) = first_agents(self.agent_groups(), &recent);
+        let agents = first_agents(self.agent_groups(), &recent);
         if !agents.is_empty() {
             rows.push(Row::Heading("AGENTS", String::new()));
             rows.extend(agents);
