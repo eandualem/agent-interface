@@ -561,7 +561,7 @@ impl Form {
 
     /// Choose the previous or next tool that can run.
     fn step_tool(&mut self, step: isize, cx: &mut Context<Self>) {
-        let State::Ready { catalog, .. } = &self.state else {
+        let Some(catalog) = self.catalog() else {
             return;
         };
         let ready: Vec<String> = catalog
@@ -1234,7 +1234,7 @@ fn eligible(runtime: &Runtime, setup: bool) -> bool {
     if setup {
         return runtime.available && SETUP_RUNTIMES.contains(&runtime.id.as_str());
     }
-    runtime.id != "shell" && runtime.available && runtime.setup_supported
+    runtime.id != "shell" && runtime.available && runtime.launch_supported
 }
 /// The tools setup starts a first agent in.
 const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];

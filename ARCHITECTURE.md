@@ -3456,11 +3456,14 @@ with the captured discovery executable and caller context. It names no profile:
 what it lists is this machine's. For another machine in a multi-machine
 profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
 falling back to the profile's default tool when an older service does not serve
-that route or the remote machine runs an older Agent Backbone. Add agent excludes `"shell"` and offers installed runtimes marked
-`setup_supported`, submitting `POST /api/agents/start`
-(`roster::profiles::setup::start`); first-agent setup offers installed runtimes
-among Claude Code, Codex and Antigravity. Catalogs keep authentication
-observations separate from executable availability and setup support.
+that route or the remote machine runs an older Agent Backbone. For both catalog
+sources, Add agent offers installed runtimes with `launch_supported` and excludes
+`shell`. When older catalogs omit that flag, only `claude`, `codex`, `opencode`,
+`antigravity` and `shell` default to true. An explicit false always wins.
+Add agent submits `POST /api/agents/start` (`roster::profiles::setup::start`).
+First-agent setup separately offers Claude Code, Codex and Antigravity.
+Catalogs keep authentication, executable availability, ordinary launch and
+first-agent setup support separate.
 Provider paths and unattended argument examples are discarded; these reads cannot
 launch runtimes or authorize an account operation. Discovery remains bounded and
 cancellable, and retained catalogs carry their full origin for deferred consumers.

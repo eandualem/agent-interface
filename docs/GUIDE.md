@@ -250,8 +250,10 @@ rows for Claude Code, Codex and Antigravity (showing login status with **Sign
 in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
 shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
 secrets, whose values are never shown back), **Machines**, and **Add agent**
-(which also supports **OpenCode** and online remote machines). Its **⋯** menu
-opens **Earlier agent setups** to inspect or clear unfinished starts.
+for local and online remote machines. **Add agent** lists installed tools that
+Agent Backbone can launch on the selected machine, including **OpenCode**
+even though it isn't a choice for the first orchestrator. The profile's **⋯**
+menu opens **Earlier agent setups** to inspect or clear unfinished starts.
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the

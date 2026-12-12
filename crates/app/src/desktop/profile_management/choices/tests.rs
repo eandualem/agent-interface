@@ -202,26 +202,46 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
 }
 
 #[test]
+fn add_agent_only_infers_launch_support_for_known_tools_with_no_flag() {
+    let mut wire = runtimes();
+    let mut row = wire["items"][0].clone();
+    row["id"] = json!("opencode");
+    row["launch_supported"] = json!(false);
+    let mut unknown = wire["items"][0].clone();
+    unknown["id"] = json!("unknown");
+    wire["items"] = json!([row, unknown, wire["items"][0]]);
+
+    let cat = catalog(&wire);
+    assert_eq!(first_choice(&cat, false).as_deref(), Some("codex"));
+    wire["items"][1]["launch_supported"] = json!(true);
+    assert_eq!(
+        first_choice(&catalog(&wire), false).as_deref(),
+        Some("unknown")
+    );
+}
+
+#[test]
 fn tool_eligibility_first_choice_and_antigravity_greeting_follow_rules() {
     let wire = json!({
         "schema_version": 1,
         "items": [
             {"id": "shell", "display_name": "Shell", "available": true, "setup_supported": true, "models": [], "efforts": [], "authentication": "authenticated"},
-            {"id": "opencode", "display_name": "OpenCode", "available": true, "setup_supported": true, "models": [], "efforts": [], "authentication": "not_authenticated"},
+            {"id": "opencode", "display_name": "OpenCode", "available": true, "setup_supported": false, "models": [], "efforts": [], "authentication": "not_authenticated"},
             {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true, "models": ["o3"], "efforts": [], "authentication": "not_authenticated"},
             {"id": "claude", "display_name": "Claude Code", "available": true, "setup_supported": true, "models": ["opus"], "efforts": [], "authentication": "authenticated"},
-            {"id": "antigravity", "display_name": "Antigravity", "available": true, "setup_supported": false, "models": [], "efforts": [], "authentication": "unknown"},
-            {"id": "claude_missing", "display_name": "Missing", "available": false, "setup_supported": true, "models": [], "efforts": [], "authentication": "unknown"}
+            {"id": "antigravity", "display_name": "Antigravity", "available": true, "launch_supported": true, "setup_supported": false, "models": [], "efforts": [], "authentication": "unknown"},
+            {"id": "missing", "display_name": "Missing", "available": false, "launch_supported": true, "setup_supported": true, "models": [], "efforts": [], "authentication": "unknown"}
         ]
     });
     let cat = catalog(&wire);
     let by_id = |id: &str| cat.items().iter().find(|r| r.id == id).unwrap();
 
-    // Setup (guide) accepts available SETUP_RUNTIMES; Add agent excludes shell and requires setup_supported.
+    // A legacy OpenCode row and an explicitly launchable Antigravity both
+    // belong in Add agent, even with setup_supported false.
     assert!(!eligible(by_id("shell"), false) && !eligible(by_id("shell"), true));
     assert!(eligible(by_id("opencode"), false) && !eligible(by_id("opencode"), true));
-    assert!(eligible(by_id("antigravity"), true) && !eligible(by_id("antigravity"), false));
-    assert!(!eligible(by_id("claude_missing"), false));
+    assert!(eligible(by_id("antigravity"), true) && eligible(by_id("antigravity"), false));
+    assert!(!eligible(by_id("missing"), false));
 
     // first_choice prefers an authenticated eligible tool, and switching tools clears model.
     assert_eq!(first_choice(&cat, true).as_deref(), Some("claude"));
@@ -511,10 +531,11 @@ fn setup_remote_machine_routes(server: &crate::desktop::tests::FakeBackbone, rem
             "machine_name": "build-box",
             "checked_at": "2026-11-27T16:00:00Z",
             "items": [{
-                "id": "codex",
-                "display_name": "Codex",
+                "id": "opencode",
+                "display_name": "OpenCode",
                 "available": true,
-                "setup_supported": true,
+                "setup_supported": false,
+                "launch_supported": true,
                 "models": ["o3"],
                 "efforts": [],
                 "authentication": "unknown"
@@ -551,9 +572,12 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     cx.refresh().unwrap();
     cx.run_until_parked();
 
-    form.read_with(cx, |view, _| {
+    form.update_in(cx, |view, _, cx| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
-        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.runtime.as_deref(), Some("opencode"));
+        // Arrow keys must not switch back to the local machine's Codex.
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("opencode"));
     });
 }
 

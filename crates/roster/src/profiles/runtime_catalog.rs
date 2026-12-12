@@ -33,6 +33,8 @@ pub struct Runtime {
     pub display_name: String,
     /// Whether the provider found its executable in the profile context.
     pub available: bool,
+    /// Whether this runtime supports ordinary launches through agents/start.
+    pub launch_supported: bool,
     /// Whether this runtime supports first-agent setup.
     pub setup_supported: bool,
     /// Suggested model identifiers, not permission to launch them.
@@ -66,6 +68,8 @@ impl Catalog {
             id: String,
             display_name: String,
             available: bool,
+            #[serde(default, deserialize_with = "super::present")]
+            launch_supported: Option<bool>,
             setup_supported: bool,
             models: Vec<String>,
             efforts: Vec<String>,
@@ -99,6 +103,12 @@ impl Catalog {
             .items
             .into_iter()
             .map(|item| Runtime {
+                // Older catalogs omit the flag. Only their five known runtimes
+                // support ordinary launch by default, independently of setup.
+                launch_supported: item.launch_supported.unwrap_or(matches!(
+                    item.id.as_str(),
+                    "claude" | "codex" | "opencode" | "antigravity" | "shell"
+                )),
                 id: item.id,
                 display_name: item.display_name,
                 available: item.available,
