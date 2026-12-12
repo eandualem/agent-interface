@@ -35,6 +35,7 @@ fn a_served_catalog_keeps_authentication_and_refuses_malformed_rows() {
     for (field, value) in [
         ("display_name", json!(" ")),
         ("display_name", json!("Co\ndex")),
+        ("launch_supported", json!(null)),
         ("models", json!(["gpt", "gpt"])),
         ("efforts", json!(["high", "high"])),
     ] {

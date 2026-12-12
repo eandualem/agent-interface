@@ -7,7 +7,7 @@ mod outcome;
 mod recovery;
 pub mod start;
 
-use super::{Error, Profile, valid_id};
+use super::{Error, Profile, present, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -291,15 +291,6 @@ pub fn unique_keys(bytes: &[u8]) -> bool {
     }
     let mut json = serde_json::Deserializer::from_slice(bytes);
     Unique::deserialize(&mut json).is_ok() && json.end().is_ok()
-}
-
-/// A field that may be left out, but when it is there is of its type: a
-/// string said as null is refused; a field that may be null says so in
-/// its type.
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    json: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(json).map(Some)
 }
 
 /// The most characters of setup's message the app keeps.
