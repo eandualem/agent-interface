@@ -68,8 +68,8 @@ pub(super) struct GitHub {
     /// Why the sign-in couldn't be started or followed; the App's
     /// changes keep theirs in `note`.
     pub(super) sign_in_note: Option<String>,
-    /// Bumped on leaving the tab: a refusal answering an earlier visit asks
-    /// no confirm.
+    /// Bumped on leaving the tab: a replace refusal answering an earlier
+    /// visit asks no confirm.
     visit: u64,
 }
 
@@ -246,7 +246,9 @@ impl GitHub {
                     }
                     view.show_setup(setup);
                 }
-                Err(_) if view.visit != visit => {}
+                Err(Failure::Refused(refusal))
+                    if view.visit != visit
+                        && refusal.reason.as_deref() == Some("credential_exists") => {}
                 Err(failure) => view.setup_refused(failure, Some(source)),
             },
             cx,
@@ -298,7 +300,9 @@ impl GitHub {
             move |connection| connection.start_github_sign_in(replace, &[]),
             move |view, result, cx| match result {
                 Ok(sign_in) => view.sign_in = Some(sign_in),
-                Err(_) if view.visit != visit => {}
+                Err(Failure::Refused(refusal))
+                    if view.visit != visit
+                        && refusal.reason.as_deref() == Some("credential_exists") => {}
                 Err(Failure::Refused(refusal)) => match refusal.reason.as_deref() {
                     Some("credential_exists") => view.replacing_token = true,
                     // The pending one is read, and shown.
@@ -344,6 +348,10 @@ impl GitHub {
         self.replacing = None;
         self.replacing_token = false;
         self.visit += 1;
+        // Nothing shown before is acted on again: the next read draws the
+        // tab afresh, and one already under way is not shown.
+        self.read = None;
+        self.writes += 1;
         if self
             .sign_in
             .as_ref()
