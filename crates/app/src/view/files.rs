@@ -1,0 +1,261 @@
+//! Terminal file input. The live terminal identifies the destination. The
+//! background worker never chooses another pane or follows a new connection.
+
+use super::{Input, PaneId, TerminalView, clipboard};
+use agent_interface_roster::profiles::{AddError, Connection, Error, files::LIMIT};
+use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths};
+use std::{io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc};
+
+pub(super) type Destination = Box<dyn Fn(&App) -> Route>;
+
+pub(crate) enum Route {
+    Local,
+    Unavailable,
+    Upload {
+        connection: Arc<Connection>,
+        agent: String,
+        registration: String,
+        mode: Option<agent_interface_roster::profiles::access::Mode>,
+        machine: Option<String>,
+    },
+}
+
+impl Route {
+    fn same_upload(&self, other: &Self) -> bool {
+        matches!((self, other), (
+            Self::Upload {connection: a, agent, registration, machine, mode},
+            Self::Upload {connection: b, agent: name, registration: id, machine: host, mode: current}
+        ) if a.connection_key() == b.connection_key() && agent == name && registration == id && machine == host && mode == current)
+    }
+}
+
+enum Source {
+    Path(PathBuf),
+    Image(Vec<u8>),
+}
+
+const LARGE: &str = "The file exceeds 32 MiB.";
+
+impl Source {
+    fn name(&self) -> &str {
+        match self {
+            Self::Path(path) => path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unnamed file"),
+            Self::Image(bytes) => match image::guess_format(bytes) {
+                Ok(image::ImageFormat::Jpeg) => "Clipboard.jpg",
+                Ok(image::ImageFormat::Tiff) => "Clipboard.tiff",
+                Ok(image::ImageFormat::Gif) => "Clipboard.gif",
+                Ok(image::ImageFormat::WebP) => "Clipboard.webp",
+                Ok(image::ImageFormat::Png) => "Clipboard.png",
+                _ => "Clipboard image",
+            },
+        }
+    }
+
+    fn read(self) -> Result<Vec<u8>, String> {
+        let bytes = match self {
+            Self::Image(bytes) => bytes,
+            Self::Path(path) => {
+                if path.file_name().and_then(|s| s.to_str()).is_none() {
+                    return Err("The file name is not valid UTF-8.".into());
+                }
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() {
+                    return Err("Choose a regular file.".into());
+                }
+                if meta.len() > LIMIT as u64 {
+                    return Err(LARGE.into());
+                }
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                file.take(LIMIT as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                bytes
+            }
+        };
+        if bytes.len() > LIMIT {
+            return Err(LARGE.into());
+        }
+        Ok(bytes)
+    }
+}
+
+fn media_type(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("txt") => "text/plain",
+        Some("md") => "text/markdown",
+        Some("csv") => "text/csv",
+        Some("wav") => "audio/wav",
+        Some(ext) => image::ImageFormat::from_extension(ext)
+            .map_or("application/octet-stream", |format| format.to_mime_type()),
+        _ => "application/octet-stream",
+    }
+}
+
+fn refusal(error: AddError) -> String {
+    match error {
+        AddError::Refused(reason) => reason,
+        AddError::Connection(Error::Refused(status)) => {
+            format!("Agent Backbone refused the file (HTTP {status}).")
+        }
+        AddError::Connection(Error::Invalid) => {
+            "Agent Backbone returned an invalid file path or size.".into()
+        }
+        _ => "Agent Backbone could not confirm the transfer.".into(),
+    }
+}
+
+impl TerminalView {
+    pub(crate) fn route_files(&mut self, route: impl Fn(&App) -> Route + 'static) {
+        self.file_route = Some(Box::new(route));
+    }
+
+    fn destination(&self, cx: &App) -> Route {
+        self.file_route
+            .as_ref()
+            .map_or(Route::Local, |route| route(cx))
+    }
+
+    pub(super) fn paste_clipboard(
+        &mut self,
+        pane: PaneId,
+        item: ClipboardItem,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(paths) = clipboard::copied_paths(&item) {
+            self.receive_paths(pane, paths, cx);
+            return;
+        }
+        if let Some(text) = item.text() {
+            self.send_input(pane, Input::Paste(text), cx);
+        } else if let Some(bytes) = item.entries.into_iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image.bytes),
+            _ => None,
+        }) {
+            let route = self.destination(cx);
+            if !matches!(route, Route::Local) {
+                self.transfer(pane, route, vec![Source::Image(bytes)], cx);
+            }
+        }
+    }
+
+    pub(super) fn receive_paths(
+        &mut self,
+        pane: PaneId,
+        paths: &ExternalPaths,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if paths.0.is_empty() || self.panes().read_only() {
+            return false;
+        }
+        match self.destination(cx) {
+            Route::Local => clipboard::paths(paths)
+                .is_some_and(|text| self.send_input(pane, Input::Paste(text), cx)),
+            route => self.transfer(
+                pane,
+                route,
+                paths.0.iter().cloned().map(Source::Path).collect(),
+                cx,
+            ),
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        pane: PaneId,
+        route: Route,
+        files: Vec<Source>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panes().read_only() || self.ended() {
+            return false;
+        }
+        let Route::Upload {
+            ref connection,
+            ref agent,
+            ..
+        } = route
+        else {
+            self.input_rejection = Some(
+                "File not sent. Check the agent’s profile and machine, then try again.".into(),
+            );
+            cx.notify();
+            return false;
+        };
+        if self.transferring {
+            self.input_rejection =
+                Some("A file transfer is already in progress. Try again when it finishes.".into());
+            cx.notify();
+            return false;
+        }
+        self.transferring = true;
+        self.input_rejection = None;
+        let (connection, agent) = (connection.clone(), agent.clone());
+        let backend = Arc::downgrade(self.panes.as_ref().unwrap());
+        let work = cx.background_executor().spawn(async move {
+            let live = || backend.upgrade().is_some_and(|b| !b.closed());
+            let mut paths = ExternalPaths(Default::default());
+            let mut errors = Vec::new();
+            for file in files {
+                if !live() {
+                    break;
+                }
+                let name = file.name().to_owned();
+                let answer = file.read().and_then(|bytes| {
+                    let mime = media_type(&name);
+                    connection
+                        .drop_file(
+                            &agent,
+                            &name,
+                            bytes,
+                            mime,
+                            &uuid::Uuid::now_v7().simple().to_string(),
+                            live,
+                        )
+                        .map_err(refusal)
+                });
+                match answer {
+                    Ok(path) => paths.0.push(path.into()),
+                    Err(reason) => errors.push(format!("{name}: {reason}")),
+                }
+            }
+            (paths, errors)
+        });
+        cx.spawn(async move |this, cx| {
+            let (paths, mut errors) = work.await;
+            let _ = this.update(cx, |view, cx| {
+                view.transferring = false;
+                view.take_update();
+                if view.ended()
+                    || !view.grid.borrow().screens.contains_key(&pane)
+                    || !route.same_upload(&view.destination(cx))
+                {
+                    errors.push("The agent or pane changed. No paths were pasted.".into());
+                } else if let Some(text) = clipboard::paths(&paths)
+                    && !view.send_input(pane, Input::Paste(text), cx)
+                    && let Some(error) = view.input_rejection.take()
+                {
+                    errors.push(error);
+                }
+                view.input_rejection = (!errors.is_empty()).then(|| errors.join(" · "));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+}

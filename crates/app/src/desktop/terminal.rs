@@ -846,6 +846,77 @@ impl LiveTerminal {
         }
     }
 
+    /// Resolve against the current roster on the gesture and on completion.
+    /// A reconnect creates a new view, even when the agent name stays the same.
+    fn bind_files(&self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        use crate::view::files::Route;
+        use agent_interface_roster::profiles::access::Mode;
+        let (Some(connection), Some(attachment)) =
+            (&self.target.connection, &self.target.leaf.attachment)
+        else {
+            return;
+        };
+        if self.target.is_sign_in() || self.target.is_run_view() {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let view_id = view.entity_id();
+        let connection = Arc::new(connection.clone());
+        let name = attachment.session.clone();
+        let remote = attachment.remote_profile.is_some();
+        view.update(cx, |view, _| {
+            view.route_files(move |cx| {
+                let Some(owner) = owner.upgrade() else {
+                    return Route::Unavailable;
+                };
+                let terminal = owner.read(cx);
+                if terminal
+                    .view
+                    .as_ref()
+                    .is_none_or(|v| v.entity_id() != view_id)
+                {
+                    return Route::Unavailable;
+                }
+                let Some(roster) = &terminal.roster else {
+                    return Route::Unavailable;
+                };
+                if !remote && roster.absent(&name) {
+                    return Route::Local;
+                }
+                if roster.registered(&name) != Some(true)
+                    || roster
+                        .observed_at()
+                        .is_none_or(|at| at.elapsed() >= super::agent_status::TOLERANCE)
+                {
+                    return Route::Unavailable;
+                }
+                let machine = roster.machine(&name);
+                let mode = roster.get(&name).mode;
+                let elsewhere = machine
+                    .as_ref()
+                    .is_some_and(|m| m.is_remote(connection.identity()));
+                if !remote && !elsewhere && mode != Some(Mode::Sandboxed) {
+                    return if machine.is_some() && mode == Some(Mode::Unsandboxed) {
+                        Route::Local
+                    } else {
+                        Route::Unavailable
+                    };
+                }
+                let Some(registration) = roster.registration_id(&name).filter(|id| !id.is_empty())
+                else {
+                    return Route::Unavailable;
+                };
+                Route::Upload {
+                    connection: connection.clone(),
+                    agent: name.clone(),
+                    registration,
+                    mode,
+                    machine: machine.map(|m| m.id),
+                }
+            })
+        });
+    }
+
     fn start_remote(&mut self, reconnect: bool, cx: &mut Context<Self>) {
         use crate::view::remote::{PANE, Remote, layout};
         self.closed = None;
@@ -935,6 +1006,7 @@ impl LiveTerminal {
                             cx.emit(crate::view::Focus)
                         })
                         .detach();
+                        terminal.bind_files(&view, cx);
                         terminal.view = Some(view);
                         terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
@@ -1106,6 +1178,7 @@ impl LiveTerminal {
                             cx.emit(crate::view::Focus);
                         })
                         .detach();
+                        terminal.bind_files(&view, cx);
                         terminal.view = Some(view);
                         terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);

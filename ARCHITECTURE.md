@@ -934,6 +934,26 @@ explicit RGB output.
 
 File pastes and drops share the terminal's bounded input queue. Copied file paths
 take precedence over Finder display names and are quoted for terminal input.
+For an attached agent, the terminal reads the bound profile’s
+`GET /api/agents` roster at the gesture. A sandboxed agent or one on another
+machine gets an owner-only `POST /api/agents/{name}/files?name=FILENAME`
+through the verified profile socket. A worker reads one regular file at a
+time, limits each to 32 MiB, and sends raw bytes with their media type and
+a percent-encoded basename. Clipboard image data uses the same path without
+a temporary file. A lost reply, 503 or 504 gets one retry with identical bytes
+and the same per-file UUIDv7. Other refusals stay in the terminal notice.
+
+The service owns placement and launch lifetime. It exposes no launch ID on
+this request. The client checks the original terminal view, pane, profile
+connection, registration, mode and machine before queuing the quoted paths from
+validated 201 replies. It never redirects a result to the new focus or
+falls back to a local path on failure. Watch-only views cannot upload.
+Ordinary shells and local unsandboxed agents retain local paths.
+An agent needs a recent roster observation. A local path requires a known
+local placement and unsandboxed mode. An upload requires the registration
+ID and either a sandboxed agent or a remote destination. An unavailable
+roster or a missing required field stops the transfer.
+
 The macOS adapter accepts file URLs and raw PNG, TIFF and JPEG drags. Raw images
 are checked against those formats before constructing a decoder and staged as
 PNG in a private temporary directory. Image file URLs from any folder are also

@@ -414,3 +414,5 @@ fn connection_remove_agent_stops_then_deletes_and_treats_404_stop_as_removed() {
         "post /api/agents/coder/stop?expected_registration_id={reg} "
     )));
 }
+
+mod files;
