@@ -330,6 +330,10 @@ impl GitHub {
     pub(super) fn leave(&mut self) {
         self.note = None;
         self.sign_in_note = None;
+        // A confirm is answered from what is shown now: shown again
+        // after other reads were missed, it may name what changed.
+        self.replacing = None;
+        self.replacing_token = false;
         if self
             .sign_in
             .as_ref()
@@ -894,7 +898,7 @@ impl GitHub {
             ),
             SetupState::ChoosingInstallation => (
                 "3 of 3 · Confirm",
-                "Review what the App reaches and what changes for each agent, then confirm.".into(),
+                format!("Review what {bot} reaches and what changes for each agent, then confirm."),
             ),
             _ => (
                 "3 of 3 · Verify",
