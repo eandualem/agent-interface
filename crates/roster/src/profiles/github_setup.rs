@@ -127,7 +127,7 @@ pub struct Installation {
     #[serde(default, deserialize_with = "crate::lenient")]
     pub repository_count: Option<u64>,
     /// Some of them, as `owner/name`.
-    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    #[serde(default, deserialize_with = "repositories")]
     pub repositories: Vec<String>,
     /// `repositories` lists fewer than it covers.
     #[serde(default, deserialize_with = "flag")]
@@ -177,10 +177,10 @@ pub struct Affected {
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub after: Option<Acting>,
     /// Granted here but no installation covers them: known gaps.
-    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    #[serde(default, deserialize_with = "repositories")]
     pub uncovered_repositories: Vec<String>,
     /// Couldn't be checked; neither a loss nor a grant.
-    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    #[serde(default, deserialize_with = "repositories")]
     pub unknown_repositories: Vec<String>,
 }
 
@@ -584,13 +584,13 @@ pub fn github_page(url: &str) -> bool {
 
 impl Connection {
     /// The App setup attempt; none before the first. Runs on an I/O worker.
-    pub fn bot_setup(&self) -> Result<Option<Setup>, Error> {
+    pub fn bot_setup(&self) -> Result<Option<Setup>, Failure> {
         let response = self.response(SETUP, None, RESPONSE_LIMIT)?;
         if response.status == 404 {
             return Ok(None);
         }
-        successful(&response)?;
-        decode(&response.body).map(Some)
+        refusal(&response)?;
+        Ok(decode(&response.body).map(Some)?)
     }
 
     /// Start an App setup attempt, or verify the configured App again.
@@ -668,13 +668,13 @@ impl Connection {
     }
 
     /// The sign-in `id` as it is now. Runs on an I/O worker.
-    pub fn github_sign_in(&self, id: &str) -> Result<SignIn, Error> {
+    pub fn github_sign_in(&self, id: &str) -> Result<SignIn, Failure> {
         if !is_uuid(id) {
-            return Err(Error::Invalid);
+            return Err(Error::Invalid.into());
         }
         let response = self.response(&format!("{SIGN_IN}/{}", encode(id)), None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        decode(&response.body)
+        refusal(&response)?;
+        Ok(decode(&response.body)?)
     }
 
     fn setup_change(
@@ -741,6 +741,17 @@ where
         .unwrap_or_default()
         .into_iter()
         .filter_map(|item| crate::object(item.get()))
+        .collect())
+}
+
+/// For `deserialize_with`: every string in a list of repositories, which
+/// the response's own size bounds; anything else is left out.
+fn repositories<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let raw = <Box<RawValue> as Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_str::<Vec<&RawValue>>(raw.get())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| serde_json::from_str(entry.get()).ok())
         .collect())
 }
 

@@ -93,6 +93,11 @@ fn every_attempt_fixture_reads_with_its_state() {
     );
     assert_eq!(builder.uncovered_repositories, ["example-org/archive"]);
     assert_eq!(builder.unknown_repositories, ["example-org/tools"]);
+    // A long list of gaps is kept whole: a preview missing some would hide a loss.
+    let gaps: Vec<String> = (0..40).map(|n| format!("example-org/r{n}")).collect();
+    let many: Affected =
+        serde_json::from_value(serde_json::json!({ "uncovered_repositories": gaps })).unwrap();
+    assert_eq!(many.uncovered_repositories, gaps);
     let installation = &choosing.installations[0];
     assert_eq!(installation.reference, "install-1");
     assert!(!installation.selected);
@@ -267,6 +272,7 @@ fn refusals_carry_what_to_do_next() {
         (422, json(fixture!("github-bot-setup-invalid-field"))),
         (409, json(fixture!("github-bot-setup-credential-exists"))),
         (409, json(fixture!("github-bot-setup-preview-changed"))),
+        (403, json(fixture!("github-bot-setup-home-only"))),
     ]);
     let start = Start {
         source: Source::Existing,
@@ -305,6 +311,11 @@ fn refusals_carry_what_to_do_next() {
     let moved = refused(connection.confirm_installation(ID, "install-1", 1));
     assert_eq!(moved.reason.as_deref(), Some("preview_changed"));
     assert_eq!(moved.current.unwrap().preview.unwrap().revision, 2);
+    // Reading the attempt on a member machine says where to go instead.
+    match connection.bot_setup() {
+        Err(Failure::Refused(refusal)) => assert!(refusal.home_machine.is_some()),
+        other => panic!("{other:?}"),
+    }
     // An existing App's request leaves the write switches out.
     let requests = server.join().unwrap();
     let body: Json = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();

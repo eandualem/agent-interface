@@ -2,7 +2,7 @@
 //! Its state and work, its connections, the skills it loads and why each
 //! reaches it, what it receives at its next start, and its usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agent_interface_core::AgentSection;
 use agent_interface_roster::{
@@ -591,6 +591,8 @@ pub(super) struct RunActions<'a, V> {
     /// Takes a step in asking an active run to stop.
     pub stop: fn(&mut V, StopStep, &mut Context<V>),
     pub stopping: &'a RunStop,
+    /// Runs already asked to stop from here.
+    pub sent: &'a HashSet<String>,
 }
 
 /// `state` is the agent's state as the pane's header shows it: the card's
@@ -1004,7 +1006,8 @@ fn background<V: 'static>(
                 )
             })
             .when_some(row.stoppable, |el, id| {
-                el.children(stop_control(id, actions.stopping, actions.stop, cx))
+                let sent = actions.sent.contains(&id);
+                el.children(stop_control(id, sent, actions.stopping, actions.stop, cx))
             }),
         );
     }
@@ -1015,6 +1018,7 @@ fn background<V: 'static>(
 /// sent.
 fn stop_control<V: 'static>(
     id: String,
+    sent: bool,
     stopping: &RunStop,
     stop: fn(&mut V, StopStep, &mut Context<V>),
     cx: &mut Context<V>,
@@ -1031,17 +1035,20 @@ fn stop_control<V: 'static>(
             link("Stop run", StopStep::Confirm).text_color(c.attention_text),
             link("Keep", |_| StopStep::Keep),
         ],
-        RunStop::Asking(run) if *run == id => vec![
-            ui::text(
-                div().id(SharedString::from(format!("run-stopping-{id}"))),
-                &tokens().text.status,
-            )
-            .flex_shrink_0()
-            .text_color(c.muted)
-            .child("Stopping…"),
-        ],
+        RunStop::Asking(run) if *run == id => vec![stopping_word(&id)],
+        _ if sent => vec![stopping_word(&id)],
         _ => vec![link("Stop", StopStep::Ask)],
     }
+}
+
+fn stopping_word(id: &str) -> gpui::Stateful<Div> {
+    ui::text(
+        div().id(SharedString::from(format!("run-stopping-{id}"))),
+        &tokens().text.status,
+    )
+    .flex_shrink_0()
+    .text_color(colors().muted)
+    .child("Stopping…")
 }
 
 fn messages(label: &str, note: &'static str, messages: &[&Received]) -> gpui::Div {
