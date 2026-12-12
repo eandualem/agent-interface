@@ -18,7 +18,7 @@ impl Render for Browser {
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
-        self.sync_peer_panel(cx);
+        self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
@@ -1119,7 +1119,7 @@ impl Render for Browser {
         };
         let content = self.content(window, cx);
         let content = self.beside_profile_flow(content, cx);
-        let status = self.status_bar(cx);
+        let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();

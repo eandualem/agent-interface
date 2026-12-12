@@ -61,7 +61,7 @@ enum Action {
 }
 
 impl Browser {
-    pub(super) fn sync_peer_panel(&mut self, cx: &App) {
+    pub(super) fn sync_peer_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .peer_menu
             .as_ref()
@@ -75,7 +75,7 @@ impl Browser {
                 .current(self, cx)
                 .is_some_and(|row| row.renamable)
         }) {
-            self.peer_edit = None;
+            self.finish_peer_name(window, cx);
         }
     }
 
@@ -431,9 +431,6 @@ impl Browser {
                 let Err(reason) = result else {
                     return b.finish_peer_name(window, cx);
                 };
-                if !field.read(cx).focus.is_focused(window) {
-                    return b.finish_peer_name(window, cx);
-                }
                 edit.error = Some(reason);
                 edit.saving = false;
                 field.update(cx, |f, _| f.set_read_only(false));
@@ -536,7 +533,12 @@ mod tests {
             })
             .unwrap();
         vcx.refresh().unwrap();
-        vcx.simulate_keystrokes("enter");
+        window
+            .update(&mut vcx, |b, w, cx| {
+                b.save_peer_name(w, cx);
+                w.blur(cx);
+            })
+            .unwrap();
         wait_until(&mut vcx, window, |b, cx| {
             b.peer_edit
                 .as_ref()
@@ -549,6 +551,14 @@ mod tests {
         );
         overview["connections"][0]["local_name"] = json!("Harbor");
         service.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+        window
+            .update(&mut vcx, |b, w, cx| {
+                w.focus(
+                    &b.peer_edit.as_ref().unwrap().field.read(cx).focus.clone(),
+                    cx,
+                )
+            })
+            .unwrap();
         vcx.simulate_keystrokes("enter");
         wait_until(&mut vcx, window, |b, cx| {
             b.peer_edit.is_none()

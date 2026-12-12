@@ -784,9 +784,9 @@ impl Pane {
         let inbox = self.live.inbox.read(cx);
         // A new pane gets its first stream update after this draw. Check
         // the shared inbox directly without replacing a pending operation.
+        // A previous history error can block submission, not this question.
         if self.live.sending
             || self.live.retry.is_some()
-            || self.live.status.is_some()
             || inbox.error.is_some()
             || !inbox.summary.as_ref().is_some_and(|s| {
                 s.overview

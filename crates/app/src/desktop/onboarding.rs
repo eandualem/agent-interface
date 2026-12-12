@@ -896,8 +896,7 @@ impl Onboarding {
                                 Some(note(reason.clone().into(), true))
                             }
                             None => Some(note(
-                                "Finish the installer that opens. This screen moves on by itself."
-                                    .into(),
+                                "If you’ve already installed it, choose Check again.".into(),
                                 false,
                             )),
                             _ => None,
@@ -1292,7 +1291,7 @@ pub(super) fn interface_size() -> gpui::Div {
                     })
             })
     };
-    corner(false).child("Interface size").child(
+    corner(false).occlude().child("Interface size").child(
         div()
             .flex()
             .items_center()
