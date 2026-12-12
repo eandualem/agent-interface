@@ -337,21 +337,13 @@ impl GitHub {
         self.reading
     }
 
-    /// Leaving the tab, or the pane being hidden, ends a visit: it forgets
-    /// a finished sign-in, since the token may be replaced elsewhere, such as
-    /// in Settings, before it is shown again, and any confirm.
+    /// Entering or leaving the tab ends a visit: as `stale`, and it also
+    /// forgets the notes and a finished sign-in, since the token may be
+    /// replaced elsewhere, such as in Settings, before it is shown again.
     pub(super) fn leave(&mut self) {
+        self.stale();
         self.note = None;
         self.sign_in_note = None;
-        // A confirm is answered from what is shown now: shown again
-        // after other reads were missed, it may name what changed.
-        self.replacing = None;
-        self.replacing_token = None;
-        self.visit += 1;
-        // Nothing shown before is acted on again: the next read draws the
-        // tab afresh, and one already under way is not shown.
-        self.read = None;
-        self.writes += 1;
         if self
             .sign_in
             .as_ref()
@@ -359,6 +351,19 @@ impl GitHub {
         {
             self.sign_in = None;
         }
+    }
+
+    /// Reads made while the tab was not shown may be out of date: confirms
+    /// are dropped, the next read draws the tab afresh and one already under
+    /// way is not shown. A sign-in and its outcome stay.
+    pub(super) fn stale(&mut self) {
+        // A confirm is answered from what is shown now: shown again after
+        // other reads were missed, it may name what changed.
+        self.replacing = None;
+        self.replacing_token = None;
+        self.visit += 1;
+        self.read = None;
+        self.writes += 1;
     }
 
     /// The setup attempt shown, if any.

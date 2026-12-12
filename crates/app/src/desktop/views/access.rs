@@ -641,8 +641,8 @@ impl Pane {
         if !self.visible.get() {
             return;
         }
-        // Shown again after being hidden: a new visit to the GitHub tab.
-        self.github.update(cx, |github, _| github.leave());
+        // Shown again after being hidden: what was read before is read again.
+        self.github.update(cx, |github, _| github.stale());
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -2359,6 +2359,7 @@ impl Render for Pane {
                 .flex()
                 .flex_col()
                 .child(self.header("Access", cx))
+                .children(self.notice_band(cx))
                 .child(self.github.clone()),
         };
         div()
