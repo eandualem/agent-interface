@@ -83,7 +83,7 @@ fn visible_empty(model: &Layout) -> Option<&str> {
         .map(|leaf| leaf.id.as_str())
 }
 
-/// Where a sidebar, Jump or chooser action opens Connections or Access.
+/// Where a sidebar, Jump or chooser action opens Connections.
 #[derive(Debug, PartialEq, Eq)]
 enum Place {
     /// The workspace's pane of the view, by tab and pane.
@@ -98,9 +98,7 @@ enum Place {
 
 /// Choose where the view `kind` opens: the workspace's pane of it, else
 /// the chooser's pane, else (unless `new_tab`) a visible empty pane, else
-/// beside the focused pane; Access, a wide board too narrow beside a pane
-/// for its list and an agent's card, gets a new tab instead. A running
-/// terminal is never replaced.
+/// beside the focused pane. A running terminal is never replaced.
 fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
     let space = model.workspace()?;
     if let Some((tab, leaf)) = existing_pane(space, kind) {
@@ -114,7 +112,6 @@ fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -
     }
     Some(match visible_empty(model) {
         Some(leaf) => Place::Here(leaf.to_owned()),
-        None if kind == ViewKind::Access => Place::NewTab,
         None => Place::Beside,
     })
 }
@@ -330,16 +327,6 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         self.open_profile_view(ViewKind::Connections, target, chooser, new_tab, window, cx)
-    }
-
-    /// Open Access where [`place`] says, as Jump does.
-    pub(super) fn open_access(
-        &mut self,
-        target: &creation_origin::Target,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.open_profile_view(ViewKind::Access, Some(target), None, false, window, cx)
     }
 
     /// Open the profile's view `kind` where [`place`] says.

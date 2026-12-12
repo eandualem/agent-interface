@@ -159,84 +159,6 @@ pub fn tag(label: impl Into<SharedString>, tone: Tone) -> Div {
     .child(label.into())
 }
 
-/// A tag's card: the tag and how many agents carry it on the left, and
-/// labelled lines of what it brings on the right. `lines` pairs a label with
-/// mono names; an empty list shows a dash.
-pub fn tag_card(
-    id: impl Into<SharedString>,
-    tag_pill: Div,
-    carried: impl Into<SharedString>,
-    lines: &[(&'static str, Vec<String>)],
-    special: bool,
-) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let mut right = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s6));
-    for (label, names) in lines {
-        right = right.child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(t.space.s8))
-                .child(
-                    text(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(t.size.view_choice + t.space.s6))
-                            .text_color(c.muted),
-                        &t.text.label,
-                    )
-                    .child(*label),
-                )
-                .child(
-                    text(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(t.space.s10))
-                            .gap_y(px(t.space.s4))
-                            .font_family(t.font.mono.clone())
-                            .text_color(if names.is_empty() { c.muted } else { c.text_2 }),
-                        &t.text.meta,
-                    )
-                    .when(names.is_empty(), |el| el.child("—"))
-                    .children(names.iter().map(|name| div().child(name.clone()))),
-                ),
-        );
-    }
-    div()
-        .id(id.into())
-        .flex()
-        .flex_shrink_0()
-        .gap(px(t.space.s14))
-        .px(px(t.space.s12))
-        .py(px(t.space.s10 + 1.0))
-        .rounded(px(t.radius.slot))
-        .border(px(t.size.hairline))
-        .border_color(c.line_strong)
-        .when(special, |el| el.bg(c.panel))
-        .cursor_pointer()
-        .hover(|el| el.bg(colors().hover))
-        .child(
-            div()
-                .flex_shrink_0()
-                .w(px(t.size.tag_card_label))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(t.space.s4))
-                .child(tag_pill)
-                .child(text(div().text_color(c.muted), &t.text.meta).child(carried.into())),
-        )
-        .child(right)
-}
-
 // ---------------------------------------------------------------- grouped lists
 //
 // How a view lays out a list people browse: a padded page, major sections
@@ -961,36 +883,6 @@ pub fn agent_tile(name: &str, size: f32) -> Div {
             .map(|ch| ch.to_uppercase().to_string())
             .unwrap_or_default(),
     )
-}
-
-/// A view's bottom row with a note on the left and another, in mono, on the
-/// right, such as the command that shows the same thing.
-pub fn note_footer(note: impl Into<SharedString>, aside: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s12))
-            .h(px(t.size.view_footer))
-            .px(px(t.space.s14))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
-            .text_color(c.muted)
-            .overflow_hidden()
-            .whitespace_nowrap(),
-        &t.text.meta,
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(note.into()),
-    )
-    .child(text(div().font_family(t.font.mono.clone()), &t.text.key).child(aside.into()))
 }
 
 /// The room at a chooser row's end for the button that looks inside a

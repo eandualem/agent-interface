@@ -739,9 +739,8 @@ for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
 agents list puts the agents the workspace's live roster shows running first,
-so none of them is folded away. Jump opens it in the
-workspace's Access pane, a visible empty pane, or a new tab; unlike Connections
-it never splits beside a pane. Each Unix request owns a short-lived runtime and
+so none of them is folded away. Jump opens it as the status row's Access quick
+view; it never opens in a pane. Each Unix request owns a short-lived runtime and
 connection so timeouts cancel all associated work; long-lived SSE streams use
 cooperative cancellation (`StreamCancel`) instead of periodic idle polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
@@ -753,7 +752,7 @@ retained across hide/reveal while its metadata-only history check resumes
 polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
-reads nothing until it shows. A Reports pane's source also pauses while Sheets,
+reads nothing until it shows. A Reports view's source also pauses while Sheets,
 Plans or Interactions draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
@@ -1035,15 +1034,13 @@ one, leaves the catalog listed with the base brief shown once one can be; the
 base and setup texts kept stay within the view's limits. A source without a
 file is keyed by its name if it is a policy, as the catalog keys it, and by
 its name in braces otherwise, so a policy named `base` never stands for the base
-brief nor one named like an amendment for that amendment. Tags holds a
-policy's name once per tag that gives it, within the same limits. A base or setup
+brief nor one named like an amendment for that amendment. A base or setup
 brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
 placeholder (policies follow a frame without one), and the reader draws the
 frame's own words with that place marked instead of the placeholder. An agent's own
 Policies section groups its sources by `kind` and by the widest scope that
 gives each, with the sizes the service reports; a source of a kind this version
-does not know is listed apart with its scope words as written. Tags reads the same scopes for
-what `all` and each tag bring. Policy metadata shares immutable
+does not know is listed apart with its scope words as written. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
@@ -1057,21 +1054,27 @@ one is not known. It follows the `before_id` cursor for up to four pages of
 when the pane closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
-Quick views (`quick.rs`) are Decisions, Responses, Notes, Access, Usage,
-Activity and Team, opened from the status row as one panel lifted over the panes. Which of
+Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
+Interactions, Usage, Team, Access, Skills and Policies, opened from the status
+row as one panel lifted over the panes; apart from Notes, these views open
+nowhere else (`Layout::show_view` refuses them in a pane). Which of
 them the row shows, in what order, and whether it shows the presence, the
 Agents switch and Saved is `[status_row]` in `settings.toml` (`order`, then
 `off`); a view the file does not name shows after those it does, so a new
 view appears without a migration. Each but Notes (below) is an
-ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
-which trims its header and footers; it is never saved in the layout. Opened
+ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
+it is never saved in the layout. Opened
 views are kept per profile connection, so reopening one keeps its place, and
 are dropped when the shown workspace's profile changes; Access is dropped
 whenever it is hidden, so its browser stream ends. The panel is not modal:
 its layer takes no presses, so the panes and sidebar beside it stay usable,
 and it stays open across workspace and tab changes until its own close, its
-status-row item or Escape closes it, or the profile changes. Its pop-out
-opens the same view in a pane. It has the keys (`QuickViews::keyed`) when it
+status-row item or Escape closes it, or the profile changes. Switched off in
+Settings, it closes if it was in the row when it opened (`QuickViews::listed`);
+one a link or decision opened while switched off stays. A link chosen in it
+opens an answer in Responses and a plan node in Plans, each a quick view, and
+a document or sheet in a pane (the selected one when empty, else a new one
+beside it); Decide always opens Decisions. It has the keys (`QuickViews::keyed`) when it
 opens or is pressed, and lets them go, staying open, to a press beside it
 (a window capture listener outside the panel's drawn bounds and the status
 row), to a control under or beside it that takes them, or to a command,
@@ -1196,18 +1199,23 @@ A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A
 saved section the Agent view no longer has (`permissions`) opens on the
-Overview, and a saved pane of the retired local Artifacts view opens as an
-empty pane offering the chooser. A Workspace pane records the feed it shows
-(`view_feed`: `responses`, `plans`, `documents`, `sheets` or `interactions`;
-absent for Waiting on You) and reopens on it. A window saves each switch made
+Overview. A saved pane of the retired local Artifacts or Tags view, or of a
+view that no longer opens in a pane (`View::opens_in_pane` allows only an
+Agent card, Connections, and a Workspace view on `documents` or `sheets`; Team,
+Usage, Activity, Skills, Policies, Access and the other Workspace feeds are
+quick views of the status row alone), opens as an empty pane offering the
+chooser, with no schema version change. A Workspace pane records the feed it
+shows (`view_feed`: `documents` or `sheets`) and reopens on it; `set_feeds`
+writes no other feed. A window saves each switch made
 in it, and only those, so a switch in another window is kept. A switch stays
 unsaved until a save holding it lands: one made while another save runs, or
 whose save met another window's edit, is saved after the next save lands, and
 Discard drops it. Neither a saved feed nor a
 feed refreshed from another window moves the keyboard. Pane
-identity ignores the feed, so a pending save never rebuilds the pane. A feed
-this version does not know, or a feed on another kind of view, opens on
-Waiting on You rather than failing; earlier versions ignore the key.
+identity ignores the feed, so a pending save never rebuilds the pane. A
+Workspace pane saved with a feed this version does not know, or none, opens as
+an empty pane rather than failing; a feed on another kind of view is ignored,
+and earlier versions ignore the key.
 
 Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
@@ -1247,8 +1255,8 @@ naming `report` or `plan`); such a link, like any link in a message that
 opens nothing, shows as a plain label rather than a control, its relation read
 as "From a progress report". A record target of kind
 `report` whose own kind is `response` still opens that answer. Waiting on You
-is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
-it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
+is a section of the Reports view, not a feed (`ReportQuery::Waiting`): the
+Decisions quick view opens on it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
 like the other record feeds while Plans, Sheets or Interactions is shown over
 it and reading at once when you return to it. Pagination follows each feed's cursor; Refresh starts
 at the newest page. An optional agent filter is sent to the feed and retained
@@ -1301,10 +1309,10 @@ reader, whatever page or search holds it. `part_of` is shown by its
 title, and opens that plan node in Plans. The open
 response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
-it was opened. A pane narrower than the list and the reader's minimum shows
-one at a time. A Response opened by a link from Waiting on You still opens
-in the record reader, with its conversation, and draws its blocks the same
-way.
+it was opened. A view narrower than the list and the reader's minimum shows
+one at a time. A Response opened by a link from Waiting on You opens in the
+Responses quick view's record reader, with its conversation, and draws its
+blocks the same way.
 
 Every reader places one native conversation (`views/conversation.rs`) beside
 the authored content: a card lifted over the reader's right side with a
@@ -1404,7 +1412,7 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
+Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
 live-status ownership). Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
@@ -1422,7 +1430,7 @@ repository/runtime-local previews show unavailable; they do not fall back to loc
 SKILL.md files.
 
 The general read-only adapter in `roster::views::bound` captures the same
-verified connection for Team, Usage, Activity, Skills, Policies and Tags. Its
+verified connection for Team, Usage, Activity, Skills and Policies. Its
 closed request set excludes Agent inspection and local runtime or skill-file
 reads. Optional history or per-agent enrichment cannot hide a connection
 refusal; cancellation discards the complete observation. Native navigation and
@@ -3083,9 +3091,9 @@ across the client's connections until it hears one.
 
 Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
-### Bound native Team and Tags
+### Bound native Team
 
-`roster::views::content` owns Team and Tags reads, and `desktop::views` owns their native panes. Bound Team and Tags panes use the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Tag membership drill-down stays within the pane. Bound Team rows can open registration-pinned Agent cards; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+`roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
 ### Pro
 
@@ -3475,13 +3483,11 @@ after that registration check; choosing a skill or policy row emits
 `bound_agent::Opened` to open it in the reader (matching store skills against
 the skill catalog for provider snapshots). Name-only terminal navigation is unavailable.
 
-The new-pane Agent chooser carries the same observed registration as Team
-navigation. Bound choices omit unregistered or malformed targets. Row keys include
-registration identity, so a refreshed same-name replacement disarms selection and
-cannot inherit a previously rendered number key or click target. The chooser
-exposes only the supported bound agent card; it never builds a
-name-only bound Agent view. Its prompt searches in the app, over what the
-chooser already holds: the fixed list of views, the Team read, the session
+The new-pane chooser opens no Agent card, and no view the status row alone
+opens: its rows are the terminal, agents and their runs, browsers and swarms,
+connections, sessions, and the Documents and Sheets shelves. Its prompt
+searches in the app, over what the
+chooser already holds: the Documents and Sheets rows, the Team read, the session
 list, the connections the sidebar reads, and the documents and sheets lists.
 Typing sends no request. A bound chooser reads the documents list through a
 view `Source` of its own (the Documents view's read, up to five pages) and

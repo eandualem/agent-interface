@@ -142,7 +142,8 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         section = Some(AgentSection::Policies);
     }
     // The feed a Workspace view was left on. One this version does not know,
-    // or on another kind, opens on Waiting on You rather than failing.
+    // or on another kind, is dropped rather than failing; a Workspace view
+    // without a Documents or Sheets feed then loads as an empty pane.
     let feed = item
         .get("view_feed")
         .and_then(Value::as_str)
@@ -204,16 +205,23 @@ fn node(
         if socket.is_some() && session.is_none() {
             return Err(format!("{at}.source_socket: socket without an attachment"));
         }
-        // Earlier versions had a local Artifacts view; its pane opens on the
-        // chooser.
+        // Earlier versions had a local Artifacts view and a Tags view; their
+        // panes open on the chooser.
         let retired = session.is_none()
             && !empty
-            && item.get("view").and_then(Value::as_str) == Some("artifacts");
+            && matches!(
+                item.get("view").and_then(Value::as_str),
+                Some("artifacts" | "tags")
+            );
         let view = if retired {
             None
         } else {
             view(item, session.is_some() || empty, at)?
         };
+        // Earlier versions opened every view in a pane; one the status row
+        // alone opens now leaves its pane on the chooser.
+        let moved = view.as_ref().is_some_and(|view| !view.opens_in_pane());
+        let view = view.filter(View::opens_in_pane);
         // Previous schema-v2 readers show this extension as an empty chooser.
         // An occupied leaf written by an older reader takes precedence.
         let connections = empty && item.get("connections_pane") == Some(&Value::Bool(true));
@@ -222,7 +230,7 @@ fn node(
         } else {
             view
         };
-        let empty = (empty || retired) && !connections;
+        let empty = (empty || retired || moved) && !connections;
         let remote_profile = if socket.as_deref() == Some(REMOTE_SOURCE) {
             item.get("remote_profile")
                 .map(|value| {

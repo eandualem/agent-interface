@@ -493,40 +493,6 @@ impl Plans {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn is_read(&self) -> bool {
-        self.frame.read
-    }
-
-    #[cfg(test)]
-    pub(super) fn zoom_work_for_test(
-        &mut self,
-        author: &str,
-        direction: &str,
-        work: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus(
-            Some(Focus {
-                author: author.to_owned(),
-                direction: Some(direction.to_owned()),
-                work: Some(work.to_owned()),
-            }),
-            cx,
-        );
-    }
-
-    #[cfg(test)]
-    pub(super) fn focused_place(&self) -> Option<(String, Option<String>, Option<String>)> {
-        let f = self.frame.focus.as_ref()?;
-        Some((f.author.clone(), f.direction.clone(), f.work.clone()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_plan_loaded(&self) -> bool {
-        self.frame.plan.is_some()
-    }
-
     /// Focus an agent's plan, a direction or a work item, or go back to the
     /// fleet. Another agent's plan, or a finished direction, is read whole.
     pub(super) fn focus(&mut self, focus: Option<Focus>, cx: &mut Context<Self>) {
@@ -570,8 +536,8 @@ impl Plans {
         if entered {
             self.frame.details = None;
         }
-        // Each place in the plans starts at its top; in a quick view, the
-        // agent opened in its place among the others comes to the top.
+        // Each place in the plans starts at its top; the agent opened in its
+        // place among the others comes to the top.
         self.frame.sight.to_top();
         if self.frame.focus.is_some() {
             self.frame.sight.request_opened();
@@ -764,18 +730,6 @@ impl Plans {
         cx.notify();
     }
 
-    /// Focus `author`'s plan with its finished directions shown.
-    pub(super) fn look_back(&mut self, author: String, cx: &mut Context<Self>) {
-        self.focus(
-            Some(Focus {
-                author,
-                ..Focus::default()
-            }),
-            cx,
-        );
-        self.frame.unfolded.earlier = true;
-    }
-
     /// Hide `author`'s finished directions, going out to the plan from one
     /// of them in focus.
     pub(super) fn hide_earlier(&mut self, author: String, cx: &mut Context<Self>) {
@@ -839,9 +793,9 @@ impl Plans {
         true
     }
 
-    /// Open the item the keyboard is on; whether there was one. In a quick
-    /// view an agent opens on its current direction, as a click does.
-    fn open_key(&mut self, quick: bool, cx: &mut Context<Self>) -> bool {
+    /// Open the item the keyboard is on; whether there was one. An agent
+    /// opens on its current direction, as a click does.
+    fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
         let frame = &self.frame;
         let Some(key) = frame.key.clone() else {
             return false;
@@ -858,7 +812,7 @@ impl Plans {
         };
         match to {
             Ok(mut focus) => {
-                if quick && frame.focus.is_none() {
+                if frame.focus.is_none() {
                     focus.direction = frame
                         .fleet
                         .plans
@@ -1204,7 +1158,6 @@ fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
 pub(super) fn key(
     plans: &Entity<Plans>,
     key: &gpui::Keystroke,
-    quick: bool,
     cx: &mut Context<ViewPane>,
 ) -> bool {
     if key.modifiers.modified() {
@@ -1214,7 +1167,7 @@ pub(super) fn key(
         "escape" => plans.out(cx),
         "down" | "right" => plans.move_key(1, cx),
         "up" | "left" => plans.move_key(-1, cx),
-        "enter" | "space" => plans.open_key(quick, cx),
+        "enter" | "space" => plans.open_key(cx),
         _ => false,
     })
 }
@@ -1260,7 +1213,7 @@ pub(super) fn body(
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
-        (true, _, focused) if pane.quick => div()
+        (true, _, focused) => div()
             .id(gpui::SharedString::from(match &frame.focus {
                 Some(focus) => format!("plans-quick-{}", focus.author),
                 None => "plans-quick".into(),
@@ -1283,51 +1236,6 @@ pub(super) fn body(
             })
             .child(plan_tree::legend_row().mt(px(t.space.s20)))
             .into_any_element(),
-        (true, _, focused) => {
-            let mut column = div()
-                .w_full()
-                .max_w(px(ui::column_inner()))
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s14));
-            column = match focused {
-                Some((focus, plan)) => column.child(plan_tree::agent(&tree, plan, focus, cx)),
-                None => column
-                    .child(plan_tree::fleet(&tree, cx))
-                    .children(plan_tree::without_plan(&frame.without_plan())),
-            };
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(
-                    // Each place in the plans scrolls from its top.
-                    div()
-                        .id(gpui::SharedString::from(match &frame.focus {
-                            Some(focus) => format!(
-                                "plans-tree-{}-{}-{}",
-                                focus.author,
-                                focus.direction.as_deref().unwrap_or_default(),
-                                focus.work.as_deref().unwrap_or_default()
-                            ),
-                            None => "plans-tree".into(),
-                        }))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(frame.sight.handle())
-                        .px(px(t.space.s24))
-                        .pt(px(t.space.s14))
-                        .pb(px(t.space.s24))
-                        .flex()
-                        .justify_center()
-                        .items_start()
-                        .child(column),
-                )
-                .child(plan_tree::legend())
-                .into_any_element()
-        }
     };
     // A notice above the plans, in the views' column as they are.
     let above = |notice: gpui::Div| {
@@ -1365,20 +1273,11 @@ pub(super) fn body(
         .children(lost)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
-    if pane.quick {
-        return reports::quick_frame(
-            pane,
-            "each agent’s direction, what it is on now and what follows",
-            plan_tree::quick_controls(&tree, cx),
-            plan_tree::quick_path(&tree, cx),
-            content,
-            cx,
-        );
-    }
-    reports::plain_frame(
+    reports::quick_frame(
         pane,
-        reports::Reach::Column,
-        Some(plan_tree::toolbar(&tree, cx)),
+        "each agent’s direction, what it is on now and what follows",
+        plan_tree::quick_controls(&tree, cx),
+        plan_tree::quick_path(&tree, cx),
         content,
         cx,
     )
@@ -1478,6 +1377,7 @@ mod tests {
             let cursor = backbone.request_cursor();
             window
                 .update(&mut visual, |pane, window, cx| {
+                    pane.make_quick(cx);
                     pane.open_section(Section::Plans, window, cx);
                     pane.set_visible(true, false, cx);
                 })

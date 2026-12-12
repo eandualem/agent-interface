@@ -194,6 +194,17 @@ impl View {
         }
     }
 
+    /// Whether a pane may show it: an agent's card, Connections, or the
+    /// documents or sheets. Every other view is a quick view of the status
+    /// row alone.
+    pub fn opens_in_pane(&self) -> bool {
+        match self.kind {
+            ViewKind::Agent | ViewKind::Connections => true,
+            ViewKind::Reports => self.feed.is_some_and(Feed::opens_in_pane),
+            _ => false,
+        }
+    }
+
     /// Whether the agent and section fit the kind: only an agent view names an
     /// agent, and it alone may open on a section; only a Workspace view has a
     /// feed.
@@ -227,10 +238,8 @@ pub enum ViewKind {
     Agent,
     /// The layers a brief is built from, team-wide.
     Policies,
-    /// What each tag gives the agents that carry it.
-    Tags,
-    /// The Workspace pane: Waiting on You, Responses, Plans, Documents,
-    /// Sheets and Interactions.
+    /// Waiting on You, Responses, Plans and Interactions as quick views;
+    /// Documents and Sheets as a pane too.
     Reports,
     /// Conversations with other Backbone profiles.
     Connections,
@@ -240,10 +249,9 @@ pub enum ViewKind {
 
 impl ViewKind {
     /// Every kind, for reading a saved name.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Skills,
         Self::Policies,
-        Self::Tags,
         Self::Team,
         Self::Usage,
         Self::Activity,
@@ -262,7 +270,6 @@ impl ViewKind {
             Self::Skills => "skills",
             Self::Agent => "agent",
             Self::Policies => "policies",
-            Self::Tags => "tags",
             Self::Reports => "reports",
             Self::Connections => "connections",
             Self::Access => "access",
@@ -319,6 +326,11 @@ impl Feed {
     /// The feed with this saved name.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|feed| feed.as_str() == name)
+    }
+
+    /// Whether a pane may show it: documents and sheets alone.
+    pub fn opens_in_pane(self) -> bool {
+        matches!(self, Self::Documents | Self::Sheets)
     }
 }
 

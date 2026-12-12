@@ -75,7 +75,6 @@ impl Source {
                 content::Data::Reports(page) => Ok(page),
                 content::Data::Document(_)
                 | content::Data::Team(_)
-                | content::Data::Tags(_)
                 | content::Data::Policies(_)
                 | content::Data::Skills(_)
                 | content::Data::Usage(_)
@@ -143,13 +142,10 @@ pub(super) struct Interactions {
     conversation: Option<Entity<Conversation>>,
     /// Redraws the view when a time or day label it shows changes.
     clock: super::Clock,
-    /// Shown as a quick view, where it draws its own header and, wide
-    /// enough, its agents, messages and the open message side by side.
-    pub(super) quick: bool,
-    /// The quick view's agent search.
+    /// The agent search.
     find: Entity<NameField>,
     /// The last agents' summary read, kept while the next read is on its
-    /// way so the quick view's agent column stays in place.
+    /// way so the agent column stays in place.
     roster: Option<api::Summary>,
     _poll: Task<()>,
     subscriptions: Vec<Subscription>,
@@ -320,7 +316,6 @@ impl Interactions {
             conversations: HashMap::new(),
             conversation: None,
             clock: super::Clock::default(),
-            quick: false,
             find,
             roster: None,
             _poll: poll,
@@ -406,10 +401,6 @@ impl Interactions {
     fn open_discussion(&mut self, id: String, cx: &mut Context<Self>) {
         self.choose(id.clone(), cx);
         self.ask_after_read = Some(id);
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.agent.is_some()
     }
 
     /// Whether one of its conversations has a draft or a message not yet
@@ -696,10 +687,10 @@ impl Interactions {
         cx.notify();
     }
 
-    /// Whether it shows as a quick view wide enough for its agents, messages
-    /// and the open message side by side.
+    /// Whether it is wide enough for its agents, messages and the open
+    /// message side by side.
     fn split(&self) -> bool {
-        self.quick && self.width.get() >= crate::desktop::design::tokens().size.quick_split
+        self.width.get() >= crate::desktop::design::tokens().size.quick_split
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
@@ -819,45 +810,6 @@ impl Interactions {
                 .then(a.cmp(b))
         });
         indexes
-    }
-
-    #[cfg(test)]
-    pub(super) fn summary_ready(&self) -> bool {
-        !self.reading && self.snapshot.is_some()
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_history(&self) -> bool {
-        !self.reading
-            && self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.history.as_ref())
-                .is_some_and(|h| !h.items.is_empty())
-    }
-
-    #[cfg(test)]
-    pub(super) fn choose_for_test(&mut self, id: String, cx: &mut Context<Self>) {
-        self.choose(id, cx);
-    }
-
-    #[cfg(test)]
-    pub(super) fn open_place(&self) -> (Option<String>, Option<String>) {
-        if self.detail_reading {
-            return (self.agent.clone(), None);
-        }
-        (
-            self.agent.clone(),
-            self.selected.as_ref().map(|item| item.id.clone()),
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn open_detail_body(&self) -> Option<String> {
-        if self.detail_reading || self.detail_error.is_some() {
-            return None;
-        }
-        self.selected.as_ref()?.body.text.clone()
     }
 
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {

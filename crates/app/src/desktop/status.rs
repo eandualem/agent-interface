@@ -1,10 +1,11 @@
 //! The status row under the panes. At the left the profile's presence and
-//! the For you views, in the middle Notes, at the right the Fleet and Setup
-//! views and the control that edits the row in place. Each group folds to its
-//! name at its divider, by a click or a drag, and folds by itself when the row
-//! is too narrow for it. A mode (renaming, attaching) says what it is at the
-//! left and its keys in the middle; saving, its problems and other messages
-//! take the middle too.
+//! the For you views, at the right the Fleet and Setup views and the control
+//! that edits the row in place. Each group folds to its name at its divider,
+//! by a click or a drag. When the row is too narrow, groups fold by
+//! themselves from the right, then leave it from the right; the presence
+//! stays. A mode (renaming, attaching) says what it is at the left and its
+//! keys in the middle; saving, its problems and other messages take the
+//! middle too.
 
 use agent_interface_roster::profiles::{AddError, presence::PresenceState};
 use gpui::{
@@ -338,30 +339,28 @@ impl Browser {
         }
     }
 
-    /// The groups as the row draws them in `room`, folding by themselves
-    /// the Fleet, then Setup, then For you, for as long as the row does not
-    /// fit; a group unfolded last keeps its room longest. `fixed` is what
-    /// does not fold on the left, Notes in the middle (none when 0) and
-    /// what does not fold on the right. Notes stay centred: each side then
-    /// has half of what they leave. Also says whether the row fits
-    /// once folded.
+    /// The groups as the row draws them in `room`: for as long as the row
+    /// does not fit, Setup, then the Fleet, then For you fold by themselves,
+    /// and then leave the row in that order; a group unfolded last keeps its
+    /// room. `fixed` is what does not fold on the left and on the right.
     fn drawn_groups(
         &self,
         chosen: &StatusRow,
         connected: bool,
-        fixed: (f32, f32, f32),
+        fixed: (f32, f32),
         room: Option<f32>,
         measure: &mut Measure,
         cx: &gpui::App,
-    ) -> (Vec<Drawn>, bool) {
+    ) -> Vec<Drawn> {
         let open = self.quick.open();
         let mut groups: Vec<Drawn> = Group::ALL
             .into_iter()
             .map(|group| Drawn {
                 group,
+                // Notes are this computer's; the other views read the profile.
                 views: chosen
-                    .in_group(Some(group))
-                    .filter(|(_, on)| *on && connected)
+                    .in_group(group)
+                    .filter(|(kind, on)| *on && (connected || *kind == Quick::Notes))
                     .map(|(kind, _)| kind)
                     .collect(),
                 folded: chosen.is_folded(group),
@@ -370,7 +369,7 @@ impl Browser {
             .filter(|drawn| !drawn.views.is_empty())
             .collect();
         let Some(room) = room else {
-            return (groups, true);
+            return groups;
         };
         let t = tokens();
         let grip = t.space.s14 + t.space.s2;
@@ -397,27 +396,16 @@ impl Browser {
             };
             grip + words + t.space.s2
         };
-        // The group just unfolded stays open, even when that leaves the
-        // row too narrow for Notes.
-        let mut order = vec![Group::Fleet, Group::Setup, Group::ForYou];
+        // The group just unfolded stays, folded or not.
+        let mut order = vec![Group::Setup, Group::Fleet, Group::ForYou];
         order.retain(|group| Some(*group) != self.row_peek);
         let fits = |groups: &[Drawn], measure: &mut Measure| {
-            let (mut left, notes, mut right) = fixed;
-            for drawn in groups {
-                match drawn.group {
-                    Group::ForYou => left += width(drawn, measure),
-                    _ => right += width(drawn, measure),
-                }
-            }
-            if notes > 0.0 {
-                notes + 2.0 * left.max(right) <= room
-            } else {
-                left + right <= room
-            }
+            let held: f32 = groups.iter().map(|drawn| width(drawn, measure)).sum();
+            fixed.0 + fixed.1 + held <= room
         };
-        for squeeze in order {
+        for &squeeze in &order {
             if fits(&groups, measure) {
-                break;
+                return groups;
             }
             if let Some(drawn) = groups
                 .iter_mut()
@@ -427,8 +415,13 @@ impl Browser {
                 drawn.squeezed = true;
             }
         }
-        let fit = fits(&groups, measure);
-        (groups, fit)
+        for squeeze in order {
+            if fits(&groups, measure) {
+                break;
+            }
+            groups.retain(|drawn| drawn.group != squeeze);
+        }
+        groups
     }
 
     /// A group's divider, its handle: a click folds or unfolds the group, a
@@ -539,17 +532,11 @@ impl Browser {
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let t = tokens();
         let mut left = Vec::new();
-        let parts = [
-            Some(Group::ForYou),
-            None,
-            Some(Group::Fleet),
-            Some(Group::Setup),
-        ];
-        for (index, part) in parts.into_iter().enumerate() {
-            if index > 1 {
+        for (index, group) in Group::ALL.into_iter().enumerate() {
+            if index > 0 {
                 left.push(row_rule());
             }
-            for (kind, on) in chosen.in_group(part) {
+            for (kind, on) in chosen.in_group(group) {
                 left.push(edit_chip(
                     format!("row-edit-{}", kind.id()),
                     kind.label(),
@@ -730,17 +717,11 @@ impl Browser {
         } else if self.row_editing {
             (left, right) = self.row_editor(&chosen, cx);
         } else if shows_workspace {
-            // Notes are this computer's; the other views read the profile.
             let connected = self.quick_connection().is_some();
             let presence = self.status_bar_presence().filter(|_| chosen.presence);
-            let mut notes = chosen
-                .in_group(None)
-                .any(|(_, on)| on)
-                .then_some(Quick::Notes);
-            // What does not fold: the presence or the mode on the left, the
-            // editor's control on the right, and Notes in the middle. The
-            // row's padding and the gaps between the three parts come off
-            // the room.
+            // What does not fold: the presence or the mode on the left and
+            // the editor's control on the right. The row's padding and the
+            // gaps between the parts come off the room.
             let mut measure = Measure { window };
             let mut left_width = 0.0;
             let right_width = t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
@@ -753,28 +734,18 @@ impl Browser {
             for (words, _) in mode.iter().flatten() {
                 left_width += measure.text(words, false) + t.space.s12;
             }
-            let middle = if notes.is_some() && keys.is_empty() && message.is_none() {
-                measure.word(Quick::Notes.label(), 0, false)
-            } else {
-                0.0
-            };
             let room = self
                 .row_width
                 .get()
                 .map(|width| f32::from(width) - t.space.s10 - t.space.s18 - t.space.s18 * 2.0);
-            let (groups, fits) = self.drawn_groups(
+            let groups = self.drawn_groups(
                 &chosen,
                 connected,
-                (left_width, middle, right_width),
+                (left_width, right_width),
                 room,
                 &mut measure,
                 cx,
             );
-            // Too narrow even folded: Notes leave the middle whole rather
-            // than be cut.
-            if !fits {
-                notes = None;
-            }
             squeezed = groups
                 .iter()
                 .filter(|drawn| drawn.squeezed)
@@ -797,10 +768,6 @@ impl Browser {
                         left.extend(self.group_items(drawn, cx));
                     }
                 }
-            }
-            if keys.is_empty() && message.is_none() && !self.saving {
-                let open = self.quick.open();
-                centre.extend(notes.map(|kind| quick_item(kind, open == Some(kind), 0, cx)));
             }
             // A group unfolded in a row too narrow for it scrolls; the edit
             // control keeps its place.

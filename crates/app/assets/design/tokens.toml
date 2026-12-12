@@ -349,7 +349,7 @@ entry_state = 58.0          # an agent's state in words in that listing
 choice_tile = 20.0          # the glyph tile in a chooser row
 filter = 32.0               # a list's filter field
 choice_row = 32.0           # a row in the new-pane chooser
-tag_card_label = 132.0      # the tag column of a tag card
+tag_card_label = 132.0      # the name column of an Activity row
 grouped_width = 880.0       # the widest a grouped list's column grows
 group_row = 36.0            # a row on a grouped list's card
 list_width = 1320.0         # the widest a workspace view's column grows, its margins included, as the boards
@@ -377,7 +377,6 @@ anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
 keep_owners = 200.0         # the most the agents a kept sheet can go to take before they scroll
 plan_dot = 14.0             # the mark beside a direction, work item or step
-plan_card = 340.0           # an agent's card in the fleet of plans, before it shrinks to fit
 plan_title = 180.0          # the least width a plan title keeps beside its state; narrower, the state drops under it
 
 # Interactions: row-aligned timeline and message reader.

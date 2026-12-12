@@ -635,8 +635,17 @@ pub(super) fn open_link(
         cx.open_url(&url);
         return;
     }
-    // A quick view stays on what it shows: the link opens in a pane.
-    if pane.quick {
+    // A quick view stays on what it shows: what lives elsewhere opens
+    // there, a document or sheet in a pane.
+    let home = match link.target {
+        Target::Response { .. } => {
+            pane.shown == super::Shown::Records
+                && matches!(pane.reports.query, views::ReportQuery::Responses(_))
+        }
+        Target::PlanNode { .. } => pane.shown == super::Shown::Plans,
+        _ => false,
+    };
+    if pane.quick && !home {
         cx.emit(super::ViewEvent::OpenLinkBeside(link.clone()));
         return;
     }

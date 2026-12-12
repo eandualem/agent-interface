@@ -268,6 +268,8 @@ pub(super) struct NameField {
     read_only: bool,
     /// Drawn without its own frame, inside a caller's field frame.
     bare: bool,
+    /// No caret while empty: the caller draws its own cursor then.
+    blank_caret_hidden: bool,
     /// A paste of images goes to the owner as [`PastedImages`].
     takes_images: bool,
     /// The height a multiline field is drawn at instead of a composer's; its
@@ -308,6 +310,7 @@ impl NameField {
             cancel_on_blur: true,
             read_only: false,
             bare: false,
+            blank_caret_hidden: false,
             takes_images: false,
             height: None,
             fills: false,
@@ -349,6 +352,13 @@ impl NameField {
         field.bare = true;
         field.set_value(value, cx);
         field
+    }
+
+    /// The same field with no caret while empty, where the caller draws a
+    /// cursor of its own.
+    pub fn without_blank_caret(mut self) -> Self {
+        self.blank_caret_hidden = true;
+        self
     }
 
     /// The same field taking up to `limit` characters instead of 80.
@@ -685,7 +695,11 @@ impl NameField {
                     super::design::colors().accent,
                 ));
             }
-            if range.is_empty() && self.focus.is_focused(window) {
+            let blank = self.text.value.is_empty() && self.text.marked.is_none();
+            if range.is_empty()
+                && self.focus.is_focused(window)
+                && !(blank && self.blank_caret_hidden)
+            {
                 // In a caller's frame the field is taller than its text: the
                 // caret is the text line's height, centred as the line is.
                 let tall = if self.bare {

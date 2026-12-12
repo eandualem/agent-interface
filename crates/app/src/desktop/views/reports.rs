@@ -143,7 +143,7 @@ fn first(query: &ReportQuery) -> ReportQuery {
 /// A record feed's name and the first page it reads.
 type Feed = (&'static str, fn() -> ReportQuery);
 
-/// The record feeds among the workspace views, in the bar's order.
+/// The record feeds, by the name a record opened from one goes back to.
 const FEEDS: [Feed; 3] = [
     ("Waiting on You", || ReportQuery::Waiting),
     ("Responses", || ReportQuery::Responses(None)),
@@ -158,10 +158,10 @@ fn section_name(query: &ReportQuery) -> &'static str {
         .map_or("Workspace", |(name, _)| name)
 }
 
-/// The bar every workspace view shares, without the view's own controls:
-/// the button that leaves the view for the new-pane chooser, then the five
-/// views as tabs. Interactions is not one of them and shows its name.
-/// A quick view shows its feed's name and `about`, what waits there.
+/// The bar a workspace view shares, without the view's own controls: in a
+/// pane, the button that leaves the view for the new-pane chooser, then the
+/// documents and the sheets as tabs; a quick view shows its feed's name and
+/// `about`, what waits there.
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     if pane.quick {
@@ -187,46 +187,24 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                     .child(about),
             );
     }
-    let records = |make: fn() -> ReportQuery| {
-        pane.shown == Shown::Records
-            && std::mem::discriminant(&pane.reports.query) == std::mem::discriminant(&make())
-    };
-    let feed = |index: usize, cx: &mut Context<ViewPane>| {
-        let (name, make) = FEEDS[index];
-        ui::choice_pill(
-            SharedString::from(format!("reports-{name}")),
-            name,
-            records(make),
+    let documents =
+        pane.shown == Shown::Records && matches!(pane.reports.query, ReportQuery::Documents(..));
+    // One row, scrolled sideways in a narrow pane rather than wrapped.
+    let place = div()
+        .id("reports-views")
+        .flex()
+        .min_w_0()
+        .overflow_x_scroll()
+        .gap(px(t.space.s2))
+        .child(
+            ui::choice_pill("reports-Documents", "Documents", documents).on_click(cx.listener(
+                |pane, _, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx),
+            )),
         )
-        .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx)))
-    };
-    // A record opened from Interactions is still within it.
-    let within = pane.from_interactions && pane.reports.open.is_some();
-    let place = if pane.shown == Shown::Interactions || within {
-        ui::text(div().text_color(c.text), &t.text.row_selected)
-            .child("Interactions")
-            .into_any_element()
-    } else {
-        // One row, scrolled sideways in a narrow pane rather than wrapped.
-        div()
-            .id("reports-views")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
-            .gap(px(t.space.s2))
-            .child(feed(0, cx))
-            .child(feed(1, cx))
-            .child(
-                ui::choice_pill("reports-Plans", "Plans", pane.shown == Shown::Plans)
-                    .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
-            )
-            .child(feed(2, cx))
-            .child(
-                ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
-                    .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
-            )
-            .into_any_element()
-    };
+        .child(
+            ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+                .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
+        );
     div()
         .flex()
         .min_w_0()

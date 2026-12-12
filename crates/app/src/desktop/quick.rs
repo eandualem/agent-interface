@@ -146,15 +146,14 @@ impl Quick {
         }
     }
 
-    /// The row's group it sits in; Notes sits alone in the middle.
-    pub(super) fn group(self) -> Option<Group> {
+    /// The row's group it sits in.
+    pub(super) fn group(self) -> Group {
         match self {
-            Self::Decisions | Self::Responses => Some(Group::ForYou),
-            Self::Notes => None,
+            Self::Decisions | Self::Responses | Self::Notes => Group::ForYou,
             Self::Plans | Self::Activity | Self::Interactions | Self::Usage | Self::Team => {
-                Some(Group::Fleet)
+                Group::Fleet
             }
-            Self::Access | Self::Skills | Self::Policies => Some(Group::Setup),
+            Self::Access | Self::Skills | Self::Policies => Group::Setup,
         }
     }
 
@@ -198,6 +197,10 @@ pub(super) struct QuickViews {
     /// Whether the shown one has the keys: it takes them when it opens or
     /// is pressed, and lets them go to a press beside it, staying open.
     keyed: bool,
+    /// Whether the shown one was in the status row when it opened, so
+    /// switching it off there closes it; one a link opened while switched
+    /// off stays open.
+    listed: bool,
     /// What the status row counts, for the shown workspace's profile.
     counts: Option<Counts>,
     /// The lifted panel's, so a field typed into in it is told apart from
@@ -382,6 +385,13 @@ impl Counts {
     }
 }
 
+/// Whether the status row shows `kind`.
+fn in_row(kind: Quick) -> bool {
+    super::settings::status_row()
+        .shown()
+        .any(|shown| shown == kind)
+}
+
 impl QuickViews {
     pub(super) fn open(&self) -> Option<Quick> {
         self.open
@@ -487,6 +497,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(kind);
+        self.quick.listed = in_row(kind);
         self.quick.keyed = true;
         let (appeared, _) = pane.read(cx).set_visible(!self.window_hidden, false, cx);
         if appeared {
@@ -518,6 +529,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(Quick::Notes);
+        self.quick.listed = in_row(Quick::Notes);
         self.quick.keyed = true;
         let focus = pad.read(cx).body_focus(cx);
         window.focus(&focus, cx);
@@ -755,12 +767,7 @@ impl Browser {
             views::ViewEvent::OpenBeside(view) => {
                 beside(self, Beside::View(view.clone()), window, cx)
             }
-            views::ViewEvent::OpenLinkBeside(link) => beside(
-                self,
-                Beside::Opening(views::Opening::Link(link.clone())),
-                window,
-                cx,
-            ),
+            views::ViewEvent::OpenLinkBeside(link) => self.open_link_from_quick(link, window, cx),
             views::ViewEvent::RunView(session) => {
                 let Some(connection) = self.quick_connection() else {
                     return;
@@ -795,18 +802,6 @@ impl Browser {
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
             views::ViewEvent::Decide(decision) => {
-                // Taken out of the row, Decisions opens in a pane instead.
-                let shown = super::settings::status_row()
-                    .shown()
-                    .any(|kind| kind == Quick::Decisions);
-                if !shown {
-                    self.close_quick(cx);
-                    let waiting = match decision {
-                        Some(decision) => views::Opening::Decision(decision.clone()),
-                        None => views::Opening::Section(views::Section::Waiting),
-                    };
-                    return self.open_from_quick(Beside::Opening(waiting), window, cx);
-                }
                 self.open_quick(Quick::Decisions, window, cx);
                 if self.quick.open == Some(Quick::Decisions)
                     && let Some(pane) = self.quick.shown()
@@ -816,6 +811,33 @@ impl Browser {
                     });
                 }
             }
+        }
+    }
+
+    /// Follow a link a quick view chose: an answer in Responses and a plan
+    /// in Plans, each a quick view; a document or sheet in a pane.
+    fn open_link_from_quick(
+        &mut self,
+        link: &agent_interface_roster::views::decisions::Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use agent_interface_roster::views::decisions::Target;
+        let home = match link.target {
+            Target::Response { .. } => Quick::Responses,
+            Target::PlanNode { .. } => Quick::Plans,
+            _ => {
+                self.close_quick(cx);
+                let opening = views::Opening::Link(link.clone());
+                return self.open_from_quick(Beside::Opening(opening), window, cx);
+            }
+        };
+        self.open_quick(home, window, cx);
+        if self.quick.open == Some(home)
+            && let Some(pane) = self.quick.shown()
+        {
+            let opening = views::Opening::Link(link.clone());
+            pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
         }
     }
 
@@ -867,26 +889,8 @@ impl Browser {
             Beside::Session(attachment) => NewPaneEvent::Attach(attachment.session),
             Beside::Opening(views::Opening::Section(section)) => NewPaneEvent::OpenSection(section),
             Beside::Opening(views::Opening::Link(link)) => NewPaneEvent::OpenLink(link),
-            Beside::Opening(views::Opening::Decision(decision)) => {
-                NewPaneEvent::OpenDecision(decision)
-            }
         };
         self.choose_in_draft(&event, None, owner, window, cx);
-    }
-
-    /// Move the quick view shown into a pane: the selected one when it is
-    /// empty, or a new one beside it.
-    fn pop_out_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = self.quick.open else {
-            return;
-        };
-        self.close_quick(cx);
-        let content = match (kind.section(), kind.view()) {
-            (Some(section), _) => Beside::Opening(views::Opening::Section(section)),
-            (None, Some(view)) => Beside::View(view),
-            (None, None) => return,
-        };
-        self.open_from_quick(content, window, cx);
     }
 
     /// Follow the shown workspace: its profile's counts, and its quick views
@@ -895,12 +899,9 @@ impl Browser {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
         let owner = connection.map(|c| c.connection_key());
-        // A view switched off in Settings leaves the row, so it closes.
-        let switched_off = self.quick.open().is_some_and(|open| {
-            !super::settings::status_row()
-                .shown()
-                .any(|kind| kind == open)
-        });
+        // A view switched off in Settings leaves the row, so it closes; one
+        // a link or decision opened while switched off stays.
+        let switched_off = self.quick.listed && self.quick.open.is_some_and(|open| !in_row(open));
         let notes = self.quick.open == Some(Quick::Notes);
         if (!notes && (owner.is_none() || self.profile_content_unavailable())) || switched_off {
             self.close_quick(cx);
@@ -952,10 +953,6 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
-        let can_pop_out = self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.model().pane().is_some());
         let actions = div()
             .absolute()
             .top_0()
@@ -964,15 +961,6 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(t.space.s4))
-            .when(can_pop_out, |el| {
-                el.child(
-                    ui::icon_button("quick-pop-out", "arrow-up-right")
-                        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Open in a pane")).into())
-                        .on_click(
-                            cx.listener(|browser, _, window, cx| browser.pop_out_quick(window, cx)),
-                        ),
-                )
-            })
             .child(
                 ui::icon_button("quick-close", "chevron-down")
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())

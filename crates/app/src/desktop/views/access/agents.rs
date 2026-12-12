@@ -36,13 +36,8 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.header(
-                "shield",
-                "Access",
-                |profile| format!("what each agent in {profile} may reach, and who is above whom"),
-                cx,
-            ))
-            .when(!self.quick, |el| el.child(self.toolbar(model, cx)))
+            .child(self.header("Access", cx))
+            .child(self.toolbar(model, cx))
             .child({
                 // Too narrow for both side by side, the list goes above
                 // the detail, which then has the pane's whole width.
@@ -76,47 +71,13 @@ impl Pane {
             })
     }
 
-    /// A header of the pane's views: its icon and title, what it shows of
-    /// this profile, by the profile's name, when it was read, and the tabs
-    /// between the agents and the browsers.
-    pub(super) fn header(
-        &self,
-        icon: &str,
-        title: &'static str,
-        subtitle: impl FnOnce(&str) -> String,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let c = colors();
-        let profile = self.profile_name.as_deref().unwrap_or("this profile");
-        // The new browser sheet keeps the pane until it is saved or cancelled.
+    /// A header of the view: its title, and the tabs between the agents and
+    /// the browsers.
+    pub(super) fn header(&self, title: &'static str, cx: &mut Context<Self>) -> Div {
+        // The new browser sheet keeps the view until Save or Cancel.
         let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
-        // The new browser sheet keeps the pane until Save or Cancel.
-        let leave = (!sheet).then(|| {
-            ui::icon_button("access-leave", "layout-grid")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::super::Leave)))
-        });
-        if self.quick {
-            return ui::quick_header(title)
-                .child(div().flex_1())
-                .when(!sheet, |el| el.child(self.tabs(cx)));
-        }
-        ui::view_header_led(leave, icon, title)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(c.muted)
-                    .child(subtitle(profile)),
-            )
-            // In a narrow pane the read time gives way before the tabs.
-            .children(self.live_note().map(|note| {
-                note.flex_shrink(1.0)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-            }))
+        ui::quick_header(title)
+            .child(div().flex_1())
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
@@ -548,12 +509,6 @@ impl Pane {
                         )
                     }),
             )
-            .when(!self.quick, |el| {
-                el.child(ui::note_footer(
-                    "Changes save to Agent Backbone immediately.",
-                    format!("backbone access show {}", agent.name),
-                ))
-            })
     }
 
     /// An agent's row as it is closed: its label, what it holds in one

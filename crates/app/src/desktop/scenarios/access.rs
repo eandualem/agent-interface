@@ -11,18 +11,18 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use agent_interface_core::{Direction, View, ViewKind};
 use agent_interface_roster::profiles::access::{Capability, Grant, Mode, RepositoryAccess};
 use agent_interface_test_support::TmuxServer;
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    close_browser, open_bound_browser, route_default_backbone, split_current_pane,
-    start_tmux_session, wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
+    close_browser, open_bound_browser, route_default_backbone, start_tmux_session,
+    wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
+    quick::Quick,
     tests::{FakeBackbone, FakeReply},
     views::ViewPane,
 };
@@ -61,19 +61,15 @@ fn find_access_view(
 ) -> Entity<ViewPane> {
     wait_until(vcx, window, |browser, cx| {
         browser
-            .views
-            .values()
-            .any(|(vp, _)| vp.read(cx).has_access_pane())
+            .quick
+            .shown()
+            .is_some_and(|vp| vp.read(cx).has_access_pane())
     });
     window
-        .read_with(vcx, |browser, cx| {
-            browser
-                .views
-                .values()
-                .find_map(|(vp, _)| vp.read(cx).has_access_pane().then(|| vp.clone()))
-                .expect("Access ViewPane mounted")
+        .read_with(vcx, |browser, _| {
+            browser.quick.shown().expect("Access quick view mounted")
         })
-        .expect("read Access ViewPane")
+        .expect("read Access quick view")
 }
 
 /// Scenario 11:
@@ -181,11 +177,9 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     // Open Access from bound Browser.
     window
         .update(&mut vcx, |browser, window, cx| {
-            let target = browser.creation_target().expect("creation target");
-            browser.open_access(&target, window, cx);
+            browser.open_quick(Quick::Access, window, cx);
         })
         .expect("open Access from Browser");
-    wait_for_save(window, &mut vcx);
 
     let view_pane = find_access_view(window, &mut vcx);
 
@@ -542,14 +536,12 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         })
         .expect("check initial unsandboxed shield");
 
-    // Split beside the terminal and open Access in pane 2.
-    let access_leaf_id = split_current_pane(window, &mut vcx, Direction::Right, true);
+    // Open the Access quick view over the terminal.
     window
         .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.open_view(&access_leaf_id, View::of(ViewKind::Access), window, cx));
+            browser.open_quick(Quick::Access, window, cx);
         })
-        .expect("open Access alongside terminal");
-    wait_for_save(window, &mut vcx);
+        .expect("open Access over the terminal");
 
     let view_pane = find_access_view(window, &mut vcx);
     wait_until(&mut vcx, window, |_, cx| {

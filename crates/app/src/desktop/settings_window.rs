@@ -1623,18 +1623,11 @@ impl SettingsWindow {
                 )
         };
         let mut page = div().flex().flex_col().child(Self::note(
-            "What sits in the row under your panes, by group. Drag to reorder within a group. A view you switch off still opens in a pane, except Notes.",
+            "What sits in the row under your panes, by group. Drag to reorder within a group. A view you switch off leaves the row; a link or decision that needs it still opens it.",
         ));
-        let parts = [
-            ("For you", Some(Group::ForYou)),
-            ("In the middle", None),
-            ("Fleet", Some(Group::Fleet)),
-            ("Setup", Some(Group::Setup)),
-        ];
-        for (heading, part) in parts {
+        for group in Group::ALL {
             let mut views = ui::group_card();
-            for (index, (kind, on)) in chosen.in_group(part).enumerate() {
-                let movable = part.is_some();
+            for (index, (kind, on)) in chosen.in_group(group).enumerate() {
                 views = views.child(
                     item(
                         index == 0,
@@ -1642,29 +1635,24 @@ impl SettingsWindow {
                         kind.label(),
                         kind.about(),
                         on,
-                        movable,
+                        true,
                     )
-                    .when(movable, |el| {
-                        el.cursor_grab()
-                            .on_drag(StatusRowDrag(kind), |drag, _, _, cx| {
-                                cx.new(|_| drag.clone())
-                            })
-                            .drag_over::<StatusRowDrag>(move |style, drag, _, _| {
-                                if drag.0.group() == kind.group() {
-                                    style.bg(colors().hover)
-                                } else {
-                                    style
-                                }
-                            })
-                            .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
-                                if drag.0 != kind {
-                                    view.change(
-                                        |settings| settings.status_row.move_view(drag.0, kind),
-                                        cx,
-                                    )
-                                }
-                            }))
+                    .cursor_grab()
+                    .on_drag(StatusRowDrag(kind), |drag, _, _, cx| {
+                        cx.new(|_| drag.clone())
                     })
+                    .drag_over::<StatusRowDrag>(move |style, drag, _, _| {
+                        if drag.0.group() == kind.group() {
+                            style.bg(colors().hover)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
+                        if drag.0 != kind {
+                            view.change(|settings| settings.status_row.move_view(drag.0, kind), cx)
+                        }
+                    }))
                     .child(
                         ui::switch(
                             SharedString::from(format!("status-row-{}-on", kind.id())),
@@ -1678,7 +1666,7 @@ impl SettingsWindow {
                     ),
                 );
             }
-            page = page.child(Self::group(heading)).child(views);
+            page = page.child(Self::group(group.label())).child(views);
         }
         let presence = item(
             true,

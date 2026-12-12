@@ -123,7 +123,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             pass
 
     server = start_unix_server(socket_path, Provider)
-    leaf = dict(id="000000000003", agent=None, view="reports")
+    leaf = dict(id="000000000003", agent=None, view="reports", view_feed="documents")
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf)])])

@@ -646,12 +646,6 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .child(search)
         .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
         .child(ui::grouped_page("skill-rows", column))
-        .children((!pane.quick).then(|| {
-            ui::grouped_strip(ui::view_footer(
-                &[("click", "read the skill")],
-                "a repository skill wins over a store skill of the same name",
-            ))
-        }))
         .into_any_element()
 }
 

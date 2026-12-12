@@ -267,9 +267,6 @@ impl Browser {
             NewPaneEvent::Dismiss => {
                 self.drop_draft(cx);
             }
-            NewPaneEvent::Settings => {
-                window.dispatch_action(Box::new(super::OpenSettings), cx);
-            }
             // Another save first: the draft waits for a choice after it.
             // Once chosen, or once its save has moved the selection, it
             // takes no other choice.

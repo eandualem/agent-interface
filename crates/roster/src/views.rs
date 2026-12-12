@@ -34,7 +34,7 @@ pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
     AMENDMENT_UNREAD, Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory,
-    PolicyLibrary, Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
+    PolicyLibrary, Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -83,8 +83,6 @@ pub enum Request {
     Skills,
     /// The policy catalog by scope, with the base brief from the agents' briefs.
     Policies,
-    /// What each tag brings.
-    Tags,
     /// The open decisions, or a page of the answered ones.
     Decisions(decisions::DecisionQuery),
 }
@@ -166,8 +164,6 @@ pub enum Data {
     Skills(Box<SkillLibrary>),
     /// See [`PolicyLibrary`].
     Policies(Box<PolicyLibrary>),
-    /// See [`TagLibrary`].
-    Tags(Box<TagLibrary>),
     /// See [`Agent`].
     Agent(Box<Agent>),
     /// See [`decisions::DecisionPage`].
@@ -284,7 +280,6 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
             let agents = library::agents(api)?;
             Ok(Data::Policies(Box::new(PolicyLibrary::read(api, &agents)?)))
         }
-        bound::Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
     }
 }
 
