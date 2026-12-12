@@ -486,12 +486,11 @@ fn follow_chain(pane: &mut ViewPane) {
         if let Some((first, _)) = key.split_once('@')
             && pane.reports.inbox.visit.contains(first)
         {
-            promote.push((first.to_owned(), key));
+            promote.push(key);
         }
     }
     let inbox = &mut pane.reports.inbox;
-    for (was, key) in promote {
-        inbox.visit.remove(&was);
+    for key in promote {
         inbox.visit.insert(key);
     }
     let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {

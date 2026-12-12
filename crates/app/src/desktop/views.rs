@@ -1523,10 +1523,13 @@ impl ViewPane {
     /// Start a new visit to Responses so previously read items move from
     /// Unread to All on reopen, and drop any in-flight link or correction from
     /// the prior visit.
-    pub(super) fn enter_responses(&mut self) {
+    pub(super) fn enter_responses(&mut self, cx: &mut Context<Self>) {
         self.reports.waiting.drop_links();
-        self.reports.opening = None;
+        let cancelled = self.reports.opening.take().is_some();
         self.reports.inbox.enter();
+        if cancelled {
+            self.refetch(false, cx);
+        }
     }
 
     /// Whether the pane draws its view source's read.

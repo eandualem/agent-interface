@@ -488,7 +488,7 @@ impl Browser {
             Some((pane, _)) => {
                 if kind == Quick::Responses {
                     pane.update(cx, |pane, cx| {
-                        pane.enter_responses();
+                        pane.enter_responses(cx);
                         cx.notify();
                     });
                 }
