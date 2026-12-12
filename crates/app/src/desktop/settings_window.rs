@@ -107,9 +107,10 @@ pub struct SettingsWindow {
     /// The command waiting for its new keys, and why the last keys were refused.
     recording: Option<shortcuts::Command>,
     refusal: Option<String>,
-    /// Every theme, with its colours for a preview, or none when it cannot be read.
+    /// Only themes whose colours can be previewed.
     themes: Vec<Preview>,
     import_open: bool,
+    import_dismissed: Option<((), std::time::Instant)>,
     /// The colour theme chosen in VS Code on this machine, if it is found.
     vscode: Option<themes::vscode::Chosen>,
     /// What the last theme action did, or why it failed.
@@ -527,6 +528,7 @@ impl SettingsWindow {
             refusal: None,
             themes: theme_list(),
             import_open: false,
+            import_dismissed: None,
             vscode,
             theme_note: None,
             editing: None,
@@ -1286,7 +1288,8 @@ impl SettingsWindow {
             .h(px(t.size.icon_button))
             .child(ui::icon("chevron-down", t.space.s12, c.muted))
             .on_click(cx.listener(|view, _, _, cx| {
-                view.import_open = !view.import_open;
+                view.import_open =
+                    !view.import_open && !ui::just_dismissed(&mut view.import_dismissed, ());
                 cx.notify();
             }));
         if self.import_open {
@@ -1298,6 +1301,7 @@ impl SettingsWindow {
                 .occlude()
                 .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                     view.import_open = false;
+                    view.import_dismissed = Some(((), std::time::Instant::now()));
                     cx.stop_propagation();
                     cx.notify();
                 }));
@@ -1334,10 +1338,8 @@ impl SettingsWindow {
     fn appearance(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let current = Settings::current();
-        let own = self
-            .themes
-            .iter()
-            .any(|p| p.entry.id == current.theme && p.entry.origin == themes::Origin::User);
+        // A broken theme has no preview but its JSON can still be repaired.
+        let own = themes::file(&current.theme).is_some();
         let card = |preview: &Preview| {
             let entry = &preview.entry;
             let colours = &preview.colors;
@@ -1461,11 +1463,12 @@ impl SettingsWindow {
             })
         };
         let width = f32::from(window.viewport_size().width);
-        let page = if compact(window) {
-            width - RAIL - 2.0 * t.space.s8
+        let (nav, inset) = if compact(window) {
+            (RAIL, t.space.s8)
         } else {
-            width - t.size.settings_nav - 2.0 * t.space.s24
+            (t.size.settings_nav, t.space.s24)
         };
+        let page = (width - 2.0 * inset).min(t.size.settings_width) - nav - 2.0 * inset;
         // Reserve room for a full bundled name and both levels of padding.
         let columns = ((page / 132.0) as u16).clamp(1, THEME_COLUMNS);
         let mut themes = ui::group_card().p(px(t.space.s14)).gap(px(t.space.s16));

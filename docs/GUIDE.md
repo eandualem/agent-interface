@@ -36,7 +36,9 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
-Choose **Change** beside your Git identity to edit the name and email.
+The first profile uses this computer’s Git name and email. Choose **Add** to
+fill in missing values. Existing values stay unchanged. When creating a
+separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the Profile or Orchestrator step to
 open the workspace without starting an agent.
 

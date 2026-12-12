@@ -782,7 +782,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let inbox = self.live.inbox.read(cx);
-        if inbox.error.is_some()
+        // A new pane gets its first stream update after this draw. Check
+        // the shared inbox directly without replacing a pending operation.
+        if self.live.sending
+            || self.live.retry.is_some()
+            || self.live.status.is_some()
+            || inbox.error.is_some()
             || !inbox.summary.as_ref().is_some_and(|s| {
                 s.overview
                     .connections
@@ -2051,58 +2056,98 @@ mod tests {
         }
 
         #[gpui::test]
-        fn approving_pending_review_posts_pass_action(cx: &mut gpui::TestAppContext) {
-            let actions = peer_actions();
-            let pass_reply = actions["pass_outgoing"]["response"].clone();
-            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
-            let review_path = format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
-            let expected_path = review_path.clone();
-
-            let mut harness = open_connections(
-                "conn-review-pass",
-                move |backbone| {
-                    backbone.route("POST", &review_path, FakeReply::ok(pass_reply));
-                },
-                cx,
-            );
+        fn changing_each_gate_sends_only_the_chosen_direction_and_policy(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let path = format!("/api/peer-connections/{GEN_ID}/gates");
+            let mut harness = open_connections("conn-gates", |_| {}, cx);
             select_example_peer(&mut harness);
-
-            let pending_msg = harness.read(|pane, cx| {
-                pane.connections
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .live
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .history
-                    .as_ref()
-                    .unwrap()
-                    .items[0]
-                    .clone()
-            });
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, window, cx| {
-                let conn = pane.connections.clone().unwrap();
-                conn.update(cx, |p, cx| {
-                    p.decide(
-                        Change::Review(Box::new(pending_msg), DecisionKind::Pass),
-                        window,
-                        cx,
-                    );
-                });
-            });
-            let req = harness.drive_until_request(since, "POST", &expected_path);
-            assert_eq!(req.json(), json!({ "action": "pass" }));
-            assert!(req.header("x-backbone-request-id").is_some());
-            harness.wait_until(|pane, cx| {
-                let c = pane.connections.as_ref().unwrap().read(cx);
-                !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
-            });
-            harness.draw();
+            for (direction, key) in [
+                (Direction::Incoming, "incoming"),
+                (Direction::Outgoing, "outgoing"),
+            ] {
+                for (current, policy) in [(Policy::Review, "auto"), (Policy::Auto, "review")] {
+                    let mut peer = peer_actions()["gate"]["response"].clone();
+                    peer["gates"][key] = json!(policy);
+                    harness.backbone.route("PATCH", &path, FakeReply::ok(peer));
+                    let since = harness.backbone.requests().len();
+                    let change = gate_choices(GEN_ID, direction, current)
+                        .into_iter()
+                        .find_map(|(_, _, change)| change)
+                        .unwrap();
+                    harness.update(|pane, _, cx| {
+                        pane.connections
+                            .as_ref()
+                            .unwrap()
+                            .update(cx, |p, cx| p.change(change, cx));
+                    });
+                    let req = harness.drive_until_request(since, "PATCH", &path);
+                    assert_eq!(req.json(), json!({"direction": key, "policy": policy}));
+                    assert!(req.header("x-backbone-request-id").is_some());
+                    harness.wait_until(|pane, cx| {
+                        let c = pane.connections.as_ref().unwrap().read(cx);
+                        !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
+                    });
+                }
+            }
             harness.finish();
+        }
+
+        #[gpui::test]
+        fn passing_or_declining_sends_only_the_verdict(cx: &mut gpui::TestAppContext) {
+            let actions = peer_actions();
+            for (verdict, fixture) in [
+                (DecisionKind::Pass, "pass_outgoing"),
+                (DecisionKind::Decline, "decline_outgoing"),
+            ] {
+                let reply = actions[fixture]["response"].clone();
+                let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+                let review_path =
+                    format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review");
+                let expected_path = review_path.clone();
+
+                let mut harness = open_connections(
+                    fixture,
+                    move |backbone| {
+                        backbone.route("POST", &review_path, FakeReply::ok(reply));
+                    },
+                    cx,
+                );
+                select_example_peer(&mut harness);
+
+                let pending_msg = harness.read(|pane, cx| {
+                    pane.connections
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .live
+                        .snapshot
+                        .as_ref()
+                        .unwrap()
+                        .history
+                        .as_ref()
+                        .unwrap()
+                        .items[0]
+                        .clone()
+                });
+
+                let since = harness.backbone.requests().len();
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.decide(Change::Review(Box::new(pending_msg), verdict), window, cx);
+                    });
+                });
+                let req = harness.drive_until_request(since, "POST", &expected_path);
+                assert_eq!(req.json(), actions[fixture]["request"]);
+                assert!(req.header("x-backbone-request-id").is_some());
+                harness.wait_until(|pane, cx| {
+                    let c = pane.connections.as_ref().unwrap().read(cx);
+                    !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
+                });
+                harness.draw();
+                harness.finish();
+            }
         }
 
         #[gpui::test]
@@ -2308,6 +2353,10 @@ mod tests {
                 conn.update(cx, |p, cx| {
                     let mut old = peer_generation();
                     old.generation = "old".into();
+                    p.live.sending = true;
+                    p.ask_disconnect(peer_generation(), window, cx);
+                    assert!(p.live.form.is_none());
+                    p.live.sending = false;
                     p.ask_disconnect(old, window, cx);
                     assert!(p.live.form.is_none());
                     p.ask_disconnect(peer_generation(), window, cx);

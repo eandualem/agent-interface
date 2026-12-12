@@ -173,16 +173,15 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
         let at = clock(recorded_at);
         match outcome.as_str() {
             "delivered" => return Some(line("check-check", format!("Delivered {at}"), Ok)),
-            // Only the other profile can decline an outgoing message after
-            // it was sent; the person's own decline carries no receipt.
+            // A full inbox can decline automatically. Only a local decision
+            // timestamp on an incoming message identifies a personal choice.
             "declined" if !incoming => {
-                return Some(line("x", format!("They declined it {at}"), Attention));
+                return Some(line("x", format!("Declined by recipient {at}"), Attention));
             }
-            // The person's decline is recorded as its receipt, at one time.
-            "declined" => {
-                let at = m.decided_at.as_deref().map_or(at, clock);
-                return Some(line("x", format!("You declined it {at}"), Muted));
+            "declined" if m.decided_at.is_none() => {
+                return Some(line("x", format!("Declined {at}"), Muted));
             }
+            "declined" => return Some(line("x", format!("You declined it{decided}"), Muted)),
             _ => {}
         }
     }
@@ -200,6 +199,7 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
             format!("You passed it through{decided} · sending"),
             Muted,
         ),
+        "declined" if m.decided_at.is_none() => line("x", "Declined", Muted),
         "declined" => line("x", format!("You declined it{decided}"), Muted),
         "revision_requested" => line(
             "corner-down-left",
@@ -812,6 +812,21 @@ mod tests {
             recorded_at: "2026-01-01T00:02:00Z".into(),
         };
         let receipt_line = state_line(&msg, "main").unwrap();
-        assert!(receipt_line.text.starts_with("They declined it "));
+        assert!(receipt_line.text.starts_with("Declined by recipient "));
+        msg.direction = Direction::Incoming;
+        msg.state = "declined".into();
+        assert!(
+            state_line(&msg, "main")
+                .unwrap()
+                .text
+                .starts_with("Declined ")
+        );
+        msg.decided_at = Some("2026-01-01T00:01:00Z".into());
+        assert!(
+            state_line(&msg, "main")
+                .unwrap()
+                .text
+                .starts_with("You declined it ")
+        );
     }
 }

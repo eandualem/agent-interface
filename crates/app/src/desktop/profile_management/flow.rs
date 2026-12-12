@@ -1038,11 +1038,13 @@ impl Flow {
                                 .child(field(&self.git.email, "Email")),
                         ),
                 )
-                .when(empty, |el| {
-                    el.child(div().pt(px(t.space.s6)).child(meta(
-                        "Leave these empty to set them later, inside the profile.".into(),
-                        c.muted,
-                    )))
+                .when(self.first || empty, |el| {
+                    let hint = if self.first {
+                        "Only missing Git settings will be added to this computer."
+                    } else {
+                        "Leave these empty to set them later, inside the profile."
+                    };
+                    el.child(div().pt(px(t.space.s6)).child(meta(hint.into(), c.muted)))
                 })
                 .into_any_element()
         } else if self.first
@@ -1114,7 +1116,8 @@ impl Flow {
                         )
                     }),
             )
-            .when(!locked, |el| {
+            // The first profile shares this computer's existing Git identity.
+            .when(!locked && !self.first, |el| {
                 el.child(
                     ui::text_action("git-change", "Change").on_click(cx.listener(
                         |flow, _, window, cx| {

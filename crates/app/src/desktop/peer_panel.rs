@@ -349,7 +349,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let field = cx.new(|cx| {
-            let mut field = NameField::bare(row.name.as_deref().unwrap_or_default(), window, cx);
+            let mut field = NameField::inline(row.name.as_deref().unwrap_or_default(), window, cx);
             field.select_all(cx);
             field
         });
@@ -367,7 +367,6 @@ impl Browser {
                 NameEvent::Changed(_) => cx.notify(),
             }
         });
-        window.focus(&field.read(cx).focus.clone(), cx);
         self.peer_edit = Some(Edit {
             target,
             original: row.local_name,
@@ -432,6 +431,9 @@ impl Browser {
                 let Err(reason) = result else {
                     return b.finish_peer_name(window, cx);
                 };
+                if !field.read(cx).focus.is_focused(window) {
+                    return b.finish_peer_name(window, cx);
+                }
                 edit.error = Some(reason);
                 edit.saving = false;
                 field.update(cx, |f, _| f.set_read_only(false));
@@ -447,7 +449,6 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::desktop::{
-        design,
         scenarios::{close_browser, open_bound_browser, route_default_backbone, wait_until},
         tests::{FakeBackbone, FakeReply},
     };
@@ -498,24 +499,32 @@ mod tests {
                 }
             })
             .unwrap();
-        let theme = design::tokens().clone();
-        for light in [false, true] {
-            design::set_theme(design::builtin(light).clone());
+        window
+            .update(&mut vcx, |b, w, cx| {
+                b.open_peer_menu(target.clone(), gpui::point(px(32.), px(64.)), w, cx)
+            })
+            .unwrap();
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
             window
-                .update(&mut vcx, |b, w, cx| {
-                    b.open_peer_menu(target.clone(), gpui::point(px(32.), px(64.)), w, cx)
-                })
-                .unwrap();
-            vcx.refresh().unwrap();
-            vcx.simulate_keystrokes("escape");
-            vcx.run_until_parked();
-            assert!(
-                window
-                    .read_with(&vcx, |b, _| b.peer_menu.is_none())
-                    .unwrap()
-            );
-        }
-        design::set_theme(theme);
+                .read_with(&vcx, |b, _| b.peer_menu.is_none())
+                .unwrap()
+        );
+        window
+            .update(&mut vcx, |b, w, cx| {
+                b.peer_action(&target, Action::Rename, w, cx)
+            })
+            .unwrap();
+        vcx.refresh().unwrap();
+        window.update(&mut vcx, |_, w, cx| w.blur(cx)).unwrap();
+        vcx.run_until_parked();
+        assert!(
+            window
+                .read_with(&vcx, |b, _| b.peer_edit.is_none())
+                .unwrap()
+        );
         window
             .update(&mut vcx, |b, w, cx| {
                 b.peer_action(&target, Action::Rename, w, cx);

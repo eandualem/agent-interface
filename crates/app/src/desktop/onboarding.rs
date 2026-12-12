@@ -1125,15 +1125,14 @@ impl Onboarding {
                             cx.stop_propagation();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, _, cx| view.skip(cx)),
-                    )
                     .child(scene::ticker(self.clock.clone()))
             })
             .child(content)
             .when(scene.is_some(), |root| {
-                root.child(div().absolute().inset_0().occlude())
+                root.child(div().absolute().inset_0().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| view.skip(cx)),
+                ))
             })
             .children(skip)
             .child(interface_size())

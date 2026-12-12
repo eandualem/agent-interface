@@ -451,7 +451,8 @@ The first profile's screens are New profile's `Flow` in first-run mode
 selected so typing replaces it, and no way back, since there is nothing to go
 back to. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
-another profile's. Change opens both fields. On a computer without both, the
+another profile's. Change is available when adding a separate profile.
+On a computer without both, the
 line reads "Git name and email, optional", and Add opens two fields. Once the
 profile runs, the app sets the computer's pair, or a typed one, inside a
 profile with its own accounts; a profile on the machine user's accounts
