@@ -38,6 +38,9 @@ pub(super) struct Replacing {
     pub source: Source,
     /// What Backbone knows of the App it replaces.
     pub existing: Option<Existing>,
+    /// The setup attempt shown when it was asked: another one since means
+    /// the App may have changed under it.
+    pub attempt: Option<String>,
 }
 
 pub(super) struct GitHub {
@@ -62,8 +65,9 @@ pub(super) struct GitHub {
     pub(super) sign_in_off: Option<String>,
     /// Signing in again replaces the stored token: waiting for the confirm.
     pub(super) replacing_token: bool,
-    /// The note shows a pending sign-in that couldn't be read.
-    sign_in_unread: bool,
+    /// Why the sign-in couldn't be started or followed; the App's
+    /// changes keep theirs in `note`.
+    pub(super) sign_in_note: Option<String>,
 }
 
 impl GitHub {
@@ -82,7 +86,7 @@ impl GitHub {
             sign_in: None,
             sign_in_off: None,
             replacing_token: false,
-            sign_in_unread: false,
+            sign_in_note: None,
         }
     }
 
@@ -117,10 +121,7 @@ impl GitHub {
                     let read = read_of(identity, setup);
                     match sign_in {
                         Some(Ok(sign_in)) => {
-                            if view.sign_in_unread {
-                                view.note = None;
-                            }
-                            view.sign_in_unread = false;
+                            view.sign_in_note = None;
                             view.sign_in = Some(sign_in);
                         }
                         // Backbone no longer has it: sign in again.
@@ -129,13 +130,9 @@ impl GitHub {
                             | Failure::Connection(Error::Refused(404 | 410))),
                         )) => {
                             view.sign_in = None;
-                            view.sign_in_unread = false;
-                            view.note = Some((unsent(failure), true));
+                            view.sign_in_note = Some(unsent(failure));
                         }
-                        Some(Err(failure)) => {
-                            view.sign_in_unread = true;
-                            view.note = Some((unsent(failure), true));
-                        }
+                        Some(Err(failure)) => view.sign_in_note = Some(unsent(failure)),
                         // A connected sign-in whose token was removed since;
                         // one that didn't finish keeps saying why.
                         None if view
@@ -160,7 +157,13 @@ impl GitHub {
                         .as_ref()
                         .and_then(|r| r.existing.as_ref())
                         .and_then(|e| e.bot_login.as_deref());
-                    if asked.is_some_and(|asked| now != Some(asked)) {
+                    let attempt = read.setup.as_ref().map(|setup| setup.id.as_str());
+                    if asked.is_some_and(|asked| now != Some(asked))
+                        || view
+                            .replacing
+                            .as_ref()
+                            .is_some_and(|r| r.attempt.as_deref() != attempt)
+                    {
                         view.replacing = None;
                     }
                     // No token left to replace.
@@ -195,7 +198,6 @@ impl GitHub {
         }
         self.sending = true;
         self.note = None;
-        self.sign_in_unread = false;
         self.writes += 1;
         let connection = self.connection.clone();
         let task = cx
@@ -206,7 +208,6 @@ impl GitHub {
             let _ = this.update(cx, |view, cx| {
                 view.sending = false;
                 view.writes += 1;
-                view.sign_in_unread = false;
                 done(view, result, cx);
                 view.read(cx);
                 cx.notify();
@@ -285,6 +286,7 @@ impl GitHub {
         }
         self.replacing_token = false;
         self.sign_in_off = None;
+        self.sign_in_note = None;
         self.send(
             move |connection| connection.start_github_sign_in(replace, &[]),
             |view, result, cx| match result {
@@ -299,9 +301,9 @@ impl GitHub {
                     }
                     Some("home_only") => view.block(*refusal),
                     _ if refusal.setting.is_some() => view.sign_in_off = Some(refusal.message),
-                    _ => view.note = Some((refusal.message, true)),
+                    _ => view.sign_in_note = Some(refusal.message),
                 },
-                Err(failure) => view.note = Some((unsent(failure), true)),
+                Err(failure) => view.sign_in_note = Some(unsent(failure)),
             },
             cx,
         );
@@ -312,7 +314,7 @@ impl GitHub {
             move |connection| connection.github_sign_in(&id),
             |view, result, _| match result {
                 Ok(sign_in) => view.sign_in = Some(sign_in),
-                Err(failure) => view.note = Some((unsent(failure), true)),
+                Err(failure) => view.sign_in_note = Some(unsent(failure)),
             },
             cx,
         );
@@ -327,7 +329,7 @@ impl GitHub {
     /// replaced elsewhere, such as in Settings, before it is shown again.
     pub(super) fn leave(&mut self) {
         self.note = None;
-        self.sign_in_unread = false;
+        self.sign_in_note = None;
         if self
             .sign_in
             .as_ref()
@@ -335,6 +337,15 @@ impl GitHub {
         {
             self.sign_in = None;
         }
+    }
+
+    /// The setup attempt shown, if any.
+    fn shown_attempt(&self) -> Option<String> {
+        self.read
+            .as_ref()?
+            .setup
+            .as_ref()
+            .map(|setup| setup.id.clone())
     }
 
     fn show_setup(&mut self, setup: Setup) {
@@ -359,6 +370,7 @@ impl GitHub {
                 self.replacing = Some(Replacing {
                     source,
                     existing: refusal.existing,
+                    attempt: self.shown_attempt(),
                 });
             }
             (Some(reason @ ("attempt_conflict" | "preview_changed")), _) => {
@@ -754,6 +766,7 @@ impl GitHub {
                         view.replacing = Some(Replacing {
                             source: Source::Create,
                             existing: None,
+                            attempt: view.shown_attempt(),
                         });
                         cx.notify();
                     })),
@@ -977,6 +990,9 @@ impl GitHub {
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
+        }
+        if let Some(note) = &self.sign_in_note {
+            column = column.child(inline_error(note.clone()));
         }
         if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
             return column;
