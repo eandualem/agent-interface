@@ -510,7 +510,7 @@ fn follow_chain(pane: &mut ViewPane) {
     };
     let inbox = &mut pane.reports.inbox;
     let (was, key) = (inbox.selected.take(), chain(&now));
-    if was.is_some_and(|was| inbox.visit.remove(&was)) {
+    if was.as_ref().is_some_and(|was| inbox.visit.contains(was)) {
         inbox.visit.insert(key.clone());
     }
     inbox.selected = Some(key);
