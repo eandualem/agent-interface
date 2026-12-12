@@ -103,7 +103,7 @@ fn new_activity(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::St
     .on_click(cx.listener(|view, _, _, cx| view.accept_new(cx)))
 }
 
-fn list_frame(view: &Interactions, list: AnyElement, cx: &mut Context<Interactions>) -> AnyElement {
+fn list_frame(list: AnyElement) -> AnyElement {
     div()
         .relative()
         .flex_1()
@@ -111,19 +111,6 @@ fn list_frame(view: &Interactions, list: AnyElement, cx: &mut Context<Interactio
         .min_h_0()
         .flex()
         .child(list)
-        // A quick view says it in its header.
-        .when(view.pending.is_some() && !view.quick, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .top(px(tokens().space.s10))
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(new_activity(view, cx)),
-            )
-        })
         .into_any_element()
 }
 
@@ -270,7 +257,7 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         .min_h(px(t.size.view_toolbar))
         .py(px(t.space.s6))
         .flex_wrap();
-    // Narrow in a quick view, the agent, the range and refresh keep the
+    // Narrow, the agent, the range and refresh keep the
     // first line to themselves; the range gives way first.
     let mut first: Vec<AnyElement> = Vec::new();
     if let Some(agent) = &view.agent {
@@ -302,10 +289,7 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
             .into_any_element(),
         );
     }
-    // A quick view has the windows in its header.
-    if !view.quick {
-        first.push(ranges(view, cx).into_any_element());
-    }
+    // The windows are in the header.
     first.push(
         ui::text(
             div()
@@ -319,33 +303,24 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         )
         .into_any_element(),
     );
-    bar = if view.quick {
-        bar.child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .children(first)
-                .child(div().flex_1())
-                .child(refresh("interaction-refresh", cx)),
-        )
-    } else {
-        bar.children(first)
-    };
+    bar = bar.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .children(first)
+            .child(div().flex_1())
+            .child(refresh("interaction-refresh", cx)),
+    );
     if view.agent.is_some() {
         bar = bar.child(directions(view, cx)).child(peers(view, cx));
     }
-    // A quick view has no notice over its list.
-    if view.pending.is_some() && (view.quick || (view.selected.is_some() && view.narrow_reader(cx)))
-    {
+    // No notice over the list: the bar says it.
+    if view.pending.is_some() {
         bar = bar.child(new_activity(view, cx));
     }
-    if view.quick {
-        return bar;
-    }
-    bar.child(div().flex_1())
-        .child(refresh("interaction-refresh", cx))
+    bar
 }
 
 fn agent_name(view: &Interactions, agent: &str) -> String {
@@ -1567,7 +1542,7 @@ impl Interactions {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .when(self.quick, |frame| frame.child(quick_header(self, cx)))
+            .child(quick_header(self, cx))
             // Side by side, the messages have a bar of their own.
             .when(!split, |frame| frame.child(toolbar(self, cx)));
         // Text not drawn this frame cannot be selected or copied.
@@ -1606,13 +1581,13 @@ impl Interactions {
             }
         } else if self.agent.is_none() {
             let list = agents(self, cx);
-            list_frame(self, list, cx)
+            list_frame(list)
         } else {
             let narrow = self.narrow_reader(cx);
             let mut content = div().flex_1().min_h_0().min_w_0().flex();
             if !narrow || self.selected.is_none() {
                 let list = ledger(self, cx);
-                content = content.child(list_frame(self, list, cx));
+                content = content.child(list_frame(list));
             }
             if self.selected.is_some() {
                 self.selection.borrow_mut().begin();
@@ -1658,29 +1633,6 @@ impl Interactions {
             frame = frame.child(ui::notice("unplug", error.message(), None));
         }
         frame
-            .when(!self.quick, |frame| {
-                frame.child(ui::view_footer(
-                    &[
-                        ("↑↓", "move"),
-                        ("↵", "read"),
-                        (
-                            if cfg!(target_os = "macos") {
-                                "⌥↵"
-                            } else {
-                                "Alt↵"
-                            },
-                            "ask",
-                        ),
-                        ("P", "center peer"),
-                        ("Esc", "back"),
-                    ],
-                    if self.width.get() < t.size.interaction_split {
-                        "Recorded communication"
-                    } else {
-                        "Recorded states are context, not causes"
-                    },
-                ))
-            })
             .child(tracker)
             .children(menus(self, window, cx))
             .child(selection::events(cx))
@@ -1739,7 +1691,7 @@ fn quick_split(
             }
         })
         .child(bar)
-        .child(list_frame(view, list, cx));
+        .child(list_frame(list));
     let mut row = div()
         .flex_1()
         .min_h_0()

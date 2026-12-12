@@ -80,7 +80,6 @@ mod share_menu;
 mod sheets;
 mod skills;
 pub(super) mod source;
-mod tags;
 mod team;
 #[cfg(test)]
 mod test_backbone;
@@ -123,7 +122,6 @@ pub(super) fn about(kind: ViewKind) -> About {
         ViewKind::Activity => ("activity", "Activity"),
         ViewKind::Team => ("bot", "Team"),
         ViewKind::Connections => ("link-2", "Connections"),
-        ViewKind::Tags => ("hash", "Tags"),
         ViewKind::Reports => ("message-square", "Workspace"),
         ViewKind::Access => ("shield", "Access"),
     };
@@ -260,14 +258,12 @@ pub(super) enum Shown {
 /// as its feed.
 pub(super) use agent_interface_core::Feed as Section;
 
-/// What a workspace pane a new pane opens shows first: one of its sections,
-/// or a document or sheet open in its own.
+/// What a workspace view shows first: one of its sections, or what a link
+/// names open in its own.
 #[derive(Clone)]
 pub(super) enum Opening {
     Section(Section),
     Link(views::decisions::Link),
-    /// Waiting on You, with this decision expanded.
-    Decision(String),
 }
 
 /// Something a list can open in the reader, by the provider's path for it.
@@ -699,53 +695,6 @@ impl ViewPane {
     }
 
     #[cfg(test)]
-    pub(in crate::desktop) fn open_report_id(&self) -> Option<u64> {
-        self.reports.open.as_ref().map(|item| item.id)
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn open_response_answer(&self) -> Option<String> {
-        match &self.reports.open.as_ref()?.content {
-            agent_interface_roster::views::ReportContent::Response { answer, .. } => {
-                Some(answer.clone())
-            }
-            agent_interface_roster::views::ReportContent::Document(_) => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn plans_ready(&self, cx: &gpui::App) -> bool {
-        self.plans.as_ref().is_some_and(|p| p.read(cx).is_read())
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn zoom_plan_work_for_test(
-        &mut self,
-        author: &str,
-        direction: &str,
-        work: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(plans) = self.plans.clone() {
-            plans.update(cx, |p, cx| {
-                p.zoom_work_for_test(author, direction, work, cx)
-            });
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn focused_plan_place(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<(String, Option<String>, Option<String>)> {
-        let plans = self.plans.as_ref()?.read(cx);
-        if !plans.has_plan_loaded() {
-            return None;
-        }
-        plans.focused_place()
-    }
-
-    #[cfg(test)]
     pub(in crate::desktop) fn sheets_catalog_ready(&self, cx: &gpui::App) -> bool {
         self.sheets
             .as_ref()
@@ -778,60 +727,6 @@ impl ViewPane {
     #[cfg(test)]
     pub(in crate::desktop) fn open_sheet_place(&self, cx: &gpui::App) -> Option<(String, String)> {
         self.sheets.as_ref()?.read(cx).open_place()
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn interactions_ready(&self, cx: &gpui::App) -> bool {
-        self.interactions
-            .as_ref()
-            .is_some_and(|i| i.read(cx).summary_ready())
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn open_interaction_agent_for_test(
-        &mut self,
-        agent_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(interactions) = self.interactions.clone() {
-            interactions.update(cx, |i, cx| i.open_agent(agent_id.to_owned(), cx));
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn interactions_has_history(&self, cx: &gpui::App) -> bool {
-        self.interactions
-            .as_ref()
-            .is_some_and(|i| i.read(cx).has_history())
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn open_interaction_detail_for_test(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(interactions) = self.interactions.clone() {
-            interactions.update(cx, |i, cx| i.choose_for_test(id.to_owned(), cx));
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn open_interaction_place(
-        &self,
-        cx: &gpui::App,
-    ) -> (Option<String>, Option<String>) {
-        self.interactions
-            .as_ref()
-            .map_or((None, None), |i| i.read(cx).open_place())
-    }
-
-    #[cfg(test)]
-    pub(in crate::desktop) fn open_interaction_detail_body(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<String> {
-        self.interactions.as_ref()?.read(cx).open_detail_body()
     }
 
     #[cfg(test)]
@@ -1050,12 +945,6 @@ impl ViewPane {
     /// Show this view as a quick view over the panes rather than in a pane.
     pub(super) fn make_quick(&mut self, cx: &mut Context<Self>) {
         self.quick = true;
-        if let Some(access) = &self.access {
-            access.update(cx, |access, cx| {
-                access.quick = true;
-                cx.notify();
-            });
-        }
         cx.notify();
     }
 
@@ -1341,8 +1230,6 @@ impl ViewPane {
                     cx.emit(ViewEvent::WatchBrowser(watch.clone()))
                 }));
             pane._search
-                .push(cx.subscribe(&access, |pane, _, _: &Leave, cx| pane.leave(cx)));
-            pane._search
                 .push(cx.subscribe(&access, |_, _, _: &KeysBack, cx| cx.emit(ViewEvent::Focus)));
             pane.access = Some(access);
             return pane;
@@ -1402,7 +1289,7 @@ impl ViewPane {
         // many agents' previews and changes rarely; everything else is live.
         let every = Duration::from_secs(match pane.view.kind {
             ViewKind::Usage => 15,
-            ViewKind::Skills | ViewKind::Policies | ViewKind::Tags => 30,
+            ViewKind::Skills | ViewKind::Policies => 30,
             _ => 3,
         });
         let (wake, mut woken) = mpsc::unbounded();
@@ -1500,7 +1387,6 @@ impl ViewPane {
             ViewKind::Activity => Request::Activity,
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
-            ViewKind::Tags => Request::Tags,
             ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
@@ -1554,7 +1440,6 @@ impl ViewPane {
         match opening {
             Opening::Section(section) => self.open_section(section, window, cx),
             Opening::Link(link) => decisions::open_link(self, &link, window, cx),
-            Opening::Decision(decision) => self.show_waiting(Some(&decision), window, cx),
         }
     }
 
@@ -2519,7 +2404,7 @@ impl ViewPane {
             return false;
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
-            return plans::key(&plans, key, self.quick, cx) || self.leave_on(key, cx);
+            return plans::key(&plans, key, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
@@ -2741,18 +2626,8 @@ impl ViewPane {
             if let Some(conversation) = self.conversation.take() {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
-            let quick = self.quick;
-            view.update(cx, |view, _| view.quick = quick);
-            // A quick view draws its own header.
-            if quick {
-                return div().size_full().bg(colors().surface).child(view);
-            }
-            let frame = if view.read(cx).is_open() {
-                reports::plain_frame(self, reports::Reach::Pane, None, view, cx)
-            } else {
-                reports::section_frame(self, view, cx)
-            };
-            return div().size_full().bg(colors().surface).child(frame);
+            // It draws its own header.
+            return div().size_full().bg(colors().surface).child(view);
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
@@ -2926,7 +2801,6 @@ impl ViewPane {
                     Some(Data::Skills(data)) => skills::body(self, data, cx),
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
-                    Some(Data::Tags(data)) => tags::body(self, data, cx),
                     Some(Data::Reports(data)) => reports::body(self, data, window, cx),
                     Some(Data::Decisions(page)) => decisions::body(self, page, window, cx),
                     Some(Data::Document(_)) => unreachable!("document data has a selected reader"),

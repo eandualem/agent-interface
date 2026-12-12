@@ -197,8 +197,6 @@ struct AddDraft {
 
 pub(super) struct Pane {
     connection: Connection,
-    /// Shown as a quick view: its header has no way to the new-pane chooser.
-    pub(super) quick: bool,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
@@ -558,7 +556,6 @@ impl Pane {
             all_main: false,
             fold: None,
             profile_name: None,
-            quick: false,
             menu: None,
             adding: None,
             add_field,
@@ -1866,12 +1863,6 @@ impl Pane {
         false
     }
 
-    /// "live from Agent Backbone · read 10:31", once something was read.
-    fn live_note(&self) -> Option<Div> {
-        let at = self.read_at.as_deref()?;
-        Some(ui::live_read_note(at).flex_shrink_0())
-    }
-
     /// The last change's notice, with the button that dismisses it: a served
     /// warning in the accent tint, a refusal in the attention tint.
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -2241,7 +2232,6 @@ fn band(message: String) -> Div {
 }
 
 impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
-impl gpui::EventEmitter<super::Leave> for Pane {}
 impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
@@ -2330,23 +2320,12 @@ impl Render for Pane {
         let now = chrono::Local::now().fixed_offset();
         self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
         let body = match (&self.model, self.shown) {
-            // Nothing read yet: the header still offers a way out.
+            // Nothing read yet: the header alone.
             (None, _) => div()
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(if self.quick {
-                    ui::quick_header("Access")
-                } else {
-                    ui::view_header_led(
-                        Some(
-                            ui::icon_button("access-leave", "layout-grid")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
-                        ),
-                        "shield",
-                        "Access",
-                    )
-                })
+                .child(ui::quick_header("Access"))
                 .child(match &self.error {
                     Some(error) => ui::empty_state(
                         ui::empty_tile("shield", c.selected, c.muted),

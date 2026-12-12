@@ -9,7 +9,7 @@ use super::super::{
     design::{colors, tokens},
     views::{self, Section, peer_rows},
 };
-use super::{NewPane, Purpose, catalog::*};
+use super::{NewPane, catalog::*};
 
 impl NewPane {
     /// The prompt over the listing.
@@ -68,21 +68,6 @@ impl NewPane {
                 self.scroll.scroll_to_item(child);
             }
             let id = SharedString::from(format!("new-pane-{}-{number}-{chosen}", self.pane));
-            // The button at a group row's end that searches inside it.
-            let peek = |scope: Scope, cx: &mut Context<Self>| {
-                ui::choice_peek_slot().child(
-                    ui::icon_button(
-                        format!("new-pane-peek-{}-{}", self.pane, scope.label()),
-                        "chevron-right",
-                    )
-                    .on_click(cx.listener(move |chooser, _, window, cx| {
-                        cx.stop_propagation();
-                        let focus = chooser.field.read(cx).focus.clone();
-                        window.focus(&focus, cx);
-                        chooser.enter(scope, cx);
-                    })),
-                )
-            };
             let element = match &row {
                 Row::Heading(label, note) => heading(label, note).into_any_element(),
                 Row::Terminal => entry_row(
@@ -97,16 +82,6 @@ impl NewPane {
                     },
                     key,
                 )
-                .into_any_element(),
-                Row::More => entry_row(
-                    id,
-                    selected,
-                    glyph("⋯"),
-                    (marked(MORE.to_lowercase(), &self.query_lower), None),
-                    MORE_DESCRIPTION.into(),
-                    key,
-                )
-                .child(peek(Scope::More, cx))
                 .into_any_element(),
                 Row::Everything => entry_row(
                     id,
@@ -153,22 +128,6 @@ impl NewPane {
                     key,
                 )
                 .into_any_element(),
-                Row::View(view) => {
-                    let view = &VIEWS[*view];
-                    let row = entry_row(
-                        id,
-                        selected,
-                        glyph(view.glyph),
-                        (marked(view.label.to_lowercase(), &self.query_lower), None),
-                        view.description.into(),
-                        key,
-                    );
-                    if view.asks() {
-                        row.child(peek(Scope::Agent, cx)).into_any_element()
-                    } else {
-                        row.into_any_element()
-                    }
-                }
                 Row::Section(index) => {
                     let section = &SECTIONS[*index];
                     // Documents and sheets say how many there are and the latest.
@@ -177,11 +136,10 @@ impl NewPane {
                             ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.documents_count.as_deref(), &self.documents),
                         ),
-                        Section::Sheets => (
+                        _ => (
                             ui::icon("sheet", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.sheets_count.as_deref(), &self.sheets),
                         ),
-                        _ => (glyph(section.glyph), section.description.into()),
                     };
                     let row = entry_row(
                         id,
@@ -217,11 +175,8 @@ impl NewPane {
                     .into_any_element()
                 }
                 Row::Whole(shelf) => {
-                    let section = shelf
-                        .shelf()
-                        .map(|(.., section)| &SECTIONS[section_index(section)]);
-                    let (label, description) =
-                        section.map_or(("", ""), |section| (section.label, section.description));
+                    let section = &SECTIONS[section_index(shelf.shelf().2)];
+                    let (label, description) = (section.label, section.description);
                     entry_row(
                         id,
                         selected,
@@ -235,18 +190,6 @@ impl NewPane {
                     )
                     .into_any_element()
                 }
-                Row::Pick(view) => entry_row(
-                    id,
-                    selected,
-                    ui::icon("user", t.size.icon, c.muted).into_any_element(),
-                    (
-                        marked(view.agent.clone().unwrap_or_default(), &self.query_lower),
-                        None,
-                    ),
-                    SharedString::default(),
-                    key,
-                )
-                .into_any_element(),
             };
             list = list.child(if selectable {
                 div()
@@ -268,9 +211,6 @@ impl NewPane {
         let status = match (&self.sessions_error, self.scope) {
             (Some(error), None) => Some(error.clone()),
             _ if count == 0 && reading => Some("Looking…".to_owned()),
-            _ if count == 0 && self.scope == Some(Scope::Agent) => {
-                Some("No agent to choose. Agent Backbone may not have answered yet.".to_owned())
-            }
             _ if count == 0 => Some("Nothing by that name.".to_owned()),
             _ if self.loading && plain && !bound => Some("Looking for sessions…".to_owned()),
             _ => None,
@@ -289,7 +229,7 @@ impl NewPane {
         }
         let placeholder = match self.scope {
             Some(scope) => scope.placeholder(),
-            None if bound => "a view, an agent, a document or a sheet",
+            None if bound => "an agent, a document or a sheet",
             None => "a session's name",
         };
         // The pane is the prompt: its mark, a block cursor while nothing is
@@ -351,8 +291,6 @@ impl Render for NewPane {
             .pt(px(t.space.s10))
             .px(px(t.space.s16))
             .pb(px(t.space.s12))
-            // A saved pane's finder fills it; a draft's shows what is behind.
-            .when(self.purpose == Purpose::Pane, |el| el.bg(c.surface))
             .when_some(self.purpose.first_tab(), |el, name| {
                 el.child(
                     ui::text(

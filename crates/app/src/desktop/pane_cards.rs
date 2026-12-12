@@ -226,10 +226,11 @@ impl Browser {
                     .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
         {
             c.attention
-        } else if draft {
-            ui::rule_strong()
         } else if focused {
             c.focus
+        } else if draft || leaf.empty {
+            // A new pane, saved or not, keeps its dashed edge.
+            ui::rule_strong()
         } else {
             // Unfocused, a pane stands on the window with no outline.
             gpui::transparent_black().into()
@@ -289,8 +290,8 @@ impl Browser {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(!draft, |el| el.bg(c.surface))
-            .when(draft, |el| el.border_dashed())
+            .bg(c.surface)
+            .when(draft || leaf.empty, |el| el.border_dashed())
             .rounded(px(t.radius.pane))
             .border(px(t.size.hairline))
             .border_color(border)
@@ -644,9 +645,12 @@ impl Browser {
                 }
             }
             None => {
+                // A new pane says only what it is.
+                let new = leaf.empty || cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
                 let cwd = leaf
                     .cwd
                     .as_deref()
+                    .filter(|_| !new)
                     .map(|path| {
                         static HOME: std::sync::OnceLock<Option<String>> =
                             std::sync::OnceLock::new();

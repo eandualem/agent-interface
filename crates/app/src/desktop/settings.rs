@@ -87,8 +87,8 @@ impl StatusRow {
             .map(|(kind, _)| *kind)
     }
 
-    /// The quick views of `group`, or Notes for none, in order, shown or not.
-    pub fn in_group(&self, group: Option<Group>) -> impl Iterator<Item = (Quick, bool)> + '_ {
+    /// The quick views of `group`, in order, shown or not.
+    pub fn in_group(&self, group: Group) -> impl Iterator<Item = (Quick, bool)> + '_ {
         self.views
             .iter()
             .copied()

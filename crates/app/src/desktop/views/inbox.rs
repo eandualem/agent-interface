@@ -741,7 +741,6 @@ pub(super) fn body(
     let order = keys(&groups);
     let open = current(state, &entries, &order, query, marks_in(pane));
     let narrow = narrow(state);
-    let back = narrow && open.is_some();
     // The list and the reader share the views' centred column, so the list
     // starts under the bar's tabs however wide the pane is.
     let mut split = div()
@@ -776,34 +775,6 @@ pub(super) fn body(
             cx,
         ))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
-        // A quick view stays light: its keys work without the key row.
-        .children((!pane.quick).then(|| {
-            ui::column_footer(
-                &[
-                    ("↑↓", "move"),
-                    ("E", "archive"),
-                    ("P", "pin or unpin"),
-                    (
-                        if cfg!(target_os = "macos") {
-                            "⌘Z"
-                        } else {
-                            "Ctrl-Z"
-                        },
-                        "undo",
-                    ),
-                    (
-                        "esc",
-                        if back {
-                            "back to the list"
-                        } else {
-                            "sessions and all views"
-                        },
-                    ),
-                ],
-                "The list and the open response scroll separately",
-            )
-            .min_h(px(t.size.chip))
-        }))
         .into_any_element()
 }
 

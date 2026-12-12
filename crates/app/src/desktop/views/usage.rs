@@ -84,36 +84,15 @@ fn summarize_usage<'a>(usage: &'a Usage, by: UsageBy) -> (Vec<Row<'a>>, usize) {
     (rows, agents.len())
 }
 
-/// The range and grouping controls, drawn with or without data so a range
-/// that fails to load can be changed; a quick view has them in its header.
+/// The range and grouping controls in the header, drawn with or without
+/// data so a range that fails to load can be changed.
 pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let t = tokens();
     let (ranges, by, cost) = controls(pane, cx);
-    if pane.quick {
-        return ui::quick_header("Usage")
-            .child(div().flex_1())
-            .child(ranges)
-            .child(by)
-            .child(cost.child("Cost").child(switch(pane.cost)));
-    }
-    // A narrow pane takes the grouping and the cost switch to more lines.
-    ui::wrapping_view_toolbar()
-        .gap(px(t.space.s14))
-        .px(px(t.space.s18))
+    ui::quick_header("Usage")
+        .child(div().flex_1())
         .child(ranges)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s14))
-                .child("by")
-                .child(by),
-        )
-        .child(
-            cost.ml_auto()
-                .child("Estimated cost")
-                .child(switch(pane.cost)),
-        )
+        .child(by)
+        .child(cost.child("Cost").child(switch(pane.cost)))
 }
 
 /// The range, the grouping and the cost switch, without its words.
@@ -216,12 +195,6 @@ fn dollars(usd: f64, priced: bool) -> String {
 
 pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    // A quick view's header holds the controls.
-    let header = (!pane.quick).then(|| {
-        super::view_header(pane, "chart-line", "Usage", cx)
-            .child("tokens as each CLI recorded them")
-    });
-
     let (rows, agents) = summarize_usage(usage, pane.usage_by);
     let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
 
@@ -404,16 +377,9 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
         .size_full()
         .flex()
         .flex_col()
-        .children(header)
         .child(toolbar(pane, cx))
         .child(headline)
         .child(table)
-        .when(!pane.quick, |el| {
-            el.child(ui::view_footer(
-                &[("click", "sessions of a row")],
-                "unavailable is not zero: no readable record was found",
-            ))
-        })
         .into_any_element()
 }
 

@@ -276,7 +276,8 @@ impl Layout {
 
     /// Show a view in the named empty pane of the selected tab, selecting that
     /// destination. The same guards as `fill_pane` apply; an agent view needs
-    /// an agent and every other view has none. This starts no process.
+    /// an agent and every other view has none, and only a view that opens in
+    /// a pane is shown. This starts no process.
     #[must_use = "a changed destination requires a fresh choice"]
     pub fn show_view(&mut self, tab_id: &str, pane_id: &str, view: View) -> bool {
         let empty = self.tab().is_some_and(|tab| {
@@ -294,7 +295,7 @@ impl Layout {
         {
             return false;
         }
-        if !empty || !view.is_valid() || !self.choose_pane(pane_id) {
+        if !empty || !view.is_valid() || !view.opens_in_pane() || !self.choose_pane(pane_id) {
             return false;
         }
         let Some(pane) = self.pane_mut() else {
@@ -306,13 +307,15 @@ impl Layout {
     }
 
     /// Set the feed of each Workspace view whose pane `feed` names, by pane
-    /// ID, in every workspace; whether one changed.
+    /// ID, in every workspace, to one a pane shows; whether one changed.
     pub fn set_feeds(&mut self, feed: impl Fn(&str) -> Option<Option<Feed>>) -> bool {
         fn visit(node: &mut Node, feed: &impl Fn(&str) -> Option<Option<Feed>>) -> bool {
             match node {
                 Node::Leaf(leaf) => match (&mut leaf.view, feed(&leaf.id)) {
                     (Some(view), Some(shown))
-                        if view.kind == ViewKind::Reports && view.feed != shown =>
+                        if view.kind == ViewKind::Reports
+                            && view.feed != shown
+                            && shown.is_some_and(Feed::opens_in_pane) =>
                     {
                         view.feed = shown;
                         true
@@ -1018,7 +1021,7 @@ mod tests {
         assert!(model.show_view(
             &model.tab().unwrap().id.clone(),
             &destination,
-            View::of(ViewKind::Team),
+            View::agent("fixture".into(), None),
         ));
         model.split(Direction::Below, "/tmp".into(), true);
         let third = model.pane().unwrap().id.clone();
@@ -1454,11 +1457,25 @@ mod tests {
         assert!(target.empty);
         assert_eq!(target.view, None);
 
-        assert!(model.show_view(&tab2, &pane2, View::of(ViewKind::Policies)));
-        assert_eq!(
-            model.pane().unwrap().view,
-            Some(View::of(ViewKind::Policies))
-        );
+        let mut sheets = View::of(ViewKind::Reports);
+        sheets.feed = Some(Feed::Sheets);
+        assert!(model.show_view(&tab2, &pane2, sheets.clone()));
+        assert_eq!(model.pane().unwrap().view, Some(sheets));
+    }
+
+    #[test]
+    fn show_view_refuses_a_view_only_the_status_row_opens() {
+        let mut model = Layout::initial("/tmp".into());
+        model.split(Direction::Right, "/tmp".into(), true);
+        let tab = model.tab().unwrap().id.clone();
+        let pane = model.pane().unwrap().id.clone();
+        assert!(model.pane().unwrap().empty);
+        let mut waiting = View::of(ViewKind::Reports);
+        assert!(!model.show_view(&tab, &pane, waiting.clone()));
+        waiting.feed = Some(Feed::Plans);
+        assert!(!model.show_view(&tab, &pane, waiting));
+        assert!(!model.show_view(&tab, &pane, View::of(ViewKind::Policies)));
+        assert!(model.pane().unwrap().empty);
     }
 
     #[test]

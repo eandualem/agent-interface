@@ -241,7 +241,14 @@ impl BoundViewHarness {
             label,
             View::of(agent_interface_core::ViewKind::Reports),
             setup,
-            move |pane, window, cx| pane.open_section(section, window, cx),
+            move |pane, window, cx| {
+                // Only documents and sheets open in a pane; the rest are quick
+                // views of the status row, as the app opens them.
+                if !section.opens_in_pane() {
+                    pane.make_quick(cx);
+                }
+                pane.open_section(section, window, cx)
+            },
             cx,
         )
     }

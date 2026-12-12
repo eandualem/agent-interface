@@ -54,8 +54,8 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 ## Navigate and use terminals
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
-**panes**. Each pane holds a terminal session or a native view such as
-Skills.
+**panes**. Each pane holds a terminal session or a native view such as an
+agent's card, Connections, or Documents and Sheets.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -182,23 +182,23 @@ first), and a failed save with **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
-**Decisions** and **Responses**; in the middle is **Notes**; at the right,
-**Fleet** holds **Plans**, **Activity**, **Interactions** and **Usage** (and
-**Team** once you switch it on), and **Setup** holds **Access**, **Skills** and
-**Policies**. A group starts at a divider: click it to fold the group to its
+**Decisions**, **Responses** and **Notes** (which shows without a profile
+too); at the right, **Fleet** holds
+**Plans**, **Activity**, **Interactions** and **Usage** (and **Team** once you
+switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
 view of a folded group is open, the name says which, such as **Fleet ·
 Interactions**. When the window is too narrow for the whole row, groups fold
-by themselves, the Fleet first, then Setup, then For you, and Notes leaves the
-middle when even that is not enough. The sliders button at the row's end
+by themselves from the right, Setup first, then the Fleet, then For you, and
+when even that is not enough whole groups leave the row in the same order; your
+presence stays, and a group you just unfolded keeps its place. The sliders button at the row's end
 edits the row in place: click a view to take it out of the row or put it back,
 switch the panel's **Agents** and **Connections** sections on or off, then
 choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
-whether the row shows your presence. A view taken out of the row is still found
-by typing its name in an empty pane, except **Notes**, which opens only from
-the row.
+whether the row shows your presence. A view taken out of the row closes if
+you opened it from there; a link or decision that needs it still opens it.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
@@ -207,9 +207,7 @@ you work beside it: click a pane, the sidebar or a note and that takes your
 typing, with the view still on top, across workspaces and tabs, until you close
 it or the workspace's profile changes; click in the view to type there again.
 It opens again where you left it, except **Access**, which is read afresh each
-time. The arrow beside the
-down arrow moves it into a pane: the selected pane when it is empty, or a new
-one beside it. Drag a quick view or the notes pad by its header to move it, or
+time. Drag a quick view or the notes pad by its header to move it, or
 by an edge or corner to size it; it stays where you put it until you quit.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
@@ -416,8 +414,7 @@ A built-in policy still at its default has neither. Opening the base brief shows
 with the place where an agent's policies go marked between them. A tag's pill
 says how many agents carry it. In an agent's Policies section, a base brief with
 no words of its own says so when opened: that agent's brief is then its policies
-alone. Tags
-shows what `all` and each tag bring, and an agent's Policies section shows what
+alone. An agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
@@ -430,25 +427,23 @@ listed). Each skill's tags group the shared list, an open skill says which
 agents it reaches, and **Find a skill** searches the list; **Add skill…**
 adds one.
 
-Other views show the rest of a profile's state in
-a pane, found by typing their name in an empty pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
+Other quick views in the status row show the rest of a profile's state:
+**Team** groups agents by folder, tag, swarm or (on multi-machine
 profiles) machine, where an offline row offers **Resume** and **Start** while
 other states offer **Restart** and **Stop**, and Option-click (Alt-click on
-Linux) opens a registered agent's card beside the pane;
+Linux) opens a registered agent's card in a pane, with its status,
+background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
-events, filtered by **All**, **Deliveries**, **GitHub** or **Held or
-expired**; **Usage** summarizes recorded token counts by agent,
-model or CLI and expands a row to show its session totals;
-**Tags** shows what `all` and each tag deliver, with a list of the agents
-carrying a tag; and **Agent** opens one agent's card with its status,
-background runs, connections, skills, next-start policies and usage.
+events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
+**Usage** summarizes recorded token counts by agent,
+model or CLI and expands a row to show its session totals.
 
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
 workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
-each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
+each read, Usage after 15 seconds, and Skills and Policies after 30; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
@@ -459,9 +454,9 @@ While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
-reads its record lists only while one of them shows, not under Sheets, Plans
-or Interactions, and reads again at once when you return to them. It reopens
-on the section it last showed, such as Sheets, when you open the library again.
+reads the documents list only while it shows, not under Sheets, and reads it
+again at once when you return to it. It reopens on the section it last showed,
+Documents or Sheets, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -519,10 +514,11 @@ Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
 selection stays where it was.
-The finder, in a new tab or pane and in any empty pane, is the pane itself:
-a prompt at its top left over one listing. Enter alone opens a terminal, the
+The finder, in a new tab or pane and in any empty pane, is the pane itself,
+headed **New tab** or **New pane** with a dashed edge: a prompt at its top
+left over one listing. Enter alone opens a terminal, the
 first row, which shows the folder it starts in and that folder's branch.
-Type to search everything the pane can open at once: a view, an agent, a
+Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five rows of a kind (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
@@ -625,16 +621,11 @@ direction it is on now. While the prompt is empty, the number keys 1 to 9
 choose the numbered rows. **AGENTS** lists every agent that needs you or is
 working, then three of the others: first one whose swarm member needs you or
 works, or that runs a review, then those you went to last, from an empty pane
-or the panel; typing a name finds the rest. The other views (Policies, Skills,
-Tags, Access, Settings, Interactions, Activity, Usage, Team, Agent, and
-**Configure & monitor**, which holds them) are found by typing their name. The app keeps the
+or the panel; typing a name finds the rest. Nothing else opens in a pane:
+Decisions, Responses, Plans, Interactions, Activity, Usage, Team, Access,
+Skills and Policies open from the status row, and Settings from the panel. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
-never leaves your machine. Press Tab on a found **Configure & monitor** to search inside it: the prompt
-shows the group as a chip, the list shows its views under **CONFIGURATION**
-and **MONITORING**, and text filters those alone, with a last row that
-searches everything for the same text. Escape, or Backspace in an empty
-prompt, goes back to everything. Choosing **Agent** there asks which agent
-the same way. Each agent shows with
+never leaves your machine. Each agent shows with
 what it started folded under it: its reviews and other runs with a
 view, its browser and its swarms,
 whose members show by their short names. Right arrow opens the selected agent
@@ -681,7 +672,7 @@ If that fails, **Open terminal** tries again. Starting a new shell does not
 restore a lost shell's process state.
 Command-Shift-X
 (Ctrl+Shift+X on Linux; with no shortcut set, **Detach** in tab options) works with attached sessions, ordinary terminals and
-native views such as Skills and Workspace. Detaching keeps the pane and its saved
+native views such as an agent's card and Workspace. Detaching keeps the pane and its saved
 directory, so you can choose new content or reopen the existing terminal. The
 change takes effect after saving; it sends no session-termination command.
 
@@ -956,10 +947,8 @@ answers.
 ## Access and named browsers
 
 **Access** shows what each agent in a profile may reach and who it answers
-to. Open it from **Access** in the status row, from Jump (type `access` or
-`browsers`), or by typing its name in an empty pane. Jump shows the workspace's
-Access pane if it has one, else takes an empty pane in the current tab, else
-opens a new tab, as Access needs the room. Tabs in its header switch
+to. Open it from **Access** in the status row or from Jump (type `access` or
+`browsers`); it opens as a quick view. Tabs in its header switch
 between **Agents** and **Browsers**.
 
 The agent list, under a find field, shows one line per agent, grouped with
@@ -1026,8 +1015,7 @@ there), or the whole profile, and the eleven capabilities, each with Agent
 Backbone's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
-**Bulk edit**, in the agent list's toolbar of the Access pane (not the quick
-view, which also leaves out the filter chips), makes one change to several agents:
+**Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability.
 **Apply** shows each agent's result, and lists any chosen agent it was not
@@ -1175,13 +1163,14 @@ and key-release events are not yet wired into the product UI.
 
 ## Read answers and documents
 
-In a workspace with a profile, choose a workspace view in an empty pane to read
-what Agent Backbone keeps for you. A bar at the top of every workspace view
-switches between **Waiting on You**, **Responses**, **Plans**, **Documents**
-and **Sheets**; the grid button at its left, or Escape at a view's top level,
-returns the pane to the new-pane chooser. When a conversation in the view has a draft or
-a message not yet delivered, the pane says so first; leave again to discard
-it. Authored records cannot be edited.
+In a workspace with a profile, **Decisions** (Waiting on You) and
+**Responses** open from the status row as quick views, and **documents** or
+**sheets** in an empty pane open the Workspace pane to read what Agent
+Backbone keeps for you. A bar at the top of the Workspace pane switches between
+**Documents** and **Sheets**; the grid button at its left, or Escape at a
+view's top level, returns the pane to the new-pane chooser. When a
+conversation in the view has a draft or a message not yet delivered, the view
+says so first; leave again to discard it. Authored records cannot be edited.
 
 ### Responses
 
@@ -1198,10 +1187,10 @@ Opening an answer marks it read. The reader shows who answered and when, your
 question (a long one shows three lines until you choose **Show all of it**),
 the answer, the plan item it is part of (choose it to open that item in
 Plans), and what follows from it, which is
-not a pending approval. When the pane is too narrow for both, the list and
+not a pending approval. When the view is too narrow for both, the list and
 the open answer take turns; the back button returns to the list. An answer
 stays open on its tab: another tab, another agent, another page of answers or a
-search that leaves it out closes it. In a narrow pane, Esc in an open answer
+search that leaves it out closes it. In a narrow view, Esc in an open answer
 goes back to the list. An answer corrected while you read it shows the
 correction, read; on an older page that does not hold the correction, a note
 says so and **Read the correction** opens the correction itself. A wide table scrolls sideways. Pin an
@@ -1224,9 +1213,9 @@ Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan
 item your answer unblocks (choose it to open that agent's plan), and the
-sources it had: documents, responses and sheets open in their sections, and
-issues and pull requests on GitHub. Your answers stay; **Waiting on You** in
-the bar brings you back to them. **Chat with** the agent's name opens what it
+sources it had: documents and sheets open in a pane, responses in
+**Responses**, and issues and pull requests on GitHub. Your answers stay.
+**Chat with** the agent's name opens what it
 has been doing in Interactions; going back from that agent returns here.
 
 Nothing is sent until you submit. The bar under the queue counts the answers
@@ -1486,20 +1475,22 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 
 ## Plans
 
-**Plans**, in the status row (or typed in an empty pane), shows the plans agents publish to Agent Backbone, one
+**Plans**, in the status row, shows the plans agents publish to Agent Backbone, one
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
 only reads them, every 20 seconds while it is shown.
 
-The section opens on **All agents**: each agent's current direction side by
-side, with the work it is on now, what waits on you or another agent, what
-comes next and the direction after. **Between agents** lists which work waits
-on another agent's work, and how many plan items wait on a decision from you;
-choose that line to answer them in Waiting on You. A line under the fleet
-says which agents have not published a plan, by name while they are few and
-by number when they are many. Every state is said in words beside its mark,
-and the legend under the plans names the marks.
+The quick view starts on the fleet as one row per agent: its current
+direction, its state, and under it what it is working on now. Choose a row to
+open that agent's current direction in place. **Fleet**, **Direction**,
+**Work** and **Steps** sit in the header, and the path to what is open sits
+under it. **Between agents** lists which work waits on another agent's work,
+and how many plan items wait on a decision from you; choose that line to
+answer them in Waiting on You. A line under the fleet says which agents have
+not published a plan, by name while they are few and by number when they are
+many. Every state is said in words beside its mark, and the legend that ends
+the list names the marks.
 
 A plan marks what its agent is on whether that agent is running or not, so
 the view asks the roster before it says an agent is working. While the agent
@@ -1507,14 +1498,8 @@ is working, the item reads **Working** and its mark turns. While it is idle,
 waiting, offline or its state is unknown, the same item reads **Current**
 and its mark stands still.
 
-Opened from the status row, the quick view starts on the fleet as one row per
-agent: its current direction, its state, and under it what it is working on
-now. Choose a row to open that agent's current direction in place. **Fleet**,
-**Direction**, **Work** and **Steps** sit in the header, the path to what is
-open sits under it, and the legend ends the list.
-
-Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
-**Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
+Choose a direction or a work item to zoom in, or use
+**Fleet**, **Direction**, **Work** and **Steps** in the header. An agent's plan
 lists its directions and why it takes them in that order; a direction opens
 into its work, the finished part folded to the last two, and a work item into
 its steps and explanation. Choosing a row always zooms in place. What a
@@ -1529,14 +1514,14 @@ agent's finished directions, each with its work once opened, and **Older
 finished directions** reads further back. A link to work under an older
 finished direction reads back through up to 20 more pages of finished
 directions until it finds it, and says so if it is no longer in the plan,
-was not found in those pages while older ones remain, or could not be read. The path in the bar and **Esc** go
+was not found in those pages while older ones remain, or could not be read. The path and **Esc** go
 back out one level at a time. On the keyboard, the arrow keys move through
 what is shown (agents, directions, work items or steps) and **Enter** opens
 it.
 
 ## Interactions
 
-**Interactions**, in the status row (or typed in an empty pane), shows how
+**Interactions**, in the status row, shows how
 agents and you have exchanged messages. The time window at the top is **Last hour**, **7 hours**, **24
 hours** or **Custom…**, a start and end in local time. The list shows each
 agent's sent and received counts, messages not delivered and retained
@@ -1563,7 +1548,7 @@ they wait with them. States shown along the timeline are what was observed: a
 stretch with missing coverage is marked as such and never shown as idle, and a
 quiet stretch does not mean the agent was inactive.
 
-Opened from the status row and wide enough, the quick view puts the agents,
+Wide enough, the quick view puts the agents,
 the chosen agent's messages and the open message side by side. **Find an
 agent** searches the agents; each says its state, how many of its messages
 were not delivered and when it last spoke, and the newest opens by itself.
@@ -1572,7 +1557,7 @@ column a row shows the time, the other party and the state, without the text.
 A chosen message opens in the third column, and **Chat** opens the
 conversation in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
-still, the agents and one agent's messages take turns, as in a pane.
+still, the agents and one agent's messages take turns.
 
 ## Sheets
 

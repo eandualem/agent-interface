@@ -17,7 +17,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     profiles::presence::PresenceState, views::decisions::Target as DecisionTarget,
 };
@@ -32,9 +31,9 @@ use super::{
 use crate::desktop::{
     agent_status::AgentState,
     join_requests,
+    quick::Quick,
     settings_window::SettingsWindow,
     tests::{FakeBackbone, FakeReply, write_test_script},
-    views::Section,
     workspace_profiles::Route,
 };
 
@@ -72,7 +71,7 @@ fn submit_shortcut_text() -> &'static str {
 /// Scenario 13:
 /// `FakeBackbone` serves pending machine join requests (from `join-requests.json`
 /// fixture) -> Browser marks bound workspace slot as needing attention ->
-/// Waiting on You (open on `Section::Waiting`) renders join-request cards via
+/// the Waiting on You quick view renders join-request cards via
 /// `join_requests::card_summary` (shared with `join_requests::card()`) showing
 /// machine name, expiry, and SHA256 fingerprint -> Approve and Deny send matching
 /// POSTs with distinct `X-Backbone-Request-ID` headers, remove cards atomically,
@@ -171,25 +170,11 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     });
 
     // Open Waiting on You in Browser so cards render with machine name, expiry, and SHA256 fingerprint.
-    let pane_id = window
-        .read_with(&vcx, |browser, _| {
-            browser
-                .layout
-                .as_ref()
-                .unwrap()
-                .model()
-                .pane()
-                .unwrap()
-                .id
-                .clone()
-        })
-        .expect("pane id");
     window
         .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+            browser.open_quick(Quick::Decisions, window, cx);
         })
         .expect("open Waiting on You");
-    wait_for_save(window, &mut vcx);
     vcx.refresh()
         .expect("draw Waiting on You with join requests");
 
@@ -271,9 +256,9 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
 }
 
 /// Scenario 14:
-/// Open Waiting on You in Browser, pick an option on a decision, follow the
-/// linked Document source loaded from `decisions.json`, return to Waiting on You
-/// confirming the unsent draft stayed intact, then submit via simulated
+/// Open the Waiting on You quick view, pick an option on a decision, follow the
+/// linked Document source loaded from `decisions.json` into the empty pane,
+/// reopen Waiting on You confirming the unsent draft stayed intact, then submit via simulated
 /// Cmd-Enter/Ctrl-Enter so the closed decision leaves the queue.
 #[gpui::test]
 fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
@@ -366,21 +351,22 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         .expect("pane id");
     window
         .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+            browser.open_quick(Quick::Decisions, window, cx);
         })
         .expect("open Waiting on You");
-    wait_for_save(window, &mut vcx);
 
     wait_until(&mut vcx, window, |browser, cx| {
-        browser.views.get(&pane_id).is_some_and(|(vp, _)| {
+        browser.quick.shown().is_some_and(|vp| {
             vp.read(cx)
                 .waiting_decision_ids()
                 .is_some_and(|ids| ids.iter().any(|id| id == DECISION_BUILDS))
         })
     });
     let view_pane = window
-        .read_with(&vcx, |browser, _| browser.views[&pane_id].0.clone())
-        .expect("Waiting on You ViewPane");
+        .read_with(&vcx, |browser, _| {
+            browser.quick.shown().expect("quick view")
+        })
+        .expect("Waiting on You quick view");
 
     // Pick an option on the first decision.
     view_pane.update(&mut vcx, |pane, cx| {
@@ -417,30 +403,39 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", &rev_path);
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", "/api/documents/41");
 
-    // Verify the linked Document opened and served its body in Documents.
-    wait_until(&mut vcx, window, |_, cx| {
-        let p = view_pane.read(cx);
-        p.open_document_id() == Some(41) && p.open_document_served_html().is_some()
+    // The linked Document opens in the empty pane, and the quick view closes.
+    wait_for_save(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.quick.open().is_none()
+            && browser.views.get(&pane_id).is_some_and(|(vp, _)| {
+                let p = vp.read(cx);
+                p.open_document_id() == Some(41) && p.open_document_served_html().is_some()
+            })
     });
+    let doc_pane = window
+        .read_with(&vcx, |browser, _| browser.views[&pane_id].0.clone())
+        .expect("Documents pane");
     assert_eq!(
-        view_pane.read_with(&vcx, |p, _| p.open_document_title()),
+        doc_pane.read_with(&vcx, |p, _| p.open_document_title()),
         Some("How the queue works".to_owned())
     );
 
     // Return to Waiting on You and confirm the unsent draft stayed intact.
-    view_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.open_section(Section::Waiting, window, cx);
-    });
-    wait_until(&mut vcx, window, |_, cx| {
-        view_pane
-            .read(cx)
-            .waiting_decision_ids()
-            .is_some_and(|ids| ids.iter().any(|id| id == DECISION_BUILDS))
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+        })
+        .expect("reopen Waiting on You");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .quick
+            .shown()
+            .is_some_and(|vp| vp == view_pane && vp.read(cx).waiting_decision_ids().is_some())
     });
     assert_eq!(
         view_pane.read_with(&vcx, |p, _| p.waiting_pick_option(DECISION_BUILDS)),
         Some(OPTION_RESUME.to_owned()),
-        "unsent decision draft must survive navigating to linked Document and back"
+        "unsent decision draft must survive opening the linked Document and coming back"
     );
 
     // Submit via real simulated shortcut (Cmd-Enter / Ctrl-Enter) through Browser's key router.

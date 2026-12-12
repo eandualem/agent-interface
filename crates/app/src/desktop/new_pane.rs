@@ -10,7 +10,7 @@
 
 use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
-use agent_interface_core::{View, ViewKind};
+use agent_interface_core::View;
 use agent_interface_roster::{
     profiles::{Connection, Error as ProfileError},
     sheets,
@@ -45,11 +45,10 @@ pub(super) enum NewPaneEvent {
     OpenTerminal,
     Attach(String),
     Remote(String, String),
+    /// An agent's card, as a quick view asks for its first tab.
     OpenView(View),
-    /// The workspace pane, opening on one section.
+    /// The documents or the sheets.
     OpenSection(Section),
-    /// Settings; the pane stays as it is.
-    Settings,
     /// The Browser view of this agent's browser.
     Browser(String),
     /// This swarm's members together, as a tab.
@@ -62,8 +61,6 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
     /// The workspace pane, opening this document or sheet in its section.
     OpenLink(Link),
-    /// The workspace pane, opening Waiting on You on this decision.
-    OpenDecision(String),
     /// Escape with nothing typed: a draft's finder drops its tab or pane.
     Dismiss,
 }
@@ -239,7 +236,7 @@ impl NewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| NameField::bare_filter(window, cx));
+        let field = cx.new(|cx| NameField::bare_filter(window, cx).without_blank_caret());
         let input = cx.subscribe_in(&field, window, |chooser, _, event, _, cx| {
             match event {
                 NameEvent::Changed(query) => {
@@ -649,8 +646,6 @@ impl NewPane {
     /// The list: the first screen, a search of everything, or a group.
     fn rows(&self) -> Vec<Row> {
         match self.scope {
-            Some(Scope::More) => self.more_rows(),
-            Some(Scope::Agent) => self.pick_rows(),
             Some(Scope::Documents) => shelf_rows(
                 Scope::Documents,
                 &self.documents,
@@ -758,74 +753,6 @@ impl NewPane {
         grouped(groups)
     }
 
-    /// Inside Configure & monitor: its two groups, or those that answer.
-    fn more_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if self.query_lower.is_empty() {
-            let mut group = None;
-            for (index, view) in VIEWS.iter().enumerate() {
-                if group != Some(view.monitoring) {
-                    group = Some(view.monitoring);
-                    let (label, note) = if view.monitoring {
-                        MONITORING
-                    } else {
-                        CONFIGURATION
-                    };
-                    rows.push(Row::Heading(label, note.into()));
-                }
-                rows.push(Row::View(index));
-            }
-            return rows;
-        }
-        let mut found: Vec<(u8, Row)> = VIEWS
-            .iter()
-            .enumerate()
-            .filter_map(|(index, view)| {
-                Some((
-                    score(view.label, &[view.group()], &self.query_lower)?,
-                    Row::View(index),
-                ))
-            })
-            .collect();
-        found.sort_by_key(|(score, _)| *score);
-        rows.push(Row::Heading(
-            "CONFIGURE & MONITOR",
-            format!("{} of {}", found.len(), VIEWS.len()),
-        ));
-        rows.extend(found.into_iter().map(|(_, row)| row));
-        rows.push(Row::Everything);
-        rows
-    }
-    /// Choosing the agent an agent view opens on: by name, best first.
-    fn pick_rows(&self) -> Vec<Row> {
-        let mut found: Vec<(u8, View)> = self
-            .team
-            .iter()
-            .flat_map(|team| team.members.iter())
-            .filter_map(|member| {
-                Some((
-                    score(&member.name, &[], &self.query_lower)?,
-                    self.origin.agent_view(member)?,
-                ))
-            })
-            .collect();
-        found.sort_by_cached_key(|(score, view)| {
-            (
-                *score,
-                view.agent
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase(),
-            )
-        });
-        let mut rows = vec![Row::Heading("AGENTS", "whose card opens here".into())];
-        rows.extend(found.into_iter().map(|(_, view)| Row::Pick(view)));
-        if !self.query_lower.is_empty() {
-            rows.push(Row::Everything);
-        }
-        rows
-    }
-
     fn selectable(row: &Row) -> bool {
         !matches!(row, Row::Heading(..) | Row::Tree(_, false, _))
     }
@@ -840,8 +767,6 @@ impl NewPane {
     /// The group Tab searches inside from this row.
     fn inside(row: &Row) -> Option<Scope> {
         match row {
-            Row::More => Some(Scope::More),
-            Row::View(index) if VIEWS[*index].asks() => Some(Scope::Agent),
             Row::Section(index) => match SECTIONS[*index].section {
                 Section::Documents => Some(Scope::Documents),
                 Section::Sheets => Some(Scope::Sheets),
@@ -1103,22 +1028,10 @@ impl NewPane {
             Row::Connection(selection) => cx.emit(NewPaneEvent::Connections(selection)),
             Row::Session(name) => cx.emit(NewPaneEvent::Attach(name)),
             Row::Terminal => cx.emit(NewPaneEvent::OpenTerminal),
-            Row::More => self.enter(Scope::More, cx),
             Row::Everything => self.leave(true, cx),
-            Row::View(index) => match VIEWS[index].opens {
-                Opens::View(ViewKind::Agent) => self.enter(Scope::Agent, cx),
-                Opens::View(kind) => cx.emit(NewPaneEvent::OpenView(View::of(kind))),
-                Opens::Section(section) => cx.emit(NewPaneEvent::OpenSection(section)),
-                Opens::Settings => cx.emit(NewPaneEvent::Settings),
-            },
             Row::Section(index) => cx.emit(NewPaneEvent::OpenSection(SECTIONS[index].section)),
-            Row::Pick(view) => cx.emit(NewPaneEvent::OpenView(view)),
             Row::Item(item) => cx.emit(NewPaneEvent::OpenLink(item.link())),
-            Row::Whole(shelf) => {
-                if let Some((_, _, section)) = shelf.shelf() {
-                    cx.emit(NewPaneEvent::OpenSection(section));
-                }
-            }
+            Row::Whole(shelf) => cx.emit(NewPaneEvent::OpenSection(shelf.shelf().2)),
         }
     }
 

@@ -1088,70 +1088,35 @@ mod view_tests {
     fn leaving_pane_with_unsent_conversation_draft_warns_before_leaving(
         cx: &mut gpui::TestAppContext,
     ) {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/views/fixtures/document-summary.json"
+        ))
+        .expect("document summary fixture");
+        let mut listed = doc.clone();
+        listed.as_object_mut().unwrap().remove("html");
         let mut harness = BoundViewHarness::open_section(
             "conv-leave-warn",
-            Section::Responses,
-            |backbone| {
+            Section::Documents,
+            move |backbone| {
                 backbone.route(
                     "GET",
-                    "/api/responses?limit=50",
+                    "/api/documents?limit=100",
                     FakeReply::ok(json!({
-                        "items": [{
-                            "id": 7,
-                            "author_name": "builder",
-                            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
-                            "agent_name": "builder",
-                            "created_at": "2026-11-10T10:00:00Z",
-                            "conversation_id": "7",
-                            "response": {
-                                "question": "Status?",
-                                "answer": "All green.",
-                                "action": "Proceed."
-                            },
-                            "superseded_by": null
-                        }],
+                        "items": [listed],
                         "has_more": false,
                         "next_before_id": null
                     })),
                 );
+                backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
                 backbone.route(
                     "GET",
-                    "/api/responses/7",
-                    FakeReply::ok(json!({
-                        "id": 7,
-                        "author_name": "builder",
-                        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
-                        "agent_name": "builder",
-                        "created_at": "2026-11-10T10:00:00Z",
-                        "conversation_id": "7",
-                        "response": {
-                            "question": "Status?",
-                            "answer": "All green.",
-                            "action": "Proceed."
-                        },
-                        "superseded_by": null
-                    })),
+                    &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
+                    FakeReply::ok(json!({ "items": [] })),
                 );
                 backbone.route(
                     "GET",
-                    "/api/conversations/response/7?limit=50",
-                    FakeReply::ok(json!({
-                        "kind": "response",
-                        "artifact_id": "7",
-                        "responsible": {
-                            "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
-                            "name": "builder",
-                            "status": "active",
-                            "responsible": true
-                        },
-                        "participants": [],
-                        "total": 0,
-                        "unread": 0,
-                        "read_through": null,
-                        "entries": [],
-                        "older": null,
-                        "newer": null
-                    })),
+                    &format!("/api/conversations/document/{DOC_ID}?limit=50"),
+                    FakeReply::ok(conversation_page(vec![], None, None)),
                 );
             },
             cx,
@@ -1159,17 +1124,17 @@ mod view_tests {
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
         harness.draw();
 
-        // Open the response so its Conversation entity is created, then enter a draft.
-        let response_item = harness.read(|pane, _| match &pane.data {
+        // Open the document so its Conversation entity is created, then enter a draft.
+        let document = harness.read(|pane, _| match &pane.data {
             Some(Data::Reports(page)) => page.items[0].clone(),
-            _ => panic!("expected responses"),
+            _ => panic!("expected documents"),
         });
         harness.update(|pane, _, cx| {
-            crate::desktop::views::reports::open_record(pane, response_item, cx);
+            crate::desktop::views::reports::open_record(pane, document, cx);
         });
         harness.draw();
         harness.update(|pane, _, cx| {
-            let conv = pane.conversation.clone().expect("response conversation");
+            let conv = pane.conversation.clone().expect("document conversation");
             conv.update(cx, |c, cx| {
                 c.field
                     .update(cx, |f, cx| f.set_value("Unfinished follow-up", cx));

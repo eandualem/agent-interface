@@ -6,10 +6,10 @@ use agent_interface_core::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
-    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
-    SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
-    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
-    settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
+    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
+    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
+    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
+    terminal, views, window_controls, workspace_profiles,
 };
 
 impl Render for Browser {
@@ -1728,15 +1728,6 @@ impl Browser {
             }
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
-            }
-            new_pane::NewPaneEvent::OpenDecision(decision) => browser.open_workspace_on(
-                &pane,
-                views::Opening::Decision(decision.clone()),
-                window,
-                cx,
-            ),
-            new_pane::NewPaneEvent::Settings => {
-                window.dispatch_action(Box::new(OpenSettings), cx);
             }
             // A saved empty pane is closed as any pane is.
             new_pane::NewPaneEvent::Dismiss => {}

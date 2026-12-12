@@ -832,12 +832,6 @@ fn index(
         .flex_col()
         .child(ui::grouped_header(header))
         .child(ui::grouped_page("policy-rows", column))
-        .children((!pane.quick).then(|| {
-            ui::grouped_strip(ui::view_footer(
-                &[("click", "read the policy")],
-                "give one to agents with backbone templates give",
-            ))
-        }))
         .into_any_element()
 }
 
