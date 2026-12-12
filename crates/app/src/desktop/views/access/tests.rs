@@ -2643,6 +2643,12 @@ fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestApp
         "/api/github/sign-in",
         FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
     );
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.backbone.route(
+        "GET",
+        path,
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
     let cursor = h.backbone.request_cursor();
     h.github(|github, cx| github.sign_in(true, cx));
     let req = drive_until_request(
@@ -2662,7 +2668,6 @@ fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestApp
         assert!(!github.replacing_token);
     });
     // The pane's next read follows the pending sign-in.
-    let path = "/api/github/sign-in/019a8880000070008000000000000001";
     h.backbone.route(
         "GET",
         path,
@@ -2686,5 +2691,50 @@ fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestApp
             .as_ref()
             .is_some_and(|sign_in| sign_in.state == SignInState::Connected)
     });
+    h.finish();
+}
+
+#[gpui::test]
+fn a_sign_in_that_did_not_finish_stays_until_the_tab_is_left(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-sign-in-expired", FakeReply::raw(404, ""));
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    // Backbone has already seen the code expire when the view follows it.
+    h.backbone.route(
+        "GET",
+        "/api/github/sign-in/019a8880000070008000000000000001",
+        FakeReply::raw(200, github_fixture!("github-signin-expired.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some());
+    // No token is stored, yet the reads after it keep saying why it ended.
+    for _ in 0..2 {
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/github/bot-setup",
+            TEST_TIMEOUT,
+        );
+        h.wait_github(|github| !github.reading());
+        h.github(|github, _| {
+            let sign_in = github.sign_in.as_ref().expect("its outcome stays");
+            assert_eq!(sign_in.state, SignInState::Expired);
+        });
+    }
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx)
+        })
+        .unwrap();
+    h.github(|github, _| assert!(github.sign_in.is_none()));
     h.finish();
 }

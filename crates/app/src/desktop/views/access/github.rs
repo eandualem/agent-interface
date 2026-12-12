@@ -62,6 +62,8 @@ pub(super) struct GitHub {
     pub(super) sign_in_off: Option<String>,
     /// Signing in again replaces the stored token: waiting for the confirm.
     pub(super) replacing_token: bool,
+    /// The note shows a pending sign-in that couldn't be read.
+    sign_in_unread: bool,
 }
 
 impl GitHub {
@@ -80,6 +82,7 @@ impl GitHub {
             sign_in: None,
             sign_in_off: None,
             replacing_token: false,
+            sign_in_unread: false,
         }
     }
 
@@ -99,9 +102,11 @@ impl GitHub {
             .filter(|sign_in| sign_in.state == SignInState::Pending)
             .map(|sign_in| sign_in.id.clone());
         let work = cx.background_executor().spawn(async move {
+            // The sign-in first: one that connects mid-read is then seen
+            // with the token it stored.
+            let sign_in = pending.map(|id| connection.github_sign_in(&id));
             let identity = connection.github_identity();
             let setup = connection.bot_setup();
-            let sign_in = pending.map(|id| connection.github_sign_in(&id));
             (identity, setup, sign_in)
         });
         cx.spawn(async move |this, cx| {
@@ -111,22 +116,51 @@ impl GitHub {
                 if writes == view.writes {
                     let read = read_of(identity, setup);
                     match sign_in {
-                        Some(Ok(sign_in)) => view.sign_in = Some(sign_in),
+                        Some(Ok(sign_in)) => {
+                            if view.sign_in_unread {
+                                view.note = None;
+                            }
+                            view.sign_in_unread = false;
+                            view.sign_in = Some(sign_in);
+                        }
                         // Backbone no longer has it: sign in again.
-                        Some(Err(failure @ Failure::Refused(_))) => {
+                        Some(Err(
+                            failure @ (Failure::Refused(_)
+                            | Failure::Connection(Error::Refused(404 | 410))),
+                        )) => {
                             view.sign_in = None;
+                            view.sign_in_unread = false;
                             view.note = Some((unsent(failure), true));
                         }
-                        Some(Err(failure)) => view.note = Some((unsent(failure), true)),
-                        // A finished sign-in whose token was removed since.
-                        None if read
-                            .identity
+                        Some(Err(failure)) => {
+                            view.sign_in_unread = true;
+                            view.note = Some((unsent(failure), true));
+                        }
+                        // A connected sign-in whose token was removed since;
+                        // one that didn't finish keeps saying why.
+                        None if view
+                            .sign_in
                             .as_ref()
-                            .is_some_and(|identity| !identity.personal_token_stored) =>
+                            .is_some_and(|s| s.state == SignInState::Connected)
+                            && read
+                                .identity
+                                .as_ref()
+                                .is_some_and(|identity| !identity.personal_token_stored) =>
                         {
                             view.sign_in = None
                         }
                         None => {}
+                    }
+                    // Another client replaced or set up the App since the
+                    // confirm was asked for: it no longer says what it replaces.
+                    let now = read.identity.as_ref().and_then(|i| i.bot_login.as_deref());
+                    let asked = view
+                        .replacing
+                        .as_ref()
+                        .and_then(|r| r.existing.as_ref())
+                        .and_then(|e| e.bot_login.as_deref());
+                    if asked.zip(now).is_some_and(|(asked, now)| asked != now) {
+                        view.replacing = None;
                     }
                     view.read = Some(read);
                 }
@@ -152,6 +186,7 @@ impl GitHub {
         }
         self.sending = true;
         self.note = None;
+        self.sign_in_unread = false;
         self.writes += 1;
         let connection = self.connection.clone();
         let task = cx
@@ -174,6 +209,9 @@ impl GitHub {
     /// Start setting the App up from `source`, replacing the one configured
     /// only with `replace`. Backbone's page opens once it is asked for.
     pub(super) fn start(&mut self, source: Source, replace: bool, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
         let start = Start {
             source,
             replace,
@@ -232,6 +270,9 @@ impl GitHub {
     /// Start signing the owner in to GitHub, replacing a stored token only
     /// with `replace`.
     pub(super) fn sign_in(&mut self, replace: bool, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
         self.replacing_token = false;
         self.sign_in_off = None;
         self.send(
@@ -265,6 +306,23 @@ impl GitHub {
             },
             cx,
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        self.reading
+    }
+
+    /// Leaving the tab forgets a finished sign-in: the token may be
+    /// replaced elsewhere, such as in Settings, before it is shown again.
+    pub(super) fn leave(&mut self) {
+        if self
+            .sign_in
+            .as_ref()
+            .is_some_and(|s| s.state != SignInState::Pending)
+        {
+            self.sign_in = None;
+        }
     }
 
     fn show_setup(&mut self, setup: Setup) {
@@ -554,6 +612,7 @@ impl GitHub {
             .child(ui::icon("bot", t.size.icon, c.muted))
             .child(match name {
                 Some(login) => ui::text(ui::mono(login).text_color(c.text), &t.text.status),
+                None if configured => div().text_color(c.text).child("GitHub App"),
                 None => div().text_color(c.text).child("No GitHub App"),
             })
             .child(ui::tag(tag, tone))

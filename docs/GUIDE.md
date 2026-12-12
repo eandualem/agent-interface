@@ -1110,8 +1110,9 @@ through Agent Interface.
 **YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
 with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
 GitHub**) and which agents act as you once you do; the tab follows it until
-you are signed in, then shows your account and its scopes. Signing in again
-when a token is stored asks before replacing it.
+you are signed in, then shows your account and its scopes, or why the sign-in
+didn't finish, until you leave the tab. Signing in again when a token is
+stored asks before replacing it.
 
 ## Pro
 
