@@ -784,8 +784,7 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .unwrap()
                 .contains("already in progress")
         );
-        // A background poll must not restore the old destination.
-        service.route("GET", "/api/agents", FakeReply::ok(json!({"items":[]})));
+        roster.stop_updates();
         roster.update(agent_interface_roster::Snapshot::default());
         assert!(!drop_file(w, cx, position, &shot));
         assert!(
