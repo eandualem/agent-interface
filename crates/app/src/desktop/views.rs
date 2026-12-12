@@ -1331,6 +1331,7 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
+                        let before_open = pane.reports.open.as_ref().map(|item| item.id);
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -1341,6 +1342,13 @@ impl ViewPane {
                                     update,
                                 )
                             });
+                        if pane.visible.get()
+                            && let Some(item) = pane.reports.open.clone()
+                            && Some(item.id) != before_open
+                            && matches!(item.content, views::ReportContent::Response { .. })
+                        {
+                            inbox::mark_seen(pane, &item, cx);
+                        }
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return.
                         let drawn = pane.feeds_drawn();
@@ -1759,6 +1767,7 @@ impl ViewPane {
         self.reports.pin_check = None;
         self.reports.pin_check_again = false;
         if clear {
+            self.reports.waiting.drop_links();
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
