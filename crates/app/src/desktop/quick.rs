@@ -485,7 +485,15 @@ impl Browser {
         self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
         self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
-            Some((pane, _)) => pane.clone(),
+            Some((pane, _)) => {
+                if kind == Quick::Responses {
+                    pane.update(cx, |pane, cx| {
+                        pane.enter_responses();
+                        cx.notify();
+                    });
+                }
+                pane.clone()
+            }
             None => {
                 let pane = self.new_quick_view(kind, view, connection, window, cx);
                 let events =

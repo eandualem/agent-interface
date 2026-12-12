@@ -1673,19 +1673,17 @@ mod tests {
             let doc = fixture_doc_41();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let rev_id = doc["id"].as_u64().unwrap();
-            let mut harness = BoundViewHarness::open_section(
+            let view = agent_interface_core::View {
+                kind: agent_interface_core::ViewKind::Reports,
+                agent: None,
+                section: None,
+                registration_id: None,
+                feed: Some(Section::Documents),
+            };
+            let mut harness = BoundViewHarness::open_configured(
                 "doc-open-link",
-                Section::Documents,
+                view,
                 move |backbone| {
-                    backbone.route(
-                        "GET",
-                        "/api/documents?limit=100",
-                        FakeReply::ok(json!({
-                            "items": [],
-                            "has_more": false,
-                            "next_before_id": null
-                        })),
-                    );
                     backbone.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -1705,27 +1703,24 @@ mod tests {
                         FakeReply::ok(doc),
                     );
                 },
+                |pane, window, cx| {
+                    pane.occlude_web(true, cx);
+                    pane.open_on(
+                        Opening::Link(Link {
+                            title: "How the queue works".into(),
+                            target: Target::Document {
+                                document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
+                            },
+                            state: Default::default(),
+                        }),
+                        window,
+                        cx,
+                    );
+                },
                 cx,
             );
-            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, window, cx| {
-                pane.occlude_web(true, cx);
-                pane.open_on(
-                    Opening::Link(Link {
-                        title: "How the queue works".into(),
-                        target: Target::Document {
-                            document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
-                        },
-                        state: Default::default(),
-                    }),
-                    window,
-                    cx,
-                );
-            });
             harness.drive_until_request(
-                since,
+                0,
                 "GET",
                 "/api/documents/019a7b2c5d107c3e9a412f6b8c0d1e23/revisions?limit=1",
             );
@@ -1738,12 +1733,20 @@ mod tests {
                 }
                 pane.reports.open.is_some()
             });
-            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.drive_until_request(0, "GET", "/api/documents/41");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
             });
             harness.draw();
+            let requests = harness.backbone.requests();
+            assert!(
+                !requests.iter().any(|req| {
+                    req.path.starts_with("/api/decisions")
+                        || req.path.starts_with("/api/documents?")
+                }),
+                "a newly linked Documents pane must read neither decisions nor the documents list: {requests:?}"
+            );
 
             harness.finish();
         }

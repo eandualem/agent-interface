@@ -144,7 +144,7 @@ impl BoundViewHarness {
     /// Start a fake Backbone with `setup` routes, open a bound [`super::ViewPane`] for `view`,
     /// run `configure` before activating visibility, subscribe to its [`super::ViewEvent`]s,
     /// and activate visibility.
-    fn open_configured(
+    pub fn open_configured(
         label: &str,
         view: View,
         setup: impl FnOnce(&FakeBackbone),

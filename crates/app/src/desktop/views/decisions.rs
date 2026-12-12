@@ -96,6 +96,9 @@ pub(super) struct State {
     rendered: HashMap<String, u32>,
     /// Counts links chosen, so only the last one chosen opens.
     links: u64,
+    /// Whether a linked document's head lookup is in flight; pauses the
+    /// Reports list worker so opening a link never reads the documents list.
+    pub(super) linking: bool,
     /// Machines asking to join the pane's profile, answered here, and what
     /// redraws the pane when they change.
     joins: Option<(
@@ -244,6 +247,7 @@ impl State {
     /// A link chosen and not yet open opens nothing: the pane has moved on.
     pub(super) fn drop_links(&mut self) {
         self.links += 1;
+        self.linking = false;
         self.link_failure = None;
     }
 
@@ -618,12 +622,15 @@ pub(super) fn open_link(
     let from = pane.shown;
     let from_query = pane.reports.query.clone();
     let from_open = pane.reports.open.as_ref().map(|item| item.id);
+    let (from_inbox_selected, from_inbox_opened) = pane.reports.inbox.selection();
     let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
     waiting.link_failure = None;
+    waiting.linking = false;
     waiting.links += 1;
     let chosen = waiting.links;
+    pane.pace();
     if let Some(url) = web_target(&link.target) {
         cx.open_url(&url);
         return;
@@ -667,7 +674,17 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, &from_query, from_open, moves, cx) {
+                    if !still_waiting(
+                        pane,
+                        chosen,
+                        from,
+                        &from_query,
+                        from_open,
+                        from_inbox_selected.as_deref(),
+                        from_inbox_opened,
+                        moves,
+                        cx,
+                    ) {
                         return;
                     }
                     let opened = match result {
@@ -687,6 +704,8 @@ pub(super) fn open_link(
             let Some(connection) = pane.connection.clone() else {
                 return;
             };
+            pane.reports.waiting.linking = true;
+            pane.pace();
             let title = link.title.clone();
             // Only the newest revision's number is read here; the reader
             // reads the document itself, once.
@@ -696,9 +715,20 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, &from_query, from_open, moves, cx) {
+                    if !still_waiting(
+                        pane,
+                        chosen,
+                        from,
+                        &from_query,
+                        from_open,
+                        from_inbox_selected.as_deref(),
+                        from_inbox_opened,
+                        moves,
+                        cx,
+                    ) {
                         return;
                     }
+                    pane.reports.waiting.linking = false;
                     match result {
                         Ok(Some(metadata)) => {
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);
@@ -711,10 +741,12 @@ pub(super) fn open_link(
                                 from,
                                 "That document is no longer in Agent Backbone.".into(),
                             ));
+                            pane.pace();
                         }
                         Err(_) => {
                             pane.reports.waiting.link_failure =
                                 Some((from, "That document could not be opened.".into()));
+                            pane.pace();
                         }
                     }
                     cx.notify();
@@ -727,23 +759,30 @@ pub(super) fn open_link(
 }
 
 /// Whether the link `chosen` from the section `from` still waits to open:
-/// none chosen since, the section and feed (and open record, if any) still
-/// shown as they were, and Plans still at the place `moves` counts.
+/// none chosen since, the section, feed, open record and inbox selection
+/// remain unchanged, and Plans is still at the place `moves` counts.
+#[allow(clippy::too_many_arguments)]
 fn still_waiting(
     pane: &ViewPane,
     chosen: u64,
     from: super::Shown,
     from_query: &views::ReportQuery,
     from_open: Option<u64>,
+    from_inbox_selected: Option<&str>,
+    from_inbox_opened: Option<u64>,
     moves: Option<u64>,
     cx: &Context<ViewPane>,
 ) -> bool {
     pane.reports.waiting.links == chosen
         && pane.shown == from
         && plan_moves(pane, cx) == moves
-        && (from != super::Shown::Records
-            || (pane.reports.open.as_ref().map(|item| item.id) == from_open
-                && pane.reports.query == *from_query))
+        && (from != super::Shown::Records || {
+            let (selected, opened) = pane.reports.inbox.selection();
+            pane.reports.open.as_ref().map(|item| item.id) == from_open
+                && pane.reports.query == *from_query
+                && selected.as_deref() == from_inbox_selected
+                && opened == from_inbox_opened
+        })
 }
 
 /// How often Plans changed focus, while they are shown.

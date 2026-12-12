@@ -91,6 +91,14 @@ impl State {
         self.close();
     }
 
+    /// What response is currently selected and opened in the inbox.
+    pub(super) fn selection(&self) -> (Option<String>, Option<u64>) {
+        (
+            self.selected.clone(),
+            self.opened.as_ref().map(|item| item.id),
+        )
+    }
+
     /// Nothing open: for another agent, another page or another tab.
     pub(super) fn close(&mut self) {
         self.selected = None;
@@ -424,6 +432,7 @@ fn newest<'a>(page: &'a ReportPage, key: &str) -> Option<&'a ReportItem> {
 /// opened while unread stays on Unread for this visit.
 /// One the page does not hold leaves nothing open.
 fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     pane.reports.inbox.close();
     if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data)
         && let Some(item) = newest(page, &key)
@@ -774,6 +783,14 @@ pub(super) fn body(
             (unread > 0).then(|| format!("{unread} unread")),
             cx,
         ))
+        .children(
+            pane.reports
+                .waiting
+                .link_failure(super::Shown::Records)
+                .map(|failure| {
+                    ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+                }),
+        )
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()
 }
@@ -2015,6 +2032,16 @@ mod tests {
                 .as_ref()
                 .is_some_and(|item| item.id == 404)
         });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let origin = origin(pane).expect("origin");
+                let opened = pane.reports.open.as_ref().expect("opened linked response");
+                assert!(
+                    seen::lookup(&origin, |s| s.item(opened).0),
+                    "opening a linked response must mark it seen"
+                );
+            })
+            .unwrap();
         h.finish();
     }
 }

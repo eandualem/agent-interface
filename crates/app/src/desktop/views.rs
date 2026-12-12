@@ -1020,6 +1020,10 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut reports = reports::State::default();
+        if view.kind == ViewKind::Reports && view.feed == Some(Section::Documents) {
+            reports.query = views::ReportQuery::Documents(None, None);
+        }
         let mut pane = Self {
             agents,
             folders,
@@ -1059,7 +1063,7 @@ impl ViewPane {
             audience_menu: false,
             split: listing::Width::default(),
             selection: RefCell::default(),
-            reports: reports::State::default(),
+            reports,
             additions: additions::State::default(),
             conversations: HashMap::new(),
             conversation: None,
@@ -1508,9 +1512,16 @@ impl ViewPane {
         self.keep_feed(cx);
     }
 
+    /// Start a new visit to Responses so previously read items move from
+    /// Unread to All on reopen.
+    pub(super) fn enter_responses(&mut self) {
+        self.reports.inbox.enter();
+    }
+
     /// Whether the pane draws its view source's read.
     fn feeds_drawn(&self) -> bool {
-        self.view.kind != ViewKind::Reports || self.shown == Shown::Records
+        self.view.kind != ViewKind::Reports
+            || (self.shown == Shown::Records && !self.reports.waiting.linking)
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -1650,6 +1661,9 @@ impl ViewPane {
         // An answer's own list is not shown; it opens over its feed, read once
         // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
+        if let Some(connection) = &self.connection {
+            seen::mark(&item, connection.identity(), cx);
+        }
         self.reports.open = Some(item);
         // Opened from Interactions, the pane still reopens there.
         self.from_interactions = from_interactions;
@@ -2749,6 +2763,21 @@ impl ViewPane {
                             .when(
                                 self.source.is_some() && self.view.kind == ViewKind::Reports,
                                 |el| el.child(reports::refresh_toolbar(self, cx)),
+                            )
+                            .children(
+                                (self.view.kind == ViewKind::Reports)
+                                    .then(|| {
+                                        self.reports.waiting.link_failure(Shown::Records).map(
+                                            |failure| {
+                                                ui::column_strip(ui::notice(
+                                                    "triangle-alert",
+                                                    failure.to_owned(),
+                                                    None,
+                                                ))
+                                            },
+                                        )
+                                    })
+                                    .flatten(),
                             )
                             .child(state)
                             .into_any_element()
