@@ -1812,7 +1812,9 @@ impl Pane {
     /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.save_add_draft(cx);
-        if self.shown == Shown::GitHub && shown != Shown::GitHub {
+        // Entering or leaving the GitHub tab ends its visit: what a read made
+        // meanwhile in the background found is not shown on return.
+        if (self.shown == Shown::GitHub) != (shown == Shown::GitHub) {
             self.github.update(cx, |github, _| github.leave());
         }
         self.shown = shown;
