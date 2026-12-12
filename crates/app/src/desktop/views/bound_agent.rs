@@ -126,6 +126,12 @@ impl Card {
         if let agent::RunStop::Confirming(run) = &self.run_stop {
             // A confirm whose row is gone, or not drawn, keeps nothing.
             let shown = self.section == AgentSection::Overview
+                && self.removal != Removal::Done
+                && self.error.is_none()
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|agent| agent.background.is_some())
                 && self
                     .agents
                     .runs_of(&self.registration)
@@ -418,6 +424,14 @@ impl Card {
                 card.run_stop = agent::RunStop::None;
                 card.action_notice = Some(match result {
                     Ok(stopped) => {
+                        // Earlier ones the roster no longer shows unasked go.
+                        let runs = card.agents.runs_of(&card.registration);
+                        let unasked = |id: &String| {
+                            runs.active()
+                                .iter()
+                                .any(|run| run.run_id == *id && run.stop_requested_at.is_none())
+                        };
+                        card.stops_sent.retain(unasked);
                         card.stops_sent.insert(run_id_sent);
                         agent::stop_notice(&stopped)
                     }
