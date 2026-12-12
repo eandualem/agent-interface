@@ -3375,8 +3375,15 @@ Refusals keep Backbone's `reason` and what to do next (`home_machine`, `current`
 `existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
 doesn't take. Pages it may open are offered only as Backbone's own on loopback with a port
 or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
-Its fixtures are vendored byte for byte into `github_setup/fixtures/`. The setup flow's
-screens are not built yet. Below the rows, Open shell opens a profile shell
+Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
+Access's GitHub tab (`views/access/github.rs`, one home for the App's state; the
+Settings row only points there): while the tab is shown the pane's three-second poll
+reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
+is followed without a stream. Changes go one at a time, and a read that started before
+a change's reply is dropped rather than shown over it. A start opens Backbone's page
+itself; `credential_exists` turns into a replace confirmation naming the existing App
+or token, `attempt_conflict` and `preview_changed` adopt the attempt Backbone sent back,
+and `home_only` hides every action and names the home machine. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's

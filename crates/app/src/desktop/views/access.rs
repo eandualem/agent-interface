@@ -29,6 +29,7 @@ use std::{
 mod agents;
 mod browsers;
 mod bulk;
+mod github;
 mod model;
 mod scope;
 #[cfg(test)]
@@ -46,6 +47,8 @@ type Read = (Result<Overview, Error>, Option<Browsers>, Option<Detail>);
 enum Shown {
     Agents,
     Browsers,
+    /// The profile's GitHub App and the owner's GitHub sign-in.
+    GitHub,
 }
 
 /// Which small menu is open.
@@ -274,6 +277,8 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
+    /// The GitHub view, read while it is shown.
+    github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 4],
@@ -535,6 +540,7 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
+        let github = cx.new(|_| github::GitHub::new(connection.clone()));
         let mut pane = Self {
             connection,
             visible,
@@ -581,6 +587,7 @@ impl Pane {
             reading_newest: false,
             name_field,
             opens_field,
+            github,
             _poll: None,
             _stream: stream,
             _fields: [changed, added, named, opened],
@@ -654,6 +661,9 @@ impl Pane {
     fn read(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
+        }
+        if self.shown == Shown::GitHub {
+            self.github.update(cx, |github, cx| github.read(cx));
         }
         if self.reading {
             self.again = true;
@@ -1855,7 +1865,7 @@ impl Pane {
             match self.shown {
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                Shown::Browsers => self.show(Shown::Agents, window, cx),
+                Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
             }
             cx.notify();
             return true;
@@ -2336,6 +2346,13 @@ impl Render for Pane {
                 }),
             (Some(_), Shown::Agents) => self.agents_view(cx),
             (Some(_), Shown::Browsers) => self.browsers_view(cx),
+            (Some(_), Shown::GitHub) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.header("Access", cx))
+                .child(self.github.clone()),
         };
         div()
             .size_full()

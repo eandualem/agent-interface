@@ -36,7 +36,7 @@ const BOT: &str = "Agents act as the profile's GitHub App, its bot. GitHub narro
 const AUTO: &str =
     "Automatic: the bot when the GitHub App is set up, else you when your token is stored.";
 /// With neither credential.
-const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row under Secrets below, or set up the profile's GitHub App.";
+const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row under Secrets below, or set up the profile's GitHub App in Access → GitHub.";
 const UNREACHABLE: &str =
     "The profile can't be reached, so who agents act as on GitHub can't be shown.";
 /// A service from before agents could act as the owner's account.
@@ -331,7 +331,7 @@ fn said(identity: &Identity) -> Vec<(String, bool)> {
     }
     lines.push((
         if identity.can_change_default {
-            "To set one agent apart, open it in Access."
+            "The GitHub App is set up and checked in Access → GitHub. To set one agent apart, open it in Access."
         } else {
             "Only the profile's owner changes this."
         }
@@ -343,7 +343,7 @@ fn said(identity: &Identity) -> Vec<(String, bool)> {
 
 /// What GitHub last said of the App; a service from before it said so
 /// tells only whether the App is ready.
-fn app_words(identity: &Identity) -> String {
+pub(in crate::desktop) fn app_words(identity: &Identity) -> String {
     let state = match identity.app_state {
         None if identity.app_ready => "ready",
         None | Some(AppState::None) => "not set up",
@@ -367,7 +367,7 @@ fn app_words(identity: &Identity) -> String {
 
 /// The app's words for a problem with GitHub setup, or Backbone's own for a
 /// code the app doesn't know.
-fn problem_words(problem: &Problem) -> Option<String> {
+pub(in crate::desktop) fn problem_words(problem: &Problem) -> Option<String> {
     let words = match problem.code.as_str() {
         "restart_expired" => "The home restarted. Start registration again.",
         "browser_expired" => "The browser step expired. Start again.",
@@ -381,6 +381,10 @@ fn problem_words(problem: &Problem) -> Option<String> {
         "access_denied" => "GitHub denied access.",
         "activation_failed" => "The home could not activate this App.",
         "verification_failed" => "Verification could not finish. Try again.",
+        "expired" => "The code ran out before it was entered. Nothing was saved.",
+        "credential_changed" => {
+            "Who agents act as changed while you signed in. Nothing was saved: start again."
+        }
         _ => return Some(problem.message.trim().to_owned()).filter(|m| !m.is_empty()),
     };
     Some(words.to_owned())

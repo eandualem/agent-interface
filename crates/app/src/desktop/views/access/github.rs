@@ -1,0 +1,1259 @@
+//! Access's GitHub view: the profile's GitHub App, set up or connected
+//! through each of Backbone's setup states, and the owner's own GitHub
+//! sign-in. All of it runs on the profile's home machine; a member machine
+//! is told which machine to open instead. The pane reads it again while the
+//! view is shown, which also follows a pending sign-in.
+use super::{inline_error, section};
+use crate::desktop::{
+    components::{self as ui, Button, Tone},
+    design::{colors, tokens},
+    profile_management::github::{app_words, problem_words},
+};
+use agent_interface_roster::profiles::{
+    Connection, Error,
+    github_identity::{Identity, Mode},
+    github_setup::{
+        Acting, Affected, Existing, Failure, Installation, Permission, Refusal, Setup, SetupState,
+        SignIn, SignInState, Source, Start,
+    },
+};
+use gpui::{ClipboardItem, Context, Div, SharedString, Window, div, prelude::*, px};
+
+/// What one read of the view returned.
+#[derive(Default)]
+pub(super) struct Read {
+    /// Who agents act as and the App's state; none when it couldn't be read.
+    pub identity: Option<Identity>,
+    /// The latest setup attempt; none before the first.
+    pub setup: Option<Setup>,
+    /// Why Backbone won't set GitHub up from here, such as `home_only`.
+    pub blocked: Option<Refusal>,
+    /// Why the setup couldn't be read.
+    pub unread: Option<String>,
+}
+
+/// Replacing the App already configured, waiting for the person to confirm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Replacing {
+    pub source: Source,
+    /// What Backbone knows of the App it replaces.
+    pub existing: Option<Existing>,
+}
+
+pub(super) struct GitHub {
+    connection: Connection,
+    pub(super) read: Option<Read>,
+    reading: bool,
+    /// A read asked for while one was under way, made when it ends.
+    again: bool,
+    /// Bumped around each change, so a read that started before its reply
+    /// is not shown over it.
+    writes: u64,
+    pub(super) sending: bool,
+    /// The last change's outcome, and whether it is a warning.
+    pub(super) note: Option<(String, bool)>,
+    /// A new App asks to write Actions, or workflow files.
+    pub(super) actions_write: bool,
+    pub(super) workflows_write: bool,
+    pub(super) replacing: Option<Replacing>,
+    /// The owner's latest sign-in, while it is shown.
+    pub(super) sign_in: Option<SignIn>,
+    /// Why signing in can't start on this Backbone.
+    pub(super) sign_in_off: Option<String>,
+    /// Signing in again replaces the stored token: waiting for the confirm.
+    pub(super) replacing_token: bool,
+}
+
+impl GitHub {
+    pub(super) fn new(connection: Connection) -> Self {
+        Self {
+            connection,
+            read: None,
+            reading: false,
+            again: false,
+            writes: 0,
+            sending: false,
+            note: None,
+            actions_write: false,
+            workflows_write: false,
+            replacing: None,
+            sign_in: None,
+            sign_in_off: None,
+            replacing_token: false,
+        }
+    }
+
+    /// Read the App's state and setup, and a pending sign-in, on an I/O
+    /// worker.
+    pub(super) fn read(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            self.again = true;
+            return;
+        }
+        self.reading = true;
+        let connection = self.connection.clone();
+        let writes = self.writes;
+        let pending = self
+            .sign_in
+            .as_ref()
+            .filter(|sign_in| sign_in.state == SignInState::Pending)
+            .map(|sign_in| sign_in.id.clone());
+        let work = cx.background_executor().spawn(async move {
+            let identity = connection.github_identity();
+            let setup = connection.bot_setup();
+            let sign_in = pending.map(|id| connection.github_sign_in(&id));
+            (identity, setup, sign_in)
+        });
+        cx.spawn(async move |this, cx| {
+            let (identity, setup, sign_in) = work.await;
+            let _ = this.update(cx, |view, cx| {
+                view.reading = false;
+                if writes == view.writes {
+                    view.read = Some(read_of(identity, setup));
+                    match sign_in {
+                        Some(Ok(sign_in)) => view.sign_in = Some(sign_in),
+                        Some(Err(failure)) => view.note = Some((unsent(failure), true)),
+                        None => {}
+                    }
+                }
+                if std::mem::take(&mut view.again) {
+                    view.read(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Send one change on an I/O worker, apply its reply with `done`, then
+    /// read again. One change at a time.
+    fn send<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(Connection) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending {
+            return;
+        }
+        self.sending = true;
+        self.note = None;
+        self.writes += 1;
+        let connection = self.connection.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { work(connection) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.sending = false;
+                view.writes += 1;
+                done(view, result, cx);
+                view.read(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Start setting the App up from `source`, replacing the one configured
+    /// only with `replace`. Backbone's page opens once it is asked for.
+    pub(super) fn start(&mut self, source: Source, replace: bool, cx: &mut Context<Self>) {
+        let start = Start {
+            source,
+            replace,
+            target_account: None,
+            check_repositories: Vec::new(),
+            actions_write: self.actions_write,
+            workflows_write: self.workflows_write,
+        };
+        self.replacing = None;
+        self.send(
+            move |connection| connection.start_bot_setup(&start),
+            move |view, result, cx| match result {
+                Ok(setup) => {
+                    if let Some(url) = setup.action_url() {
+                        cx.open_url(url);
+                    }
+                    view.show_setup(setup);
+                }
+                Err(failure) => view.setup_refused(failure, Some(source)),
+            },
+            cx,
+        );
+    }
+
+    /// Cancel the attempt `id`; a connected App stays.
+    pub(super) fn cancel(&mut self, id: String, cx: &mut Context<Self>) {
+        self.send(
+            move |connection| connection.cancel_bot_setup(&id),
+            |view, result, _| match result {
+                Ok(setup) => view.show_setup(setup),
+                Err(failure) => view.setup_refused(failure, None),
+            },
+            cx,
+        );
+    }
+
+    /// Confirm the installation `reference` under the preview at
+    /// `revision` the person saw.
+    pub(super) fn confirm(
+        &mut self,
+        id: String,
+        reference: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.send(
+            move |connection| connection.confirm_installation(&id, &reference, revision),
+            |view, result, _| match result {
+                Ok(setup) => view.show_setup(setup),
+                Err(failure) => view.setup_refused(failure, None),
+            },
+            cx,
+        );
+    }
+
+    /// Start signing the owner in to GitHub, replacing a stored token only
+    /// with `replace`.
+    pub(super) fn sign_in(&mut self, replace: bool, cx: &mut Context<Self>) {
+        self.replacing_token = false;
+        self.send(
+            move |connection| connection.start_github_sign_in(replace, &[]),
+            |view, result, cx| match result {
+                Ok(sign_in) => view.sign_in = Some(sign_in),
+                Err(Failure::Refused(refusal)) => match refusal.reason.as_deref() {
+                    Some("credential_exists") => view.replacing_token = true,
+                    // The pending one is read, and shown.
+                    Some("sign_in_pending") => {
+                        if let Some(id) = refusal.sign_in_id.clone() {
+                            view.resume_sign_in(id, cx);
+                        }
+                    }
+                    Some("home_only") => view.block(*refusal),
+                    _ if refusal.setting.is_some() => view.sign_in_off = Some(refusal.message),
+                    _ => view.note = Some((refusal.message, true)),
+                },
+                Err(failure) => view.note = Some((unsent(failure), true)),
+            },
+            cx,
+        );
+    }
+
+    fn resume_sign_in(&mut self, id: String, cx: &mut Context<Self>) {
+        self.send(
+            move |connection| connection.github_sign_in(&id),
+            |view, result, _| match result {
+                Ok(sign_in) => view.sign_in = Some(sign_in),
+                Err(failure) => view.note = Some((unsent(failure), true)),
+            },
+            cx,
+        );
+    }
+
+    fn show_setup(&mut self, setup: Setup) {
+        self.read.get_or_insert_with(Read::default).setup = Some(setup);
+    }
+
+    fn block(&mut self, refusal: Refusal) {
+        self.read.get_or_insert_with(Read::default).blocked = Some(refusal);
+    }
+
+    /// What a refused setup change asks of the person next.
+    fn setup_refused(&mut self, failure: Failure, source: Option<Source>) {
+        let refusal = match failure {
+            Failure::Refused(refusal) => refusal,
+            failure => {
+                self.note = Some((unsent(failure), true));
+                return;
+            }
+        };
+        match (refusal.reason.as_deref(), source) {
+            (Some("credential_exists"), Some(source)) => {
+                self.replacing = Some(Replacing {
+                    source,
+                    existing: refusal.existing,
+                });
+            }
+            (Some(reason @ ("attempt_conflict" | "preview_changed")), _) => {
+                if let Some(current) = refusal.current {
+                    self.show_setup(*current);
+                }
+                self.note = Some((
+                    if reason == "preview_changed" {
+                        "What confirming changes moved since it was shown. Review it and confirm again."
+                    } else {
+                        "A setup is already under way: carry on with it below, or cancel it."
+                    }
+                    .to_owned(),
+                    reason == "preview_changed",
+                ));
+            }
+            (Some("home_only"), _) => self.block(*refusal),
+            _ => self.note = Some((refusal.message, true)),
+        }
+    }
+
+    pub(super) fn toggle_actions(&mut self, cx: &mut Context<Self>) {
+        self.actions_write = !self.actions_write;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_workflows(&mut self, cx: &mut Context<Self>) {
+        self.workflows_write = !self.workflows_write;
+        cx.notify();
+    }
+}
+
+fn read_of(identity: Result<Identity, Error>, setup: Result<Option<Setup>, Failure>) -> Read {
+    let mut read = Read {
+        identity: identity.ok(),
+        ..Read::default()
+    };
+    match setup {
+        Ok(setup) => read.setup = setup,
+        Err(Failure::Refused(refusal)) => read.blocked = Some(*refusal),
+        Err(failure) => read.unread = Some(unsent(failure)),
+    }
+    read
+}
+
+/// Why a call didn't come through, for the person.
+fn unsent(failure: Failure) -> String {
+    match failure {
+        Failure::Refused(refusal) => refusal.message,
+        Failure::Connection(Error::Refused(status)) => {
+            format!("Agent Backbone refused it (HTTP {status}).")
+        }
+        Failure::Connection(Error::Unavailable) => {
+            "Agent Backbone did not answer, so it may not have been done.".into()
+        }
+        Failure::Connection(Error::Invalid) => "Agent Backbone's reply couldn't be read.".into(),
+        Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
+    }
+}
+
+/// Whether the attempt is under way, rather than finished.
+fn under_way(state: SetupState) -> bool {
+    matches!(
+        state,
+        SetupState::Registering
+            | SetupState::AwaitingInstallation
+            | SetupState::PendingAdmin
+            | SetupState::ChoosingInstallation
+            | SetupState::Verifying
+    )
+}
+
+/// Whether an App is configured, as far as the identity tells.
+fn app_configured(identity: Option<&Identity>) -> bool {
+    use agent_interface_roster::profiles::github_identity::AppState;
+    identity.is_some_and(|identity| match identity.app_state {
+        None => identity.app_ready,
+        Some(state) => state != AppState::None,
+    })
+}
+
+/// An RFC 3339 time as the person's clock shows it.
+fn clock(at: Option<&str>) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(at?).ok()?;
+    let local = at.with_timezone(&chrono::Local);
+    Some(if local.date_naive() == chrono::Local::now().date_naive() {
+        local.format("%H:%M").to_string()
+    } else {
+        local.format("%-d %b, %H:%M").to_string()
+    })
+}
+
+/// Who an agent acts as, in a few words.
+fn acting(acting: Option<&Acting>) -> String {
+    let Some(acting) = acting else {
+        return "unknown".into();
+    };
+    let who = match acting.mode {
+        None => return "no GitHub credential".into(),
+        Some(Mode::Bot) => "the bot",
+        Some(Mode::Personal) => "you",
+        Some(Mode::Unknown) => "a mode this version doesn't know",
+    };
+    match acting.login.as_deref().filter(|login| !login.is_empty()) {
+        Some(login) => format!("{who} ({login})"),
+        None => who.to_owned(),
+    }
+}
+
+/// A permission's name as the person reads it.
+fn permission_label(name: &str) -> String {
+    match name {
+        "metadata" => "Metadata".into(),
+        "contents" => "Code".into(),
+        "issues" => "Issues".into(),
+        "pull_requests" => "Pull requests".into(),
+        "checks" => "Checks".into(),
+        "statuses" => "Commit statuses".into(),
+        "actions" => "Actions".into(),
+        "workflows" => "Workflow files".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// How many repositories an installation covers, in words.
+fn covers(installation: &Installation) -> String {
+    match (
+        installation.repository_selection.as_deref(),
+        installation.repository_count,
+    ) {
+        (Some("all"), _) => "every repository".into(),
+        (_, Some(1)) => "1 repository".into(),
+        (_, Some(n)) => format!("{n} repositories"),
+        _ => "repositories it was given".into(),
+    }
+}
+
+/// One line of a card: wraps, and is separated from the line above by a
+/// hairline.
+fn row(first: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .min_h(px(t.size.group_row))
+            .py(px(t.space.s6))
+            .pl(px(t.space.s12))
+            .pr(px(t.space.s8))
+            .text_color(c.text_2)
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(c.line)
+            }),
+        &t.text.row,
+    )
+}
+
+fn meta(text: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(div().text_color(c.muted), &t.text.meta).child(text.into())
+}
+
+fn card() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(t.radius.row))
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+}
+
+fn actions() -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(t.space.s8))
+        .pt(px(t.space.s4))
+}
+
+impl Render for GitHub {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let body = div()
+            .id("access-github")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s20))
+            .px(px(t.space.s24))
+            .pt(px(t.space.s12))
+            .pb(px(t.space.s20));
+        let Some(read) = &self.read else {
+            return body.child(meta("Reading GitHub…"));
+        };
+        let mut body = body.children(self.note.clone().map(|(text, warning)| {
+            if warning {
+                inline_error(text)
+            } else {
+                meta(text)
+            }
+        }));
+        if let Some(blocked) = &read.blocked {
+            let place = match (&blocked.home_machine, blocked.reason.as_deref()) {
+                (Some(home), Some("home_only")) => format!(
+                    "GitHub is set up on the profile's home machine. Open Agent Interface on {} to set up the App or sign in.",
+                    home.name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or("that machine")
+                ),
+                _ => blocked.message.clone(),
+            };
+            body = body.child(section(
+                "GITHUB APP",
+                None,
+                card()
+                    .child(self.summary(read.identity.as_ref(), true))
+                    .child(
+                        row(false)
+                            .child(ui::icon("lock", t.size.icon, colors().muted))
+                            .child(div().flex_1().min_w_0().child(place)),
+                    ),
+            ));
+            return body;
+        }
+        body.child(self.app(read, cx)).child(self.account(read, cx))
+    }
+}
+
+impl GitHub {
+    /// The App's line: its bot and what GitHub last said of it.
+    fn summary(&self, identity: Option<&Identity>, first: bool) -> Div {
+        use agent_interface_roster::profiles::github_identity::AppState;
+        let (t, c) = (tokens(), colors());
+        let Some(identity) = identity else {
+            return row(first)
+                .child(ui::icon("bot", t.size.icon, c.muted))
+                .child("The App's state couldn't be read.");
+        };
+        let (tag, tone) = match identity.app_state {
+            None if identity.app_ready => ("Ready", Tone::Done),
+            None | Some(AppState::None) => ("Not set up", Tone::Quiet),
+            Some(AppState::Connected) => ("Connected", Tone::Done),
+            Some(AppState::Refused) => ("Refused", Tone::Attention),
+            Some(AppState::Uninstalled) => ("Uninstalled", Tone::Attention),
+            Some(AppState::Suspended) => ("Suspended", Tone::Attention),
+            Some(AppState::Unknown) => ("State unknown", Tone::Attention),
+        };
+        let configured = app_configured(Some(identity));
+        let name = identity
+            .bot_login
+            .clone()
+            .filter(|login| configured && !login.is_empty());
+        row(first)
+            .child(ui::icon("bot", t.size.icon, c.muted))
+            .child(match name {
+                Some(login) => ui::text(ui::mono(login).text_color(c.text), &t.text.status),
+                None => div().text_color(c.text).child("No GitHub App"),
+            })
+            .child(ui::tag(tag, tone))
+            .child(div().flex_1())
+            .child(meta(if configured {
+                format!("GitHub App: {}.", app_words(identity))
+            } else {
+                "Agents acting as the bot are refused until one is set up.".to_owned()
+            }))
+    }
+
+    fn app(&self, read: &Read, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let identity = read.identity.as_ref();
+        let mut lines = card().child(self.summary(identity, true));
+        if let Some(problem) = identity
+            .and_then(|i| i.problem.as_ref())
+            .and_then(problem_words)
+        {
+            lines = lines.child(
+                row(false)
+                    .text_color(c.attention_text)
+                    .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
+                    .child(div().flex_1().min_w_0().child(problem)),
+            );
+        }
+        if let Some(unread) = &read.unread {
+            lines = lines.child(row(false).child(meta(unread.clone())));
+        }
+        let setup = read.setup.as_ref();
+        let note = setup
+            .filter(|setup| under_way(setup.state))
+            .map(|_| "setting up".to_owned());
+        let mut column =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .child(section("GITHUB APP", note, lines));
+        match setup {
+            Some(setup) if under_way(setup.state) => {
+                column = column.children(self.attempt(setup, cx));
+            }
+            _ => {
+                if let Some(setup) = setup.filter(|s| s.state == SetupState::Connected) {
+                    column = column.children(installations(setup, None, cx));
+                }
+                if let Some(ended) = setup.and_then(ended_words) {
+                    column = column.child(meta(ended));
+                }
+                column = column.child(self.offer(app_configured(identity), cx));
+            }
+        }
+        column
+    }
+
+    /// What to do when no attempt is under way: set an App up, or verify
+    /// and replace the one there is.
+    fn offer(&self, configured: bool, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        if let Some(replacing) = &self.replacing {
+            let existing = replacing.existing.as_ref();
+            let what = match (
+                existing.and_then(|existing| existing.bot_login.as_deref()),
+                existing.and_then(|existing| existing.installation_account.as_deref()),
+            ) {
+                (Some(login), Some(account)) => format!("Replace {login}, installed on {account}?"),
+                (Some(login), None) => format!("Replace {login}?"),
+                _ => "Replace the profile's GitHub App?".to_owned(),
+            };
+            let source = replacing.source;
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .child(div().text_color(c.text).child(what))
+                .child(meta(
+                    "It stays in use until the new App is confirmed. Agents keep their choices and grants.",
+                ))
+                .child(
+                    actions()
+                        .child(
+                            ui::button("access-github-replace-confirm", "Replace", Button::Danger)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.start(source, true, cx)
+                                })),
+                        )
+                        .child(
+                            ui::button("access-github-replace-keep", "Keep", Button::Secondary)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.replacing = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        }
+        let busy = self.sending;
+        let mut offer = div().flex().flex_col().gap(px(t.space.s8));
+        if !configured {
+            offer = offer
+                .child(meta(
+                    "A new App is registered on GitHub from Agent Backbone's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
+                ))
+                .child(self.write_option(
+                    "access-github-actions",
+                    "Let it write Actions",
+                    "Running workflows, and destructive operations such as deleting runs, logs and artifacts.",
+                    self.actions_write,
+                    Self::toggle_actions,
+                    cx,
+                ))
+                .child(self.write_option(
+                    "access-github-workflows",
+                    "Let it change workflow files",
+                    "Workflow files run with the repository's secrets.",
+                    self.workflows_write,
+                    Self::toggle_workflows,
+                    cx,
+                ));
+        }
+        let buttons = if configured {
+            actions()
+                .child(
+                    ui::icon_label_button(
+                        "access-github-verify",
+                        "refresh-cw",
+                        "Verify again",
+                        Button::Secondary,
+                    )
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.start(Source::Configured, false, cx)),
+                    ),
+                )
+                .child(
+                    ui::button(
+                        "access-github-replace",
+                        "Replace with a new App",
+                        Button::Quiet,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.replacing = Some(Replacing {
+                            source: Source::Create,
+                            existing: None,
+                        });
+                        cx.notify();
+                    })),
+                )
+        } else {
+            actions()
+                .child(
+                    ui::button("access-github-create", "Set up a new App", Button::Primary)
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.start(Source::Create, false, cx)),
+                        ),
+                )
+                .child(
+                    ui::button(
+                        "access-github-existing",
+                        "Connect an existing App",
+                        Button::Secondary,
+                    )
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.start(Source::Existing, false, cx)),
+                    ),
+                )
+        };
+        offer.child(buttons.when(busy, |el| el.opacity(c.pane_dim)))
+    }
+
+    fn write_option(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        warning: &'static str,
+        on: bool,
+        toggle: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s10))
+            .child(
+                ui::switch(id, on)
+                    .mt(px(t.space.s2))
+                    .on_click(cx.listener(move |view, _, _, cx| toggle(view, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(ui::text(div().text_color(c.text), &t.text.row).child(label))
+                    .child(meta(warning)),
+            )
+    }
+
+    /// The attempt under way: where it has got to and the one thing to do
+    /// next.
+    fn attempt(&self, setup: &Setup, cx: &mut Context<Self>) -> Vec<Div> {
+        let (t, c) = (tokens(), colors());
+        let id = setup.id.clone();
+        let until = clock(setup.expires_at.as_deref());
+        let bot = setup.bot_login.clone().unwrap_or_else(|| "the App".into());
+        let account = setup
+            .installation_account
+            .clone()
+            .or_else(|| setup.target_account.clone());
+        let (step, words): (&str, String) = match setup.state {
+            SetupState::Registering => (
+                "1 of 3 · Register",
+                match &until {
+                    Some(until) => format!(
+                        "Register the App on GitHub from Agent Backbone's page, before {until}."
+                    ),
+                    None => "Register the App on GitHub from Agent Backbone's page.".into(),
+                },
+            ),
+            SetupState::AwaitingInstallation => (
+                "2 of 3 · Install",
+                match &account {
+                    Some(account) => format!("Install {bot} on {account} on GitHub."),
+                    None => format!("Install {bot} on GitHub."),
+                },
+            ),
+            SetupState::PendingAdmin => (
+                "2 of 3 · Approval",
+                format!(
+                    "Waiting for an admin of {} to approve installing {bot}. Send them the approval link.",
+                    account.as_deref().unwrap_or("the organization")
+                ),
+            ),
+            SetupState::ChoosingInstallation => (
+                "3 of 3 · Confirm",
+                "Review what the App reaches and what changes for each agent, then confirm.".into(),
+            ),
+            _ => (
+                "3 of 3 · Verify",
+                match &account {
+                    Some(account) => format!("Verifying the installation on {account}…"),
+                    None => "Verifying the installation…".into(),
+                },
+            ),
+        };
+        let mut head = card().child(
+            row(true)
+                .child(ui::icon("clock", t.size.icon, c.muted))
+                .child(div().flex_1().min_w_0().text_color(c.text).child(words))
+                .child(ui::tag(step, Tone::Tag)),
+        );
+        if let Some(problem) = setup.problem.as_ref().and_then(problem_words) {
+            head = head.child(row(false).child(meta(problem)));
+        }
+        let mut buttons = actions();
+        if let Some(url) = setup.action_url().map(str::to_owned) {
+            let label = if setup.state == SetupState::Registering {
+                "Open Agent Backbone's page"
+            } else {
+                "Install on GitHub"
+            };
+            buttons = buttons.child(
+                ui::icon_label_button(
+                    "access-github-open",
+                    "arrow-up-right",
+                    label,
+                    Button::Primary,
+                )
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if let Some(url) = setup.approval_url().map(str::to_owned) {
+            buttons = buttons.child(
+                ui::icon_label_button(
+                    "access-github-approval",
+                    "copy",
+                    "Copy the approval link",
+                    Button::Secondary,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                }),
+            );
+        }
+        let mut parts = vec![section("SETTING UP", None, head)];
+        if setup.state == SetupState::Registering && !setup.permissions.is_empty() {
+            parts.push(section(
+                "IT ASKS GITHUB FOR",
+                None,
+                permissions(&setup.permissions, false),
+            ));
+        }
+        if setup.state == SetupState::ChoosingInstallation {
+            parts.extend(installations(setup, Some(self.sending), cx));
+            if let Some(preview) = &setup.preview {
+                parts.push(section(
+                    "WHAT CONFIRMING CHANGES",
+                    None,
+                    affected(&preview.affected_agents),
+                ));
+            }
+        }
+        buttons = buttons.child(
+            ui::button("access-github-cancel", "Cancel setup", Button::Danger)
+                .on_click(cx.listener(move |view, _, _, cx| view.cancel(id.clone(), cx))),
+        );
+        parts.push(buttons.when(self.sending, |el| el.opacity(c.pane_dim)));
+        parts
+    }
+
+    /// The owner's own GitHub account: whether its token is stored, and
+    /// signing in with GitHub's device code.
+    fn account(&self, read: &Read, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let stored = read
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.personal_token_stored);
+        let mut lines = card().child(
+            row(true)
+                .child(ui::icon("user", t.size.icon, c.muted))
+                .child(div().text_color(c.text).child("Your GitHub token"))
+                .child(if stored {
+                    ui::tag("Stored", Tone::Done)
+                } else {
+                    ui::tag("Not stored", Tone::Quiet)
+                })
+                .child(div().flex_1())
+                .child(meta("What agents acting as you write appears as yours.")),
+        );
+        let mut column = div().flex().flex_col().gap(px(t.space.s12));
+        let sign_in = self.sign_in.as_ref();
+        if let Some(sign_in) = sign_in {
+            lines = sign_in_lines(sign_in, lines);
+        }
+        column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
+        if let Some(off) = &self.sign_in_off {
+            return column.child(meta(off.clone()));
+        }
+        if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
+            return column;
+        }
+        if self.replacing_token {
+            return column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s6))
+                    .child(div().text_color(c.text).child("Replace your stored GitHub token?"))
+                    .child(meta(
+                        "Agents acting as you use the account you sign in with. Agents acting as the bot keep using the App.",
+                    ))
+                    .child(
+                        actions()
+                            .child(
+                                ui::button("access-github-token-replace", "Replace", Button::Danger)
+                                    .on_click(cx.listener(|view, _, _, cx| view.sign_in(true, cx))),
+                            )
+                            .child(
+                                ui::button("access-github-token-keep", "Keep", Button::Secondary)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.replacing_token = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        let label = if stored || sign_in.is_some() {
+            "Sign in again"
+        } else {
+            "Sign in with GitHub"
+        };
+        let button = ui::icon_label_button(
+            "access-github-sign-in",
+            "user",
+            label,
+            if stored {
+                Button::Secondary
+            } else {
+                Button::Primary
+            },
+        )
+        .on_click(cx.listener(move |view, _, _, cx| view.sign_in(false, cx)));
+        column.child(actions().child(button.when(self.sending, |el| el.opacity(c.pane_dim))))
+    }
+}
+
+/// The lines a sign-in adds to the account's card.
+fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
+    let (t, c) = (tokens(), colors());
+    match sign_in.state {
+        SignInState::Pending => {
+            if !sign_in.affected_agents.is_empty() {
+                lines = lines.child(row(false).child(meta("Once you sign in:")).children(
+                    sign_in.affected_agents.iter().map(|agent| {
+                        meta(format!(
+                            "{} acts as {}",
+                            agent.name,
+                            acting(agent.after.as_ref())
+                        ))
+                    }),
+                ));
+            }
+            let code = sign_in.user_code.clone().unwrap_or_default();
+            let mut code_row = row(false)
+                .child(ui::icon("lock", t.size.icon, c.muted))
+                .child(ui::text(
+                    ui::mono(code.clone()).text_color(c.text),
+                    &t.text.empty_title,
+                ))
+                .child(
+                    ui::icon_label_button(
+                        "access-github-code-copy",
+                        "copy",
+                        "Copy code",
+                        Button::Quiet,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()))
+                    }),
+                );
+            if let Some(url) = sign_in.verification_uri().map(str::to_owned) {
+                code_row = code_row.child(
+                    ui::icon_label_button(
+                        "access-github-code-open",
+                        "arrow-up-right",
+                        "Open GitHub",
+                        Button::Primary,
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+            }
+            lines = lines.child(code_row).child(row(false).child(meta(
+                match clock(sign_in.expires_at.as_deref()) {
+                    Some(until) => format!(
+                        "Enter the code on GitHub before {until}. This updates once GitHub answers."
+                    ),
+                    None => "Enter the code on GitHub. This updates once GitHub answers.".into(),
+                },
+            )));
+        }
+        SignInState::Connected => {
+            if let Some(account) = &sign_in.account {
+                let scopes = if account.scopes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", account.scopes.join(", "))
+                };
+                lines = lines.child(
+                    row(false)
+                        .child(ui::icon("circle-check", t.size.icon, c.ok))
+                        .child(format!("Signed in as {}{scopes}", account.login)),
+                );
+            }
+            for readable in sign_in
+                .repository_access
+                .iter()
+                .filter(|r| r.state != "readable")
+            {
+                let mut line = row(false)
+                    .child(ui::icon("git-branch", t.size.icon, c.muted))
+                    .child(ui::text(
+                        ui::mono(readable.repository.clone()),
+                        &t.text.status,
+                    ))
+                    .child(meta(if readable.state == "sso_required" {
+                        "needs the organization's single sign-on approved"
+                    } else {
+                        "can't be read with this account"
+                    }));
+                if let Some(url) = readable.action_url().map(str::to_owned) {
+                    line = line.child(
+                        ui::button(
+                            SharedString::from(format!(
+                                "access-github-sso-{}",
+                                readable.repository
+                            )),
+                            "Approve on GitHub",
+                            Button::Quiet,
+                        )
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                    );
+                }
+                lines = lines.child(line);
+            }
+        }
+        _ => {
+            let words = sign_in
+                .problem
+                .as_ref()
+                .and_then(problem_words)
+                .unwrap_or_else(|| "The sign-in didn't finish. Nothing was saved.".into());
+            lines = lines.child(
+                row(false)
+                    .text_color(c.attention_text)
+                    .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
+                    .child(div().flex_1().min_w_0().child(words)),
+            );
+        }
+    }
+    lines
+}
+
+/// What a finished attempt that didn't connect says.
+fn ended_words(setup: &Setup) -> Option<String> {
+    let problem = setup.problem.as_ref().and_then(problem_words);
+    match setup.state {
+        SetupState::Expired => {
+            Some(problem.unwrap_or_else(|| "The last setup ran out of time. Start again.".into()))
+        }
+        SetupState::Failed => {
+            Some(problem.unwrap_or_else(|| "The last setup failed. Start again.".into()))
+        }
+        SetupState::Cancelled => Some("The last setup was cancelled.".into()),
+        _ => None,
+    }
+}
+
+/// What the App asks GitHub for, or was granted, each with why.
+fn permissions(permissions: &[Permission], granted: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    let mut lines = card();
+    for (index, permission) in permissions.iter().enumerate() {
+        let level = if granted {
+            permission.granted_level.clone()
+        } else {
+            permission.requested_level.clone()
+        };
+        let (level, tone) = match level.as_deref() {
+            Some("write") => ("write".to_owned(), Tone::Tag),
+            Some(level) => (level.to_owned(), Tone::Plain),
+            None => ("off".to_owned(), Tone::Quiet),
+        };
+        lines = lines.child(
+            row(index == 0)
+                .child(
+                    div()
+                        .w(px(t.size.access_label - t.space.s20))
+                        .flex_shrink_0()
+                        .text_color(c.text)
+                        .child(permission_label(&permission.name)),
+                )
+                .child(ui::tag(level, tone))
+                .child(div().flex_1().min_w_0().child(meta(permission.why.clone()))),
+        );
+    }
+    lines
+}
+
+/// The App's installations, with Confirm on each while one is to be
+/// confirmed (`confirming` says whether a change is being sent).
+fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHub>) -> Vec<Div> {
+    let (t, c) = (tokens(), colors());
+    if setup.installations.is_empty() {
+        return Vec::new();
+    }
+    let revision = setup.preview.as_ref().map(|preview| preview.revision);
+    let mut lines = card();
+    for (index, installation) in setup.installations.iter().enumerate() {
+        let shown = installation
+            .repositories
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = installation.truncated
+            || installation
+                .repository_count
+                .is_some_and(|count| count as usize > installation.repositories.len().min(4));
+        let mut line = row(index == 0)
+            .child(ui::icon(
+                if installation.account_type.as_deref() == Some("organization") {
+                    "building-2"
+                } else {
+                    "user"
+                },
+                t.size.icon,
+                c.muted,
+            ))
+            .child(div().text_color(c.text).child(installation.account.clone()))
+            .child(meta(covers(installation)))
+            .when(installation.suspended, |el| {
+                el.child(ui::tag("Suspended", Tone::Attention))
+            })
+            .when(installation.selected && confirming.is_none(), |el| {
+                el.child(ui::tag("Verified", Tone::Done))
+            })
+            .child(div().flex_1())
+            .when(!shown.is_empty(), |el| {
+                el.child(meta(if more {
+                    format!("{shown}, …")
+                } else {
+                    shown.clone()
+                }))
+            });
+        if let Some(url) = installation
+            .configure_url
+            .clone()
+            .filter(|url| agent_interface_roster::profiles::github_setup::github_page(url))
+        {
+            line = line.child(
+                ui::icon_button(
+                    SharedString::from(format!("access-github-configure-{index}")),
+                    "settings",
+                )
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if let (Some(busy), Some(revision)) = (confirming, revision)
+            && !installation.suspended
+            && !installation.reference.is_empty()
+        {
+            let (id, reference) = (setup.id.clone(), installation.reference.clone());
+            let button = ui::button(
+                SharedString::from(format!("access-github-confirm-{index}")),
+                "Confirm",
+                Button::Primary,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.confirm(id.clone(), reference.clone(), revision, cx)
+            }));
+            line = line.child(button.when(busy, |el| el.opacity(c.pane_dim)));
+        }
+        lines = lines.child(line);
+    }
+    let note = (setup.coverage.as_deref() == Some("all_eligible_installations"))
+        .then(|| "each serves agents in the repositories it covers".to_owned());
+    let mut parts = vec![section("INSTALLATIONS", note, lines)];
+    if !setup.repository_checks.is_empty() {
+        let mut checks = card();
+        for (index, check) in setup.repository_checks.iter().enumerate() {
+            use agent_interface_roster::profiles::github_setup::Covered;
+            let (tag, tone) = match check.covered {
+                Covered::Covered => ("Reached", Tone::Done),
+                Covered::Uncovered => ("Not reached", Tone::Attention),
+                Covered::Unknown => ("Couldn't check", Tone::Quiet),
+            };
+            checks = checks.child(
+                row(index == 0)
+                    .child(ui::icon("git-branch", t.size.icon, c.muted))
+                    .child(ui::text(
+                        ui::mono(check.repo.clone()).text_color(c.text),
+                        &t.text.status,
+                    ))
+                    .child(ui::tag(tag, tone))
+                    .child(div().flex_1())
+                    .children(
+                        check
+                            .problem
+                            .as_ref()
+                            .and_then(problem_words)
+                            .or_else(|| {
+                                check
+                                    .installation_account
+                                    .as_ref()
+                                    .map(|account| format!("through {account}"))
+                            })
+                            .map(meta),
+                    ),
+            );
+        }
+        parts.push(section("REPOSITORIES CHECKED", None, checks));
+    }
+    if setup.state == SetupState::Connected
+        && let Some(installation) = setup
+            .installations
+            .iter()
+            .find(|installation| installation.selected)
+            .filter(|installation| !installation.permissions.is_empty())
+    {
+        parts.push(section(
+            "GRANTED ON GITHUB",
+            Some(installation.account.clone()),
+            permissions(&installation.permissions, true),
+        ));
+    }
+    parts
+}
+
+/// Each agent confirming would move: who it acts as before and after, and
+/// the repositories the App won't, or couldn't be checked to, reach.
+fn affected(agents: &[Affected]) -> Div {
+    let (t, c) = (tokens(), colors());
+    let mut lines = card();
+    if agents.is_empty() {
+        return lines.child(row(true).child(meta("No agent changes who it acts as.")));
+    }
+    for (index, agent) in agents.iter().enumerate() {
+        let mut line = row(index == 0)
+            .child(ui::icon("bot", t.size.icon, c.muted))
+            .child(ui::text(
+                ui::mono(agent.name.clone()).text_color(c.text),
+                &t.text.status,
+            ))
+            .child(meta(acting(agent.before.as_ref())))
+            .child(ui::icon("arrow-right", t.size.icon - 2.0, c.muted))
+            .child(div().text_color(c.text).child(acting(agent.after.as_ref())));
+        if !agent.uncovered_repositories.is_empty() {
+            line = line.child(
+                ui::text(div().w_full().text_color(c.attention_text), &t.text.meta).child(format!(
+                    "Granted here but not reached on GitHub: {}",
+                    agent.uncovered_repositories.join(", ")
+                )),
+            );
+        }
+        if !agent.unknown_repositories.is_empty() {
+            line = line.child(div().w_full().child(meta(format!(
+                "Couldn't check: {}",
+                agent.unknown_repositories.join(", ")
+            ))));
+        }
+        lines = lines.child(line);
+    }
+    lines
+}
