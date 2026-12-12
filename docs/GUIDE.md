@@ -228,7 +228,9 @@ In an ordinary shell or with an unsandboxed agent on this computer, each
 image in a dropped note becomes a quoted file path. If the agent is
 sandboxed, runs elsewhere, or its mode or location is unknown, the terminal
 or Agents list refuses the whole note. Paste or drop the images directly
-into the agent’s terminal instead.
+into the agent’s terminal instead. For a tmux session you attach to in a
+profile, the app needs a recent agent list to check where image paths can
+be used. If that list is unavailable, try again after the profile reconnects.
 
 A Document conversation that accepts images attaches them in order if
 they all fit (up to four per message). Otherwise the draft includes their
@@ -819,7 +821,9 @@ Unnamed sidebar rows show a link icon and the first and last four characters
 of the ID. Double-click a connected profile or a pending request you sent
 to rename it right in the sidebar. You can also right-click the row or click
 **⋯** and choose **Rename…**. Press Enter to save or Escape to cancel.
-If saving fails, the field keeps your text and shows the reason and **Try again**.
+If saving fails, the field keeps your text and shows the reason. Choose
+**Try again** to retry the save. If the name changed elsewhere, press
+Escape and reopen **Rename…** to edit the current name instead.
 The same menu lets you copy the full connection ID. For a connected profile,
 **Disconnect…** opens a confirmation in the pane.
 
