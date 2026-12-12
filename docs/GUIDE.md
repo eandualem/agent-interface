@@ -176,17 +176,29 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the saved state, the keys while you
-rename or attach (those that don't fit give way, the last first), and the
-**Agents** switch, which shows or hides the agents section.
+are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys while you
+rename or attach, in its middle (those that don't fit give way, the last
+first), and a failed save with **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
-panes: **Decisions**, **Responses**, **Access**, **Usage** and **Activity**, and
-**Team** once you switch it on. **Settings → Status row** chooses which views
-the row shows and in what order (drag one to move it), and whether it shows your
-presence, the **Agents** switch and **Saved**; saving and its problems always
-show. A view switched off there still opens in a pane, except **Notes**, which
-opens only from the row.
+panes, in groups. After your presence at the left, **For you** holds
+**Decisions** and **Responses**; in the middle is **Notes**; at the right,
+**Fleet** holds **Plans**, **Activity**, **Interactions** and **Usage** (and
+**Team** once you switch it on), and **Setup** holds **Access**, **Skills** and
+**Policies**. A group starts at a divider: click it to fold the group to its
+name, with the sum of its counts, and click the divider or the name to unfold
+it; drag a divider toward its group to fold it, or away to unfold it. While a
+view of a folded group is open, the name says which, such as **Fleet ·
+Interactions**. When the window is too narrow for the whole row, groups fold
+by themselves, the Fleet first, then Setup, then For you, and Notes leaves the
+middle when even that is not enough. The sliders button at the row's end
+edits the row in place: click a view to take it out of the row or put it back,
+switch the panel's **Agents** and **Connections** sections on or off, then
+choose **Done** or press Escape. **Settings → Status row** shows the same
+choices by group, reorders a view by dragging it within its group, and chooses
+whether the row shows your presence. A view taken out of the row is still found
+by typing its name in an empty pane, except **Notes**, which opens only from
+the row.
 Beside **Decisions** is how many decisions and machine join requests wait on
 you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
@@ -245,9 +257,9 @@ Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
 dot) when you are away from the app but reachable through Telegram or another
-channel, or **Do not disturb** (moon) when you are unavailable. Click it to
+channel, or **Quiet** (moon) when you are unavailable. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one
-profile and Do not disturb in another, and the row follows a change made
+profile and Quiet in another, and the row follows a change made
 elsewhere, such as with `backbone presence`. The app never guesses your
 presence from what you do, and what each state changes is up to Agent
 Backbone. Without an Agent Backbone that supports presence, it is not shown.
@@ -331,7 +343,7 @@ at the bottom resets them all. Dimmed rows (**Fixed** on hover) cannot be change
 Close or Detach default conflicts with a saved shortcut after an upgrade, your
 saved shortcut wins; the new command shows **Not assigned** until you choose
 keys for it. **Settings → Agents** holds the **Show agents in the panel**
-toggle (the same library setting as the **Agents** switch in the status row) and a
+toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
@@ -377,8 +389,13 @@ retain their own tmux lifetime policy. In a profile's workspace, closing a pane 
 tab ends the shell the profile opened for each pane, and asks first while a command
 is still running in one.
 
-Policies lists the whole policy library, each policy once with every scope it
-is given to on its row: **Universal** (every agent or every agent outside a
+**Policies**, in the status row, lists the whole policy library beside the
+policy you open, the first one open until you choose another. **Find a
+policy** searches the list, and **given to** narrows it to what one audience
+receives: everyone, a role, a swarm role or a tag, each with how many policies
+it is given. When the quick view is narrow, the list and the open policy take
+turns. The list keeps each policy once with every scope it
+is given to: **Universal** (every agent or every agent outside a
 swarm, whatever else it names, or more than one role with no tag), **Core
 roles** (one role with no tag, with or without swarm agents), **Swarms** (swarm
 agents only) and **Coding & domains** (a tag, with any role or swarm scope),
@@ -402,18 +419,23 @@ that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
 
-Other **Configure & monitor** views show the rest of a profile's state in
-a pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
+**Skills**, in the status row, lists every skill an agent can load beside
+the skill you open, under **Shared**, **Repository** and **User-level** in its
+header: shared skills from the skill catalog, and repository and user-level
+skills sampled from agent previews (up to 32 agents; plugin skills are not
+listed). Each skill's tags group the shared list, an open skill says which
+agents it reaches, and **Find a skill** searches the list; **Add skill…**
+adds one.
+
+Other views show the rest of a profile's state in
+a pane, found by typing their name in an empty pane: **Team** groups agents by folder, tag, swarm or (on multi-machine
 profiles) machine, where an offline row offers **Resume** and **Start** while
 other states offer **Restart** and **Stop**, and Option-click (Alt-click on
 Linux) opens a registered agent's card beside the pane;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held or
 expired**; **Usage** summarizes recorded token counts by agent,
-model or CLI and expands a row to show its session totals; **Skills** lists the
-shared skill catalog plus repository and user-level skills sampled from agent
-previews (up to 32 agents; plugin skills are not listed), opens shared skills
-that have a provider snapshot in the reader, and offers **Add skill…**;
+model or CLI and expands a row to show its session totals;
 **Tags** shows what `all` and each tag deliver, with a list of the agents
 carrying a tag; and **Agent** opens one agent's card with its status,
 background runs, connections, skills, next-start policies and usage.
@@ -927,8 +949,8 @@ answers.
 ## Access and named browsers
 
 **Access** shows what each agent in a profile may reach and who it answers
-to. Open it from Jump (type `access` or `browsers`) or
-in an empty pane, by typing its name or under **Configure & monitor**. Jump shows the workspace's
+to. Open it from **Access** in the status row, from Jump (type `access` or
+`browsers`), or by typing its name in an empty pane. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents** and **Browsers**.
@@ -1478,6 +1500,12 @@ is working, the item reads **Working** and its mark turns. While it is idle,
 waiting, offline or its state is unknown, the same item reads **Current**
 and its mark stands still.
 
+Opened from the status row, the quick view starts on the fleet as one row per
+agent: its current direction, its state, and under it what it is working on
+now. Choose a row to open that agent's current direction in place. **Fleet**,
+**Direction**, **Work** and **Steps** sit in the header, the path to what is
+open sits under it, and the legend ends the list.
+
 Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 **Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
 lists its directions and why it takes them in that order; a direction opens
@@ -1501,8 +1529,8 @@ it.
 
 ## Interactions
 
-**Configure & monitor → Interactions** shows how agents and you have exchanged
-messages. The time window at the top is **Last hour**, **7 hours**, **24
+**Interactions**, in the status row (or typed in an empty pane), shows how
+agents and you have exchanged messages. The time window at the top is **Last hour**, **7 hours**, **24
 hours** or **Custom…**, a start and end in local time. The list shows each
 agent's sent and received counts, messages not delivered and retained
 activity; choose an agent to see its messages under hour headings, each marked
@@ -1527,6 +1555,17 @@ messages shown refresh on their own when no new messages arrive; otherwise
 they wait with them. States shown along the timeline are what was observed: a
 stretch with missing coverage is marked as such and never shown as idle, and a
 quiet stretch does not mean the agent was inactive.
+
+Opened from the status row and wide enough, the quick view puts the agents,
+the chosen agent's messages and the open message side by side. **Find an
+agent** searches the agents; each says its state, how many of its messages
+were not delivered and when it last spoke, and the newest opens by itself.
+The messages keep their groups, **Expand** and the timeline; in a narrow
+column a row shows the time, the other party and the state, without the text.
+A chosen message opens in the third column, and **Chat** opens the
+conversation in its place. In a narrow frame the agents step aside while a
+message is open. Escape closes the open message, then the view. Narrower
+still, the agents and one agent's messages take turns, as in a pane.
 
 ## Sheets
 

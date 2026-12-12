@@ -58,7 +58,7 @@ extending an existing component to drawing a similar one in a view.
     1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
     ⊼                    +   │                  │ │   dimmed when unfocused│
     2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
-                              ● Active  1 running   ⌘D split  ⌘⇧D below   shown ● Saved  status 26
+                              ● Active ┆ Decisions 1  Responses   Notes   ┆┆ Fleet › ┆ Access …  ≡   status 26
     AGENTS      2 need you
     ! reviewer         ▤ 2          the status row sits under the panes only;
     ◔ builder     mini ▸ 1          the panel runs the full height of the window
@@ -95,11 +95,28 @@ extending an existing component to drawing a similar one in a view.
   (overlaid) and **Off**.
 - **Status row** (`status.rs`): under the panes only, with no fill or line.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
-  `muted` moon for Do not disturb) that opens a picker of the three with a
-  line on each, and background runs; the current mode's keys as keycaps in the
-  centre, which give way whole, the last first; the agents toggle and the saved
-  state on the right.
-  A failed save shows its error with Retry saving and Discard.
+  `muted` moon for Quiet) that opens a picker of the three with a line on
+  each, then the For you group; Notes in the centre; the Fleet and Setup
+  groups, a hairline and the edit control (a sliders icon) on the right. A
+  group starts at its divider (`row-grip`), which folds it to its name, its
+  counts summed, on a click or a drag toward it, and unfolds it on a click or
+  a drag away; a folded group with its view open reads "Fleet · Interactions"
+  in the open tint. Words are measured as drawn: while the row does not fit,
+  the Fleet, then Setup, then For you fold by themselves (the group unfolded
+  last keeps its room longest), and Notes leaves the centre when even the
+  folded row does not fit. The edit control turns the row into outlined chips
+  (struck when hidden), the panel's Agents and Connections switches and Done.
+  A mode (rename, attach) says what it is on the left and takes the centre
+  with its keys, which give way whole, the last first. A failed save shows its
+  error on the left with Retry saving and Discard on the right.
+- **Quick views** (`quick.rs`): a view opened from the row lifts over the
+  panes in one frame (`quick_header` high, title, pop out, close) and lays its
+  content out for that frame. Skills and Policies put their list
+  (`reader::list_column`, `quick_list` or `notes_list` wide) beside the open
+  item once the frame is `quick_split` wide, the first item open; narrower,
+  list and reader take turns. Plans shows the fleet as compact rows and opens
+  an agent in place, with its zoom pills in the header. Interactions is three
+  columns (below).
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.
 
@@ -229,7 +246,8 @@ Views follow five rules:
   replaces the list with the reader (`views/reader.rs`): a `back_button` named
   after where it returns ("Skills", "Policies", "worker's brief"), the
   document's place in that list, **Copy Markdown**, a summary `info_card` and
-  the rendered text. Esc goes back; `[` and `]` move through the list.
+  the rendered text. Esc goes back; `[` and `]` move through the list. In a
+  quick view `quick_split` wide the list stays beside the reader instead.
 - **One agent's things live in the agent view.** Its Skills, Policies and
   Usage are sections of the Agent view. The team-wide Skills and Policies
   views never name agents in their rows; they say how a thing is delivered
@@ -260,8 +278,9 @@ a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
 ## Recorded interactions
 
-Interactions is listed under Monitoring in **Configure & monitor** and opens
-in the workspace pane, its bar naming it in place of the tabs. The agent list
+Interactions opens from the status row as a quick view; found under Monitoring
+in **Configure & monitor** it opens in the workspace pane, its bar naming it in
+place of the tabs. The agent list
 shows logical sent/received counts, failed handoffs and retained activity. Its
 native ledger groups one agent's messages by local hour. A shaped direction mark,
 written arrow and actor name communicate direction without relying on colour;
@@ -291,6 +310,15 @@ and the selected original stays open when filters hide its row. Peer pivots reta
 the window and a stack of prior selections. Discussion reuses the native
 conversation panel, including retained drafts, explicit recipient roles and
 stable message anchors. Loading, error, empty and stale states are distinct.
+
+In a quick view `quick_split` wide, the agents (`quick_agents`, searchable,
+the newest opened), the chosen agent's messages and the open message are three
+columns; the messages narrow to `quick_messages` while a message is open, and
+the agents step aside when the frame cannot also give the message
+`quick_reader`. Chat takes the open message's column. Under
+`interaction_compact` of ledger width, rows keep the time, the other party and
+the state, groups keep their newest time and count, and the rail narrows to
+`interaction_rail_compact` without hour labels.
 
 Sizes live in the `interaction_*` tokens. Drawing primitives are in
 `desktop/components/interactions.rs`; timeline geometry, row construction and
