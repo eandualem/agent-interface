@@ -1,0 +1,47 @@
+{
+  "id": "019a8880000070008000000000000020",
+  "source": "existing",
+  "app_owner": "example-owner",
+  "bot_login": "example-tools[bot]",
+  "slug": "example-tools",
+  "app_url": "https://github.com/apps/example-tools",
+  "state": "connected",
+  "coverage": "all_eligible_installations",
+  "installations": [
+    {
+      "id": 101,
+      "ref": "019a8880000070008000000000000040",
+      "account": "example-org",
+      "account_type": "organization",
+      "repository_selection": "selected",
+      "repository_count": 1,
+      "repositories": [
+        "example-org/project"
+      ],
+      "truncated": false,
+      "suspended": false,
+      "selected": true,
+      "permissions": [
+        { "name": "metadata", "granted_level": "read", "why": "Identify repositories." },
+        { "name": "contents", "granted_level": "read", "why": "Read and clone code." },
+        { "name": "issues", "granted_level": "write", "why": "Read and manage issues." }
+      ]
+    },
+    {
+      "id": 202,
+      "ref": "019a8880000070008000000000000050",
+      "account": "other-org",
+      "account_type": "organization",
+      "repository_selection": "all",
+      "truncated": true,
+      "suspended": true,
+      "selected": false,
+      "permissions": [
+        { "name": "metadata", "granted_level": "read", "why": "Identify repositories." },
+        { "name": "contents", "granted_level": "write", "why": "Clone and push code." }
+      ]
+    }
+  ],
+  "installation_account": "example-org",
+  "verified_at": "2026-12-12T13:10:00Z"
+}

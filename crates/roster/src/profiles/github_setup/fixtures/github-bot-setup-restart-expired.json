@@ -1,0 +1,9 @@
+{
+  "id": "019a8880000070008000000000000002",
+  "state": "expired",
+  "source": "create",
+  "problem": {
+    "code": "restart_expired",
+    "message": "The home restarted before registration finished. Start setup again."
+  }
+}

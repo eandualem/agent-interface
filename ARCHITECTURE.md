@@ -3337,11 +3337,15 @@ shows a fixed sentence. GitHub needs no sign-in there. Its row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Backbone's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
-`GITHUB_TOKEN` is stored (never its value) and whether the GitHub App is ready. The
+`GITHUB_TOKEN` is stored (never its value), whether the GitHub App is ready, and,
+from services that report them, the App-wide `app_state` (`none`, `connected`,
+`refused`, `uninstalled`, `suspended`, `unknown`), its verified `bot_login` and a
+`problem` `{code, message}` shown in the app's words for known codes, else Backbone's. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
 whole read; anyone else sees it without the choice. While shown, the row follows
-`github.identity.changed` on its own stream worker (`kinds=github.identity.changed,resync`)
-and reads again on a profile-wide frame or a reopened stream; each change it sees or
+`github.identity.changed` and `github.bot_setup.changed` on its own stream worker
+(`kinds=github.identity.changed,github.bot_setup.changed,resync`) and reads again on a
+profile-wide frame, a setup change or a reopened stream; each change it sees or
 makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 `rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
@@ -3351,7 +3355,20 @@ read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear
 answering with the new `github`; the Access pane's three-second read shows changes made
 elsewhere. Agent Backbone's GitHub identity fixtures were vendored
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
-profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
+profile default (`GET /api/github/identity`) from them. `roster::profiles::github_setup`
+holds the client for setting up the profile's GitHub App and the owner's device-flow
+sign-in, on the home's own service and the owner's `secret.manage` alone: read, start
+and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
+/api/github/bot-setup/{id}`), confirm its installation under the preview revision shown
+(`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
+fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
+and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
+Refusals keep Backbone's `reason` and what to do next (`home_machine`, `current`,
+`existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
+doesn't take. Pages it may open are offered only as Backbone's own on loopback with a port
+or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
+Its fixtures are vendored byte for byte into `github_setup/fixtures/`. The setup flow's
+screens are not built yet. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's

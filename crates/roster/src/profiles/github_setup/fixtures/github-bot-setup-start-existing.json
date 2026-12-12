@@ -1,0 +1,8 @@
+{
+  "source": "existing",
+  "replace": true,
+  "target_account": "example-org",
+  "check_repositories": [
+    "example-org/project"
+  ]
+}

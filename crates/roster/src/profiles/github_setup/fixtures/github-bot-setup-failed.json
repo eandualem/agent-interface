@@ -1,0 +1,9 @@
+{
+  "id": "019a8880000070008000000000000002",
+  "state": "failed",
+  "source": "create",
+  "problem": {
+    "code": "manifest_rejected",
+    "message": "GitHub declined the App registration. Review the request and try again."
+  }
+}

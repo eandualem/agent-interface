@@ -1,0 +1,10 @@
+{
+  "source": "create",
+  "replace": false,
+  "target_account": "example-org",
+  "check_repositories": [
+    "example-org/project"
+  ],
+  "actions_write": false,
+  "workflows_write": false
+}

@@ -312,7 +312,9 @@ GitHub's API: your token's own scope is the only limit there, and a
 fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
 token is stored. The row says which one agents act as now and whether that
-credential is missing. Only the profile's owner can change it. When a
+credential is missing. It also says what GitHub last said of the App:
+connected (with its bot account), suspended, uninstalled, refused, or that
+its state couldn't be told, and why. Only the profile's owner can change it. When a
 credential an agent needs is missing or GitHub refused it, the **Secrets** list
 shows why under that secret.
 

@@ -1,0 +1,14 @@
+{
+  "id": "019a8880000070008000000000000020",
+  "source": "existing",
+  "app_owner": "example-owner",
+  "bot_login": "example-tools[bot]",
+  "slug": "example-tools",
+  "app_url": "https://github.com/apps/example-tools",
+  "state": "awaiting_installation",
+  "target_account": "example-org",
+  "problem": {
+    "code": "check_failed",
+    "message": "The installation check could not finish. Try again."
+  }
+}

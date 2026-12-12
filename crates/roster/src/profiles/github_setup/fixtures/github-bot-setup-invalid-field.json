@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "invalid_request",
+    "message": "Only new Apps accept this option.",
+    "field": "actions_write"
+  }
+}

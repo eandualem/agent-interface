@@ -1,0 +1,13 @@
+{
+  "id": "019a8880000070008000000000000001",
+  "state": "expired",
+  "user_code": "ABCD-EFGH",
+  "verification_uri": "https://github.com/login/device",
+  "expires_at": "2026-11-17T06:15:00Z",
+  "interval_seconds": 5,
+  "requested_scopes": ["repo", "read:org", "workflow", "read:project"],
+  "problem": {
+    "code": "expired",
+    "message": "The code expired before it was approved on GitHub. Start a new sign-in."
+  }
+}

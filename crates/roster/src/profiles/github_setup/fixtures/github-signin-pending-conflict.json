@@ -1,0 +1,8 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "A sign-in is already pending.",
+    "reason": "sign_in_pending",
+    "sign_in_id": "019a8880000070008000000000000001"
+  }
+}
