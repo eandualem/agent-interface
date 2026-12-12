@@ -50,6 +50,10 @@ pub(super) struct A11yCache {
 }
 
 impl A11yCache {
+    pub(super) fn clear(&mut self) {
+        self.panes.clear();
+    }
+
     pub(super) fn retain_panes(&mut self, screens: &HashMap<PaneId, Screen>) {
         self.panes.retain(|id, _| screens.contains_key(id));
     }
@@ -468,6 +472,115 @@ mod tests {
         }
     }
 
+    /// Independent uncached reference implementation mirroring the pre-cache
+    /// algorithm so tests cannot mask a shared bug in `caret_index` or `A11yCache`.
+    fn reference_capture(grid: &Grid, pane: PaneId, bounds: Rect, display_scale: f32) -> Captured {
+        let screen = &grid.screens[&pane];
+        let layout = grid.layout.iter().find(|l| l.id == pane).unwrap();
+        if !screen.cursor_in_viewport() {
+            let mut text = String::new();
+            for row in 0..screen.rows() {
+                for col in 0..screen.cols() {
+                    let Some((value, cell)) = screen.cell(row, col) else {
+                        continue;
+                    };
+                    if matches!(cell.width, Width::Spacer | Width::WrapSpacer) {
+                        continue;
+                    }
+                    text.push_str(if value.is_empty() { " " } else { value });
+                }
+                if row + 1 < screen.rows() && !screen.row_wrapped(row) {
+                    text.push('\n');
+                }
+            }
+            return Captured::Plain(text);
+        }
+        let cols = grid
+            .layout
+            .iter()
+            .map(|p| u32::from(p.left) + u32::from(p.cols))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let rows = grid
+            .layout
+            .iter()
+            .map(|p| u32::from(p.top) + u32::from(p.rows))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let original_width = f64::from(f32::from(grid.original_cell.width) * display_scale);
+        let original_height = f64::from(f32::from(grid.original_cell.height) * display_scale);
+        let scale = (bounds.width() / (f64::from(cols) * original_width))
+            .min(bounds.height() / (f64::from(rows) * original_height))
+            .clamp(0.01, 1.0);
+        let width = original_width * scale;
+        let height = original_height * scale;
+        let cursor = screen.cursor();
+        let mut out = Vec::new();
+        for row in 0..screen.rows() {
+            let mut text = String::new();
+            let mut lengths = Vec::new();
+            let mut positions = Vec::new();
+            let mut widths = Vec::new();
+            let mut caret = 0;
+            for col in 0..screen.cols() {
+                if col <= cursor.col {
+                    caret = lengths.len();
+                }
+                let Some((value, cell)) = screen.cell(row, col) else {
+                    continue;
+                };
+                if matches!(cell.width, Width::Spacer | Width::WrapSpacer) {
+                    continue;
+                }
+                let value = if value.is_empty() { " " } else { value };
+                text.push_str(value);
+                let mut remaining = value;
+                let mut first = true;
+                while !remaining.is_empty() {
+                    let mut end = remaining.len().min(usize::from(u8::MAX));
+                    while !remaining.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    lengths.push(end as u8);
+                    let glyph_width = width * if cell.width == Width::Wide { 2.0 } else { 1.0 };
+                    positions.push(
+                        (f64::from(col) * width + if first { 0.0 } else { glyph_width }) as f32,
+                    );
+                    widths.push(if first { glyph_width as f32 } else { 0.0 });
+                    remaining = &remaining[end..];
+                    first = false;
+                }
+            }
+            if cursor.col >= screen.cols() {
+                caret = lengths.len();
+            }
+            if row + 1 < screen.rows() && !screen.row_wrapped(row) {
+                text.push('\n');
+                lengths.push(1);
+                positions.push((f64::from(screen.cols()) * width) as f32);
+                widths.push(0.0);
+            }
+            let mut run = Node::new(Role::TextRun);
+            run.set_value(text);
+            run.set_character_lengths(lengths);
+            run.set_character_positions(positions);
+            run.set_character_widths(widths);
+            run.set_text_direction(TextDirection::LeftToRight);
+            let x = bounds.x0 + f64::from(layout.left) * width;
+            let y = bounds.y0 + (f64::from(layout.top) + f64::from(row)) * height;
+            run.set_bounds(Rect::new(
+                x,
+                y,
+                x + f64::from(screen.cols()) * width,
+                y + height,
+            ));
+            out.push((row, run, (row == cursor.row).then_some(caret)));
+        }
+        Captured::Rows(out)
+    }
+
     fn assert_matches_oracle(
         cached_grid: &mut Grid,
         pane: PaneId,
@@ -481,7 +594,7 @@ mod tests {
 
         let mut oracle_grid = test_grid(pane, screen.cols(), screen.rows());
         oracle_grid.screens.insert(pane, screen.clone());
-        let expected = capture(&mut oracle_grid, pane, bounds, scale);
+        let expected = reference_capture(&oracle_grid, pane, bounds, scale);
         assert_eq!(
             actual, expected,
             "{label}: cached a11y diverged from oracle"
@@ -625,5 +738,35 @@ mod tests {
             (grid.a11y_cache.row_hits, grid.a11y_cache.row_misses),
             (0, 10)
         );
+
+        // Grapheme clusters exceeding 255 UTF-8 bytes split across multiple
+        // AccessKit u8 character_lengths entries; verify caret parity across all columns.
+        let mut long_cluster = String::from("a");
+        for _ in 0..150 {
+            long_cluster.push('\u{0301}');
+        }
+        assert!(long_cluster.len() > usize::from(u8::MAX));
+        let mut long_screen = Screen::default();
+        long_screen.clear(4, 1);
+        long_screen.push(&long_cluster, Width::Narrow, Style::default());
+        long_screen.push("b", Width::Narrow, Style::default());
+        long_screen.push("界", Width::Wide, Style::default());
+        long_screen.push("", Width::Spacer, Style::default());
+        let mut long_grid = test_grid(pane, 4, 1);
+        for col in 0..=5 {
+            long_screen.set_cursor(Cursor {
+                col,
+                row: 0,
+                visible: true,
+            });
+            assert_matches_oracle(
+                &mut long_grid,
+                pane,
+                &long_screen,
+                bounds,
+                1.0,
+                &format!(">255-byte cluster col {col}"),
+            );
+        }
     }
 }

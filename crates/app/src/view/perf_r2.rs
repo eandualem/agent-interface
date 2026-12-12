@@ -243,7 +243,7 @@ fn perf_r2_grid_paint() {
             .collect();
 
         let (base_screen, partial_frames) = precompute_screens(cols, rows, &fill, &partial_steps);
-        let (_, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
+        let (cursor_base, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
         let (_, full_frames) = precompute_screens(cols, rows, &fill, &full_steps);
 
         let mut cx = TestAppContext::single();
@@ -321,7 +321,7 @@ fn perf_r2_grid_paint() {
         {
             let mut samples = Vec::with_capacity(runs);
             for iter in 0..(warmups + runs) {
-                backend.push(layout.clone(), pane, base_screen.clone());
+                backend.push(layout.clone(), pane, cursor_base.clone());
                 view.update(vcx, |_, cx| cx.notify());
                 vcx.refresh().unwrap();
 
@@ -422,7 +422,7 @@ fn perf_r2_a11y_terminal() {
             .collect();
 
         let (base_screen, partial_frames) = precompute_screens(cols, rows, &fill, &partial_steps);
-        let (_, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
+        let (cursor_base, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
         let (_, full_frames) = precompute_screens(cols, rows, &fill, &full_steps);
 
         let mut cx = TestAppContext::single();
@@ -523,7 +523,7 @@ fn perf_r2_a11y_terminal() {
         {
             let mut samples = Vec::with_capacity(runs);
             for iter in 0..(warmups + runs) {
-                run_a11y(&view, vcx, std::slice::from_ref(&base_screen));
+                run_a11y(&view, vcx, std::slice::from_ref(&cursor_base));
                 let t0 = Instant::now();
                 run_a11y(&view, vcx, &cursor_frames);
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;

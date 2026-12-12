@@ -363,6 +363,11 @@ struct GridPaintCache {
 }
 
 impl GridPaintCache {
+    fn clear(&mut self) {
+        self.panes.clear();
+        self.config = None;
+    }
+
     fn retain_panes(&mut self, screens: &HashMap<PaneId, Screen>) {
         self.panes.retain(|id, _| screens.contains_key(id));
     }
@@ -716,6 +721,8 @@ impl TerminalView {
         self.hidden.set(true);
         self.panes().set_visible(false);
         let mut grid = self.grid.borrow_mut();
+        grid.paint_cache.clear();
+        grid.a11y_cache.clear();
         if grid.contributes_size && self.panes().ignore_size().is_ok() {
             grid.contributes_size = false;
             // The next paint restores participation even at the same size.
@@ -3099,7 +3106,7 @@ mod tests {
             vcx.refresh().unwrap();
             assert_eq!(reset_stats(&view, vcx), (8, 2));
 
-            // Selection across row 1 only invalidates row 1.
+            // Selection across row 1 only invalidates row 1 (leaving the other 9 cached).
             let (start, end) = view.read_with(vcx, |t, _| {
                 let grid = t.grid.borrow();
                 let bounds = grid.bounds.unwrap();
@@ -3109,13 +3116,50 @@ mod tests {
                     point(bounds.origin.x + grid.cell.width * 3.8, y),
                 )
             });
+            let _ = reset_stats(&view, vcx);
             vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
             vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
             vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-            let _ = reset_stats(&view, vcx);
+            vcx.refresh().unwrap();
+            let (sel_hits, sel_misses) = reset_stats(&view, vcx);
+            assert!(
+                sel_misses >= 1 && sel_hits >= 9,
+                "selection on row 1 should invalidate only row 1 (hits={sel_hits}, misses={sel_misses})"
+            );
+            view.read_with(vcx, |t, _| {
+                let grid = t.grid.borrow();
+                let selection_color: Hsla = grid.appearance.selection.into();
+                let rows = &grid.paint_cache.panes[&pane];
+                let row1 = rows[1].as_ref().expect("row 1 cached");
+                assert!(
+                    row1.bg_runs.iter().any(|bg| bg.color == selection_color),
+                    "row 1 cached backgrounds should include the selection highlight"
+                );
+                let row0 = rows[0].as_ref().expect("row 0 cached");
+                assert!(
+                    row0.bg_runs.iter().all(|bg| bg.color != selection_color),
+                    "unselected row 0 should not carry a selection highlight"
+                );
+            });
             view.update(vcx, |_, cx| cx.notify());
             vcx.refresh().unwrap();
             assert_eq!(reset_stats(&view, vcx), (10, 0));
+
+            // Hiding releases cached shaped lines and AccessKit nodes; check before
+            // the test harness's still-mounted root window repaints on notify.
+            view.update(vcx, |t, cx| {
+                t.hide(cx);
+                let grid = t.grid.borrow();
+                assert!(grid.paint_cache.panes.is_empty());
+                assert!(grid.a11y_cache.is_empty());
+            });
+            let _ = reset_stats(&view, vcx);
+            view.update(vcx, |t, cx| {
+                t.grid.borrow_mut().paint_cache.clear();
+                t.show(cx);
+            });
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (0, 10));
 
             // Appearance change invalidates the entire paint cache.
             let mut next_appearance = test_appearance();
