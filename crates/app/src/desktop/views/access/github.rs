@@ -763,9 +763,19 @@ impl GitHub {
                         Button::Quiet,
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
+                        // The App shown is the one it replaces, so a read
+                        // showing another withdraws it.
+                        let bot_login = view
+                            .read
+                            .as_ref()
+                            .and_then(|read| read.identity.as_ref())
+                            .and_then(|identity| identity.bot_login.clone());
                         view.replacing = Some(Replacing {
                             source: Source::Create,
-                            existing: None,
+                            existing: bot_login.map(|bot_login| Existing {
+                                bot_login: Some(bot_login),
+                                installation_account: None,
+                            }),
                             attempt: view.shown_attempt(),
                         });
                         cx.notify();
