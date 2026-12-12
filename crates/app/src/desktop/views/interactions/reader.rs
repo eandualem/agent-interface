@@ -422,6 +422,13 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         None => None,
     };
     navigation = navigation.children(chat);
+    // Side by side, the open message closes from its own column.
+    if view.split() {
+        navigation = navigation.child(
+            ui::interaction_icon_button("interaction-close", "x", "Close the message")
+                .on_click(cx.listener(|view, _, _, cx| view.close_message(cx))),
+        );
+    }
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();
@@ -440,34 +447,34 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
                 .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
         );
     }
-    header
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .child(ui::direction_tag(sent).flex_shrink_0())
-                .child(ui::text(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.text)
-                        .child(format!(
-                            "{} → {}",
-                            actor_name(&item.sender),
-                            actor_name(&item.recipient)
-                        )),
-                    &t.text.row,
-                ))
-                .child(navigation),
-        )
-        .child(ui::text(
-            div()
-                .text_color(c.muted)
-                .child(format!("{} {when}", if sent { "Sent" } else { "Received" })),
-            &t.text.meta,
-        ))
+    let route = ui::text(
+        div()
+            .min_w_0()
+            .font_family(t.font.mono.clone())
+            .text_color(c.text)
+            .child(format!(
+                "{} → {}",
+                actor_name(&item.sender),
+                actor_name(&item.recipient)
+            )),
+        &t.text.row,
+    );
+    let tag = ui::direction_tag(sent).flex_shrink_0();
+    // In its own column the route gets a line of its own under the controls.
+    let top = div().flex().items_center().gap(px(t.space.s10)).child(tag);
+    let header = if view.split() {
+        header
+            .child(top.child(div().flex_1()).child(navigation))
+            .child(route)
+    } else {
+        header.child(top.child(route.flex_1()).child(navigation))
+    };
+    header.child(ui::text(
+        div()
+            .text_color(c.muted)
+            .child(format!("{} {when}", if sent { "Sent" } else { "Received" })),
+        &t.text.meta,
+    ))
 }
 
 /// Message sections keep the label above their content, matching the original

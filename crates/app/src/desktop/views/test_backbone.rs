@@ -194,6 +194,9 @@ impl BoundViewHarness {
                     super::ViewEvent::Leave => super::ViewEvent::Leave,
                     super::ViewEvent::Connect => super::ViewEvent::Connect,
                     super::ViewEvent::Feed => super::ViewEvent::Feed,
+                    super::ViewEvent::Decide(decision) => {
+                        super::ViewEvent::Decide(decision.clone())
+                    }
                 });
             })
             .detach();

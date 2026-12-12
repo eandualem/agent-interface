@@ -107,6 +107,9 @@ impl Selectable for Conversation {
 }
 
 pub(super) struct Conversation {
+    /// Its panel takes the whole place it is given, as in a quick view's
+    /// column, rather than a share of a reader.
+    pub(super) fills: bool,
     agents: crate::desktop::agent_status::LiveAgents,
     /// The record messages are about and where to send them; `None` when the
     /// owning view delivers them itself.
@@ -856,6 +859,7 @@ impl Conversation {
         // Another view's images done going up may let this one send.
         let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
         Self {
+            fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
             agent: String::new(),

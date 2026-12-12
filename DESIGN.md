@@ -58,7 +58,7 @@ extending an existing component to drawing a similar one in a view.
     1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
     ⊼                    +   │                  │ │   dimmed when unfocused│
     2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
-                              ● Active  1 running   ⌘D split  ⌘⇧D below   shown ● Saved  status 26
+                              ● Active ┆ Decisions 1  Responses   Notes   ┆┆ Fleet › ┆ Access …  ≡   status 26
     AGENTS      2 need you
     ! reviewer         ▤ 2          the status row sits under the panes only;
     ◔ builder     mini ▸ 1          the panel runs the full height of the window
@@ -95,11 +95,28 @@ extending an existing component to drawing a similar one in a view.
   (overlaid) and **Off**.
 - **Status row** (`status.rs`): under the panes only, with no fill or line.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
-  `muted` moon for Do not disturb) that opens a picker of the three with a
-  line on each, and background runs; the current mode's keys as keycaps in the
-  centre, which give way whole, the last first; the agents toggle and the saved
-  state on the right.
-  A failed save shows its error with Retry saving and Discard.
+  `muted` moon for Quiet) that opens a picker of the three with a line on
+  each, then the For you group; Notes in the centre; the Fleet and Setup
+  groups, a hairline and the edit control (a sliders icon) on the right. A
+  group starts at its divider (`row-grip`), which folds it to its name, its
+  counts summed, on a click or a drag toward it, and unfolds it on a click or
+  a drag away; a folded group with its view open reads "Fleet · Interactions"
+  in the open tint. Words are measured as drawn: while the row does not fit,
+  the Fleet, then Setup, then For you fold by themselves (the group unfolded
+  last keeps its room longest), and Notes leaves the centre when even the
+  folded row does not fit. The edit control turns the row into outlined chips
+  (struck when hidden), the panel's Agents and Connections switches and Done.
+  A mode (rename, attach) says what it is on the left and takes the centre
+  with its keys, which give way whole, the last first. A failed save shows its
+  error on the left with Retry saving and Discard on the right.
+- **Quick views** (`quick.rs`): a view opened from the row lifts over the
+  panes in one frame (`quick_header` high, title, pop out, close) and lays its
+  content out for that frame. Skills and Policies put their list
+  (`reader::list_column`, `quick_list` or `notes_list` wide) beside the open
+  item once the frame is `quick_split` wide, the first item open; narrower,
+  list and reader take turns. Plans shows the fleet as compact rows and opens
+  an agent in place, with its zoom pills in the header. Interactions is three
+  columns (below).
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.
 
@@ -150,10 +167,9 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
-| `choice_tile`, `choice_label`, `choice_description`, `choice_peek_slot` | A chooser row's parts: a `choice_tile` square with a mono glyph on `selected` (the accent tint on the chosen row, the attention tint when it waits on the person); the label in `row_selected`, one line and at most three fifths of the row, with the letters that answer the prompt in `accent_text` (where the search ranks them: the label's start, a word's start, or anywhere; none when only its group or author answers); the description in `meta`, which takes the room left and gives way first; and the room at the row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent, kept empty on other rows so their keys line up |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
-| `filter_frame`, `choice_frame`, `choice_key`, `hint_row` | A list's filter; the chooser's selectable row with its ring and its number key; and the row of keys at the foot of the finder's card, where the key that acts on the chosen row is in the accent and what Escape does stands at the far end |
+| `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
 | `view_header`, `back_button`, `pill`, `info_card` | A view's 28 px header; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip`, `note_footer` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`chip` in Plans, `decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge; a view's bottom row with a note on the left and a mono note, such as the matching command, on the right |
 | `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a group with members waiting, `Done` for one that is settled, such as a grant active in the agent's launch |
@@ -171,40 +187,43 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 ## Backbone views
 
 A pane can show a view instead of a terminal.
-An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`):
-one prompt over one list, with no modes and no buttons, on a centred card at
-most `prompt_column` wide, `finder_top` below the pane's top (room a short pane
-takes back first). The card is lifted as a quick view is: in a dark theme the lifted
-`surface` with a hairline `line` edge; in a light theme `field` with a
-hairline `line_strong` edge,
-`radius.popover` and the popover shadow; its prompt row is ruled off from the
-list, and its `hint_row` ends with what Escape does. A `meta` caption under the
-card says when anything is made. A new tab or pane is a draft until something
+An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`).
+The pane is the prompt: at its top left an `accent_text` `›`, an accent
+block cursor while nothing is typed, and the hint "a view, an agent, a
+document or a sheet" in mono, `prompt` high. There is no card, no key row
+and no caption. Under it, one listing in groups with `label` headings:
+**OPEN** (the terminal), **VIEWS** (documents, sheets) and **AGENTS**. Each
+row, `entry_row` high: the prompt's `›` on the chosen row only, a mark (`>_`,
+the document or sheet icon, the agent's symbol), the name in mono
+(`entry_name` wide; views and the terminal in lower case, agents in their own
+case), an agent's state in words (`accent_text` working, `attention_text`
+needing you, `muted` otherwise, at least `entry_state` wide), what is live
+there in `muted`, cut with an ellipsis, and its number key in a keycap. What
+is live: the folder where the terminal starts with its branch; for documents
+and sheets the count and the latest title ("12 documents · latest “…”"); for
+an agent its direction now (its first active direction, read once each time
+the finder shows), else its folder. The chosen row has the `selected` ground
+and its name in `row_selected`. A new tab or pane is a draft until something
 is chosen (`desktop/draft.rs`): its pane has a dashed `line_strong` edge, no
-fill and the header **New tab** or **New pane**, Open terminal says it starts in
-the launch directory for a tab, and the panel's tab list ends with a dashed
-**New tab** row noting `choosing`, with no other tab selected. A workspace
-without tabs shows "<name> has no tabs" in `empty_title` and a `body` line
-above its first tab's card. Without text the list is Open terminal and the tmux
-sessions; in a workspace with a verified profile connection it is Open
-terminal, the five workspace views, the agents that need the person or work
-(in the tree's order) and three of the others (first any the tree lifts for
-a member that needs the person or works or a running review, then those the
-person went to last, then the tree's order) as one tree, and one row for the
-configuration and monitoring views. Text searches every kind at once, each under its heading:
-views, documents, sheets, agents, the profile's connections and the other
-sessions, the kind with the best answer first and five rows of a kind, its
-heading noting "5 of N". Once read, the Documents and Sheets rows count
-what they hold ("12 documents", "500+ documents" when the read stopped
-short) in `muted` where other rows note their group; Waiting on You and
-Responses show no count, since the chooser does not read their feeds. A
-document or sheet row is its shelf's tile, its
-title, "by" its author as the description, and its age as meta. Tab on a row
-that holds a group (Documents, Sheets, Configure & monitor, Agent) searches
-inside it, and the prompt names the group in a chip; inside Documents or
-Sheets the list is the newest 50 under a heading that counts them ("N ·
-newest first", or "N of M" for a search), and its last row opens the whole
-view. Escape empties the prompt, then leaves the group. A chosen section, or
+fill and the header **New tab** or **New pane**, and the panel's tab list
+ends with a dashed **New tab** row noting `choosing`, with no other tab
+selected. A workspace without tabs says "<name> has no tabs" over the prompt.
+Without a profile the listing is the terminal and the tmux sessions; with a
+verified profile connection it is the terminal, documents and sheets, the
+agents that need the person or work (in the tree's order) and three of the
+others (first any the tree lifts for a member that needs the person or works
+or a running review, then those the person went to last, then the tree's
+order). Number keys choose a row of that first listing. Text searches every
+kind at once, each under its heading: views (every view, configuration and
+monitoring among them), documents, sheets, agents, the profile's connections
+and the other sessions, the kind with the best answer first and five rows of a
+kind, its heading noting "5 of N"; with nothing left it says "Nothing by that
+name." A document or sheet row is its icon, its title, and "by" its author
+with its age. Tab on a row that holds a group (Documents, Sheets, Configure &
+monitor, Agent) searches inside it, and the prompt names the group in a chip;
+inside Documents or Sheets the list is the newest 50 under a heading that
+counts them ("N · newest first", or "N of M" for a search), and its last row
+opens the whole view. Escape empties the prompt, then leaves the group. A chosen section, or
 the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in
 `desktop/views/` and follows its design board with its own header
 (`view_header`), controls, list and footer; a view pane has no generic pane
@@ -227,7 +246,8 @@ Views follow five rules:
   replaces the list with the reader (`views/reader.rs`): a `back_button` named
   after where it returns ("Skills", "Policies", "worker's brief"), the
   document's place in that list, **Copy Markdown**, a summary `info_card` and
-  the rendered text. Esc goes back; `[` and `]` move through the list.
+  the rendered text. Esc goes back; `[` and `]` move through the list. In a
+  quick view `quick_split` wide the list stays beside the reader instead.
 - **One agent's things live in the agent view.** Its Skills, Policies and
   Usage are sections of the Agent view. The team-wide Skills and Policies
   views never name agents in their rows; they say how a thing is delivered
@@ -258,8 +278,9 @@ a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
 ## Recorded interactions
 
-Interactions is listed under Monitoring in **Configure & monitor** and opens
-in the workspace pane, its bar naming it in place of the tabs. The agent list
+Interactions opens from the status row as a quick view; found under Monitoring
+in **Configure & monitor** it opens in the workspace pane, its bar naming it in
+place of the tabs. The agent list
 shows logical sent/received counts, failed handoffs and retained activity. Its
 native ledger groups one agent's messages by local hour. A shaped direction mark,
 written arrow and actor name communicate direction without relying on colour;
@@ -289,6 +310,15 @@ and the selected original stays open when filters hide its row. Peer pivots reta
 the window and a stack of prior selections. Discussion reuses the native
 conversation panel, including retained drafts, explicit recipient roles and
 stable message anchors. Loading, error, empty and stale states are distinct.
+
+In a quick view `quick_split` wide, the agents (`quick_agents`, searchable,
+the newest opened), the chosen agent's messages and the open message are three
+columns; the messages narrow to `quick_messages` while a message is open, and
+the agents step aside when the frame cannot also give the message
+`quick_reader`. Chat takes the open message's column. Under
+`interaction_compact` of ledger width, rows keep the time, the other party and
+the state, groups keep their newest time and count, and the rail narrows to
+`interaction_rail_compact` without hour labels.
 
 Sizes live in the `interaction_*` tokens. Drawing primitives are in
 `desktop/components/interactions.rs`; timeline geometry, row construction and

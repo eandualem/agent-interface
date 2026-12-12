@@ -9,14 +9,20 @@ use crate::desktop::{
 use gpui::{AnyElement, SharedString, div, point, px, relative};
 use ledger::Row;
 
+/// The agents' summary: the last read's, or while the next read is on its
+/// way the one before it.
+fn summary(view: &Interactions) -> Option<&api::Summary> {
+    view.snapshot
+        .as_ref()
+        .map(|snapshot| &snapshot.summary)
+        .or(view.roster.as_ref())
+}
+
 pub(super) fn ordered(view: &Interactions) -> Vec<&api::AgentSummary> {
     // Each time is parsed once, not on every comparison.
-    let mut agents: Vec<(Option<f64>, &api::AgentSummary)> = view
-        .snapshot
-        .as_ref()
+    let mut agents: Vec<(Option<f64>, &api::AgentSummary)> = summary(view)
         .map(|s| {
-            s.summary
-                .items
+            s.items
                 .iter()
                 .map(|a| (a.latest.as_ref().map(|l| epoch(&l.time)), a))
                 .collect()
@@ -105,7 +111,8 @@ fn list_frame(view: &Interactions, list: AnyElement, cx: &mut Context<Interactio
         .min_h_0()
         .flex()
         .child(list)
-        .when(view.pending.is_some(), |el| {
+        // A quick view says it in its header.
+        .when(view.pending.is_some() && !view.quick, |el| {
             el.child(
                 div()
                     .absolute()
@@ -120,8 +127,8 @@ fn list_frame(view: &Interactions, list: AnyElement, cx: &mut Context<Interactio
         .into_any_element()
 }
 
-fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+/// The time windows to choose from.
+fn ranges(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
     let mut ranges = ui::segments()
         .id("interaction-ranges")
         .role(gpui::accesskit::Role::RadioGroup)
@@ -139,102 +146,217 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
             })),
         );
     }
+    ranges
+}
+
+/// Both, Sent or Received.
+fn directions(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
+    let mut directions = ui::segments()
+        .id("interaction-directions")
+        .role(gpui::accesskit::Role::RadioGroup)
+        .aria_label("Message direction");
+    for (i, label, dir) in [
+        (0, "Both", Direction::Both),
+        (1, "Sent", Direction::Sent),
+        (2, "Received", Direction::Received),
+    ] {
+        directions = directions.child(
+            radio(
+                format!("interaction-direction-{i}"),
+                label,
+                view.direction == dir,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.direction = dir;
+                cx.notify();
+            })),
+        );
+    }
+    directions
+}
+
+/// The counterparty shown, which opens the menu of the others.
+fn peers(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
+    ui::interaction_chip(
+        "interaction-peers",
+        view.peer
+            .as_ref()
+            .and_then(|key| {
+                view.items()
+                    .iter()
+                    .flat_map(|m| [&m.sender, &m.recipient])
+                    .find(|a| actor_key(a) == *key)
+            })
+            .map(|a| actor_name(a).to_owned())
+            .unwrap_or_else(|| "All counterparties".into()),
+        view.peer.is_some(),
+    )
+    .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
+        view.menu_at = Some(event.position());
+        view.custom = false;
+        view.peer_menu = !view.peer_menu;
+        cx.notify();
+    }))
+}
+
+fn refresh(id: &'static str, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
+    ui::interaction_icon_button(id, "refresh-cw", "Refresh interactions")
+        .aria_label("Refresh interactions")
+        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+}
+
+/// A quick view's header: its name, the window and its range, newer
+/// messages waiting, and refresh.
+fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_x(px(t.space.s8))
+            .w_full()
+            .h(px(t.size.quick_header))
+            .pl(px(t.space.s16))
+            .pr(px(t.size.quick_actions))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_color(c.muted)
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule()),
+        &t.text.status,
+    )
+    // Side by side the toolbar is gone: opened from Decisions, its way back
+    // leads the header.
+    .when(view.split() && view.return_on_back, |el| {
+        el.child(
+            ui::interaction_back_button("interactions-return", "Decisions")
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.back.clear();
+                    view.back_agent(cx);
+                })),
+        )
+    })
+    .child(
+        ui::text(
+            div().flex_shrink_0().text_color(c.text),
+            &t.text.row_selected,
+        )
+        .child("Interactions"),
+    )
+    .child(div().flex_1())
+    .child(ranges(view, cx).flex_shrink_0())
+    // Narrower, the range and refresh are on the toolbar under it.
+    .when(view.split(), |el| {
+        el.child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(view.window.label()),
+        )
+        .when(view.pending.is_some(), |el| {
+            el.child(new_activity(view, cx).flex_shrink_0())
+        })
+        .child(refresh("interaction-refresh", cx).flex_shrink_0())
+    })
+}
+
+fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
+    let t = tokens();
     let mut bar = ui::view_toolbar()
         .h_auto()
         .min_h(px(t.size.view_toolbar))
         .py(px(t.space.s6))
         .flex_wrap();
+    // Narrow in a quick view, the agent, the range and refresh keep the
+    // first line to themselves; the range gives way first.
+    let mut first: Vec<AnyElement> = Vec::new();
     if let Some(agent) = &view.agent {
         let name = view
             .back
             .last()
             .and_then(|(id, _)| {
-                view.snapshot
-                    .as_ref()?
-                    .summary
+                summary(view)?
                     .items
                     .iter()
                     .find(|a| a.agent.id.as_ref() == Some(id))
             })
             .map(|a| a.agent.name.as_str())
             .unwrap_or("All agents");
-        bar = bar.child(
+        first.push(
             ui::interaction_back_button("interactions-back", SharedString::from(name.to_owned()))
-                .on_click(cx.listener(|view, _, _, cx| view.back_agent(cx))),
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| view.back_agent(cx)))
+                .into_any_element(),
         );
-        let name = view
-            .snapshot
-            .as_ref()
-            .and_then(|s| {
-                s.summary
-                    .items
-                    .iter()
-                    .find(|a| a.agent.id.as_ref() == Some(agent))
-            })
-            .map(|a| a.agent.name.clone())
-            .unwrap_or_default();
-        bar = bar.child(ui::text(
-            div().font_family(t.font.mono.clone()).child(name),
-            &t.text.meta,
-        ));
-    }
-    bar = bar.child(ranges).child(ui::text(
-        div().text_color(c.muted).child(view.window.label()),
-        &t.text.meta,
-    ));
-    if view.agent.is_some() {
-        let mut directions = ui::segments()
-            .id("interaction-directions")
-            .role(gpui::accesskit::Role::RadioGroup)
-            .aria_label("Message direction");
-        for (i, label, dir) in [
-            (0, "Both", Direction::Both),
-            (1, "Sent", Direction::Sent),
-            (2, "Received", Direction::Received),
-        ] {
-            directions = directions.child(
-                radio(
-                    format!("interaction-direction-{i}"),
-                    label,
-                    view.direction == dir,
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.direction = dir;
-                    cx.notify();
-                })),
-            );
-        }
-        bar = bar.child(directions).child(
-            ui::interaction_chip(
-                "interaction-peers",
-                view.peer
-                    .as_ref()
-                    .and_then(|key| {
-                        view.items()
-                            .iter()
-                            .flat_map(|m| [&m.sender, &m.recipient])
-                            .find(|a| actor_key(a) == *key)
-                    })
-                    .map(|a| actor_name(a).to_owned())
-                    .unwrap_or_else(|| "All counterparties".into()),
-                view.peer.is_some(),
+        first.push(
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .font_family(t.font.mono.clone())
+                    .child(agent_name(view, agent)),
+                &t.text.meta,
             )
-            .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
-                view.menu_at = Some(event.position());
-                view.custom = false;
-                view.peer_menu = !view.peer_menu;
-                cx.notify();
-            })),
+            .into_any_element(),
         );
     }
-    if view.pending.is_some() && view.selected.is_some() && view.narrow_reader(cx) {
+    // A quick view has the windows in its header.
+    if !view.quick {
+        first.push(ranges(view, cx).into_any_element());
+    }
+    first.push(
+        ui::text(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(colors().muted)
+                .child(view.window.label()),
+            &t.text.meta,
+        )
+        .into_any_element(),
+    );
+    bar = if view.quick {
+        bar.child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .children(first)
+                .child(div().flex_1())
+                .child(refresh("interaction-refresh", cx)),
+        )
+    } else {
+        bar.children(first)
+    };
+    if view.agent.is_some() {
+        bar = bar.child(directions(view, cx)).child(peers(view, cx));
+    }
+    // A quick view has no notice over its list.
+    if view.pending.is_some() && (view.quick || (view.selected.is_some() && view.narrow_reader(cx)))
+    {
         bar = bar.child(new_activity(view, cx));
     }
-    bar.child(div().flex_1()).child(
-        ui::interaction_icon_button("interaction-refresh", "refresh-cw", "Refresh interactions")
-            .aria_label("Refresh interactions")
-            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-    )
+    if view.quick {
+        return bar;
+    }
+    bar.child(div().flex_1())
+        .child(refresh("interaction-refresh", cx))
+}
+
+fn agent_name(view: &Interactions, agent: &str) -> String {
+    summary(view)
+        .and_then(|s| {
+            s.items
+                .iter()
+                .find(|a| a.agent.id.as_deref() == Some(agent))
+        })
+        .map(|a| a.agent.name.clone())
+        .unwrap_or_default()
 }
 fn menus(
     view: &Interactions,
@@ -431,6 +553,8 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .gap(px(t.space.s10))
         .p(px(t.space.s14))
         .w_full();
+    // Narrow, a card keeps the agent's name before its runtime and coverage.
+    let compact = view.width.get() > 0. && view.width.get() < t.size.interaction_compact;
     for item in ordered(view) {
         let Some(id) = item.agent.id.clone() else {
             continue;
@@ -445,7 +569,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
             .items_center()
             .gap(px(t.space.s8))
             .child(actor(&item.agent))
-            .child(ui::badge(item.runtime.clone()))
+            .when(!compact, |el| el.child(ui::badge(item.runtime.clone())))
             .child(ui::agent_status(&status));
         if item.latest.is_none() {
             // The note gives way before the agent's name.
@@ -463,6 +587,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         }
         title = title.child(div().flex_1());
         if item.latest.is_some()
+            && !compact
             && view.snapshot.as_ref().is_some_and(|s| {
                 s.summary.coverage.completeness != "complete_within_declared_scope"
             })
@@ -485,9 +610,13 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         let card = if item.latest.is_some() {
             let mut peers: Vec<_> = item.counterparties.iter().collect();
             peers.sort_by_key(|a| (a.kind != "owner", a.kind == "unknown", actor_name(a)));
+            // The same party can be recorded under more than one actor:
+            // each name is said once.
+            let mut said = HashSet::new();
             let peers = peers
                 .into_iter()
                 .map(actor_name)
+                .filter(|name| said.insert(*name))
                 .collect::<Vec<_>>()
                 .join(", ");
             card.child(ui::text(
@@ -507,7 +636,14 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
                                 .child(format!("· {} not delivered", item.counts.not_delivered)),
                         )
                     })
-                    .child(format!("with {peers}")),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("with {peers}")),
+                    ),
                 &t.text.meta,
             ))
         } else {
@@ -594,6 +730,7 @@ fn message_row(
     index: usize,
     member: bool,
     same: bool,
+    compact: bool,
     cx: &mut Context<Interactions>,
 ) -> AnyElement {
     let item = &view.items()[index];
@@ -656,15 +793,19 @@ fn message_row(
                 .bg(c.line_strong),
         )
     })
-    .child(ui::icon(
-        if sent {
-            "arrow-up-right"
-        } else {
-            "arrow-down-left"
-        },
-        t.size.icon,
-        if sent { c.text_2 } else { c.info },
-    ))
+    // Compact, the arrow before the other party says the direction alone.
+    .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
+    .when(!compact, |el| {
+        el.child(ui::icon(
+            if sent {
+                "arrow-up-right"
+            } else {
+                "arrow-down-left"
+            },
+            t.size.icon,
+            if sent { c.text_2 } else { c.info },
+        ))
+    })
     .child(ui::text(
         div()
             .w(px(t.size.interaction_time))
@@ -676,30 +817,43 @@ fn message_row(
     ))
     .child(
         div()
-            .w(px(t.size.interaction_who))
-            .flex_shrink_0()
+            .map(|el| {
+                if compact {
+                    el.flex_1().min_w_0()
+                } else {
+                    el.w(px(t.size.interaction_who)).flex_shrink_0()
+                }
+            })
             .flex()
             .gap(px(t.space.s4))
             .child(if sent { "→" } else { "←" })
             .child(actor(peer)),
     )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_ellipsis()
-            .child(item.preview.clone()),
-    )
-    .when(item.body.level != "full", |el| {
-        el.child(ui::tag("preview only", ui::Tone::Quiet).border_dashed())
+    .when(!compact, |el| {
+        el.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .child(item.preview.clone()),
+        )
+        .when(item.body.level != "full", |el| {
+            el.child(ui::tag("preview only", ui::Tone::Quiet).border_dashed())
+        })
+        .when(item.sender.kind == "unknown", |el| {
+            el.child(ui::tag("sender not recorded", ui::Tone::Quiet).border_dashed())
+        })
+        .children(wait_label(item).map(|label| ui::tag(label, ui::Tone::Quiet)))
     })
-    .when(item.sender.kind == "unknown", |el| {
-        el.child(ui::tag("sender not recorded", ui::Tone::Quiet).border_dashed())
-    })
-    .children(wait_label(item).map(|label| ui::tag(label, ui::Tone::Quiet)))
     .child(ui::text(
         div()
-            .w(px(t.size.interaction_status))
+            .map(|el| {
+                if compact {
+                    el.max_w(px(t.size.interaction_status))
+                } else {
+                    el.w(px(t.size.interaction_status))
+                }
+            })
             .flex_shrink_0()
             .overflow_hidden()
             .text_ellipsis()
@@ -712,7 +866,9 @@ fn message_row(
             .child(status),
         &t.text.meta,
     ))
-    .child(ui::icon("chevron-right", t.size.icon, c.faint))
+    .when(!compact, |el| {
+        el.child(ui::icon("chevron-right", t.size.icon, c.faint))
+    })
     .on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)));
     row.into_any_element()
 }
@@ -826,12 +982,21 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         &view.expanded,
     );
     let spans = view.spans(agent);
+    // Narrow, rows say who and how it went, and the rail drops its hours.
+    let width = view.rows.get();
+    let compact = width > 0. && width < t.size.interaction_compact;
+    let rail_w = if compact {
+        t.size.interaction_rail_compact
+    } else {
+        t.size.interaction_rail
+    };
     let mut rows = div()
         .relative()
         .w_full()
+        .child(super::super::listing::measure(&view.rows, &cx.entity()))
         .h(px(rail.height))
-        .pl(px(t.size.interaction_rail + t.size.interaction_gutter));
-    let mut rail_layer=div().id("interaction-time-rail").absolute().left_0().top_0().w(px(t.size.interaction_rail)).h(px(rail.height))
+        .pl(px(rail_w + t.size.interaction_gutter));
+    let mut rail_layer=div().id("interaction-time-rail").absolute().left_0().top_0().w(px(rail_w)).h(px(rail.height))
         .border_r(px(t.size.hairline)).border_color(c.line)
         .role(gpui::accesskit::Role::Image).aria_label("Recorded state beside the list. Sent marks are on the right, received marks on the left. Time between messages takes compressed space. Unrecorded state is hatched.");
     let lo = history.unwrap_or(view.window.start).max(view.window.start);
@@ -841,7 +1006,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         rail_layer = rail_layer.child(
             div()
                 .absolute()
-                .left(px(t.size.interaction_rail - t.space.s28))
+                .left(px(rail_w - t.space.s28))
                 .top(px(top))
                 .h(px((bottom - top).max(0.)))
                 .w(px(t.size.interaction_band))
@@ -872,7 +1037,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         }
         hour += step;
     }
-    for (y, at) in labels {
+    for (y, at) in labels.into_iter().filter(|_| !compact) {
         rail_layer = rail_layer.child(ui::text(
             div()
                 .absolute()
@@ -895,9 +1060,9 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                 .absolute()
                 .top(px(rail.upper(epoch(&item.accepted_at).max(start))))
                 .left(px(if outgoing(item, agent) {
-                    t.size.interaction_rail - t.space.s18
+                    rail_w - t.space.s18
                 } else {
-                    t.size.interaction_rail - t.space.s28 - t.space.s12
+                    rail_w - t.space.s28 - t.space.s12
                 }))
                 .w(px(t.size.interaction_tick))
                 .h(px(t.space.s2))
@@ -939,8 +1104,8 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                 > 1
         };
         let body = match &line.value {
-            Row::Message(i) => message_row(view, *i, false, same(*i), cx),
-            Row::Member(i) => message_row(view, *i, true, same(*i), cx),
+            Row::Message(i) => message_row(view, *i, false, same(*i), compact, cx),
+            Row::Member(i) => message_row(view, *i, true, same(*i), compact, cx),
             Row::Group {
                 label,
                 count,
@@ -952,13 +1117,15 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     .items_end()
                     .pb(px(t.space.s6))
                     .gap(px(t.space.s8))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .text_color(c.muted)
                     .child(label.clone())
                     .child(format!(
                         "{count} {}",
                         if *count == 1 { "message" } else { "messages" }
                     ))
-                    .children(same_second.map(|(at, n)| {
+                    .children(same_second.filter(|_| !compact).map(|(at, n)| {
                         div().child(format!(
                             "· {n} in the same second, {}",
                             Local::at(at).map(|l| l.seconds()).unwrap_or_default()
@@ -1060,17 +1227,58 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                         time(oldest),
                         time(newest)
                     ))
+                    .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
                     .child(ui::icon("arrow-left-right", t.size.icon, c.muted))
-                    .child(format!("{}–{}", time(oldest), time(newest)))
+                    .map(|el| {
+                        // Compact, the newest time stands for the run, as a
+                        // message row's time does.
+                        if compact {
+                            el.child(ui::text(
+                                div()
+                                    .w(px(t.size.interaction_time))
+                                    .flex_shrink_0()
+                                    .font_family(t.font.mono.clone())
+                                    .text_color(c.muted)
+                                    .child(time(newest)),
+                                &t.text.key,
+                            ))
+                        } else {
+                            el.child(div().flex_shrink_0().child(format!(
+                                "{}–{}",
+                                time(oldest),
+                                time(newest)
+                            )))
+                        }
+                    })
                     .child(actor(peer))
-                    .child(format!(
-                        "{} messages · {} received · {} sent",
-                        members.len(),
-                        members.len() - sent,
-                        sent
-                    ))
+                    .child(div().flex_shrink_0().child(if compact {
+                        format!("{} messages", members.len())
+                    } else {
+                        format!(
+                            "{} messages · {} received · {} sent",
+                            members.len(),
+                            members.len() - sent,
+                            sent
+                        )
+                    }))
                     .child(div().flex_1())
-                    .child(if *expanded { "Collapse" } else { "Expand" })
+                    .child(if compact {
+                        ui::icon(
+                            if *expanded {
+                                "chevron-up"
+                            } else {
+                                "chevron-down"
+                            },
+                            t.size.icon,
+                            c.muted,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .flex_shrink_0()
+                            .child(if *expanded { "Collapse" } else { "Expand" })
+                            .into_any_element()
+                    })
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if !v.expanded.remove(&key) {
                             v.expanded.insert(key.clone());
@@ -1189,9 +1397,9 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                 div()
                     .absolute()
                     .left(px(if sent {
-                        t.size.interaction_rail - t.space.s18
+                        rail_w - t.space.s18
                     } else {
-                        t.size.interaction_rail - t.space.s28 - t.space.s12
+                        rail_w - t.space.s28 - t.space.s12
                     }))
                     .top(px(line.y + y - t.size.hairline))
                     .w(px(if selected {
@@ -1211,7 +1419,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                 rows = rows.child(
                     div()
                         .absolute()
-                        .left(px(t.size.interaction_rail - t.space.s18))
+                        .left(px(rail_w - t.space.s18))
                         .top(px(line.y + y))
                         .w(px(t.space.s18 + t.size.interaction_gutter))
                         .h(px(t.size.hairline))
@@ -1226,7 +1434,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
             rail_layer = rail_layer.child(
                 div()
                     .absolute()
-                    .left(px(t.size.interaction_rail - t.space.s8))
+                    .left(px(rail_w - t.space.s8))
                     .top(px(line.y + min - t.space.s2))
                     .w(px(t.space.s4))
                     .h(px(max - min + t.space.s4))
@@ -1243,7 +1451,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
             div()
                 .id(SharedString::from(format!("interaction-line-{n}")))
                 .absolute()
-                .left(px(t.size.interaction_rail + t.size.interaction_gutter))
+                .left(px(rail_w + t.size.interaction_gutter))
                 .right_0()
                 .top(px(line.y))
                 .h(px(line.height))
@@ -1351,6 +1559,7 @@ impl Interactions {
         )
         .absolute()
         .size_full();
+        let split = self.split();
         let mut frame = div()
             .relative()
             .size_full()
@@ -1358,8 +1567,14 @@ impl Interactions {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(toolbar(self, cx));
-        let main = if self.snapshot.is_none() && self.selected.is_none() {
+            .when(self.quick, |frame| frame.child(quick_header(self, cx)))
+            // Side by side, the messages have a bar of their own.
+            .when(!split, |frame| frame.child(toolbar(self, cx)));
+        // Text not drawn this frame cannot be selected or copied.
+        self.selection.borrow_mut().begin();
+        let main = if split && summary(self).is_some() {
+            quick_split(self, window, cx)
+        } else if self.snapshot.is_none() && self.selected.is_none() {
             match self.error {
                 Some(error) => div()
                     .flex_1()
@@ -1419,11 +1634,15 @@ impl Interactions {
                         .child(reader),
                 );
                 if let Some(conversation) = self.conversation.clone() {
-                    content = content.child(conversation.update(cx, |c, cx| c.panel(window, cx)));
+                    content = content.child(conversation.update(cx, |c, cx| {
+                        c.fills = false;
+                        c.panel(window, cx)
+                    }));
                 }
             }
             content.into_any_element()
         };
+        self.selection.borrow_mut().finish();
         frame = frame.child(div().relative().flex_1().min_h_0().flex().child(main));
         if let Some(error) = self.detail_error.filter(|_| self.selected.is_none()) {
             frame = frame.child(ui::notice("info", error.message(), None));
@@ -1439,27 +1658,29 @@ impl Interactions {
             frame = frame.child(ui::notice("unplug", error.message(), None));
         }
         frame
-            .child(ui::view_footer(
-                &[
-                    ("↑↓", "move"),
-                    ("↵", "read"),
-                    (
-                        if cfg!(target_os = "macos") {
-                            "⌥↵"
-                        } else {
-                            "Alt↵"
-                        },
-                        "ask",
-                    ),
-                    ("P", "center peer"),
-                    ("Esc", "back"),
-                ],
-                if self.width.get() < t.size.interaction_split {
-                    "Recorded communication"
-                } else {
-                    "Recorded states are context, not causes"
-                },
-            ))
+            .when(!self.quick, |frame| {
+                frame.child(ui::view_footer(
+                    &[
+                        ("↑↓", "move"),
+                        ("↵", "read"),
+                        (
+                            if cfg!(target_os = "macos") {
+                                "⌥↵"
+                            } else {
+                                "Alt↵"
+                            },
+                            "ask",
+                        ),
+                        ("P", "center peer"),
+                        ("Esc", "back"),
+                    ],
+                    if self.width.get() < t.size.interaction_split {
+                        "Recorded communication"
+                    } else {
+                        "Recorded states are context, not causes"
+                    },
+                ))
+            })
             .child(tracker)
             .children(menus(self, window, cx))
             .child(selection::events(cx))
@@ -1469,6 +1690,251 @@ impl Interactions {
                 }
             }))
     }
+}
+
+/// A quick view wide enough for its agents, the chosen agent's messages and
+/// the open message, or its conversation, side by side.
+fn quick_split(
+    view: &mut Interactions,
+    window: &mut Window,
+    cx: &mut Context<Interactions>,
+) -> AnyElement {
+    let t = tokens();
+    // The newest agent opens when none is chosen.
+    if view.agent.is_none()
+        && let Some(id) = ordered(view).first().and_then(|a| a.agent.id.clone())
+    {
+        view.open_agent(id, cx);
+    }
+    let open = view.selected.is_some();
+    // Too narrow for three columns, the agents step aside while a message
+    // is open.
+    let agents_shown = !open
+        || view.width.get()
+            >= t.size.quick_agents_narrow + t.size.quick_messages + t.size.quick_reader;
+    let agents = quick_agents(view, cx);
+    let agents = div()
+        .w(px(if open {
+            t.size.quick_agents_narrow
+        } else {
+            t.size.quick_agents
+        }))
+        .flex_shrink_0()
+        .h_full()
+        .border_r(px(t.size.hairline))
+        .border_color(ui::rule())
+        .child(agents);
+    let bar = messages_bar(view, cx);
+    let list = ledger(view, cx);
+    let messages = div()
+        .h_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .map(|column| {
+            if open {
+                column.w(px(t.size.quick_messages)).flex_shrink_0()
+            } else {
+                column.flex_1()
+            }
+        })
+        .child(bar)
+        .child(list_frame(view, list, cx));
+    let mut row = div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .when(agents_shown, |row| row.child(agents))
+        .child(messages);
+    if open {
+        let conversation = view
+            .conversation
+            .clone()
+            .filter(|_| view.discussion_open(cx));
+        let place = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .border_l(px(t.size.hairline))
+            .border_color(ui::rule());
+        row = row.child(match conversation {
+            // The conversation takes the open message's place.
+            Some(conversation) => place.child(conversation.update(cx, |conversation, cx| {
+                conversation.fills = true;
+                conversation.panel(window, cx)
+            })),
+            None => {
+                view.selection.borrow_mut().begin();
+                let reader = reader::body(view, cx);
+                view.selection.borrow_mut().finish();
+                place.flex_col().child(reader)
+            }
+        });
+    }
+    row.into_any_element()
+}
+
+/// The quick view's agents: search, then each agent with its state, its
+/// undelivered messages and when it last spoke.
+fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let query = view.find.read(cx).value().to_lowercase();
+    let mut rows = div().gap(px(t.space.s2));
+    for item in ordered(view)
+        .into_iter()
+        .filter(|item| query.is_empty() || item.agent.name.to_lowercase().contains(&query))
+    {
+        let Some(id) = item.agent.id.clone() else {
+            continue;
+        };
+        let chosen = view.agent.as_ref() == Some(&id);
+        let status = view.agents.get(if item.agent.retired {
+            ""
+        } else {
+            &item.agent.name
+        });
+        let meta = match &item.latest {
+            Some(latest) => format!("{} · latest {}", status.label, time(epoch(&latest.time))),
+            None => status.label.to_string(),
+        };
+        let failed = item.counts.not_delivered;
+        rows = rows.child(
+            div()
+                .id(SharedString::from(format!("interaction-agent-{id}")))
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(t.space.s2))
+                .px(px(t.space.s8))
+                .py(px(t.space.s6))
+                .rounded(px(t.radius.row))
+                .cursor_pointer()
+                .when(chosen, |row| row.bg(c.selected))
+                .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
+                .aria_label(format!(
+                    "{}: {} sent, {} received, {failed} not delivered",
+                    item.agent.name, item.counts.sent, item.counts.received
+                ))
+                .child(
+                    ui::text(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .whitespace_nowrap(),
+                        &t.text.row,
+                    )
+                    .child(ui::agent_symbol(ui::shown_state(
+                        status.state,
+                        status.stale,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .font_family(t.font.mono.clone())
+                            .text_color(if chosen { c.text } else { c.text_2 })
+                            .child(item.agent.name.clone()),
+                    )
+                    .when(failed > 0, |line| {
+                        line.child(ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(t.font.mono.clone())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c.attention_text)
+                                .child(format!("! {failed}")),
+                            &t.text.key,
+                        ))
+                    }),
+                )
+                .child(
+                    ui::text(
+                        div()
+                            .pl(px(t.size.agent_symbol + t.space.s8))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c.muted),
+                        &t.text.meta,
+                    )
+                    .child(meta),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.agent.as_ref() != Some(&id) {
+                        // Another agent beside it keeps the way back.
+                        let returning = view.return_on_back;
+                        view.open_agent(id.clone(), cx);
+                        view.return_on_back = returning;
+                    }
+                })),
+        );
+    }
+    crate::desktop::views::reader::list_column(
+        "interaction-quick-agents",
+        div().child(crate::desktop::views::reader::search(
+            &view.find,
+            "Find an agent",
+            cx,
+        )),
+        rows,
+    )
+}
+
+/// Over the chosen agent's messages: its name and counts, Both, Sent or
+/// Received, and the counterparty while the messages have the width.
+fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let agent = view.agent.clone().unwrap_or_default();
+    let counts = summary(view)
+        .and_then(|s| {
+            s.items
+                .iter()
+                .find(|a| a.agent.id.as_deref() == Some(agent.as_str()))
+        })
+        .map(|a| format!("{} sent · {} received", a.counts.sent, a.counts.received))
+        .unwrap_or_default();
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.view_toolbar))
+            .pl(px(t.space.s16))
+            .pr(px(t.space.s12))
+            .whitespace_nowrap()
+            .text_color(c.muted)
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule()),
+        &t.text.status,
+    )
+    .child(ui::text(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .font_family(t.font.mono.clone())
+            .text_color(c.text)
+            .child(agent_name(view, &agent)),
+        &t.text.row,
+    ))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(counts),
+    )
+    .child(directions(view, cx).flex_shrink_0())
+    .when(view.selected.is_none(), |bar| {
+        bar.child(peers(view, cx).flex_shrink_0())
+    })
 }
 
 fn recorded_link(from: &Interaction, to: &Interaction) -> bool {

@@ -570,8 +570,12 @@ impl Plans {
         if entered {
             self.frame.details = None;
         }
-        // Each place in the plans starts at its top.
+        // Each place in the plans starts at its top; in a quick view, the
+        // agent opened in its place among the others comes to the top.
         self.frame.sight.to_top();
+        if self.frame.focus.is_some() {
+            self.frame.sight.request_opened();
+        }
         // A finished direction entered is read again: the copy kept from an
         // earlier visit may be older than its page.
         let read = self
@@ -835,8 +839,9 @@ impl Plans {
         true
     }
 
-    /// Open the item the keyboard is on; whether there was one.
-    fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Open the item the keyboard is on; whether there was one. In a quick
+    /// view an agent opens on its current direction, as a click does.
+    fn open_key(&mut self, quick: bool, cx: &mut Context<Self>) -> bool {
         let frame = &self.frame;
         let Some(key) = frame.key.clone() else {
             return false;
@@ -852,7 +857,18 @@ impl Plans {
             return false;
         };
         match to {
-            Ok(focus) => self.focus(Some(focus), cx),
+            Ok(mut focus) => {
+                if quick && frame.focus.is_none() {
+                    focus.direction = frame
+                        .fleet
+                        .plans
+                        .iter()
+                        .find(|plan| plan.author_id == focus.author)
+                        .and_then(plan_words::current_direction)
+                        .map(|direction| direction.node_id.clone());
+                }
+                self.focus(Some(focus), cx)
+            }
             Err(step) => {
                 let unfolded = &mut self.frame.unfolded;
                 unfolded.step = (unfolded.step.as_deref() != Some(&step)).then_some(step);
@@ -1188,6 +1204,7 @@ fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
 pub(super) fn key(
     plans: &Entity<Plans>,
     key: &gpui::Keystroke,
+    quick: bool,
     cx: &mut Context<ViewPane>,
 ) -> bool {
     if key.modifiers.modified() {
@@ -1197,7 +1214,7 @@ pub(super) fn key(
         "escape" => plans.out(cx),
         "down" | "right" => plans.move_key(1, cx),
         "up" | "left" => plans.move_key(-1, cx),
-        "enter" | "space" => plans.open_key(cx),
+        "enter" | "space" => plans.open_key(quick, cx),
         _ => false,
     })
 }
@@ -1243,6 +1260,29 @@ pub(super) fn body(
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
+        (true, _, focused) if pane.quick => div()
+            .id(gpui::SharedString::from(match &frame.focus {
+                Some(focus) => format!("plans-quick-{}", focus.author),
+                None => "plans-quick".into(),
+            }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(frame.sight.handle())
+            .px(px(t.space.s16))
+            .pt(px(t.space.s2))
+            .pb(px(t.space.s16))
+            .flex()
+            .flex_col()
+            .child(plan_tree::quick_fleet(&tree, cx))
+            .when(focused.is_none(), |el| {
+                el.children(
+                    plan_tree::without_plan(&frame.without_plan())
+                        .map(|line| line.pt(px(t.space.s12))),
+                )
+            })
+            .child(plan_tree::legend_row().mt(px(t.space.s20)))
+            .into_any_element(),
         (true, _, focused) => {
             let mut column = div()
                 .w_full()
@@ -1325,6 +1365,16 @@ pub(super) fn body(
         .children(lost)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
+    if pane.quick {
+        return reports::quick_frame(
+            pane,
+            "each agent’s direction, what it is on now and what follows",
+            plan_tree::quick_controls(&tree, cx),
+            plan_tree::quick_path(&tree, cx),
+            content,
+            cx,
+        );
+    }
     reports::plain_frame(
         pane,
         reports::Reach::Column,

@@ -165,8 +165,10 @@ fn section_name(query: &ReportQuery) -> &'static str {
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     if pane.quick {
-        let title = match pane.reports.query {
-            ReportQuery::Waiting => "Decisions",
+        let title = match (pane.shown, &pane.reports.query) {
+            (Shown::Plans, _) => "Plans",
+            (Shown::Interactions, _) => "Interactions",
+            (_, ReportQuery::Waiting) => "Decisions",
             _ => "Responses",
         };
         let about = about.unwrap_or_default();
@@ -356,6 +358,38 @@ pub(super) fn plain_frame(
         .flex_col()
         .child(top_bar(pane, reach, cx))
         .children(toolbar)
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(content),
+        )
+        .into_any_element()
+}
+
+/// A quick view's header saying `about` beside its name, with `controls`
+/// at its end; then `under` it, such as a path, and the content.
+pub(super) fn quick_frame(
+    pane: &ViewPane,
+    about: &str,
+    controls: gpui::Div,
+    under: Option<gpui::Div>,
+    content: impl IntoElement,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let header = div()
+        .child(bar(pane, Some(about.to_owned()), cx))
+        .child(div().flex_1())
+        .child(controls);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(bar_frame(header, Reach::Column, true))
+        .children(under)
         .child(
             div()
                 .w_full()

@@ -594,6 +594,16 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
+    /// Whether the status row is its own editor.
+    row_editing: bool,
+    /// A press on a status row group's divider.
+    row_grip: Option<status::GripPress>,
+    /// The status row group unfolded last, which keeps its room longest.
+    row_peek: Option<quick::Group>,
+    /// The status row's groups folded only for want of room, as last drawn.
+    squeezed: Vec<quick::Group>,
+    /// How wide the status row was last drawn.
+    row_width: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,

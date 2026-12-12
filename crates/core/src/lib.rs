@@ -25,6 +25,8 @@ pub struct Layout {
     pub selected: String,
     /// Whether the optional roster is shown.
     pub show_agents: bool,
+    /// Whether the panel shows the profile's connections.
+    pub show_connections: bool,
 }
 
 /// A named group of tabs; it may be empty.

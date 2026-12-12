@@ -148,6 +148,7 @@ pub fn plan(
             selected: spaces[0].id.clone(),
             workspaces: spaces,
             show_agents: false,
+            show_connections: true,
         },
         panes: planned,
         reports,

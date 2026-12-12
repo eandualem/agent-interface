@@ -80,12 +80,564 @@ pub(super) fn scope(source: &Source) -> Div {
     }
 }
 
-pub(super) fn targets(library: &PolicyLibrary) -> Vec<Target> {
-    library
-        .all()
+pub(super) fn targets(pane: &ViewPane, library: &PolicyLibrary) -> Vec<Target> {
+    let all = library.all();
+    let listed: Vec<&Source> = if pane.split_shown() {
+        listed(pane, library)
+            .into_iter()
+            .flat_map(|(_, sources)| sources)
+            .collect()
+    } else {
+        all
+    };
+    listed
         .into_iter()
         .map(|source| Target::Policy(source.path.to_string()))
         .collect()
+}
+
+/// Whether a policy that names `scopes` is given to `audience`: an agent
+/// of a role also gets what every agent and every agent outside a swarm
+/// get; a swarm role also gets what every swarm agent gets and, but for the
+/// coordinator, what swarm members get; a tag also gets what every agent
+/// gets.
+fn given(scopes: &[Scope], audience: &Scope) -> bool {
+    scopes.iter().any(|scope| {
+        scope == audience
+            || *scope == Scope::All
+            || match audience {
+                Scope::Role(_) => *scope == Scope::Persistent,
+                Scope::SwarmMember => *scope == Scope::Swarm,
+                Scope::SwarmRole(role) => {
+                    *scope == Scope::Swarm
+                        || (*scope == Scope::SwarmMember && role != "coordinator")
+                }
+                _ => false,
+            }
+    })
+}
+
+/// The policies a quick view lists, by section, as its search and audience
+/// leave them: with an audience chosen, only the policies given to it.
+fn listed<'a>(pane: &ViewPane, library: &'a PolicyLibrary) -> Vec<(&'static str, Vec<&'a Source>)> {
+    let query = pane.query.trim().to_lowercase();
+    let found = |source: &&Source| query.is_empty() || source.name.to_lowercase().contains(&query);
+    let mut groups: Vec<(&'static str, Vec<&Source>)> = library
+        .categories
+        .iter()
+        .map(|category| {
+            let label = match category.category {
+                Category::Universal => "UNIVERSAL",
+                Category::Roles => "CORE ROLES",
+                Category::Swarm => "SWARMS",
+                Category::Domain => "CODING & DOMAINS",
+            };
+            let sources = category
+                .sources
+                .iter()
+                .filter(found)
+                .filter(|source| {
+                    pane.audience
+                        .as_ref()
+                        .is_none_or(|audience| given(&Scope::all_of(source), audience))
+                })
+                .collect();
+            (label, sources)
+        })
+        .collect();
+    if pane.audience.is_none() {
+        let base: Vec<&Source> = library
+            .base
+            .iter()
+            .filter(|source| !source.bare())
+            .collect();
+        groups.push((
+            "AMENDMENTS",
+            library.amendments.iter().filter(found).collect(),
+        ));
+        groups.push((
+            "GIVEN TO NO ONE",
+            library.unassigned.iter().filter(found).collect(),
+        ));
+        groups.push(("BASE BRIEF", base.into_iter().filter(found).collect()));
+    }
+    groups.retain(|(_, sources)| !sources.is_empty());
+    groups
+}
+
+/// Every audience a policy names, in the menu's sections, each with how
+/// many policies it is given.
+fn audiences(library: &PolicyLibrary) -> Vec<(&'static str, Vec<(Scope, usize)>)> {
+    let policies: Vec<Vec<Scope>> = library
+        .categories
+        .iter()
+        .flat_map(|category| &category.sources)
+        .map(Scope::all_of)
+        .collect();
+    let mut named: Vec<Scope> = policies.iter().flatten().cloned().collect();
+    named.extend([
+        Scope::All,
+        Scope::Persistent,
+        Scope::Swarm,
+        Scope::SwarmMember,
+    ]);
+    // Roles in the order the team stands in, then any other by name.
+    let rank = |scope: &Scope| match scope {
+        Scope::Role(role) => ["orchestrator", "coordinator", "main", "reviewer"]
+            .iter()
+            .position(|known| known == role)
+            .unwrap_or(4),
+        _ => 0,
+    };
+    named.sort_by(|a, b| {
+        a.layer()
+            .cmp(&b.layer())
+            .then_with(|| rank(a).cmp(&rank(b)))
+            .then_with(|| a.cmp(b))
+    });
+    named.dedup();
+    let count = |audience: &Scope| {
+        policies
+            .iter()
+            .filter(|scopes| given(scopes, audience))
+            .count()
+    };
+    let mut sections: Vec<(&'static str, Vec<(Scope, usize)>)> = vec![
+        ("EVERYONE", Vec::new()),
+        ("ROLES", Vec::new()),
+        ("SWARM ROLES", Vec::new()),
+        ("TAGS", Vec::new()),
+    ];
+    for scope in named {
+        let at = match scope {
+            Scope::All | Scope::Persistent => 0,
+            Scope::Role(_) => 1,
+            Scope::Swarm | Scope::SwarmMember | Scope::SwarmRole(_) => 2,
+            Scope::Tag(_) => 3,
+        };
+        let policies = count(&scope);
+        sections[at].1.push((scope, policies));
+    }
+    sections.retain(|(_, audiences)| !audiences.is_empty());
+    sections
+}
+
+/// How the menu and the control name an audience.
+fn audience_label(scope: &Scope) -> String {
+    match scope {
+        Scope::Role(role) | Scope::Tag(role) => role.clone(),
+        Scope::SwarmRole(role) => format!("swarm {role}"),
+        other => other.label(),
+    }
+}
+
+/// A quick view wide enough for both: every policy once, under its section,
+/// with the chosen audience's alone when one is chosen; and the chosen
+/// policy beside them.
+fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let header = ui::quick_header("Policies").child("who is given what");
+    let open = pane.open.as_ref().and_then(|open| match &open.target {
+        Target::Policy(path) => Some(path.as_str()),
+        Target::Skill(_) => None,
+    });
+    let candidates: std::sync::Arc<[String]> = library.members.clone().into();
+    let mut rows = div();
+    let mut first = None;
+    let groups = listed(pane, library);
+    for (label, sources) in &groups {
+        rows = rows.child(
+            super::reader::list_heading(
+                div()
+                    .flex_1()
+                    .font_weight(t.text.label.weight())
+                    .child(*label),
+                sources.len().to_string(),
+            )
+            .text_size(px(t.text.label.size)),
+        );
+        for source in sources {
+            first.get_or_insert_with(|| Target::Policy(source.path.to_string()));
+            let chosen = open == Some(source.path.as_ref());
+            let source = (*source).clone();
+            let candidates = candidates.clone();
+            rows = rows.child(
+                super::reader::list_row(
+                    SharedString::from(format!("policy-{}", source.path)),
+                    source.name.to_string(),
+                    chosen,
+                    false,
+                )
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.open_policy(source.clone(), candidates.clone(), cx)
+                })),
+            );
+        }
+    }
+    // Amendments that could not be read say so, as the pane does.
+    if let Some(unread) = library
+        .amendments_unread
+        .filter(|_| pane.audience.is_none())
+    {
+        rows = rows
+            .child(
+                super::reader::list_heading(
+                    div()
+                        .flex_1()
+                        .font_weight(t.text.label.weight())
+                        .child("AMENDMENTS"),
+                    String::new(),
+                )
+                .text_size(px(t.text.label.size)),
+            )
+            .child(
+                ui::text(div().px(px(t.space.s8)).text_color(c.muted), &t.text.status)
+                    .child(unread),
+            );
+    }
+    if groups.is_empty() {
+        rows = rows.child(
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .py(px(t.space.s14))
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child("No policy matches."),
+        );
+    }
+    // The first policy is open until another is chosen.
+    if pane.open.is_none()
+        && let Some(first) = first
+    {
+        cx.spawn(async move |pane, cx| {
+            let _ = pane.update(cx, |pane, cx| {
+                if pane.open.is_none() {
+                    pane.open(first, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    let filtered = pane.audience.is_some();
+    let control = ui::text(
+        div()
+            .id("policies-given-to")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .h(px(t.size.quick_list_row))
+            .pl(px(t.space.s10))
+            .pr(px(t.space.s8))
+            .rounded(px(t.radius.row))
+            .border(px(t.size.hairline))
+            .cursor_pointer()
+            .text_color(c.muted)
+            .when(filtered, |el| {
+                el.bg(c.accent_soft).border_color(c.accent_soft)
+            })
+            .when(!filtered, |el| el.border_color(ui::rule_strong())),
+        &t.text.status,
+    )
+    .child("given to")
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(if filtered { c.accent_text } else { c.text_2 })
+            .child(
+                pane.audience
+                    .as_ref()
+                    .map_or_else(|| "anyone".into(), audience_label),
+            ),
+    )
+    .child(ui::icon("chevron-down", t.size.icon, c.muted))
+    .on_click(cx.listener(|pane, _, _, cx| {
+        pane.audience_menu = !pane.audience_menu;
+        cx.notify();
+    }));
+    let top = div()
+        .children(
+            pane.search
+                .as_ref()
+                .map(|field| super::reader::search(field, "Find a policy", cx)),
+        )
+        .child(control);
+    let list = div()
+        .size_full()
+        .child(super::reader::list_column("policy-rows", top, rows))
+        .children(pane.audience_menu.then(|| menu(pane, library, cx)));
+    let side = match pane.open.as_ref() {
+        Some(open) => side(pane, library, open, cx),
+        None => div().flex_1().into_any_element(),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(super::reader::split(list, t.size.quick_list, side))
+        .into_any_element()
+}
+
+/// The audiences, over the list under its control: anyone, then each the
+/// policies name, by section.
+fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -> impl IntoElement {
+    let (t, c) = (tokens(), colors());
+    let total: usize = library
+        .categories
+        .iter()
+        .map(|category| category.sources.len())
+        .sum();
+    let row = |id: String,
+               label: String,
+               meta: usize,
+               on: bool,
+               choice: Option<Scope>,
+               cx: &mut Context<ViewPane>| {
+        ui::text(
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .h(px(t.size.chip + t.space.s4))
+                .px(px(t.space.s8))
+                .rounded(px(t.radius.menu_item))
+                .cursor_pointer()
+                .text_color(if on { c.text } else { c.text_2 })
+                .when(on, |el| el.bg(c.selected))
+                .when(!on, |el| el.hover(|el| el.bg(colors().hover))),
+            &t.text.row,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(
+            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                .child(meta.to_string()),
+        )
+        .on_click(cx.listener(move |pane, _, _, cx| pane.choose_audience(choice.clone(), cx)))
+    };
+    let mut list = div().flex().flex_col().child(row(
+        "audience-anyone".into(),
+        "anyone".into(),
+        total,
+        pane.audience.is_none(),
+        None,
+        cx,
+    ));
+    for (heading, audiences) in audiences(library) {
+        list = list.child(
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .pt(px(t.space.s8))
+                    .pb(px(t.space.s2))
+                    .text_color(c.muted),
+                &t.text.label,
+            )
+            .child(heading),
+        );
+        for (scope, count) in audiences {
+            let on = pane.audience.as_ref() == Some(&scope);
+            list = list.child(row(
+                format!("audience-{}", scope.label()),
+                audience_label(&scope),
+                count,
+                on,
+                Some(scope),
+                cx,
+            ));
+        }
+    }
+    // Under its control, never past the column's end however short the
+    // panel is sized: it scrolls instead.
+    let menu = div()
+        .id("policies-audiences")
+        .max_h_full()
+        .overflow_y_scroll()
+        .p(px(t.space.s4))
+        .rounded(px(t.radius.popover))
+        .bg(c.panel)
+        .border(px(t.size.hairline))
+        .border_color(c.line_strong)
+        .shadow(vec![gpui::BoxShadow {
+            color: c.shadow.into(),
+            offset: gpui::point(px(0.0), px(t.size.popover_shadow_offset)),
+            blur_radius: px(t.size.popover_shadow_blur),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .occlude()
+        .child(list);
+    div()
+        .absolute()
+        .left(px(t.space.s8))
+        .right(px(t.space.s8))
+        .top(px(t.space.s10
+            + t.size.filter
+            + t.space.s6
+            + t.size.quick_list_row
+            + t.space.s4))
+        .bottom(px(t.space.s8))
+        .flex()
+        .flex_col()
+        .child(menu)
+}
+
+/// The policy open beside the list: its place, whom it is given to (a pill
+/// lists that audience's policies), its file, its text, and Delete or
+/// Restore default for one of the owner's own.
+fn side(
+    pane: &ViewPane,
+    library: &PolicyLibrary,
+    open: &super::Open,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let Target::Policy(path) = &open.target else {
+        return div().into_any_element();
+    };
+    let all = library.all();
+    let listed = open
+        .bound
+        .as_ref()
+        .and_then(super::bound_snapshot::Open::policy)
+        .or_else(|| {
+            all.iter()
+                .copied()
+                .find(|source| source.path.as_ref() == path)
+        });
+    let Some(source) = listed else {
+        return div().into_any_element();
+    };
+    let targets = targets(pane, library);
+    let place = match targets.iter().position(|target| *target == open.target) {
+        Some(at) => format!("{} of {}", at + 1, targets.len()),
+        None => "not in this list".into(),
+    };
+    let sources = [source];
+    let mut page = page(&sources, 0, String::new(), false);
+    if open.bound.is_some() {
+        page.text = super::skills::text(open);
+    }
+    let given = match source.kind {
+        SourceKind::Policy => {
+            let scopes = Scope::all_of(source);
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(t.space.s6))
+                .child("given to")
+                .when(scopes.is_empty(), |el| {
+                    el.child(ui::tag("no one", Tone::Quiet))
+                })
+                .children(scopes.into_iter().map(|scope| {
+                    let label = match &scope {
+                        Scope::Tag(tag) => {
+                            let carried = library.carriers.get(tag).copied().unwrap_or(0);
+                            ui::tag(
+                                format!(
+                                    "{} · {carried} agent{}",
+                                    scope.label(),
+                                    if carried == 1 { "" } else { "s" }
+                                ),
+                                Tone::Tag,
+                            )
+                        }
+                        _ => pill(&scope),
+                    };
+                    div()
+                        .id(SharedString::from(format!("given-{}", scope.label())))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.choose_audience(Some(scope.clone()), cx)
+                        }))
+                }))
+                .when(source.built_in, |el| el.child("· built in"))
+        }
+        SourceKind::Amendment | SourceKind::Unknown => div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child("for")
+            .child(scope(source)),
+        SourceKind::Base | SourceKind::Setup => div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child("the frame of")
+            .child(scope(source)),
+    };
+    let card = (source.file().is_some() || source.size.tokens > 0).then(|| {
+        ui::info_card().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(t.space.s14))
+                .text_color(c.muted)
+                .when(source.file().is_some(), |facts| {
+                    facts.child(mono(source.path.to_string()).text_color(c.text_2))
+                })
+                .when(source.size.tokens > 0, |facts| {
+                    facts.child(format!("about {} tokens", super::count(source.size.tokens)))
+                }),
+        )
+    });
+    // Only a policy read from the library can be deleted.
+    let own = open
+        .bound
+        .as_ref()
+        .is_some_and(|bound| bound.artifact.is_some());
+    let foot = own
+        .then(|| removal(source, &open.removal, cx))
+        .flatten()
+        .map(|removal| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s10))
+                .when(!open.removal.asking, |el| {
+                    el.child(div().flex_1().min_w_0().child(if source.has_default {
+                        "Changed from Agent Backbone's default. Restoring it keeps the earlier \
+                         versions readable."
+                    } else {
+                        "A policy of your own. Deleting it gives it to no one; its earlier \
+                         versions stay readable."
+                    }))
+                })
+                .child(removal.when(open.removal.asking, |el| el.flex_1()))
+        });
+    super::reader::side(
+        pane,
+        super::reader::Side {
+            name: source.name.to_string(),
+            place,
+            steps: true,
+            given,
+            card,
+            text: page.text,
+            frame: page.frame,
+            foot,
+        },
+        cx,
+    )
 }
 
 pub(super) fn body(
@@ -93,7 +645,10 @@ pub(super) fn body(
     library: &PolicyLibrary,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let header = super::header("align-left", "Policies", cx).child("who is given what");
+    if pane.split_shown() {
+        return quick(pane, library, cx);
+    }
+    let header = super::view_header(pane, "align-left", "Policies", cx).child("who is given what");
     if let Some(open) = &pane.open
         && let Target::Policy(path) = &open.target
     {
@@ -277,10 +832,12 @@ fn index(
         .flex_col()
         .child(ui::grouped_header(header))
         .child(ui::grouped_page("policy-rows", column))
-        .child(ui::grouped_strip(ui::view_footer(
-            &[("click", "read the policy")],
-            "give one to agents with backbone templates give",
-        )))
+        .children((!pane.quick).then(|| {
+            ui::grouped_strip(ui::view_footer(
+                &[("click", "read the policy")],
+                "give one to agents with backbone templates give",
+            ))
+        }))
         .into_any_element()
 }
 
@@ -472,6 +1029,22 @@ mod tests {
             "../../../../roster/src/views/fixtures/amendments.json"
         ))
         .expect("amendments fixture")
+    }
+
+    #[test]
+    fn an_audience_is_given_what_its_wider_audiences_are() {
+        let given_to = |words: &[&str], audience: &str| {
+            let scopes: Vec<Scope> = words.iter().map(|word| Scope::of(word)).collect();
+            given(&scopes, &Scope::of(audience))
+        };
+        assert!(given_to(&["persistent"], "role:main"));
+        assert!(!given_to(&["persistent"], "swarm"));
+        assert!(given_to(&["swarm-member"], "swarm-role:coder"));
+        assert!(!given_to(&["swarm-member"], "swarm-role:coordinator"));
+        assert!(given_to(&["swarm"], "swarm-role:coordinator"));
+        assert!(given_to(&["all"], "security"));
+        assert!(!given_to(&["role:main"], "security"));
+        assert!(!given_to(&["role:main"], "all"));
     }
 
     #[gpui::test]

@@ -68,6 +68,8 @@ impl Scope {
 
 /// The row that opens a terminal, and the one holding the other views.
 pub(super) const TERMINAL: &str = "Open terminal";
+/// The terminal's name in the listing.
+pub(super) const TERMINAL_NAME: &str = "terminal";
 pub(super) const TERMINAL_DESCRIPTION: &str = "a shell in this tab's folder";
 pub(super) const MORE: &str = "Configure & monitor";
 pub(super) const MORE_DESCRIPTION: &str =
@@ -80,7 +82,8 @@ pub(super) const QUIET_AGENTS: usize = 3;
 /// How many documents or sheets a search inside their shelf lists; the
 /// last row opens the whole table.
 pub(super) const SHELF_ROWS: usize = 50;
-/// How often the documents and sheets are read again while the chooser shows.
+/// How often the documents, sheets and agents' directions are read again
+/// while the chooser shows.
 pub(super) const SHELF_EVERY: Duration = Duration::from_secs(15);
 
 /// A document or sheet, as the list finds and shows it.
@@ -336,9 +339,8 @@ pub(super) fn capped(found: usize) -> String {
 /// that needs you or works, in the tree's order, then [`QUIET_AGENTS`] of
 /// the others: first those the tree lifts for what runs under them, then
 /// those gone to last, as `recent` names them, the one gone to last first,
-/// then the rest in the tree's order. A note counts them all.
-pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (Vec<Row>, String) {
-    let (mut needs, mut working) = (0, 0);
+/// then the rest in the tree's order.
+pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Vec<Row> {
     let mut shown = Vec::new();
     // The others, each by whether nothing under it lifts it, then by how
     // long ago it was gone to.
@@ -357,8 +359,7 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             _ => None,
         };
         match agent {
-            Some((_, state, _)) if state.needs_you() => needs += 1,
-            Some((_, state, _)) if state.working() => working += 1,
+            Some((_, state, _)) if state.needs_you() || state.working() => {}
             _ => {
                 let lifted = agent.is_some_and(|(.., counts)| {
                     counts.members_need_you || counts.members_working || counts.reviews > 0
@@ -372,7 +373,6 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
         }
         shown.extend(rows);
     }
-    let others = quiet.len();
     quiet.sort_by_key(|(order, _)| *order);
     shown.extend(
         quiet
@@ -380,24 +380,7 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             .take(QUIET_AGENTS)
             .flat_map(|(_, rows)| rows),
     );
-    let mut note = Vec::new();
-    match needs {
-        0 => {}
-        1 => note.push("1 needs you".to_owned()),
-        count => note.push(format!("{count} need you")),
-    }
-    if working > 0 {
-        note.push(format!("{working} working"));
-    }
-    match others {
-        0 => {}
-        1 => note.push("1 other".to_owned()),
-        count => note.push(format!("{count} others")),
-    }
-    if others > QUIET_AGENTS {
-        note.push("type a name for the rest".to_owned());
-    }
-    (shown, note.join(" · "))
+    shown
 }
 
 /// What a configuration or monitoring entry opens.
@@ -642,7 +625,11 @@ pub(super) fn fixed_score(row: &Row, query: &str) -> Option<u8> {
         Row::Terminal => score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query),
         Row::More => score(MORE, &["more"], query),
         Row::View(index) => score(VIEWS[*index].label, &[VIEWS[*index].group()], query),
-        Row::Section(index) => score(SECTIONS[*index].label, &["workspace"], query),
+        // Waiting on You is Decisions in the status row.
+        Row::Section(index) => match SECTIONS[*index].section {
+            Section::Waiting => score(SECTIONS[*index].label, &["workspace", "decisions"], query),
+            _ => score(SECTIONS[*index].label, &["workspace"], query),
+        },
         _ => None,
     }
 }
@@ -1150,4 +1137,62 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
         }
     }
+}
+
+/// Each registered agent's direction now, by agent name: its first active
+/// direction, else its first open one. A former agent's plan names no one
+/// here, even when its name is reused.
+pub(super) fn directions_now(
+    fleet: &agent_interface_roster::views::agent_plans::Fleet,
+) -> std::collections::HashMap<String, String> {
+    use agent_interface_roster::views::agent_plans::NodeState;
+    fleet
+        .plans
+        .iter()
+        .filter_map(|plan| {
+            let name = plan.agent_name.clone()?;
+            let now = plan
+                .directions
+                .iter()
+                .find(|direction| direction.state == NodeState::Active)
+                .or_else(|| plan.directions.first())?;
+            Some((name, now.title.clone()))
+        })
+        .collect()
+}
+
+/// A folder as the terminal's row shows it: under the home folder with
+/// `~`, and with the branch checked out there when it is in a repository.
+pub(in super::super) fn folder_line(folder: &str, home: Option<&std::path::Path>) -> String {
+    let path = std::path::Path::new(folder);
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.to_owned(),
+    };
+    match branch(path) {
+        Some(branch) => format!("{shown} · {branch}"),
+        None => shown,
+    }
+}
+
+/// The branch checked out in the repository holding `folder`, read from
+/// its `HEAD`; none when detached or not in one.
+fn branch(folder: &std::path::Path) -> Option<String> {
+    let git = folder
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.exists())?;
+    // A linked worktree's `.git` is a file naming its own git folder.
+    let dir = if git.is_file() {
+        let named = std::fs::read_to_string(&git).ok()?;
+        // Relative, as a submodule's is, it starts from the file's folder.
+        git.parent()?.join(named.strip_prefix("gitdir:")?.trim())
+    } else {
+        git
+    };
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::to_owned)
 }

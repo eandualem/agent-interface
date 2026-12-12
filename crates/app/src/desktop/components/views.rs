@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, key_hint, keycap, text};
+use super::{icon, keycap, text};
 
 // ---------------------------------------------------------------- views
 //
@@ -993,65 +993,6 @@ pub fn note_footer(note: impl Into<SharedString>, aside: impl Into<SharedString>
     .child(text(div().font_family(t.font.mono.clone()), &t.text.key).child(aside.into()))
 }
 
-/// The glyph tile at the start of a chooser row: the accent tint when its
-/// row is selected, the attention tint when it waits on the person.
-pub fn choice_tile(glyph: &'static str, selected: bool, attention: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    let (ground, ink) = if attention {
-        (c.attention_soft, c.attention_text)
-    } else if selected {
-        (c.accent_soft, c.accent_text)
-    } else {
-        (c.selected, c.text_2)
-    };
-    text(
-        div()
-            .flex_shrink_0()
-            .size(px(t.size.choice_tile))
-            .rounded(px(t.radius.icon_button))
-            .bg(ground)
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(t.font.mono.clone())
-            .text_color(ink),
-        &t.text.key,
-    )
-    .child(glyph)
-}
-
-/// A chooser row's label: one line, at most three fifths of the row.
-pub fn choice_label(label: impl IntoElement) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex_shrink_0()
-            .max_w(gpui::relative(0.6))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(c.text),
-        &t.text.row_selected,
-    )
-    .child(label)
-}
-
-/// A chooser row's description: it takes the room left and gives way first.
-pub fn choice_description(description: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(c.muted),
-        &t.text.meta,
-    )
-    .child(description.into())
-}
-
 /// The room at a chooser row's end for the button that looks inside a
 /// group; rows without one keep it empty, so their keys line up.
 pub fn choice_peek_slot() -> Div {
@@ -1076,15 +1017,6 @@ pub fn choice_frame(id: impl Into<SharedString>, selected: bool) -> Stateful<Div
         .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
 }
 
-/// A chooser row's number key, right-aligned.
-pub fn choice_key(key: impl Into<SharedString>) -> Div {
-    let t = tokens();
-    key_hint(key)
-        .w(px(t.size.agent_symbol))
-        .flex()
-        .justify_end()
-}
-
 /// A list's filter field frame.
 pub fn filter_frame() -> Div {
     let (t, c) = (tokens(), colors());
@@ -1104,46 +1036,6 @@ pub fn filter_frame() -> Div {
         &t.text.row,
     )
     .child(icon("search", t.size.icon, c.muted))
-}
-
-/// A row of keys and what they do, then at its far end one more: what
-/// Escape does. A hint marked `true` is in the accent: what its key does on
-/// the selected row.
-pub fn hint_row(
-    hints: &[(&'static str, SharedString, bool)],
-    end: Option<(&'static str, SharedString)>,
-) -> Div {
-    let (t, c) = (tokens(), colors());
-    let hint = |key: &'static str, action: SharedString, accent: bool| {
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s4))
-            .when(accent, |hint| hint.text_color(c.accent_text))
-            .child(key_hint(key).text_color(if accent { c.accent_text } else { c.text_2 }))
-            .child(action)
-    };
-    let mut row = text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s16))
-            .px(px(t.space.s14))
-            .h(px(t.size.hint_bar))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
-            .text_color(c.muted)
-            .overflow_hidden()
-            .whitespace_nowrap(),
-        &t.text.meta,
-    );
-    for (key, action, accent) in hints {
-        row = row.child(hint(key, action.clone(), *accent));
-    }
-    row.child(div().flex_1())
-        .children(end.map(|(key, action)| hint(key, action, false)))
 }
 
 /// A label and its value, one line of an agent's facts.

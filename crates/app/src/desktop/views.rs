@@ -170,6 +170,9 @@ pub(super) enum ViewEvent {
     Connect,
     /// A Workspace pane now shows another feed, kept in its view to save.
     Feed,
+    /// From a quick view: show Waiting on You as its own quick view, on
+    /// this decision when one is named.
+    Decide(Option<String>),
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -263,6 +266,8 @@ pub(super) use agent_interface_core::Feed as Section;
 pub(super) enum Opening {
     Section(Section),
     Link(views::decisions::Link),
+    /// Waiting on You, with this decision expanded.
+    Decision(String),
 }
 
 /// Something a list can open in the reader, by the provider's path for it.
@@ -371,6 +376,15 @@ pub(super) struct ViewPane {
     copied: bool,
     /// The tag whose agents the tags view lists in place of its cards.
     carriers_of: Option<String>,
+    /// Where the skills a quick Skills view lists live.
+    shelf: skills::Shelf,
+    /// The audience a quick Policies view lists the policies of, and
+    /// whether its menu is open.
+    audience: Option<views::Scope>,
+    audience_menu: bool,
+    /// The width a quick view's body was last drawn at: wide enough, it
+    /// shows its list and what it opens side by side.
+    split: listing::Width,
     selection: RefCell<selection::Selection>,
     reports: reports::State,
     additions: additions::State,
@@ -1163,6 +1177,10 @@ impl ViewPane {
             open: None,
             copied: false,
             carriers_of: None,
+            shelf: skills::Shelf::default(),
+            audience: None,
+            audience_menu: false,
+            split: listing::Width::default(),
             selection: RefCell::default(),
             reports: reports::State::default(),
             additions: additions::State::default(),
@@ -1329,18 +1347,29 @@ impl ViewPane {
             pane.access = Some(access);
             return pane;
         }
-        if matches!(pane.view.kind, ViewKind::Skills | ViewKind::Reports) {
-            let field = cx.new(|cx| NameField::filter(window, cx));
+        if matches!(
+            pane.view.kind,
+            ViewKind::Skills | ViewKind::Policies | ViewKind::Reports
+        ) {
+            // Skills and Policies draw their search in their own frame.
+            let kind = pane.view.kind;
+            let field = cx.new(|cx| match kind {
+                ViewKind::Reports => NameField::filter(window, cx),
+                _ => NameField::bare_filter(window, cx),
+            });
             pane._search
-                .push(cx.subscribe(&field, |pane, _, event, cx| {
+                .push(cx.subscribe(&field, move |pane, _, event, cx| {
                     match event {
                         NameEvent::Changed(query) => {
                             pane.query = query.clone();
                             cx.notify();
                         }
-                        // Escape in Find agent closes the agent list and
-                        // gives the keys back to the pane.
-                        NameEvent::Cancel if pane.reports.dismiss_agents() => {
+                        // Escape in Find agent closes the agent list, and in
+                        // a skill or policy search leaves it: either gives
+                        // the keys back to the pane.
+                        NameEvent::Cancel
+                            if kind != ViewKind::Reports || pane.reports.dismiss_agents() =>
+                        {
                             cx.emit(ViewEvent::Focus);
                             cx.notify();
                         }
@@ -1498,6 +1527,22 @@ impl ViewPane {
         self.show_records(query, cx);
     }
 
+    /// Show Waiting on You, on `decision` when one is named.
+    pub(super) fn show_waiting(
+        &mut self,
+        decision: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.reports.waiting;
+        match decision {
+            Some(id) => state.point_at(id),
+            None if state.history => state.show_history(false),
+            None => {}
+        }
+        self.open_section(Section::Waiting, window, cx);
+    }
+
     /// Open on what a new pane chose. A document or sheet opens as a link to
     /// it would from Waiting on You.
     pub(super) fn open_on(
@@ -1509,6 +1554,7 @@ impl ViewPane {
         match opening {
             Opening::Section(section) => self.open_section(section, window, cx),
             Opening::Link(link) => decisions::open_link(self, &link, window, cx),
+            Opening::Decision(decision) => self.show_waiting(Some(&decision), window, cx),
         }
     }
 
@@ -1732,6 +1778,9 @@ impl ViewPane {
         let Some(item) = page.items.first().cloned() else {
             return false;
         };
+        if from_interactions && let Some(view) = &self.interactions {
+            view.update(cx, |view, cx| view.hide_for_record(cx));
+        }
         // An answer's own list is not shown; it opens over its feed, read once
         // installed.
         self.select_records(views::ReportQuery::Responses(None), cx);
@@ -1766,6 +1815,8 @@ impl ViewPane {
                 interactions::Interactions::new(source, visible, self.agents.clone(), window, cx)
             });
             self._search.push(cx.observe(&view, |_, _, cx| cx.notify()));
+            self._search
+                .push(cx.subscribe(&view, |_, _, _: &KeysBack, cx| cx.emit(ViewEvent::Focus)));
             self._search.push(
                 cx.subscribe(&view, |pane, _, _: &interactions::Returned, cx| {
                     if pane.shown == Shown::Interactions {
@@ -1860,7 +1911,7 @@ impl ViewPane {
     fn targets(&self) -> Vec<Target> {
         match &self.data {
             Some(Data::Skills(library)) => skills::targets(self, library),
-            Some(Data::Policies(library)) => policies::targets(library),
+            Some(Data::Policies(library)) => policies::targets(self, library),
             Some(Data::Agent(agent)) => agent::targets(self, agent),
             _ => Vec::new(),
         }
@@ -1930,6 +1981,12 @@ impl ViewPane {
         captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
         cx: &mut Context<Self>,
     ) {
+        // Its shelf is listed beside it, whichever list opened it.
+        if let (Target::Skill(path), Some(Data::Skills(library))) = (&target, &self.data)
+            && let Some(shelf) = skills::shelf_of(self, library, path)
+        {
+            self.shelf = shelf;
+        }
         let bound = self.connection.as_ref().and_then(|connection| {
             let Target::Skill(path) = &target else {
                 return None;
@@ -2178,6 +2235,7 @@ impl ViewPane {
         open.removal.sending = true;
         open.removal.error = None;
         let ticket = bound.ticket();
+        let retiring = open.target.clone();
         let delete = cx
             .background_executor()
             .spawn(async move { artifact.delete_policy() });
@@ -2191,8 +2249,32 @@ impl ViewPane {
                     .is_some_and(|bound| bound.accepts(&ticket));
                 match result {
                     Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
-                        if accepted {
-                            pane.close(cx);
+                        // Still open, even opened again since: side by side,
+                        // the policy beside it takes its place.
+                        let shown = pane
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| open.target == retiring);
+                        let next = (shown && pane.split_shown())
+                            .then(|| pane.neighbour())
+                            .flatten();
+                        // It leaves the list read before at once, or its
+                        // first would open it again.
+                        if let (Some(Data::Policies(library)), Target::Policy(path)) =
+                            (&mut pane.data, &retiring)
+                        {
+                            let kept =
+                                |source: &views::Source| source.path.as_ref() != path.as_str();
+                            for category in &mut library.categories {
+                                category.sources.retain(kept);
+                            }
+                            library.unassigned.retain(kept);
+                            library.amendments.retain(kept);
+                        }
+                        match next {
+                            Some(next) => pane.open(next, cx),
+                            None if shown => pane.close(cx),
+                            None => {}
                         }
                     }
                     // The reply's text is the default, shown as Backbone
@@ -2258,12 +2340,53 @@ impl ViewPane {
         .detach();
     }
 
+    /// Whether a quick Skills or Policies view shows its list and what it
+    /// opens side by side: once it is drawn wide enough for both.
+    fn split_shown(&self) -> bool {
+        self.quick
+            && matches!(self.view.kind, ViewKind::Skills | ViewKind::Policies)
+            && self.split.get() >= tokens().size.quick_split
+    }
+
+    /// List the skills that live in `shelf`, with its first open.
+    fn choose_shelf(&mut self, shelf: skills::Shelf, cx: &mut Context<Self>) {
+        if self.shelf != shelf {
+            self.shelf = shelf;
+            self.open = None;
+            self.copied = false;
+            cx.notify();
+        }
+    }
+
+    /// List only the policies `audience` is given, with the first open
+    /// unless the one open is among them.
+    fn choose_audience(&mut self, audience: Option<views::Scope>, cx: &mut Context<Self>) {
+        self.audience = audience;
+        self.audience_menu = false;
+        let open = self.open.as_ref().map(|open| open.target.clone());
+        if open.is_some_and(|open| !self.targets().contains(&open)) {
+            self.open = None;
+        }
+        cx.notify();
+    }
+
     /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.leave_warned = false;
         self.open = None;
         self.carriers_of = None;
         cx.notify();
+    }
+
+    /// The document after the open one in its list, else the one before.
+    fn neighbour(&self) -> Option<Target> {
+        let open = &self.open.as_ref()?.target;
+        let targets = self.targets();
+        let at = targets.iter().position(|target| target == open)?;
+        targets
+            .get(at + 1)
+            .or_else(|| targets.get(at.checked_sub(1)?))
+            .cloned()
     }
 
     /// Open the previous or next document of the list that opened this one.
@@ -2396,7 +2519,7 @@ impl ViewPane {
             return false;
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
-            return plans::key(&plans, key, cx) || self.leave_on(key, cx);
+            return plans::key(&plans, key, self.quick, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
@@ -2436,6 +2559,13 @@ impl ViewPane {
             cx.notify();
             return true;
         }
+        // The audience menu, drawn only side by side, closes first, with or
+        // without a policy open.
+        if self.audience_menu && self.split_shown() && key.key == "escape" {
+            self.audience_menu = false;
+            cx.notify();
+            return true;
+        }
         if self.open.is_none() {
             if self.carriers_of.is_some() && key.key == "escape" {
                 self.close(cx);
@@ -2453,6 +2583,16 @@ impl ViewPane {
                 return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
             return self.leave_on(key, cx);
+        }
+        // Beside its list, the open document is the list's choice: Escape
+        // closes the quick view.
+        if self.split_shown() {
+            match key.key.as_str() {
+                "[" => self.step(-1, cx),
+                "]" => self.step(1, cx),
+                _ => return self.leave_on(key, cx),
+            }
+            return true;
         }
         match key.key.as_str() {
             "escape" => self.close(cx),
@@ -2600,6 +2740,12 @@ impl ViewPane {
         {
             if let Some(conversation) = self.conversation.take() {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
+            }
+            let quick = self.quick;
+            view.update(cx, |view, _| view.quick = quick);
+            // A quick view draws its own header.
+            if quick {
+                return div().size_full().bg(colors().surface).child(view);
             }
             let frame = if view.read(cx).is_open() {
                 reports::plain_frame(self, reports::Reach::Pane, None, view, cx)
@@ -2799,6 +2945,9 @@ impl ViewPane {
             .flex()
             .flex_col()
             .bg(c.surface)
+            .when(self.quick, |el| {
+                el.child(listing::measure(&self.split, &cx.entity()))
+            })
             .child(
                 div()
                     .w_full()

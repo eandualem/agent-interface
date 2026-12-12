@@ -129,6 +129,8 @@ pub(super) struct Interactions {
     scroll: ScrollHandle,
     reveal: bool,
     width: Rc<Cell<f32>>,
+    /// The width the ledger's rows were last drawn at.
+    rows: super::listing::Width,
     custom: bool,
     custom_start: Entity<NameField>,
     custom_end: Entity<NameField>,
@@ -141,6 +143,14 @@ pub(super) struct Interactions {
     conversation: Option<Entity<Conversation>>,
     /// Redraws the view when a time or day label it shows changes.
     clock: super::Clock,
+    /// Shown as a quick view, where it draws its own header and, wide
+    /// enough, its agents, messages and the open message side by side.
+    pub(super) quick: bool,
+    /// The quick view's agent search.
+    find: Entity<NameField>,
+    /// The last agents' summary read, kept while the next read is on its
+    /// way so the quick view's agent column stays in place.
+    roster: Option<api::Summary>,
     _poll: Task<()>,
     subscriptions: Vec<Subscription>,
 }
@@ -157,6 +167,7 @@ impl gpui::EventEmitter<Answer> for Interactions {}
 pub struct Returned;
 
 impl gpui::EventEmitter<Returned> for Interactions {}
+impl gpui::EventEmitter<super::KeysBack> for Interactions {}
 
 impl Selectable for Interactions {
     fn selection(&self) -> &RefCell<Selection> {
@@ -236,10 +247,17 @@ impl Interactions {
                 cx,
             )
         });
+        let find = cx.new(|cx| NameField::bare_filter(window, cx));
         match previous {
             Some(previous) => window.focus(&previous, cx),
             None => window.blur(cx),
         }
+        let searched = cx.subscribe(&find, |_, _, event, cx| match event {
+            crate::desktop::name::NameEvent::Changed(_) => cx.notify(),
+            // Escape leaves the search: the keys go back to the view.
+            crate::desktop::name::NameEvent::Cancel => cx.emit(super::KeysBack),
+            _ => {}
+        });
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 if this
@@ -290,6 +308,7 @@ impl Interactions {
             scroll: ScrollHandle::new(),
             reveal: false,
             width: Rc::new(Cell::new(0.)),
+            rows: super::listing::Width::default(),
             custom: false,
             custom_start,
             custom_end,
@@ -301,8 +320,11 @@ impl Interactions {
             conversations: HashMap::new(),
             conversation: None,
             clock: super::Clock::default(),
+            quick: false,
+            find,
+            roster: None,
             _poll: poll,
-            subscriptions: vec![],
+            subscriptions: vec![searched],
         }
     }
 
@@ -324,8 +346,9 @@ impl Interactions {
 
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
+        let leaving = !shown && self.shown;
         self.shown = shown;
-        if !shown {
+        if leaving {
             // Left another way, it no longer goes back by itself.
             self.return_on_back = false;
             self.custom = false;
@@ -400,7 +423,9 @@ impl Interactions {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.link_generation += 1;
-        self.snapshot = None;
+        if let Some(snapshot) = self.snapshot.take() {
+            self.roster = Some(snapshot.summary);
+        }
         self.pending = None;
         self.error = None;
         self.dirty = true;
@@ -640,6 +665,14 @@ impl Interactions {
         self.return_on_back = true;
     }
 
+    /// Hide it for a record it links to: backing out of the record comes
+    /// back here, and from here still to the view that opened it.
+    pub(super) fn hide_for_record(&mut self, cx: &mut Context<Self>) {
+        let returning = self.return_on_back;
+        self.set_shown(false, cx);
+        self.return_on_back = returning;
+    }
+
     fn close_conversation(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.conversation.take() {
             c.update(cx, |c, cx| c.set_active(false, cx));
@@ -648,15 +681,25 @@ impl Interactions {
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.narrow_reader(cx) && self.selected.is_some() {
-            self.detail_generation += 1;
-            self.detail_dirty = None;
-            self.detail_error = None;
-            self.close_conversation(cx);
-            self.selected = None;
-            cx.notify();
+            self.close_message(cx);
             return;
         }
         self.back_agent(cx);
+    }
+
+    fn close_message(&mut self, cx: &mut Context<Self>) {
+        self.detail_generation += 1;
+        self.detail_dirty = None;
+        self.detail_error = None;
+        self.close_conversation(cx);
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Whether it shows as a quick view wide enough for its agents, messages
+    /// and the open message side by side.
+    fn split(&self) -> bool {
+        self.quick && self.width.get() >= crate::desktop::design::tokens().size.quick_split
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
@@ -690,6 +733,10 @@ impl Interactions {
 
     fn narrow_reader(&self, cx: &gpui::App) -> bool {
         use crate::desktop::{components as ui, design::tokens};
+        // Side by side, the open message always has its column.
+        if self.split() {
+            return false;
+        }
         let t = tokens();
         let open = self.discussion_open(cx);
         // A closed discussion is only its Chat word in the reader's toolbar and takes no width.
@@ -980,6 +1027,7 @@ impl Interactions {
         }
         if self.custom_start.read(cx).focus.is_focused(window)
             || self.custom_end.read(cx).focus.is_focused(window)
+            || self.find.read(cx).focus.is_focused(window)
             || self
                 .conversation
                 .as_ref()
@@ -1011,6 +1059,17 @@ impl Interactions {
                 if self.agent.is_none() && !(self.narrow_reader(cx) && self.selected.is_some()) =>
             {
                 return false;
+            }
+            // Side by side, Escape closes the open message, then goes back
+            // to the view that opened this one, else leaves.
+            "escape" if self.split() => {
+                if self.selected.is_some() {
+                    self.close_message(cx);
+                } else if self.return_on_back {
+                    self.back_agent(cx);
+                } else {
+                    return false;
+                }
             }
             "escape" => self.go_back(cx),
             "p" => self.pivot(cx),

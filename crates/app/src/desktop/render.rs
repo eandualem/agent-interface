@@ -748,6 +748,8 @@ impl Render for Browser {
                                     browser.save_feeds(cx);
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
+                                // Only a quick view asks for another.
+                                views::ViewEvent::Decide(_) => {}
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -943,11 +945,11 @@ impl Render for Browser {
         for pane in shown {
             pane.update(cx, |_, cx| cx.notify());
         }
-        let empty: Vec<String> = drawn
+        let empty: Vec<(String, Option<String>)> = drawn
             .iter()
             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
             .filter(|leaf| !self.browser_panes.contains_key(&leaf.id))
-            .map(|leaf| leaf.id.clone())
+            .map(|leaf| (leaf.id.clone(), leaf.cwd.clone()))
             .collect();
         let placement = self.selected_navigation_origin().zip(
             self.layout
@@ -956,9 +958,9 @@ impl Render for Browser {
                 .map(|tab| tab.id.clone()),
         );
         self.new_panes.retain(|id, (chooser, _)| {
-            empty.contains(id) && chooser.read(cx).placement == placement
+            empty.iter().any(|(empty, _)| empty == id) && chooser.read(cx).placement == placement
         });
-        for id in empty {
+        for (id, cwd) in empty {
             if !self.new_panes.contains_key(&id) {
                 let Ok(connection) = self.pane_connection(&id) else {
                     continue;
@@ -978,6 +980,9 @@ impl Render for Browser {
                 }
                 let socket = self.source.clone().and_then(Result::ok);
                 let pane = id.clone();
+                // A bound pane saves "/" as a placeholder; its shell starts
+                // in the profile's home, so no folder is shown for it.
+                let cwd = cwd.filter(|cwd| connection.is_none() || cwd != "/");
                 let chooser = cx.new(|cx| {
                     let mut chooser = match connection {
                         Some(connection) => {
@@ -1031,7 +1036,10 @@ impl Render for Browser {
                         });
                         browser.new_pane_choice(&pane, event, went, placed, window, cx);
                     });
-                self.new_panes.insert(id, (chooser, events));
+                self.new_panes.insert(id.clone(), (chooser, events));
+                if let Some(cwd) = cwd {
+                    self.fill_folder(&id, cwd, cx);
+                }
             }
         }
         // Only an open chooser lists them.
@@ -1196,6 +1204,12 @@ impl Render for Browser {
                         .as_ref()
                         .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
                     {
+                        return;
+                    }
+                    // Escape leaves the status row's editor.
+                    if event.keystroke.key == "escape" && browser.editing_status_row() {
+                        browser.finish_status_row(cx);
+                        cx.stop_propagation();
                         return;
                     }
                     if let Some(drag) = &mut browser.pane_drag
@@ -1715,6 +1729,12 @@ impl Browser {
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
             }
+            new_pane::NewPaneEvent::OpenDecision(decision) => browser.open_workspace_on(
+                &pane,
+                views::Opening::Decision(decision.clone()),
+                window,
+                cx,
+            ),
             new_pane::NewPaneEvent::Settings => {
                 window.dispatch_action(Box::new(OpenSettings), cx);
             }

@@ -11,7 +11,7 @@ use super::{
     Browser, components as ui,
     design::{self, colors, tokens},
     onboarding::install::home_relative,
-    quick::Quick,
+    quick::{Group, Quick},
     settings::{self, PaneHeaders, Settings},
     shortcuts,
     theme_editor::{EditorEvent, ThemeEditor},
@@ -1622,92 +1622,151 @@ impl SettingsWindow {
                         .text_ellipsis(),
                 )
         };
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .child(Self::note(
-                "What sits in the row under your panes. Drag to reorder. A view you switch off still opens in a pane, except Notes.",
-            ))
-            .child(Self::group("Quick views"));
-        let mut views = ui::group_card();
-        for (index, (kind, on)) in chosen.views.iter().copied().enumerate() {
-            views = views.child(
-                item(
-                    index == 0,
-                    SharedString::from(format!("status-row-{}", kind.id())),
-                    kind.label(),
-                    kind.about(),
-                    on,
-                    true,
-                )
-                .cursor_grab()
-                .on_drag(StatusRowDrag(kind), |drag, _, _, cx| {
-                    cx.new(|_| drag.clone())
-                })
-                .drag_over::<StatusRowDrag>(|style, _, _, _| style.bg(colors().hover))
-                .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
-                    if drag.0 != kind {
-                        view.change(|settings| settings.status_row.move_view(drag.0, kind), cx)
-                    }
-                }))
-                .child(
-                    ui::switch(
-                        SharedString::from(format!("status-row-{}-on", kind.id())),
+        let mut page = div().flex().flex_col().child(Self::note(
+            "What sits in the row under your panes, by group. Drag to reorder within a group. A view you switch off still opens in a pane, except Notes.",
+        ));
+        let parts = [
+            ("For you", Some(Group::ForYou)),
+            ("In the middle", None),
+            ("Fleet", Some(Group::Fleet)),
+            ("Setup", Some(Group::Setup)),
+        ];
+        for (heading, part) in parts {
+            let mut views = ui::group_card();
+            for (index, (kind, on)) in chosen.in_group(part).enumerate() {
+                let movable = part.is_some();
+                views = views.child(
+                    item(
+                        index == 0,
+                        SharedString::from(format!("status-row-{}", kind.id())),
+                        kind.label(),
+                        kind.about(),
                         on,
+                        movable,
                     )
-                    // A press on the switch flips it and never drags the row.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.change(|settings| settings.status_row.set_view(kind, !on), cx)
-                    })),
-                ),
-            );
+                    .when(movable, |el| {
+                        el.cursor_grab()
+                            .on_drag(StatusRowDrag(kind), |drag, _, _, cx| {
+                                cx.new(|_| drag.clone())
+                            })
+                            .drag_over::<StatusRowDrag>(move |style, drag, _, _| {
+                                if drag.0.group() == kind.group() {
+                                    style.bg(colors().hover)
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drop(cx.listener(move |view, drag: &StatusRowDrag, _, cx| {
+                                if drag.0 != kind {
+                                    view.change(
+                                        |settings| settings.status_row.move_view(drag.0, kind),
+                                        cx,
+                                    )
+                                }
+                            }))
+                    })
+                    .child(
+                        ui::switch(
+                            SharedString::from(format!("status-row-{}-on", kind.id())),
+                            on,
+                        )
+                        // A press on the switch flips it and never drags the row.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.change(|settings| settings.status_row.set_view(kind, !on), cx)
+                        })),
+                    ),
+                );
+            }
+            page = page.child(Self::group(heading)).child(views);
         }
-        page = page.child(views).child(Self::group("Also in the row"));
-        let extras: [(&str, &str, &str, bool, SetItem); 3] = [
+        let presence = item(
+            true,
+            "status-row-presence".into(),
+            "Presence",
+            "Active, Reachable or Quiet",
+            chosen.presence,
+            false,
+        )
+        .child(
+            ui::switch("status-row-presence-on", chosen.presence).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.change(
+                        |settings| settings.status_row.presence = !chosen.presence,
+                        cx,
+                    )
+                },
+            )),
+        );
+        page = page
+            .child(Self::group("Also in the row"))
+            .child(ui::group_card().child(presence));
+        // The panel's sections are kept with each window's library; show the
+        // first's, and set every window's.
+        let model = |cx: &mut Context<Self>| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<Browser>())
+                .find_map(|window| {
+                    window.read(cx).ok().and_then(|browser| {
+                        browser.layout.as_ref().map(|layout| {
+                            let model = layout.model();
+                            (model.show_agents, model.show_connections)
+                        })
+                    })
+                })
+                .unwrap_or((true, true))
+        };
+        let (agents, connections) = model(cx);
+        let sections: [(&str, &str, &str, bool, SetSection); 2] = [
             (
-                "presence",
-                "Presence",
-                "Active, Reachable or Do not disturb",
-                chosen.presence,
-                |row, on| row.presence = on,
+                "agents",
+                "Agents",
+                "The profile's agents and what each is doing",
+                agents,
+                |browser, on, cx| browser.set_show_agents(on, cx),
             ),
             (
-                "agents-switch",
-                "Agents switch",
-                "Show or hide the agents in this window",
-                chosen.agents_switch,
-                |row, on| row.agents_switch = on,
-            ),
-            (
-                "saved",
-                "Saved state",
-                "Whether the layout is saved; saving and its problems always show",
-                chosen.saved,
-                |row, on| row.saved = on,
+                "connections",
+                "Connections",
+                "The machines connected to the profile; hide them while sharing a screen",
+                connections,
+                |browser, on, cx| browser.set_show_connections(on, cx),
             ),
         ];
-        let mut other = ui::group_card();
-        for (index, (id, name, about, on, set)) in extras.into_iter().enumerate() {
-            other = other.child(
+        let mut panel = ui::group_card();
+        for (index, (id, name, about, on, set)) in sections.into_iter().enumerate() {
+            panel = panel.child(
                 item(
                     index == 0,
-                    SharedString::from(format!("status-row-{id}")),
+                    SharedString::from(format!("panel-{id}")),
                     name,
                     about,
                     on,
                     false,
                 )
                 .child(
-                    ui::switch(SharedString::from(format!("status-row-{id}-on")), on).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.change(|settings| set(&mut settings.status_row, !on), cx)
+                    ui::switch(SharedString::from(format!("panel-{id}-on")), on).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            // Deferred: the window Settings is over is busy
+                            // with this click until it returns.
+                            cx.defer(move |cx| {
+                                for window in cx
+                                    .windows()
+                                    .into_iter()
+                                    .filter_map(|w| w.downcast::<Browser>())
+                                {
+                                    let _ =
+                                        window.update(cx, |browser, _, cx| set(browser, !on, cx));
+                                }
+                            });
+                            cx.notify();
                         }),
                     ),
                 ),
             );
         }
-        page.child(other)
+        page.child(Self::group("In the panel")).child(panel)
     }
 
     fn shortcuts(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1911,8 +1970,7 @@ impl SettingsWindow {
                 true,
                 "Show agents in the panel",
                 Some(
-                    "The same as the Agents switch in the status row. Saved with the library."
-                        .into(),
+                    "The same as Agents in the status row's editor. Saved with the library.".into(),
                 ),
             )
             .child(ui::switch("show-agents", shown).on_click(cx.listener(
@@ -1968,8 +2026,8 @@ impl SettingsWindow {
     }
 }
 
-/// Switches one of the status row's items that are not views.
-type SetItem = fn(&mut settings::StatusRow, bool);
+/// Shows or hides one of the panel's sections in a window.
+type SetSection = fn(&mut Browser, bool, &mut Context<Browser>);
 
 /// A quick view dragged to a new place in the status row's list.
 #[derive(Clone)]

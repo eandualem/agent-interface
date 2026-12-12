@@ -254,6 +254,8 @@ group!(
         quick_width: f32 = number, quick_height: f32 = number,
         quick_header: f32 = number, quick_actions: f32 = number,
         notes_width: f32 = number, notes_height: f32 = number, notes_list: f32 = number,
+        quick_list: f32 = number, quick_list_row: f32 = number, quick_split: f32 = number,
+        quick_agents: f32 = number, quick_agents_narrow: f32 = number, quick_messages: f32 = number, quick_reader: f32 = number,
         scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
@@ -264,10 +266,10 @@ group!(
         view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
-        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number, finder_top: f32 = number,
-        prompt_field: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
+        fact_label: f32 = number, prompt: f32 = number, entry_row: f32 = number, entry_name: f32 = number,
+        entry_state: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
         filter: f32 = number,
-        choice_row: f32 = number, hint_bar: f32 = number,
+        choice_row: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number,
         list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
@@ -293,6 +295,8 @@ group!(
         inbox_reader: f32 = number,
         table_column: f32 = number,
         interaction_rail: f32 = number,
+        interaction_rail_compact: f32 = number,
+        interaction_compact: f32 = number,
         interaction_gutter: f32 = number,
         interaction_gap_unit: f32 = number,
         interaction_gap_max: f32 = number,
@@ -661,6 +665,8 @@ fn lift(design: &Design) -> Colors {
         selected: over(page, c.text, 0.1),
         line: over(page, white, 0.08),
         line_strong: over(page, white, 0.12),
+        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        muted: over(c.muted, c.text, 0.1),
         ..c.clone()
     }
 }
