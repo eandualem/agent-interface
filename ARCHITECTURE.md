@@ -1187,9 +1187,10 @@ message arrives. Document drafts handle attachments separately.
 A note let go on a terminal pane is put at the prompt of the pane
 under it (`TerminalView::place_at_pointer`, as `Input::Place`: like a paste,
 but text with a line ending is refused unless the program has bracketed
-paste on, so no line runs before the user sends it; file drops take
-`paste_at_pointer`), and one let go on a conversation is put into its draft at the caret; neither
-sends anything. Both report the note over them to the window, so its copy says
+paste on, so no line runs before the user sends it). File drops use
+`drop_files` and `receive_paths` to route the files before pasting.
+A note dropped on a conversation goes into its draft at the caret.
+Neither note drop submits the text. Both report the note over them to the window, so its copy says
 it will be pasted, except where the lifted panel hides them.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
@@ -2744,8 +2745,10 @@ A row's name is the owner's own `local_name` for that profile, else the
 profile's display name, else "Unnamed profile". Renaming edits that name in
 place (`live/rename.rs`) through the service's rename route; it is not one of
 the pane's changes, so it needs no lost-reply retry and still works while the
-event stream is stopped, and the saved name shows until a read lists it on
-every record of that profile. Withdrawing a sent request and removing an ended
+event stream is stopped. The shared inbox numbers each overview request
+when it starts. The pane shows the saved name until it applies an overview
+requested after the save reply. That overview may already include a later edit
+from another window. Withdrawing a sent request and removing an ended
 request or a disconnected connection from the list are changes like the
 others, each behind a question card. Times (sent, answered, last message,
 ended) come from the service's RFC 3339 stamps and are drawn in local time; a

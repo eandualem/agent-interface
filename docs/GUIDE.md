@@ -846,7 +846,9 @@ connection ID to send to someone.
 
 **Rename…** turns the name into a field where it is: Enter saves, Escape
 cancels, and an empty field shows the profile's own name again. Only you see
-this name; the other profile keeps its own.
+this name. The other profile keeps its own. If you rename the same profile
+in another window, the Connections pane shows the latest name when it
+refreshes, even if you switched tabs while saving.
 
 **Connect a profile** opens a popover to paste another profile's ID. It is
 checked as you type, an optional name gives the profile a name in your list,

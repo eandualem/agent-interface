@@ -890,6 +890,8 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
                 let terminal = &b.terminals[&pane];
                 crate::desktop::terminal::LiveTerminal::drop_note(terminal, &drag, w, cx);
                 let view = terminal.read(cx).terminal_view().unwrap();
+                // Starting a copy sets this synchronously, before the worker runs.
+                assert!(!view.read(cx).transferring());
                 assert_eq!(
                     view.read(cx)
                         .input_error()

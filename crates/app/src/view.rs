@@ -630,6 +630,11 @@ impl TerminalView {
     }
 
     #[cfg(test)]
+    pub(crate) fn transferring(&self) -> bool {
+        self.transferring
+    }
+
+    #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
         self.input_rejection
             .clone()
@@ -945,17 +950,6 @@ impl TerminalView {
         grid.screens.contains_key(&pane).then_some(pane)
     }
 
-    /// Paste `text` into the pane under the pointer, as something dropped
-    /// there, and focus it. Returns whether the pane took the paste.
-    pub fn paste_at_pointer(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.drop_at_pointer(Input::Paste(text), window, cx)
-    }
-
     /// Set a note's `text` at the prompt of the pane under the pointer, for
     /// the user to send: text with a line ending goes only to a program that
     /// takes bracketed paste. Returns whether the pane took it.
@@ -973,20 +967,11 @@ impl TerminalView {
             cx.notify();
             return false;
         }
-        self.drop_at_pointer(Input::Place(text), window, cx)
-    }
-
-    fn drop_at_pointer(
-        &mut self,
-        text: Input,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
         let Some(input) = self.drop_target(window.mouse_position()) else {
             return false;
         };
         // Only a paste taken moves the keys to the pane.
-        let pasted = self.send_input(input, text, cx);
+        let pasted = self.send_input(input, Input::Place(text), cx);
         if pasted {
             self.focus_drop(input, window, cx);
         }
@@ -2736,7 +2721,7 @@ mod tests {
                 term.grid.borrow_mut().screens.remove(&right_pane);
             });
             let pasted = view.update_in(vcx, |term, window, cx| {
-                term.paste_at_pointer("x".into(), window, cx)
+                term.place_at_pointer("x".into(), false, window, cx)
             });
             assert!(!pasted);
             assert_eq!(backend.sent.lock().unwrap().len(), 2);
