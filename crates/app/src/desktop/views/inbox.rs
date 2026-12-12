@@ -849,6 +849,7 @@ fn list(
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
                 if pane.reports.inbox.tab != which {
+                    pane.reports.waiting.drop_links();
                     pane.reports.inbox.tab = which;
                     pane.reports.inbox.close();
                 }

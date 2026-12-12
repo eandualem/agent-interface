@@ -743,10 +743,13 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
+                    if pane.reports.waiting.links == origin.chosen {
+                        pane.reports.waiting.linking = false;
+                    }
                     if !still_waiting(pane, &origin, cx) {
+                        pane.pace();
                         return;
                     }
-                    pane.reports.waiting.linking = false;
                     match result {
                         Ok(Some(metadata)) => {
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);

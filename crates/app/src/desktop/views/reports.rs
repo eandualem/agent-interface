@@ -70,6 +70,7 @@ impl State {
     }
 
     fn select_agent(&mut self, agent: Option<String>) {
+        self.waiting.drop_links();
         self.agent = agent;
         self.query = match &self.query {
             ReportQuery::Documents(..) => ReportQuery::Documents(None, None),
@@ -372,10 +373,16 @@ pub(super) fn when(created_at: &str) -> String {
 }
 
 pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     pane.reports.dismiss_agents();
     pane.reports.undo = None;
-    if let Some(connection) = &pane.connection {
-        seen::mark(&item, connection.identity(), cx);
+    match &item.content {
+        ReportContent::Response { .. } => super::inbox::mark_seen(pane, &item, cx),
+        ReportContent::Document(_) => {
+            if let Some(connection) = &pane.connection {
+                seen::mark(&item, connection.identity(), cx);
+            }
+        }
     }
     super::documents::select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);

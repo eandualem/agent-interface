@@ -1721,7 +1721,8 @@ impl ViewPane {
                     cx.spawn(async move |this, cx| {
                         let result = worker.await;
                         let _ = this.update(cx, |pane, cx| {
-                            if pane.shown != Shown::Interactions
+                            if !pane.visible.get()
+                                || pane.shown != Shown::Interactions
                                 || !pane
                                     .interactions
                                     .as_ref()
