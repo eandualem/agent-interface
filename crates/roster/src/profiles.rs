@@ -34,6 +34,13 @@ pub use stream::Change;
 
 use crate::{RESPONSE_LIMIT, Snapshot, transport::local};
 
+/// Allow omission, but require the declared type for a supplied field.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    json: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(json).map(Some)
+}
+
 /// A served profile. Display names are not identity.
 /// The Rust service has no installation or generation of its own: for its profiles
 /// both of those fields hold the machine's ID, which stays the same across restarts.
