@@ -1337,6 +1337,19 @@ impl Browser {
         (hint.into(), false)
     }
 
+    fn accepts_note_images(&self, agent: &str, connection: &Connection) -> bool {
+        use agent_interface_roster::profiles::access::Mode;
+        self.quick_connection()
+            .is_some_and(|current| current.connection_key() == connection.connection_key())
+            && self.active_agents().is_some_and(|roster| {
+                roster.freshly_registered(agent)
+                    && roster.get(agent).mode == Some(Mode::Unsandboxed)
+                    && roster
+                        .machine(agent)
+                        .is_some_and(|m| m.id == connection.identity().installation_id)
+            })
+    }
+
     /// Send the note dropped on `agent` through `through`, the connection
     /// its row was drawn with, so a workspace switched mid-drag can't carry
     /// it to a same-named agent of another profile; the pad says what
@@ -1371,6 +1384,16 @@ impl Browser {
             });
             return;
         };
+        // A queued message can outlive a launch-scoped file copy.
+        if note.has_images() && !self.accepts_note_images(agent, &connection) {
+            pad.update(cx, |pad, cx| {
+                pad.say_why(
+                    "Note not sent. Paste or drop images directly into the agent’s terminal.",
+                    cx,
+                )
+            });
+            return;
+        }
         let (agent, text) = (agent.to_owned(), note.message());
         pad.update(cx, |pad, cx| pad.say_sending(&agent, cx));
         let pad = pad.downgrade();

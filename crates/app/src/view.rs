@@ -962,9 +962,17 @@ impl TerminalView {
     pub fn place_at_pointer(
         &mut self,
         text: String,
+        has_local_images: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
+            self.input_rejection = Some(
+                "Note not pasted. Paste or drop images directly into the agent’s terminal.".into(),
+            );
+            cx.notify();
+            return false;
+        }
         self.drop_at_pointer(Input::Place(text), window, cx)
     }
 

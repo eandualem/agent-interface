@@ -1177,7 +1177,14 @@ under the list until the pad says something else, and the note is left as it
 was. Only the dragging window's agent rows take a note, and only where the
 Agents list shows them, sent through the connection the row was drawn with,
 so a workspace switched during the drag can't carry it to another profile's
-agent. A note let go on a terminal pane is put at the prompt of the pane
+agent. Notes with image markers backed by saved files expand to local paths.
+The terminal accepts them only on its local file route. The Agents list
+requires the same connection and a fresh roster showing a registered,
+unsandboxed agent on this installation. Both refuse the whole note otherwise.
+An upload belongs to a single launch and could expire before a queued
+message arrives. Document drafts handle attachments separately.
+
+A note let go on a terminal pane is put at the prompt of the pane
 under it (`TerminalView::place_at_pointer`, as `Input::Place`: like a paste,
 but text with a line ending is refused unless the program has bracketed
 paste on, so no line runs before the user sends it; file drops take

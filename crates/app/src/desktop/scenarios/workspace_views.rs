@@ -1629,6 +1629,10 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
+            // An unavailable agent placement cannot accept local image
+            // paths. The following text-only note must still go through.
+            let image = notes::NoteDrag::with_image_for_test(&cx.entity());
+            browser.send_note(&image, "worker", browser.quick_connection(), cx);
             let drag = notes::NoteDrag::for_test(&cx.entity(), kept[0].id);
             let through = browser.quick_connection();
             browser.send_note(&drag, "worker", through, cx);
@@ -1639,7 +1643,7 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     assert_eq!(posted["target_session"], "worker");
     assert_eq!(posted["message"], "ask leo");
     wait_until(&mut vcx, window, |_, _| {
-        notes::all_for_test()[0].sent.as_deref() == Some("worker")
+        notes::note(kept[0].id).unwrap().sent.as_deref() == Some("worker")
     });
     close_browser(window, &mut vcx);
 }

@@ -135,17 +135,22 @@ impl Browser {
                                 )
                                 .child(format!("The name wasn’t saved. {reason}")),
                             )
-                            .child(
-                                ui::text_action("retry-peer-name", "Try again")
-                                    .flex_shrink_0()
-                                    .text_color(c.accent_text)
-                                    .on_click(cx.listener(move |b, _, window, cx| {
-                                        if b.peer_edit.as_ref().is_some_and(|e| e.field == field) {
-                                            window.focus(&field.read(cx).focus.clone(), cx);
-                                            b.save_peer_name(window, cx);
-                                        }
-                                    })),
-                            ),
+                            .when(entry.local_name == edit.original, |row| {
+                                row.child(
+                                    ui::text_action("retry-peer-name", "Try again")
+                                        .flex_shrink_0()
+                                        .text_color(c.accent_text)
+                                        .on_click(cx.listener(move |b, _, window, cx| {
+                                            if b.peer_edit
+                                                .as_ref()
+                                                .is_some_and(|e| e.field == field)
+                                            {
+                                                window.focus(&field.read(cx).focus.clone(), cx);
+                                                b.save_peer_name(window, cx);
+                                            }
+                                        })),
+                                )
+                            }),
                     )
                 })
                 .into_any_element();

@@ -217,6 +217,11 @@ impl Note {
         self.images.iter().find(|image| image.id == n)
     }
 
+    /// A removed marker can still have a saved file for undo.
+    pub(super) fn has_images(&self) -> bool {
+        named_images(&self.body).any(|(_, n)| self.image(n).is_some())
+    }
+
     /// Its images, in the order they stand in its text, each once.
     fn placed_images(&self) -> Vec<&NoteImage> {
         let mut placed: Vec<&NoteImage> = Vec::new();
@@ -937,10 +942,11 @@ impl NoteDrag {
     /// be sent, each image's file where the image stands.
     /// None while images are still being added to it.
     pub(super) fn text(&self) -> Option<String> {
-        note(self.note)
-            .filter(|_| !adding_to(self.note))
-            .map(|note| note.message())
-            .filter(|text| !text.is_empty())
+        self.ready().map(|note| note.message())
+    }
+
+    pub(super) fn ready(&self) -> Option<Note> {
+        note(self.note).filter(|note| !note.is_empty() && !adding_to(self.note))
     }
 
     /// What a chat draft that takes images gets: its words, each image
@@ -969,7 +975,7 @@ impl NoteDrag {
         cx: &mut App,
     ) {
         // An empty note has nothing to paste.
-        let over = over && self.text().is_some();
+        let over = over && self.ready().is_some();
         let _ = self.from.update(cx, |browser, cx| {
             browser.note_over_input(input, over, at, cx)
         });
@@ -978,6 +984,13 @@ impl NoteDrag {
 
 #[cfg(test)]
 impl NoteDrag {
+    pub(super) fn with_image_for_test(browser: &Entity<Browser>) -> Self {
+        let mut book = book();
+        let id = book.add("", "See [Image #1]", now());
+        assert!(book.add_image(id, 1, "sample.png"));
+        Self::for_test(browser, id)
+    }
+
     /// Note `note` as `browser`'s pad drags it.
     pub(super) fn for_test(browser: &Entity<Browser>, note: u64) -> Self {
         Self {
