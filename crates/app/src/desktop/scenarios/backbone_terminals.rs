@@ -882,6 +882,25 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
                 .any(|r| r.path.contains("/files?")),
             sandboxed
         );
+        // A note contains local image paths. Its terminal drop must either
+        // place it intact or refuse the whole note, without starting a copy.
+        window
+            .update(&mut vcx, |b, w, cx| {
+                let drag = crate::desktop::notes::NoteDrag::with_image_for_test(&cx.entity());
+                let terminal = &b.terminals[&pane];
+                crate::desktop::terminal::LiveTerminal::drop_note(terminal, &drag, w, cx);
+                let view = terminal.read(cx).terminal_view().unwrap();
+                assert_eq!(
+                    view.read(cx)
+                        .input_error()
+                        .is_some_and(|e| e.contains("Note not pasted")),
+                    sandboxed
+                );
+            })
+            .unwrap();
+        if !sandboxed {
+            wait_for_terminal_text(window, &mut vcx, &pane, "sample.png");
+        }
         close_browser(window, &mut vcx);
     }
 }

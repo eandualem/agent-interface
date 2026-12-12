@@ -117,7 +117,7 @@ impl TerminalView {
         self.file_route = Some(Box::new(route));
     }
 
-    fn destination(&self, cx: &App) -> Route {
+    pub(super) fn destination(&self, cx: &App) -> Route {
         self.file_route
             .as_ref()
             .map_or(Route::Local, |route| route(cx))

@@ -213,24 +213,31 @@ When the agent can't be reached, or it is unclear whether the note arrived, the
 pad says so under the list until something else happens there. To give a
 note as context instead, drag it into a terminal or a Document's conversation:
 its name and text are pasted where you let go, and nothing is sent until you
-send it yourself. A terminal takes a note of more than one line only at a
-prompt that takes pasted text whole, such as an agent's; elsewhere its first
-send it yourself. A terminal takes a note of more than one line only at a
-prompt that takes pasted text whole, such as an agent's; elsewhere its first
-line would run at once, so the pane refuses it and says why (as it does while
-it doesn't yet know how the program takes pasted text). To add a screenshot
-or other image to a note, paste it or
-drop its file on the note's text (up to 10 at a time; on Linux, drop files
-rather than pasting copied ones): it stands in the text as **[Image #1]**
-where the caret was at once, with a thumbnail under the text once it is
-kept beside the notes, and if it can't be kept its name goes again and the
-pad says why. Deleting that name from the text takes the image out. A note
-dragged into a terminal or onto an agent carries each image as its file's
-path, where the image stands; dragged into a Document's conversation that
-takes images, they are attached to the message in the same order when all of
-them fit (4 a message), and otherwise their paths are pasted as in a
-terminal. When notes can't
-be saved, the pad says **Not saved** and why under the list until a save works.
+send it yourself. A terminal accepts a multiline note only when the program
+at the prompt takes pasted text as a whole. Otherwise the first line could
+run immediately, so the pane refuses the note and explains why.
+
+To add a screenshot or other image, paste it or drop its file on the note’s
+text. You can add up to 10 images at once. On Linux, drop files instead of
+pasting copied files. A marker such as **[Image #1]** appears at the caret.
+When the app saves the image, a thumbnail appears below the text. If the
+save fails, the marker disappears and the pad explains why. Delete the
+marker to remove the image from the note.
+
+In an ordinary shell or with an unsandboxed agent on this computer, each
+image in a dropped note becomes a quoted file path. If the agent is
+sandboxed, runs elsewhere, or its mode or location is unknown, the terminal
+or Agents list refuses the whole note. Paste or drop the images directly
+into the agent’s terminal instead. For a tmux session you attach to in a
+profile, the app needs a recent agent list to check where image paths can
+be used. If that list is unavailable, try again after the profile reconnects.
+
+A Document conversation that accepts images attaches them in order if
+they all fit (up to four per message). Otherwise the draft includes their
+file paths.
+
+If a note fails to save, the pad shows **Not saved** and the reason under
+the list until a save succeeds.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added
 when that name is taken) before this copy saves.
@@ -814,7 +821,9 @@ Unnamed sidebar rows show a link icon and the first and last four characters
 of the ID. Double-click a connected profile or a pending request you sent
 to rename it right in the sidebar. You can also right-click the row or click
 **⋯** and choose **Rename…**. Press Enter to save or Escape to cancel.
-If saving fails, the field keeps your text and shows the reason and **Try again**.
+If saving fails, the field keeps your text and shows the reason. Choose
+**Try again** to retry the save. If the name changed elsewhere, press
+Escape and reopen **Rename…** to edit the current name instead.
 The same menu lets you copy the full connection ID. For a connected profile,
 **Disconnect…** opens a confirmation in the pane.
 

@@ -392,6 +392,24 @@ impl gpui::EventEmitter<Connected> for LiveTerminal {}
 impl gpui::EventEmitter<crate::view::Focus> for LiveTerminal {}
 
 impl LiveTerminal {
+    // The view's file route reads this terminal, so don't hold a mutable
+    // terminal borrow while asking the view to place the note.
+    pub(super) fn drop_note(
+        owner: &Entity<Self>,
+        drag: &NoteDrag,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let terminal = owner.read(cx);
+        if terminal.takes_paste()
+            && let (Some(view), Some(note)) = (terminal.view.clone(), drag.ready())
+        {
+            view.update(cx, |view, cx| {
+                view.place_at_pointer(note.message(), note.has_images(), window, cx)
+            });
+        }
+    }
+
     /// Whether a note let go on it is pasted: it is connected and typed
     /// into, not a run's view nor a terminal shared to watch only.
     fn takes_paste(&self) -> bool {
@@ -883,11 +901,7 @@ impl LiveTerminal {
                 if !remote && roster.absent(&name) {
                     return Route::Local;
                 }
-                if roster.registered(&name) != Some(true)
-                    || roster
-                        .observed_at()
-                        .is_none_or(|at| at.elapsed() >= super::agent_status::TOLERANCE)
-                {
+                if !roster.freshly_registered(&name) {
                     return Route::Unavailable;
                 }
                 let machine = roster.machine(&name);
@@ -1333,14 +1347,14 @@ impl Render for LiveTerminal {
                                 .over_input(cx.entity_id(), over, at, cx);
                         },
                     ))
-                    .on_drop(cx.listener(|terminal, drag: &NoteDrag, window, cx| {
-                        if !terminal.takes_paste() {
-                            return;
+                    .on_drop({
+                        let owner = cx.weak_entity();
+                        move |drag: &NoteDrag, window, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                Self::drop_note(&owner, drag, window, cx);
+                            }
                         }
-                        if let (Some(view), Some(text)) = (terminal.view.clone(), drag.text()) {
-                            view.update(cx, |view, cx| view.place_at_pointer(text, window, cx));
-                        }
-                    }))
+                    })
                     .children(
                         (!self.connecting || self.error.is_some())
                             .then(|| self.view.clone())

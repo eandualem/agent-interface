@@ -450,6 +450,14 @@ impl LiveAgents {
         Some(current.statuses.contains_key(name))
     }
 
+    /// Local file paths and uploads both need a recent, successful roster read.
+    pub fn freshly_registered(&self, name: &str) -> bool {
+        self.registered(name) == Some(true)
+            && self
+                .observed_at()
+                .is_some_and(|at| at.elapsed() < TOLERANCE)
+    }
+
     /// The registered agents' names, sorted; none until a roster read
     /// without an error.
     pub fn names(&self) -> Option<Rc<[String]>> {
