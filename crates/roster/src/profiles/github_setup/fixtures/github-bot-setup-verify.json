@@ -1,0 +1,9 @@
+{
+  "agent": "builder",
+  "repositories": [
+    "example-org/project",
+    "example-org/private",
+    "example-org/archive",
+    "example-org/tools"
+  ]
+}

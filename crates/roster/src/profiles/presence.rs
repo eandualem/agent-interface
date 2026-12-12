@@ -20,7 +20,8 @@ const READ_WAIT: Duration = Duration::from_secs(2);
 pub enum PresenceState {
     /// At the desk, in Agent Interface.
     Active,
-    /// Away from the app, reachable through Telegram or another channel.
+    /// Away from the app: supervisors may send a decision that needs the
+    /// person through configured channels.
     Reachable,
     /// Unavailable: do not disturb.
     Dnd,

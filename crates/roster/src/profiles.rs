@@ -13,6 +13,7 @@ pub mod agent_browser;
 pub mod browsers;
 pub mod files;
 pub mod github_identity;
+pub mod github_setup;
 pub mod operations;
 
 use serde::Deserialize;

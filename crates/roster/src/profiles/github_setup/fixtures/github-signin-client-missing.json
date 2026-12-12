@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "unavailable",
+    "message": "Signing in with GitHub needs the client ID of Backbone's own GitHub OAuth App: set github.oauth_client_id.",
+    "setting": "github.oauth_client_id"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "019a8880000070008000000000000002",
+  "state": "expired",
+  "source": "create",
+  "problem": {
+    "code": "browser_expired",
+    "message": "The browser step expired. Start setup again on the home machine."
+  }
+}

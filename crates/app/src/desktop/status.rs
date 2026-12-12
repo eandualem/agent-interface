@@ -46,7 +46,7 @@ fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
         PresenceState::Active => ("Active", "At the desk, in Agent Interface"),
         PresenceState::Reachable => (
             "Reachable",
-            "Away from the app, reachable through Telegram or another channel",
+            "Supervisors can contact you through configured channels when a decision needs your attention",
         ),
         PresenceState::Dnd => ("Quiet", "Unavailable: hold alerts and messages"),
     }

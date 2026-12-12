@@ -1,8 +1,9 @@
 //! Work an agent runs in the background on the Rust service, such as a
 //! review, a build or a test. `GET /api/runs` lists only the active runs,
 //! queued or running; a run leaves the list when it ends. `GET
-//! /api/runs/{run_id}` reads one run, ended or not. Nothing here starts,
-//! cancels or retries a run.
+//! /api/runs/{run_id}` reads one run, ended or not. `POST
+//! /api/agents/{name}/runs/{run_id}/stop` asks for one to stop; nothing here
+//! starts or retries a run.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -76,6 +77,58 @@ pub struct Run {
     /// Who reviews, for a review.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub review: Option<Review>,
+    /// Who first asked for it to stop.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub stop_requested_by: Option<Requester>,
+    /// When it was first asked to stop, in RFC 3339.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub stop_requested_at: Option<String>,
+    /// When the stop was confirmed: a queued run withdrawn, or its wrapper
+    /// stopped it. An ended run without it ended on its own, even when a
+    /// stop had been asked for.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub stop_confirmed_at: Option<String>,
+}
+
+/// Who asked for a run to stop, as the service wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Requester {
+    /// The owner, an agent, Agent Backbone itself, or one this version
+    /// doesn't know.
+    #[serde(default, deserialize_with = "requester_kind")]
+    pub kind: RequesterKind,
+    /// Its name, as shown.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub name: Option<String>,
+}
+
+/// What kind of requester asked for a stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequesterKind {
+    /// The profile's owner.
+    Owner,
+    /// An agent, named.
+    Agent,
+    /// Agent Backbone itself.
+    System,
+    /// A kind this version doesn't know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+fn requester_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RequesterKind, D::Error> {
+    Ok(crate::lenient(d)?.unwrap_or_default())
+}
+
+/// What became of asking a run to stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Asked, or withdrawn at once while queued: the run as it is now.
+    Accepted(Run),
+    /// It had already ended: the run as it ended.
+    Ended(Run),
 }
 
 impl Run {
@@ -612,6 +665,63 @@ impl Connection {
             return Err(Error::Invalid);
         }
         Ok(run)
+    }
+
+    /// Ask the run `run_id` of the agent `name` to stop, only while
+    /// `registration` is still that agent's. Asking again keeps the first
+    /// requester and time. Runs on an I/O worker.
+    pub fn stop_run(
+        &self,
+        name: &str,
+        registration: &str,
+        run_id: &str,
+    ) -> Result<Stopped, super::access::Failure> {
+        if !crate::valid_agent(name)
+            || !super::runtime_context::valid_registration(registration)
+            || run_id.len() != 32
+            || !is_uuid(run_id)
+        {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!(
+            "/api/agents/{}/runs/{run_id}/stop?expected_registration_id={registration}",
+            crate::views::encode(name)
+        );
+        let response = self.write("POST", &path, Some(b"{}".to_vec()), None)?;
+        let decode = |body: &[u8]| -> Result<Run, Error> {
+            let run: Run = std::str::from_utf8(body)
+                .ok()
+                .filter(|_| within_depth(body))
+                .and_then(object)
+                .ok_or(Error::Invalid)?;
+            if run.run_id == run_id {
+                Ok(run)
+            } else {
+                Err(Error::Invalid)
+            }
+        };
+        if response.status == 409 {
+            #[derive(Deserialize)]
+            struct Body<'a> {
+                #[serde(borrow)]
+                detail: Detail<'a>,
+            }
+            #[derive(Deserialize)]
+            struct Detail<'a> {
+                #[serde(default)]
+                reason: Option<String>,
+                #[serde(borrow, default)]
+                current: Option<&'a RawValue>,
+            }
+            if let Ok(Body { detail }) = serde_json::from_slice::<Body>(&response.body)
+                && detail.reason.as_deref() == Some("run_ended")
+                && let Some(current) = detail.current
+            {
+                return Ok(Stopped::Ended(decode(current.get().as_bytes())?));
+            }
+        }
+        super::access::refusal(&response)?;
+        Ok(Stopped::Accepted(decode(&response.body)?))
     }
 }
 

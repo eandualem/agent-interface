@@ -1,0 +1,10 @@
+{
+  "default_mode": "bot",
+  "default_choice": "auto",
+  "personal_token_stored": true,
+  "app_ready": true,
+  "app_state": "connected",
+  "bot_login": "example-helper[bot]",
+  "can_change_default": true,
+  "set_default": "PUT /api/github/identity"
+}

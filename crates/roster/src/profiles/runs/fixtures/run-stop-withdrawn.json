@@ -1,0 +1,21 @@
+{
+  "run_id": "0193a1b2c3d47e5f8a9b0c1d2e3f4a62",
+  "agent_id": "1234567890abcdef1234567890abcdef",
+  "agent": "worker",
+  "kind": "build",
+  "label": "cargo build --workspace",
+  "state": "cancelled",
+  "waiting_on": null,
+  "queued_at": "2026-11-10T10:13:05Z",
+  "started_at": null,
+  "finished_at": "2026-11-10T10:16:00Z",
+  "exit_code": null,
+  "session": null,
+  "progress": null,
+  "review": null,
+  "stop_requested_by": {
+    "kind": "owner"
+  },
+  "stop_requested_at": "2026-11-10T10:16:00Z",
+  "stop_confirmed_at": "2026-11-10T10:16:00Z"
+}

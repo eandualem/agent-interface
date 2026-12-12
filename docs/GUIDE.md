@@ -256,8 +256,9 @@ when that name is taken) before this copy saves.
 Escape closes the pad; a search with text in it is cleared first.
 
 In a workspace with a profile, the status row also starts with your presence: **Active** (green dot) when you are at the desk, **Reachable** (amber
-dot) when you are away from the app but reachable through Telegram or another
-channel, or **Quiet** (moon) when you are unavailable. Click it to
+dot) when you are away from the app and supervisors can contact you through
+configured channels, such as Telegram, when a decision needs your attention, or
+**Quiet** (moon) when you are unavailable and nothing is forwarded. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one
 profile and Quiet in another, and the row follows a change made
 elsewhere, such as with `backbone presence`. The app never guesses your
@@ -311,7 +312,9 @@ GitHub's API: your token's own scope is the only limit there, and a
 fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
 token is stored. The row says which one agents act as now and whether that
-credential is missing. Only the profile's owner can change it. When a
+credential is missing. It also says what GitHub last said of the App:
+connected (with its bot account), suspended, uninstalled, refused, or that
+its state couldn't be told, and why. Only the profile's owner can change it. When a
 credential an agent needs is missing or GitHub refused it, the **Secrets** list
 shows why under that secret.
 
@@ -467,7 +470,11 @@ has them. A run
 that Agent Backbone keeps a view of shows **View** when the agent runs on this
 machine. It opens the run's output read-only in a pane beside the card. A view
 lasts about 30 minutes after the run's output ends; then the pane says it has
-ended and does not reconnect. A rotating
+ended and does not reconnect. A queued or running run shows **Stop**; choose
+**Stop run** to confirm, or **Keep** (or Escape) to leave it. A queued run is
+withdrawn at once; a running one shows "stopping" until it ends. The row says
+who asked, and says "stopped by" only once Agent Backbone confirmed the stop: a
+run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent

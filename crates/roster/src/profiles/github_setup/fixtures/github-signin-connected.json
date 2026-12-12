@@ -1,0 +1,17 @@
+{
+  "id": "019a8880000070008000000000000001",
+  "state": "connected",
+  "user_code": "ABCD-EFGH",
+  "verification_uri": "https://github.com/login/device",
+  "expires_at": "2026-11-17T06:15:00Z",
+  "interval_seconds": 5,
+  "requested_scopes": ["repo", "read:org", "workflow", "read:project"],
+  "account": {
+    "login": "example-user",
+    "scopes": ["repo", "read:org", "workflow", "read:project"]
+  },
+  "activation": "in_use",
+  "repository_access": [
+    {"repository": "example-org/project", "state": "readable"}
+  ]
+}

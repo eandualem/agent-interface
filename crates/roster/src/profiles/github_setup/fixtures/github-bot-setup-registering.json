@@ -1,0 +1,18 @@
+{
+  "id": "019a8880000070008000000000000002",
+  "state": "registering",
+  "source": "create",
+  "target_account": "example-org",
+  "action_url": "http://127.0.0.1:49152/github/start",
+  "expires_at": "2026-11-17T06:15:00Z",
+  "permissions": [
+    { "name": "metadata", "why": "GitHub includes read access to repository metadata automatically.", "automatic": true, "requested_level": "read" },
+    { "name": "contents", "requested_level": "write", "why": "Read, clone and push code." },
+    { "name": "issues", "requested_level": "write", "why": "Open, comment on and update issues." },
+    { "name": "pull_requests", "requested_level": "write", "why": "Open, review and update pull requests." },
+    { "name": "checks", "requested_level": "read", "why": "Read check results." },
+    { "name": "statuses", "requested_level": "read", "why": "Read commit statuses." },
+    { "name": "actions", "why": "Actions write allows running workflows and destructive operations such as deleting runs, logs and artifacts.", "optional": true },
+    { "name": "workflows", "why": "Workflows write allows changing workflow files.", "optional": true }
+  ]
+}

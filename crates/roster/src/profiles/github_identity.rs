@@ -2,7 +2,8 @@
 //! `GET` and `PUT /api/github/identity` for the profile's default, an
 //! agent's `github` field in `GET /api/agents`, `PUT` and
 //! `DELETE /api/agents/{name}/github-identity` for one agent set apart from
-//! the default, and `github.identity.changed` on the push stream.
+//! the default, and `github.identity.changed` and `github.bot_setup.changed`
+//! on the push stream.
 //!
 //! In bot mode an agent acts as the profile's GitHub App, whose tokens GitHub
 //! narrows to the agent's repositories. In personal mode it acts as the
@@ -75,8 +76,40 @@ pub struct Identity {
     /// Whether the profile's GitHub App is set up and GitHub has not refused
     /// it.
     pub app_ready: bool,
+    /// What GitHub last said of the App as a whole; none from a service
+    /// before it was reported.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub app_state: Option<AppState>,
+    /// The App's bot account, as GitHub verified it.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub bot_login: Option<String>,
+    /// Why the App can't be used, or its state can't be told.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub problem: Option<super::github_setup::Problem>,
     /// Whether the caller may change the default: the owner alone.
     pub can_change_default: bool,
+}
+
+/// What GitHub last said of the profile's App as a whole. Each of its
+/// installations has its own state, and all of them suspended doesn't make
+/// the App suspended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppState {
+    /// No App is configured.
+    None,
+    /// Verified with GitHub.
+    Connected,
+    /// GitHub refused its credential.
+    Refused,
+    /// GitHub confirmed it was uninstalled.
+    Uninstalled,
+    /// GitHub confirmed it was suspended.
+    Suspended,
+    /// What GitHub said wasn't conclusive, or a state this version doesn't
+    /// know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Who one agent acts as on GitHub. Backbone leaves it out while the
@@ -99,6 +132,8 @@ pub enum Changed {
     Profile,
     /// This agent's own mode was set or cleared.
     Agent(String),
+    /// The GitHub App setup attempt changed: read it again.
+    Setup,
 }
 
 impl Connection {
@@ -147,7 +182,7 @@ impl Connection {
         changed: &mut dyn FnMut(Changed),
     ) -> Result<(), Error> {
         self.watch_frames(
-            "/api/stream?kinds=github.identity.changed,resync",
+            "/api/stream?kinds=github.identity.changed,github.bot_setup.changed,resync",
             cancel,
             &mut |kind, data| {
                 if let Some(change) = change(kind, data) {
@@ -172,6 +207,7 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Changed> {
             Ok(Frame { agent: None }) => Changed::Profile,
             Err(_) => Changed::Read,
         },
+        b"github.bot_setup.changed" => Changed::Setup,
         _ => return None,
     })
 }

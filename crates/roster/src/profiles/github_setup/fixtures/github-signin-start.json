@@ -1,0 +1,4 @@
+{
+  "replace": false,
+  "check_repositories": ["example-org/project"]
+}
