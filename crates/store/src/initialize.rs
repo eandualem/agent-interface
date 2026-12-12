@@ -47,6 +47,7 @@ impl Store {
             workspaces: vec![],
             selected: String::new(),
             show_agents: true,
+            show_connections: true,
         };
         model.add_workspace("Workspace 1".into());
         let raw = serde_json::json!({

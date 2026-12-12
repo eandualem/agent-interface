@@ -163,6 +163,7 @@ impl Layout {
             selected: space.id.clone(),
             workspaces: vec![space],
             show_agents: false,
+            show_connections: true,
         }
     }
 

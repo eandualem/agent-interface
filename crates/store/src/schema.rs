@@ -330,6 +330,11 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
         Some(Value::Bool(value)) => *value,
         _ => return Err("layout.show_agents: expected a boolean".into()),
     };
+    let show_connections = match root.get("show_connections") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("layout.show_connections: expected a boolean".into()),
+    };
     let mut ids = HashSet::new();
     let mut workspaces = Vec::new();
     for (i, space) in spaces.iter().enumerate() {
@@ -453,6 +458,7 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
         workspaces,
         selected,
         show_agents,
+        show_connections,
     };
     // The legacy flag seeds only the selected tab, never every tab in the window.
     model.set_focus_mode(focus);
