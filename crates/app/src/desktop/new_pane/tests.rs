@@ -3,6 +3,21 @@
 use super::*;
 
 #[test]
+fn terminal_row_names_the_folder_under_home_and_its_branch() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("ws/app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let shown = |dir: &std::path::Path| folder_line(dir.to_str().unwrap(), Some(home.path()));
+    assert_eq!(shown(&repo.join("src")), "~/ws/app/src · main");
+    assert_eq!(shown(home.path()), "~");
+    // A detached head names no branch.
+    std::fs::write(repo.join(".git/HEAD"), "0123abcd\n").unwrap();
+    assert_eq!(shown(&repo), "~/ws/app");
+}
+
+#[test]
 fn same_name_replacement_cannot_inherit_displayed_agent_selection() {
     let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
     let origin = Origin::Bound(connection);

@@ -943,11 +943,11 @@ impl Render for Browser {
         for pane in shown {
             pane.update(cx, |_, cx| cx.notify());
         }
-        let empty: Vec<String> = drawn
+        let empty: Vec<(String, Option<String>)> = drawn
             .iter()
             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
             .filter(|leaf| !self.browser_panes.contains_key(&leaf.id))
-            .map(|leaf| leaf.id.clone())
+            .map(|leaf| (leaf.id.clone(), leaf.cwd.clone()))
             .collect();
         let placement = self.selected_navigation_origin().zip(
             self.layout
@@ -956,9 +956,9 @@ impl Render for Browser {
                 .map(|tab| tab.id.clone()),
         );
         self.new_panes.retain(|id, (chooser, _)| {
-            empty.contains(id) && chooser.read(cx).placement == placement
+            empty.iter().any(|(empty, _)| empty == id) && chooser.read(cx).placement == placement
         });
-        for id in empty {
+        for (id, cwd) in empty {
             if !self.new_panes.contains_key(&id) {
                 let Ok(connection) = self.pane_connection(&id) else {
                     continue;
@@ -987,6 +987,10 @@ impl Render for Browser {
                         None => new_pane::NewPane::new(pane, socket, window, cx),
                     };
                     chooser.placement = placement.clone();
+                    chooser
+                        .set_folder(cwd.as_deref().map(|cwd| {
+                            new_pane::folder_line(cwd, std::env::home_dir().as_deref())
+                        }));
                     chooser
                 });
                 let events =

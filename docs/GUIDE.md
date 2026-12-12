@@ -490,16 +490,16 @@ Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
 selection stays where it was.
-The finder, in a new tab or pane and in any empty pane, is one prompt over one
-list on a card. Enter alone opens a terminal, the first row.
+The finder, in a new tab or pane and in any empty pane, is the pane itself:
+a prompt at its top left over one listing. Enter alone opens a terminal, the
+first row, which shows the folder it starts in and that folder's branch.
 Type to search everything the pane can open at once: a view, an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five rows of a kind (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
-the prompt; with nothing typed it drops a new tab or pane, as the card's last
-key says. The end of the prompt says what Enter will do. Nothing is created
+the prompt; with nothing typed it drops a new tab or pane. Nothing is created
 until you choose. New tabs
 use the launch directory, or your home folder when the app was opened from the
 Dock or Finder; splits inherit the ordinary shell’s remembered directory.
@@ -589,17 +589,18 @@ without optional agent metadata. In a profile's workspace it leaves out run view
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
-In a profile's workspace the empty pane starts with what you check every day:
-**Open terminal**, then the five workspace views under **WORKSPACE**, then
-**AGENTS**, then **Configure & monitor**, one row holding the ten configuration
-and monitoring views. While the prompt is empty, the number keys 1 to 9 choose
-the numbered rows. **AGENTS** lists every agent that needs you or is working,
-then three of the others: first one whose swarm member needs you or works,
-or that runs a review, then those you went to last, from an empty pane or the
-panel; its
-heading counts them all, and typing a name finds the rest. The app keeps the
+In a profile's workspace the empty pane lists **terminal** under **OPEN**,
+**documents** and **sheets** under **VIEWS** (each with how many there are
+and the latest title), then **AGENTS**, each with its state in words and the
+direction it is on now. While the prompt is empty, the number keys 1 to 9
+choose the numbered rows. **AGENTS** lists every agent that needs you or is
+working, then three of the others: first one whose swarm member needs you or
+works, or that runs a review, then those you went to last, from an empty pane
+or the panel; typing a name finds the rest. The other views (Policies, Skills,
+Tags, Access, Settings, Interactions, Activity, Usage, Team, Agent, and
+**Configure & monitor**, which holds them) are found by typing their name. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
-never leaves your machine. Press Tab on **Configure & monitor** to search inside it: the prompt
+never leaves your machine. Press Tab on a found **Configure & monitor** to search inside it: the prompt
 shows the group as a chip, the list shows its views under **CONFIGURATION**
 and **MONITORING**, and text filters those alone, with a last row that
 searches everything for the same text. Escape, or Backspace in an empty
@@ -1456,7 +1457,7 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 
 ## Plans
 
-**Plans**, under **WORKSPACE** in an empty pane, shows the plans agents publish to Agent Backbone, one
+**Plans**, in the status row (or typed in an empty pane), shows the plans agents publish to Agent Backbone, one
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
@@ -1535,7 +1536,7 @@ inspect the results and send feedback. Documents hold the longer explanation,
 Plans record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
-Choose **Sheets** under **WORKSPACE** in an empty pane, then a workbook, then a tab. The workspace's
+Choose **sheets** under **VIEWS** in an empty pane, then a workbook, then a tab. The workspace's
 profile must be one that Agent Backbone serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
 workbooks show as cards with their tabs and first rows; the rest are in one

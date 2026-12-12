@@ -68,6 +68,8 @@ impl Scope {
 
 /// The row that opens a terminal, and the one holding the other views.
 pub(super) const TERMINAL: &str = "Open terminal";
+/// The terminal's name in the listing.
+pub(super) const TERMINAL_NAME: &str = "terminal";
 pub(super) const TERMINAL_DESCRIPTION: &str = "a shell in this tab's folder";
 pub(super) const MORE: &str = "Configure & monitor";
 pub(super) const MORE_DESCRIPTION: &str =
@@ -1150,4 +1152,59 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
         }
     }
+}
+
+/// Each agent's direction now, by agent name: its first active direction,
+/// else its first open one.
+pub(super) fn directions_now(
+    fleet: &agent_interface_roster::views::agent_plans::Fleet,
+) -> std::collections::HashMap<String, String> {
+    use agent_interface_roster::views::agent_plans::NodeState;
+    fleet
+        .plans
+        .iter()
+        .filter_map(|plan| {
+            let now = plan
+                .directions
+                .iter()
+                .find(|direction| direction.state == NodeState::Active)
+                .or_else(|| plan.directions.first())?;
+            Some((plan.name().to_owned(), now.title.clone()))
+        })
+        .collect()
+}
+
+/// A folder as the terminal's row shows it: under the home folder with
+/// `~`, and with the branch checked out there when it is in a repository.
+pub(in super::super) fn folder_line(folder: &str, home: Option<&std::path::Path>) -> String {
+    let path = std::path::Path::new(folder);
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.to_owned(),
+    };
+    match branch(path) {
+        Some(branch) => format!("{shown} · {branch}"),
+        None => shown,
+    }
+}
+
+/// The branch checked out in the repository holding `folder`, read from
+/// its `HEAD`; none when detached or not in one.
+fn branch(folder: &std::path::Path) -> Option<String> {
+    let git = folder
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.exists())?;
+    // A linked worktree's `.git` is a file naming its own git folder.
+    let dir = if git.is_file() {
+        let named = std::fs::read_to_string(&git).ok()?;
+        std::path::PathBuf::from(named.strip_prefix("gitdir:")?.trim())
+    } else {
+        git
+    };
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::to_owned)
 }

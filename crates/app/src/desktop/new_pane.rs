@@ -36,6 +36,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub(super) use catalog::folder_line;
 use catalog::*;
 
 /// What the person chose.
@@ -102,18 +103,6 @@ impl Purpose {
             Self::FirstTab(_) | Self::Pane => None,
         }
     }
-
-    fn caption(&self) -> &'static str {
-        match self {
-            Self::FirstTab(_) => {
-                "Press ↵ straight away for a terminal. Nothing is created until you choose."
-            }
-            Self::NewTab => {
-                "The tab is created when you choose. Esc leaves your tabs as they were."
-            }
-            Self::NewPane | Self::Pane => "Nothing is created until you choose.",
-        }
-    }
 }
 
 pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
@@ -176,8 +165,14 @@ pub(super) struct NewPane {
     session_source: Option<Sessions>,
     team_source: Option<Source>,
     documents_source: Option<Source>,
+    /// Each agent's direction now, by agent name, once the plans are read.
+    directions: std::collections::HashMap<String, String>,
+    /// Where Open terminal starts, with its branch, as the terminal's row says.
+    folder: Option<String>,
     /// Reads the sheets while the chooser shows.
     _sheets: Option<Task<()>>,
+    /// Reads the plans once each time the chooser shows.
+    _plans: Option<Task<()>>,
     _updates: Task<()>,
     _input: Subscription,
 }
@@ -318,12 +313,43 @@ impl NewPane {
             session_source,
             team_source,
             documents_source,
+            directions: Default::default(),
+            folder: None,
             _sheets: None,
+            _plans: None,
             _updates: updates,
             _input: input,
         };
         chooser.watch_sheets(cx);
+        chooser.read_plans(cx);
         chooser
+    }
+
+    /// Read each agent's direction now, for the agents' rows.
+    fn read_plans(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.origin.connection().cloned() else {
+            return;
+        };
+        self._plans = Some(cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(
+                    async move { agent_interface_roster::views::content::agent_plans(&connection) },
+                )
+                .await;
+            let Ok(fleet) = read else { return };
+            let _ = this.update(cx, |chooser, cx| {
+                let directions = directions_now(&fleet);
+                if chooser.visible && keep(&mut chooser.directions, directions) {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Where Open terminal starts, shown on the terminal's row.
+    pub fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
     }
 
     /// Read the profile's sheets now and every [`SHELF_EVERY`] after, until
@@ -405,8 +431,11 @@ impl NewPane {
         self.documents_loading = self.documents_source.is_some();
         self.sheets_loading = self.origin.has_provider();
         self._sheets = None;
+        self._plans = None;
+        self.directions.clear();
         if visible {
             self.watch_sheets(cx);
+            self.read_plans(cx);
         }
         // Hidden, it is not drawn; shown again, it draws afresh.
         if visible {
@@ -611,11 +640,11 @@ impl NewPane {
         }
     }
 
-    /// Without text: a terminal first, so Enter alone opens one; then what
-    /// is checked every day, the agents that need you or work, and the rest
-    /// behind one row. Without a profile, the tmux sessions.
+    /// Without text: a terminal first, so Enter alone opens one; then
+    /// documents and sheets, then the agents that need you or work. Without
+    /// a profile, the tmux sessions.
     fn first_rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::Terminal];
+        let mut rows = vec![Row::Heading("OPEN", String::new()), Row::Terminal];
         if !self.origin.has_provider() {
             let sessions = self.other_sessions();
             if !sessions.is_empty() {
@@ -624,20 +653,21 @@ impl NewPane {
             }
             return rows;
         }
-        rows.push(Row::Heading("WORKSPACE", "what you check every day".into()));
-        rows.extend((0..SECTIONS.len()).map(Row::Section));
+        rows.push(Row::Heading("VIEWS", String::new()));
+        rows.extend(
+            [Section::Documents, Section::Sheets]
+                .map(|section| Row::Section(section_index(section))),
+        );
         let recent = self
             .origin
             .connection()
             .map(|connection| super::recent_agents::of(&connection.identity().profile_id))
             .unwrap_or_default();
-        let (agents, note) = first_agents(self.agent_groups(), &recent);
+        let (agents, _) = first_agents(self.agent_groups(), &recent);
         if !agents.is_empty() {
-            rows.push(Row::Heading("AGENTS", note));
+            rows.push(Row::Heading("AGENTS", String::new()));
             rows.extend(agents);
         }
-        rows.push(Row::Heading("MORE", String::new()));
-        rows.push(Row::More);
         rows
     }
 
@@ -772,11 +802,10 @@ impl NewPane {
         !matches!(row, Row::Heading(..) | Row::Tree(_, false, _))
     }
 
-    /// Whether number keys reach the row: top-level rows after the terminal,
-    /// which Enter alone opens.
+    /// Whether number keys reach the row: top-level rows, the terminal first.
     fn numbered(row: &Row) -> bool {
         Self::selectable(row)
-            && !matches!(row, Row::Terminal | Row::Everything)
+            && !matches!(row, Row::Everything)
             && !matches!(row, Row::Tree(row, ..) if row.depth() > 0)
     }
 
@@ -791,37 +820,6 @@ impl NewPane {
                 _ => None,
             },
             _ => None,
-        }
-    }
-
-    /// What Enter does on this row, as the prompt says at its end.
-    fn enter_label(&self, row: &Row) -> SharedString {
-        match row {
-            Row::Heading(..) => "".into(),
-            Row::Terminal => "open terminal".into(),
-            Row::More => "look inside".into(),
-            Row::Everything => "search everything".into(),
-            Row::Tree(row, ..) => match row.as_ref() {
-                agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
-                    if self.remote(name).is_some() {
-                        "open remote terminal".into()
-                    } else {
-                        format!("attach {name}").into()
-                    }
-                }
-                agent_groups::Row::Browser { .. } => "open its browser".into(),
-                agent_groups::Row::Swarm { .. } => "open all as a tab".into(),
-                agent_groups::Row::Review { .. } => "watch it here".into(),
-            },
-            Row::Connection(_) => "open Connections".into(),
-            Row::Session(name) => format!("attach {name}").into(),
-            Row::View(index) if VIEWS[*index].asks() => "choose an agent".into(),
-            Row::View(index) => VIEWS[*index].label.into(),
-            Row::Section(index) => SECTIONS[*index].label.into(),
-            Row::Pick(_) => "open its card".into(),
-            Row::Item(item) if item.shelf == Scope::Sheets => "open sheet".into(),
-            Row::Item(_) => "open document".into(),
-            Row::Whole(_) => "open the list".into(),
         }
     }
 
