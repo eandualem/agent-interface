@@ -129,6 +129,8 @@ pub(super) struct Interactions {
     scroll: ScrollHandle,
     reveal: bool,
     width: Rc<Cell<f32>>,
+    /// The width the ledger's rows were last drawn at.
+    rows: super::listing::Width,
     custom: bool,
     custom_start: Entity<NameField>,
     custom_end: Entity<NameField>,
@@ -304,6 +306,7 @@ impl Interactions {
             scroll: ScrollHandle::new(),
             reveal: false,
             width: Rc::new(Cell::new(0.)),
+            rows: super::listing::Width::default(),
             custom: false,
             custom_start,
             custom_end,

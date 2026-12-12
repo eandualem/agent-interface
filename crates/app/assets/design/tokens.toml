@@ -312,6 +312,7 @@ quick_split = 640.0         # under this width a quick view shows its list or wh
 quick_agents = 232.0        # Interactions' agents in a quick view; narrower once a message is open
 quick_agents_narrow = 208.0
 quick_messages = 352.0      # its messages beside the open message
+quick_reader = 360.0        # the least width of that open message; narrower, the agents step aside
 scene_mark = 152.0          # the app mark in the opening scene
 setup_column = 460.0        # the column every first-run screen sits in
 setup_stage = 576.0         # the first-run column’s vertical allowance
@@ -381,6 +382,8 @@ plan_title = 180.0          # the least width a plan title keeps beside its stat
 
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0
+interaction_rail_compact = 40.0   # the rail without its hour labels, beside compact rows
+interaction_compact = 600.0       # under this width the ledger's rows leave out the text and its tags
 interaction_gutter = 12.0
 interaction_gap_unit = 6.0
 interaction_gap_max = 160.0

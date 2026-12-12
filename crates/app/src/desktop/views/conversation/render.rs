@@ -1037,7 +1037,13 @@ impl Conversation {
                 },
             ))
             .on_drop(cx.listener(Self::drop_note))
-            .when(self.fills, |panel| panel.flex_1().pl(px(t.space.s8)))
+            .when(self.fills, |panel| {
+                panel
+                    .flex_1()
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(1.))
+                    .pl(px(t.space.s8))
+            })
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.

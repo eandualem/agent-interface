@@ -340,7 +340,8 @@ impl Browser {
 
     /// The groups as the row draws them in `room`, folding by themselves
     /// the Fleet, then Setup, then For you, for as long as the row does not
-    /// fit; a group unfolded last keeps its room longest.
+    /// fit; a group unfolded last keeps its room longest. Also says whether
+    /// the row fits once folded.
     fn drawn_groups(
         &self,
         chosen: &StatusRow,
@@ -349,7 +350,7 @@ impl Browser {
         room: Option<f32>,
         measure: &mut Measure,
         cx: &gpui::App,
-    ) -> Vec<Drawn> {
+    ) -> (Vec<Drawn>, bool) {
         let open = self.quick.open();
         let mut groups: Vec<Drawn> = Group::ALL
             .into_iter()
@@ -366,7 +367,7 @@ impl Browser {
             .filter(|drawn| !drawn.views.is_empty())
             .collect();
         let Some(room) = room else {
-            return groups;
+            return (groups, true);
         };
         let t = tokens();
         let grip = t.space.s14 + t.space.s2;
@@ -398,9 +399,16 @@ impl Browser {
             order.retain(|group| *group != peek);
             order.push(peek);
         }
+        let fits = |groups: &[Drawn], measure: &mut Measure| {
+            fixed
+                + groups
+                    .iter()
+                    .map(|drawn| width(drawn, measure))
+                    .sum::<f32>()
+                <= room
+        };
         for squeeze in order {
-            let total: f32 = groups.iter().map(|drawn| width(drawn, measure)).sum();
-            if fixed + total <= room {
+            if fits(&groups, measure) {
                 break;
             }
             if let Some(drawn) = groups
@@ -411,7 +419,8 @@ impl Browser {
                 drawn.squeezed = true;
             }
         }
-        groups
+        let fit = fits(&groups, measure);
+        (groups, fit)
     }
 
     /// A group's divider, its handle: a click folds or unfolds the group, a
@@ -716,7 +725,7 @@ impl Browser {
             // Notes are this computer's; the other views read the profile.
             let connected = self.quick_connection().is_some();
             let presence = self.status_bar_presence().filter(|_| chosen.presence);
-            let notes = chosen
+            let mut notes = chosen
                 .in_group(None)
                 .any(|(_, on)| on)
                 .then_some(Quick::Notes);
@@ -738,7 +747,13 @@ impl Browser {
                 fixed += measure.word(Quick::Notes.label(), 0, false);
             }
             let room = self.row_width.get().map(f32::from);
-            let groups = self.drawn_groups(&chosen, connected, fixed, room, &mut measure, cx);
+            let (groups, fits) =
+                self.drawn_groups(&chosen, connected, fixed, room, &mut measure, cx);
+            // Too narrow even folded: Notes leave the middle whole rather
+            // than be cut.
+            if !fits {
+                notes = None;
+            }
             squeezed = groups
                 .iter()
                 .filter(|drawn| drawn.squeezed)
