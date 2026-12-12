@@ -1,7 +1,8 @@
-//! Quick views: Decisions, Responses, Notes, Access, Usage, Activity and Team,
-//! opened from the status row and lifted over the panes, closed as easily. Each
-//! but Notes is the view a pane shows, kept while the workspace's profile
-//! stays, so it opens again where it was left; pop out moves it into a pane.
+//! Quick views: Decisions, Responses, Notes, Plans, Activity, Interactions,
+//! Usage, Team, Access, Skills and Policies, opened from the status row and
+//! lifted over the panes, closed as easily. Each but Notes is the view a pane
+//! shows, kept while the workspace's profile stays, so it opens again where it
+//! was left; pop out moves it into a pane.
 //! Notes is the window's notes pad, kept on this computer, so it opens with
 //! or without a profile.
 
@@ -40,22 +41,59 @@ pub(super) enum Quick {
     Decisions,
     Responses,
     Notes,
-    Access,
-    Usage,
+    Plans,
     Activity,
+    Interactions,
+    Usage,
     Team,
+    Access,
+    Skills,
+    Policies,
+}
+
+/// A group of quick views in the status row, folded at its divider.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Group {
+    ForYou,
+    Fleet,
+    Setup,
+}
+
+impl Group {
+    pub(super) const ALL: [Self; 3] = [Self::ForYou, Self::Fleet, Self::Setup];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::ForYou => "For you",
+            Self::Fleet => "Fleet",
+            Self::Setup => "Setup",
+        }
+    }
+
+    /// Its name in the settings file.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::ForYou => "for_you",
+            Self::Fleet => "fleet",
+            Self::Setup => "setup",
+        }
+    }
 }
 
 impl Quick {
     /// In the status row's first order.
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Decisions,
         Self::Responses,
         Self::Notes,
-        Self::Access,
-        Self::Usage,
+        Self::Plans,
         Self::Activity,
+        Self::Interactions,
+        Self::Usage,
         Self::Team,
+        Self::Access,
+        Self::Skills,
+        Self::Policies,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -63,10 +101,14 @@ impl Quick {
             Self::Decisions => "Decisions",
             Self::Responses => "Responses",
             Self::Notes => "Notes",
-            Self::Access => "Access",
-            Self::Usage => "Usage",
+            Self::Plans => "Plans",
             Self::Activity => "Activity",
+            Self::Interactions => "Interactions",
+            Self::Usage => "Usage",
             Self::Team => "Team",
+            Self::Access => "Access",
+            Self::Skills => "Skills",
+            Self::Policies => "Policies",
         }
     }
 
@@ -76,10 +118,14 @@ impl Quick {
             Self::Decisions => "decisions",
             Self::Responses => "responses",
             Self::Notes => "notes",
-            Self::Access => "access",
-            Self::Usage => "usage",
+            Self::Plans => "plans",
             Self::Activity => "activity",
+            Self::Interactions => "interactions",
+            Self::Usage => "usage",
             Self::Team => "team",
+            Self::Access => "access",
+            Self::Skills => "skills",
+            Self::Policies => "policies",
         }
     }
 
@@ -89,18 +135,36 @@ impl Quick {
             Self::Decisions => "What agents are waiting on you for",
             Self::Responses => "Answers to what you asked, and follow-ups",
             Self::Notes => "Notes kept on this computer, to drop on an agent",
-            Self::Access => "What each agent and browser may reach",
-            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Plans => "Each agent's direction, what it is on now and what follows",
             Self::Activity => "When agents worked and what was delivered",
+            Self::Interactions => "Messages with each agent and how they were delivered",
+            Self::Usage => "Tokens and cost by agent, model and CLI",
             Self::Team => "Start and stop agents",
+            Self::Access => "What each agent and browser may reach",
+            Self::Skills => "Every skill an agent can load, by where it lives",
+            Self::Policies => "Which policies reach whom, and what each says",
         }
     }
 
-    /// The Workspace section it shows, for the two that show one.
+    /// The row's group it sits in; Notes sits alone in the middle.
+    pub(super) fn group(self) -> Option<Group> {
+        match self {
+            Self::Decisions | Self::Responses => Some(Group::ForYou),
+            Self::Notes => None,
+            Self::Plans | Self::Activity | Self::Interactions | Self::Usage | Self::Team => {
+                Some(Group::Fleet)
+            }
+            Self::Access | Self::Skills | Self::Policies => Some(Group::Setup),
+        }
+    }
+
+    /// The Workspace section it shows, for those that show one.
     fn section(self) -> Option<views::Section> {
         match self {
             Self::Decisions => Some(views::Section::Waiting),
             Self::Responses => Some(views::Section::Responses),
+            Self::Plans => Some(views::Section::Plans),
+            Self::Interactions => Some(views::Section::Interactions),
             _ => None,
         }
     }
@@ -108,12 +172,16 @@ impl Quick {
     /// The view it shows, as a pane would; Notes is no pane's.
     fn view(self) -> Option<View> {
         Some(View::of(match self {
-            Self::Decisions | Self::Responses => ViewKind::Reports,
+            Self::Decisions | Self::Responses | Self::Plans | Self::Interactions => {
+                ViewKind::Reports
+            }
             Self::Notes => return None,
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
             Self::Activity => ViewKind::Activity,
             Self::Team => ViewKind::Team,
+            Self::Skills => ViewKind::Skills,
+            Self::Policies => ViewKind::Policies,
         }))
     }
 }

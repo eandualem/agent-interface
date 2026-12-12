@@ -1198,6 +1198,12 @@ impl Render for Browser {
                     {
                         return;
                     }
+                    // Escape leaves the status row's editor.
+                    if event.keystroke.key == "escape" && browser.editing_status_row() {
+                        browser.finish_status_row(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if let Some(drag) = &mut browser.pane_drag
                         && drag.dragging
                     {

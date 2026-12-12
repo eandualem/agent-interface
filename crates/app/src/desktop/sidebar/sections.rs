@@ -12,7 +12,9 @@ use super::{Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
 impl Browser {
     pub(super) fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::super::views::peer_rows;
-        let space = self.connections_workspace()?;
+        let space = self
+            .connections_workspace()
+            .filter(|_| self.shows_connections())?;
         let (t, c) = (tokens(), colors());
         let target = self.creation_target();
         let inbox = self.peer_inboxes.get(&space.id).map(|(_, e, _)| e.read(cx));

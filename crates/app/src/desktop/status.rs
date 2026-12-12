@@ -1,15 +1,22 @@
-//! The status row under the panes: the profile's presence, the agents
-//! switch and the quick views Settings chooses, and what its agents run in
-//! the background, or the mode you are in; the keys for the current mode and
-//! the saved state.
+//! The status row under the panes. At the left the profile's presence and
+//! the For you views, in the middle Notes, at the right the Fleet and Setup
+//! views and the control that edits the row in place. Each group folds to its
+//! name at its divider, by a click or a drag, and folds by itself when the row
+//! is too narrow for it. A mode (renaming, attaching) says what it is at the
+//! left and its keys in the middle; saving, its problems and other messages
+//! take the middle too.
 
 use agent_interface_roster::profiles::{AddError, presence::PresenceState};
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, Pixels, Rgba,
+    SharedString, Window, div, prelude::*, px,
+};
 
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
-    quick::Quick,
+    quick::{Group, Quick},
+    settings::{self, StatusRow},
     workspace_profiles::Route,
 };
 
@@ -21,6 +28,18 @@ pub(super) struct PresenceNotice {
     text: String,
 }
 
+/// A press on a group's divider: a click folds or unfolds the group; a drag
+/// toward the group folds it and away unfolds it.
+pub(super) struct GripPress {
+    group: Group,
+    from: Pixels,
+    /// Whether a drag has already decided, so the release does nothing more.
+    decided: bool,
+}
+
+/// How far a press on a divider travels before it is a drag.
+const GRIP_DRAG: f32 = 6.0;
+
 /// A presence's name, and what it tells Agent Backbone, as the picker says it.
 fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
     match state {
@@ -29,7 +48,7 @@ fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
             "Reachable",
             "Away from the app, reachable through Telegram or another channel",
         ),
-        PresenceState::Dnd => ("Do not disturb", "Unavailable: hold alerts and messages"),
+        PresenceState::Dnd => ("Quiet", "Unavailable: hold alerts and messages"),
     }
 }
 
@@ -50,91 +69,168 @@ fn presence_mark(state: PresenceState) -> AnyElement {
     .into_any_element()
 }
 
-/// A quick view in the status row: its name and what waits there, lifted
-/// while it is open.
-fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
+/// The frame of a word in the row: lifted while what it opens is open.
+fn word_frame(id: impl Into<SharedString>, open: bool) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
-    let count = (count > 0).then(|| {
-        ui::text(
-            div()
-                .font_family(t.font.mono.clone())
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(match kind {
-                    Quick::Decisions => c.attention_text,
-                    _ => c.muted,
-                }),
-            &t.text.key,
-        )
-        .child(count.to_string())
-    });
     div()
-        .id(SharedString::from(format!("quick-{}", kind.label())))
+        .id(id.into())
+        .h(px(t.size.status_row - t.space.s6))
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(t.space.s4))
+        .gap(px(t.space.s6))
         .px(px(t.space.s6))
         .rounded(px(t.radius.menu_item))
+        .whitespace_nowrap()
         .cursor_pointer()
         .when(open, |el| el.bg(c.accent_soft).text_color(c.accent_text))
         .when(!open, |el| {
             el.text_color(c.text_2)
                 .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
         })
+}
+
+/// A count beside a word, in the mono font.
+fn count_text(count: usize, color: Rgba) -> AnyElement {
+    let t = tokens();
+    ui::text(
+        div()
+            .font_family(t.font.mono.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color),
+        &t.text.key,
+    )
+    .child(count.to_string())
+    .into_any_element()
+}
+
+/// The colour a quick view's count is drawn in.
+fn count_color(kind: Quick) -> Rgba {
+    let c = colors();
+    match kind {
+        Quick::Decisions => c.attention_text,
+        _ => c.muted,
+    }
+}
+
+/// A quick view in the status row: its name and what waits there, lifted
+/// while it is open.
+fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
+    word_frame(format!("quick-{}", kind.id()), open)
         .child(kind.label())
-        .children(count)
+        .children((count > 0).then(|| count_text(count, count_color(kind))))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()
 }
 
-impl Browser {
-    /// The Agents switch: whether this window shows the agents section.
-    fn agents_switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (tokens(), colors());
-        let shown = self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.model().show_agents);
-        let knob = t.space.s10;
-        div()
-            .id("toggle-agents")
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s6))
-            .px(px(t.space.s6))
-            .rounded(px(t.radius.menu_item))
-            .text_color(c.text_2)
-            .cursor_pointer()
-            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
-            .child("Agents")
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .w(px(knob * 2.0 + t.space.s4))
-                    .h(px(knob + t.space.s4))
-                    .p(px(t.space.s2))
-                    .rounded_full()
-                    .when(shown, |el| el.justify_end().bg(c.accent))
-                    .when(!shown, |el| el.bg(c.line_strong))
-                    .child(div().size(px(knob)).rounded_full().bg(gpui::white())),
+/// The plain hairline between parts of the row.
+fn row_rule() -> AnyElement {
+    let t = tokens();
+    div()
+        .flex_shrink_0()
+        .mx(px(t.space.s6))
+        .w(px(t.size.hairline))
+        .h(px(t.space.s12))
+        .bg(ui::rule_strong())
+        .into_any_element()
+}
+
+/// A word of the row's editor: outlined, and struck through while hidden.
+fn edit_chip(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    shown: bool,
+    on_click: impl Fn(&mut Browser, &mut Context<Browser>) + 'static,
+    cx: &mut Context<Browser>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let label_text = div().child(label).when(!shown, |el| el.line_through());
+    div()
+        .id(id.into())
+        .h(px(t.size.status_row - t.space.s6))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .px(px(t.space.s6))
+        .rounded(px(t.radius.menu_item))
+        .border(px(t.size.hairline))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(shown, |el| {
+            el.text_color(c.text)
+                .border_color(Rgba { a: 0.32, ..c.text })
+        })
+        .when(!shown, |el| {
+            el.text_color(c.muted).border_color(ui::rule_strong())
+        })
+        .hover(|el| el.bg(ui::wash(true)))
+        .child(label_text)
+        .on_click(cx.listener(move |browser, _, _, cx| on_click(browser, cx)))
+        .into_any_element()
+}
+
+/// What decides how wide the row's parts are drawn, measured the way they
+/// are drawn, so the row folds groups only when they would not fit.
+struct Measure<'a> {
+    window: &'a mut Window,
+}
+
+impl Measure<'_> {
+    fn text(&mut self, text: &str, mono: bool) -> f32 {
+        let t = tokens();
+        let (family, size, weight) = if mono {
+            (t.font.mono.clone(), t.text.key.size(), FontWeight::SEMIBOLD)
+        } else {
+            (
+                t.font.ui.clone(),
+                t.text.status.size(),
+                t.text.status.weight(),
             )
-            .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx)))
-            .into_any_element()
+        };
+        let font = gpui::Font {
+            family: family.into(),
+            weight,
+            ..self.window.text_style().font()
+        };
+        let run = gpui::TextRun {
+            len: text.len(),
+            font,
+            color: colors().text.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = self
+            .window
+            .text_system()
+            .shape_line(text.to_owned().into(), size, &[run], None);
+        f32::from(line.width)
     }
 
-    /// Show or hide the agents section; saved with the library.
-    pub(super) fn toggle_agents(&mut self, cx: &mut Context<Self>) {
-        if let Some(shown) = self
-            .layout
-            .as_ref()
-            .map(|layout| layout.model().show_agents)
-        {
-            self.set_show_agents(!shown, cx);
+    /// A word with its padding, and its count when it has one.
+    fn word(&mut self, label: &str, count: usize, chevron: bool) -> f32 {
+        let t = tokens();
+        let mut width = self.text(label, false) + t.space.s6 * 2.0;
+        if count > 0 {
+            width += t.space.s6 + self.text(&count.to_string(), true);
         }
+        if chevron {
+            width += t.space.s6 + t.space.s8;
+        }
+        width
     }
+}
 
+/// One group as the row draws it: its views shown, and whether it is folded.
+struct Drawn {
+    group: Group,
+    views: Vec<Quick>,
+    folded: bool,
+    /// Folded only because the row is too narrow for it.
+    squeezed: bool,
+}
+
+impl Browser {
     /// Show the agents section or not; saved with the library when it changes.
     pub(super) fn set_show_agents(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.saving || self.save_failed {
@@ -149,52 +245,419 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn status_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Show the connections section or not; saved with the library when it
+    /// changes.
+    pub(super) fn set_show_connections(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(layout) = &mut self.layout
+            && layout.model().show_connections != shown
+        {
+            layout.model_mut().show_connections = shown;
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the panel shows the connections section.
+    pub(super) fn shows_connections(&self) -> bool {
+        self.layout
+            .as_ref()
+            .is_none_or(|layout| layout.model().show_connections)
+    }
+
+    /// Change the status row and keep it, in every window.
+    fn change_status_row(&mut self, change: impl FnOnce(&mut StatusRow), cx: &mut Context<Self>) {
+        let mut row = settings::status_row();
+        let before = row.clone();
+        change(&mut row);
+        if row != before {
+            settings::set_status_row(row);
+            self.save_panel_settings("Status row not saved", cx);
+        }
+    }
+
+    /// Open the row's editor, closing the quick view open over the panes.
+    fn edit_status_row(&mut self, cx: &mut Context<Self>) {
+        self.close_menus();
+        self.close_quick(cx);
+        self.row_editing = true;
+        cx.notify();
+    }
+
+    /// Close the row's editor.
+    pub(super) fn finish_status_row(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.row_editing) {
+            cx.notify();
+        }
+    }
+
+    /// Whether the row's editor is open.
+    pub(super) fn editing_status_row(&self) -> bool {
+        self.row_editing
+    }
+
+    /// Unfold `group`, and keep it open before the others when the row is
+    /// short of room; or fold it.
+    fn fold_group(&mut self, group: Group, folded: bool, cx: &mut Context<Self>) {
+        if folded {
+            if self.row_peek == Some(group) {
+                self.row_peek = None;
+            }
+        } else {
+            self.row_peek = Some(group);
+        }
+        self.change_status_row(|row| row.set_folded(group, folded), cx);
+        cx.notify();
+    }
+
+    fn grip_moved(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(press) = &mut self.row_grip else {
+            return;
+        };
+        let moved = f32::from(x - press.from);
+        if press.decided || moved.abs() < GRIP_DRAG {
+            return;
+        }
+        press.decided = true;
+        // Every group lies after its divider: toward it is to the right.
+        let group = press.group;
+        self.fold_group(group, moved > 0.0, cx);
+    }
+
+    fn grip_released(&mut self, cx: &mut Context<Self>) {
+        let Some(press) = self.row_grip.take() else {
+            return;
+        };
+        if !press.decided {
+            // A group folded for want of room unfolds from its divider too.
+            let folded = settings::status_row().is_folded(press.group)
+                || self.squeezed.contains(&press.group);
+            self.fold_group(press.group, !folded, cx);
+        }
+    }
+
+    /// The groups as the row draws them in `room`, folding by themselves
+    /// the Fleet, then Setup, then For you, for as long as the row does not
+    /// fit; a group unfolded last keeps its room longest.
+    fn drawn_groups(
+        &self,
+        chosen: &StatusRow,
+        connected: bool,
+        fixed: f32,
+        room: Option<f32>,
+        measure: &mut Measure,
+        cx: &gpui::App,
+    ) -> Vec<Drawn> {
+        let open = self.quick.open();
+        let mut groups: Vec<Drawn> = Group::ALL
+            .into_iter()
+            .map(|group| Drawn {
+                group,
+                views: chosen
+                    .in_group(Some(group))
+                    .filter(|(_, on)| *on && connected)
+                    .map(|(kind, _)| kind)
+                    .collect(),
+                folded: chosen.is_folded(group),
+                squeezed: false,
+            })
+            .filter(|drawn| !drawn.views.is_empty())
+            .collect();
+        let Some(room) = room else {
+            return groups;
+        };
+        let t = tokens();
+        let grip = t.space.s14 + t.space.s2;
+        let width = |drawn: &Drawn, measure: &mut Measure| -> f32 {
+            let words: f32 = if drawn.folded {
+                let inside = open.filter(|kind| drawn.views.contains(kind));
+                let label = match inside {
+                    Some(kind) => format!("{} · {}", drawn.group.label(), kind.label()),
+                    None => drawn.group.label().to_owned(),
+                };
+                let total = drawn
+                    .views
+                    .iter()
+                    .map(|kind| self.quick_count(*kind, cx))
+                    .sum();
+                measure.word(&label, total, true)
+            } else {
+                drawn
+                    .views
+                    .iter()
+                    .map(|kind| measure.word(kind.label(), self.quick_count(*kind, cx), false))
+                    .sum::<f32>()
+                    + t.space.s2 * drawn.views.len() as f32
+            };
+            grip + words + t.space.s2
+        };
+        let mut order = vec![Group::Fleet, Group::Setup, Group::ForYou];
+        if let Some(peek) = self.row_peek {
+            order.retain(|group| *group != peek);
+            order.push(peek);
+        }
+        for squeeze in order {
+            let total: f32 = groups.iter().map(|drawn| width(drawn, measure)).sum();
+            if fixed + total <= room {
+                break;
+            }
+            if let Some(drawn) = groups
+                .iter_mut()
+                .find(|drawn| drawn.group == squeeze && !drawn.folded)
+            {
+                drawn.folded = true;
+                drawn.squeezed = true;
+            }
+        }
+        groups
+    }
+
+    /// A group's divider, its handle: a click folds or unfolds the group, a
+    /// drag toward it folds it.
+    fn grip(&self, drawn: &Drawn, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        // Left: presence and background runs, or the mode you are in.
-        // Its end is cut where the right side begins, never drawn under it.
-        let mut left = div()
+        let group = drawn.group;
+        let line = |color: Rgba| {
+            div()
+                .flex_shrink_0()
+                .w(px(t.size.hairline))
+                .h(px(t.space.s12))
+                .bg(color)
+        };
+        let pressed = self
+            .row_grip
+            .as_ref()
+            .is_some_and(|press| press.group == group);
+        let tint = if pressed { c.text_2 } else { c.muted };
+        let tip = if drawn.folded {
+            format!("Unfold {}", group.label())
+        } else {
+            format!("Fold {}", group.label())
+        };
+        div()
+            .id(SharedString::from(format!("row-grip-{}", group.id())))
+            .w(px(t.space.s14))
+            .h(px(t.size.status_row - t.space.s6))
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s12))
-            .min_w_0()
-            .overflow_hidden();
+            .justify_center()
+            .gap(px(t.space.s2))
+            .rounded(px(t.radius.menu_item))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .when(pressed, |el| el.bg(ui::wash(true)))
+            .hover(|el| el.bg(ui::wash(true)))
+            .child(line(tint))
+            .when(drawn.folded, |el| el.child(line(tint)))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |browser, event: &gpui::MouseDownEvent, _, cx| {
+                    browser.row_grip = Some(GripPress {
+                        group,
+                        from: event.position.x,
+                        decided: false,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// A group in the row: its divider, then its views, or its name once
+    /// folded.
+    fn group_items(&self, drawn: &Drawn, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = colors();
+        let mut items = vec![self.grip(drawn, cx)];
+        let open = self.quick.open();
+        if !drawn.folded {
+            for &kind in &drawn.views {
+                let count = self.quick_count(kind, cx);
+                items.push(quick_item(kind, open == Some(kind), count, cx));
+            }
+            return items;
+        }
+        let group = drawn.group;
+        let inside = open.filter(|kind| drawn.views.contains(kind));
+        let label = match inside {
+            Some(kind) => format!("{} · {}", group.label(), kind.label()),
+            None => group.label().to_owned(),
+        };
+        let total: usize = drawn
+            .views
+            .iter()
+            .map(|kind| self.quick_count(*kind, cx))
+            .sum();
+        let t = tokens();
+        items.push(
+            word_frame(format!("row-group-{}", group.id()), inside.is_some())
+                .child(label)
+                .children((total > 0).then(|| count_text(total, c.attention_text)))
+                .child(ui::icon(
+                    "chevron-right",
+                    t.space.s8 + t.space.s2,
+                    if inside.is_some() {
+                        c.accent_text
+                    } else {
+                        c.muted
+                    },
+                ))
+                .on_click(
+                    cx.listener(move |browser, _, _, cx| browser.fold_group(group, false, cx)),
+                )
+                .into_any_element(),
+        );
+        items
+    }
+
+    /// The row's editor: every view as an outlined word in its group, the
+    /// panel's sections, and Done.
+    fn row_editor(
+        &self,
+        chosen: &StatusRow,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let t = tokens();
+        let mut left = Vec::new();
+        let parts = [
+            Some(Group::ForYou),
+            None,
+            Some(Group::Fleet),
+            Some(Group::Setup),
+        ];
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 1 {
+                left.push(row_rule());
+            }
+            for (kind, on) in chosen.in_group(part) {
+                left.push(edit_chip(
+                    format!("row-edit-{}", kind.id()),
+                    kind.label(),
+                    on,
+                    move |browser, cx| browser.change_status_row(|row| row.set_view(kind, !on), cx),
+                    cx,
+                ));
+            }
+        }
+        let model = self.layout.as_ref().map(|layout| layout.model());
+        let agents = model.is_none_or(|model| model.show_agents);
+        let connections = model.is_none_or(|model| model.show_connections);
+        let right = vec![
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .pl(px(t.space.s4))
+                    .pr(px(t.space.s6))
+                    .text_color(colors().muted),
+                &t.text.label,
+            )
+            .child("PANEL")
+            .into_any_element(),
+            edit_chip(
+                "row-edit-agents",
+                "Agents",
+                agents,
+                move |browser, cx| browser.set_show_agents(!agents, cx),
+                cx,
+            ),
+            edit_chip(
+                "row-edit-connections",
+                "Connections",
+                connections,
+                move |browser, cx| browser.set_show_connections(!connections, cx),
+                cx,
+            ),
+            row_rule(),
+            word_frame("row-edit-done", true)
+                .child("Done")
+                .on_click(cx.listener(|browser, _, _, cx| browser.finish_status_row(cx)))
+                .into_any_element(),
+        ];
+        (left, right)
+    }
+
+    /// The presence word, which opens the picker.
+    fn presence_item(
+        &self,
+        state: PresenceState,
+        workspace: String,
+        connection: agent_interface_roster::profiles::Connection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        word_frame("presence", false)
+            .gap(px(tokens().space.s4))
+            .child(presence_mark(state))
+            .child(presence_words(state).0)
+            // The open picker closes on any press outside it, before this
+            // click arrives: remember it was open.
+            .capture_any_mouse_down(cx.listener(|browser, _, _, _| {
+                browser.presence_press_closes = browser.presence_menu.is_some();
+            }))
+            .on_click(
+                cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                    if std::mem::take(&mut browser.presence_press_closes) {
+                        browser.close_menus();
+                        cx.notify();
+                    } else {
+                        browser.open_presence_menu(
+                            workspace.clone(),
+                            connection.clone(),
+                            event.position(),
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let chosen = settings::status_row();
+        let row = px(t.size.status_row);
+        let mut left: Vec<AnyElement> = Vec::new();
+        let mut centre: Vec<AnyElement> = Vec::new();
+        let mut right: Vec<AnyElement> = Vec::new();
         let mut keys: Vec<(String, &'static str)> = Vec::new();
-        let mut background = None;
-        let chosen = super::settings::status_row();
         let editing = self
             .editing
             .as_ref()
             .map(|edit| (edit.tab, edit.target.is_none()));
-        if self.save_failed {
-            left = left
-                .child(ui::agent_symbol(ui::AgentState::NeedsYou))
-                .child(
-                    div()
-                        .text_color(c.attention_text)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(match &self.error {
-                            Some(error) => format!("Changes not saved: {error}"),
-                            None => "Changes not saved".to_owned(),
-                        }),
-                );
-        } else if self
+        let shows_workspace = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.model().workspace().is_some());
+        if !shows_workspace {
+            self.row_editing = false;
+        }
+        let message = self
+            .save_notice
+            .clone()
+            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
+            .or_else(|| {
+                self.presence_notice
+                    .as_ref()
+                    .filter(|notice| self.presence_notice_shown(notice))
+                    .map(|notice| notice.text.clone())
+            });
+        // A mode says what it is at the left; its keys take the middle.
+        let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit
             .as_ref()
             .is_some_and(|e| e.field.read(cx).focus.is_focused(window))
         {
-            left = left.child("Only you see this name");
             keys = vec![("↵".into(), "save"), ("esc".into(), "cancel")];
+            Some(vec![("Only you see this name", false)])
         } else if let Some((tab, new)) = editing {
             let (doing, hint) = match (tab, new) {
                 (true, _) => ("Rename tab", "type a new name"),
                 (false, true) => ("New workspace", "type a name"),
                 (false, false) => ("Rename workspace", "type a new name"),
             };
-            left = left
-                .child(div().text_color(c.text).child(doing))
-                .child(hint);
             keys = vec![
                 ("↵".into(), "save"),
                 ("esc".into(), "cancel"),
@@ -208,214 +671,259 @@ impl Browser {
                     "clear",
                 ),
             ];
+            Some(vec![(doing, true), (hint, false)])
         } else if self.chooser.is_some() {
-            left = left.child(div().text_color(c.text).child("Attach session"));
             keys = vec![
                 ("↑↓".into(), "move"),
                 ("↵".into(), "attach"),
                 ("esc".into(), "back"),
             ];
-        } else if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
-            if model.workspace().is_some() {
-                // The rule before the quick views follows what comes first.
-                let mut leading = false;
-                // Where you are shows in the panel; this row says what you
-                // can set and what runs, as Settings chooses. First the
-                // profile's presence, which only the person sets.
-                if let Some((state, workspace, connection)) =
-                    self.status_bar_presence().filter(|_| chosen.presence)
-                {
-                    leading = true;
-                    left = left.child(
-                        div()
-                            .id("presence")
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(t.space.s4))
-                            .px(px(t.space.s6))
-                            .rounded(px(t.radius.menu_item))
-                            .text_color(c.text_2)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(ui::wash(true)).text_color(colors().text))
-                            .child(presence_mark(state))
-                            .child(presence_words(state).0)
-                            // The open picker closes on any press outside it,
-                            // before this click arrives: remember it was open.
-                            .capture_any_mouse_down(cx.listener(|browser, _, _, _| {
-                                browser.presence_press_closes = browser.presence_menu.is_some();
-                            }))
-                            .on_click(cx.listener(
-                                move |browser, event: &gpui::ClickEvent, window, cx| {
-                                    if std::mem::take(&mut browser.presence_press_closes) {
-                                        browser.close_menus();
-                                        cx.notify();
-                                    } else {
-                                        browser.open_presence_menu(
-                                            workspace.clone(),
-                                            connection.clone(),
-                                            event.position(),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                },
-                            )),
-                    );
-                }
-                // Whether this window shows the agents, then the quick
-                // views of the profile.
-                if chosen.agents_switch && self.active_agents().is_some() {
-                    left = left.child(self.agents_switch(cx));
-                    leading = true;
-                }
-                // Notes are this computer's; the other views read the profile.
-                let connected = self.quick_connection().is_some();
-                let views: Vec<Quick> = chosen
-                    .shown()
-                    .filter(|kind| connected || *kind == Quick::Notes)
-                    .collect();
-                if !views.is_empty() {
-                    left = left.when(leading, |left| {
-                        left.child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(t.size.hairline))
-                                .h(px(t.size.chip - t.space.s8))
-                                .bg(ui::rule_strong()),
-                        )
-                    });
-                    let open = self.quick.open();
-                    for kind in views {
-                        let count = self.quick_count(kind, cx);
-                        left = left.child(quick_item(kind, open == Some(kind), count, cx));
+            Some(vec![("Attach session", true)])
+        } else {
+            None
+        };
+        let mut squeezed = Vec::new();
+        let clip_left = self.save_failed;
+        if self.save_failed {
+            left.push(ui::agent_symbol(ui::AgentState::NeedsYou).into_any_element());
+            left.push(
+                div()
+                    .min_w_0()
+                    .text_color(c.attention_text)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(match &self.error {
+                        Some(error) => format!("Changes not saved: {error}"),
+                        None => "Changes not saved".to_owned(),
+                    })
+                    .into_any_element(),
+            );
+            right.push(
+                ui::button("retry-save", "Retry saving", ui::Button::Secondary)
+                    .h(px(t.size.status_row - t.space.s6))
+                    .on_click(cx.listener(|browser, _, _, cx| browser.save(cx)))
+                    .into_any_element(),
+            );
+            right.push(
+                ui::button("discard-save", "Discard", ui::Button::Danger)
+                    .h(px(t.size.status_row - t.space.s6))
+                    .on_click(cx.listener(|browser, _, _, cx| browser.discard_save(cx)))
+                    .into_any_element(),
+            );
+        } else if self.row_editing {
+            (left, right) = self.row_editor(&chosen, cx);
+        } else if shows_workspace {
+            // Notes are this computer's; the other views read the profile.
+            let connected = self.quick_connection().is_some();
+            let presence = self.status_bar_presence().filter(|_| chosen.presence);
+            let notes = chosen
+                .in_group(None)
+                .any(|(_, on)| on)
+                .then_some(Quick::Notes);
+            // What does not fold: the presence or the mode, the middle and
+            // the editor's control, with the gaps between the three parts.
+            let mut measure = Measure { window };
+            let mut fixed = t.space.s10 + t.space.s18 + t.space.s18 * 2.0;
+            fixed += t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
+            if let Some((state, ..)) = &presence
+                && mode.is_none()
+            {
+                fixed +=
+                    t.size.icon + t.space.s4 + measure.word(presence_words(*state).0, 0, false);
+            }
+            for (words, _) in mode.iter().flatten() {
+                fixed += measure.text(words, false) + t.space.s12;
+            }
+            if notes.is_some() && keys.is_empty() && message.is_none() {
+                fixed += measure.word(Quick::Notes.label(), 0, false);
+            }
+            let room = self.row_width.get().map(f32::from);
+            let groups = self.drawn_groups(&chosen, connected, fixed, room, &mut measure, cx);
+            squeezed = groups
+                .iter()
+                .filter(|drawn| drawn.squeezed)
+                .map(|drawn| drawn.group)
+                .collect();
+            match mode {
+                Some(mode) => left.extend(mode.into_iter().map(|(words, strong)| {
+                    div()
+                        .flex_shrink_0()
+                        .pr(px(t.space.s10))
+                        .when(strong, |el| el.text_color(c.text))
+                        .child(words)
+                        .into_any_element()
+                })),
+                None => {
+                    if let Some((state, workspace, connection)) = presence {
+                        left.push(self.presence_item(state, workspace, connection, cx));
+                    }
+                    for drawn in groups.iter().filter(|drawn| drawn.group == Group::ForYou) {
+                        left.extend(self.group_items(drawn, cx));
                     }
                 }
-                // What the profile's agents run in the background, when any.
-                if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
-                    background = Some(runs);
-                }
             }
+            if keys.is_empty() && message.is_none() && !self.saving {
+                let open = self.quick.open();
+                centre.extend(notes.map(|kind| quick_item(kind, open == Some(kind), 0, cx)));
+            }
+            for drawn in groups.iter().filter(|drawn| drawn.group != Group::ForYou) {
+                right.extend(self.group_items(drawn, cx));
+            }
+            right.push(row_rule());
+            right.push(
+                word_frame("row-edit", false)
+                    .child(ui::icon("sliders-horizontal", t.size.icon, c.text_2))
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Edit the row")).into())
+                    .on_click(cx.listener(|browser, _, _, cx| browser.edit_status_row(cx)))
+                    .into_any_element(),
+            );
         } else if !self.loading {
-            left = left.child("No library open");
+            left.push(div().child("No library open").into_any_element());
         }
-        let message = self
-            .save_notice
-            .clone()
-            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
-            .or_else(|| {
-                self.presence_notice
-                    .as_ref()
-                    .filter(|notice| self.presence_notice_shown(notice))
-                    .map(|notice| notice.text.clone())
-            });
-        // Keys give way to a message, which they would be drawn over. Those
-        // that don't fit wrap onto a second line that is never shown, so
-        // whole keys give way, the last first, and none is cut. The empty
-        // first item lets the first key go too.
-        let row = px(t.size.status_row);
-        let mut centre = div()
-            .flex_1()
-            .min_w_0()
-            .h(row)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .child(div().w(px(0.)).h(row));
-        if message.is_none() {
-            for (index, (key, word)) in keys.into_iter().enumerate() {
-                centre = centre.child(
-                    div()
-                        .h(row)
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .when(index > 0, |el| el.pl(px(t.space.s18)))
-                        .child(
-                            ui::keycap(key)
-                                .bg(ui::wash(true))
-                                .border_color(ui::rule_strong()),
-                        )
-                        .child(word),
-                );
-            }
-        }
-        // Right: what runs in the background, and the saved state or a
-        // message.
-        let mut right = div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s18))
-            .min_w_0()
-            .children(background.map(|runs| div().flex_shrink_0().child(runs)));
-        right = if self.save_failed {
-            right
-                .child(
-                    ui::button("retry-save", "Retry saving", ui::Button::Secondary)
-                        .h(px(t.size.status_row - t.space.s6))
-                        .on_click(cx.listener(|browser, _, _, cx| browser.save(cx))),
-                )
-                .child(
-                    ui::button("discard-save", "Discard", ui::Button::Danger)
-                        .h(px(t.size.status_row - t.space.s6))
-                        .on_click(cx.listener(|browser, _, _, cx| browser.discard_save(cx))),
-                )
-        } else if self.saving {
-            right.child(
+        self.squeezed = squeezed;
+        // The middle: a message, saving, or opening, before a mode's keys.
+        if self.saving && !self.save_failed {
+            centre.push(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(t.space.s6))
                     .child(ui::dot(c.accent))
-                    .child("Saving changes…"),
-            )
+                    .child("Saving changes…")
+                    .into_any_element(),
+            );
         } else if let Some(message) = message {
-            right.child(
+            centre.push(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.attention_text)
-                    .child(message),
-            )
-        } else if self.loading {
+                    .child(message)
+                    .into_any_element(),
+            );
+        } else if self.loading && !shows_workspace {
             // Opening is routine, not a problem: say it quietly.
-            right.child(div().text_color(c.muted).child("Opening library…"))
-        } else if !chosen.saved {
-            right
-        } else {
-            right.child(
+            centre.push(
                 div()
+                    .text_color(c.muted)
+                    .child("Opening library…")
+                    .into_any_element(),
+            );
+        }
+        // Keys that don't fit wrap onto a second line that is never shown,
+        // so whole keys give way, the last first, and none is cut. The empty
+        // first item lets the first key go too.
+        let mut keys_line = div()
+            .min_w_0()
+            .h(row)
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(0.)).h(row));
+        let has_keys = !keys.is_empty() && centre.is_empty();
+        for (index, (key, word)) in keys.into_iter().enumerate() {
+            keys_line = keys_line.child(
+                div()
+                    .h(row)
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(t.space.s6))
-                    .child(ui::dot(c.ok))
-                    .child("Saved"),
-            )
+                    .when(index > 0, |el| el.pl(px(t.space.s18)))
+                    .child(
+                        ui::keycap(key)
+                            .bg(ui::wash(true))
+                            .border_color(ui::rule_strong()),
+                    )
+                    .child(word),
+            );
+        }
+        // The middle stays centred while the sides leave it room; each side
+        // keeps the width of what it holds, and the middle gives way first.
+        let side = || {
+            div()
+                .flex()
+                .flex_1()
+                .flex_basis(px(0.))
+                .items_center()
+                .gap(px(t.space.s2))
         };
+        let measured = self.row_width.clone();
+        let measure_row = gpui::canvas(
+            move |bounds, window, _| {
+                let width = Some(bounds.size.width);
+                if measured.get() != width {
+                    measured.set(width);
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        // While a divider is pressed, the pointer may leave the row. Heard
+        // on every frame: a quick click's release can come before the frame
+        // drawn after its press.
+        let browser = cx.entity().downgrade();
+        let follow_grip = gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moved = browser.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = moved
+                            .update(cx, |browser, cx| browser.grip_moved(event.position.x, cx));
+                    }
+                });
+                let released = browser.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = released.update(cx, |browser, cx| browser.grip_released(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         ui::text(
             div()
                 .relative()
-                .h(px(t.size.status_row))
+                .h(row)
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(px(t.space.s18))
                 .pl(px(t.space.s10))
-                .pr(px(t.space.s18))
+                .pr(px(t.space.s10))
                 .font_family(t.font.ui.clone())
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(left)
-        .child(centre)
-        .child(right)
+        .child(measure_row)
+        .child(follow_grip)
+        .child(
+            side()
+                .when(clip_left, |el| el.min_w_0().overflow_hidden())
+                .children(left),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_shrink_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .gap(px(t.space.s2))
+                .children(centre)
+                .when(has_keys, |el| el.child(keys_line)),
+        )
+        .child(side().justify_end().children(right))
         .into_any_element()
     }
 

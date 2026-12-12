@@ -165,8 +165,10 @@ fn section_name(query: &ReportQuery) -> &'static str {
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     if pane.quick {
-        let title = match pane.reports.query {
-            ReportQuery::Waiting => "Decisions",
+        let title = match (pane.shown, &pane.reports.query) {
+            (Shown::Plans, _) => "Plans",
+            (Shown::Interactions, _) => "Interactions",
+            (_, ReportQuery::Waiting) => "Decisions",
             _ => "Responses",
         };
         let about = about.unwrap_or_default();
