@@ -20,6 +20,20 @@ pub mod restore;
 mod screen;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-wide non-zero generation counter shared by all [`Terminal`] instances
+/// so row caches can never collide across replaced or swapped screens.
+static NEXT_ROW_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_row_generation() -> u64 {
+    loop {
+        let generation = NEXT_ROW_GENERATION.fetch_add(1, Ordering::Relaxed);
+        if generation != 0 {
+            return generation;
+        }
+    }
+}
 
 use libghostty_vt::build_info;
 use libghostty_vt::key::{Encoder as KeyEncoder, Event as KeyEvent};
@@ -222,7 +236,6 @@ pub struct Terminal {
     cached_cols: u16,
     cached_rows_len: u16,
     cached_valid: bool,
-    next_row_generation: u64,
     spare_rows: Vec<RowData>,
 }
 
@@ -291,7 +304,6 @@ impl Terminal {
             cached_cols: 0,
             cached_rows_len: 0,
             cached_valid: false,
-            next_row_generation: 0,
             spare_rows: Vec::new(),
         })
     }
@@ -453,9 +465,8 @@ impl Terminal {
             self.cached_rows.reserve(usize::from(rows_len));
             let mut rows = self.rows.update(&snapshot).map_err(Error)?;
             while let Some(row) = rows.next() {
-                self.next_row_generation = self.next_row_generation.wrapping_add(1);
                 let mut row_data = self.spare_rows.pop().unwrap_or_default();
-                row_data.clear_for_cols(cols, self.next_row_generation);
+                row_data.clear_for_cols(cols, next_row_generation());
                 extract_row(&mut self.cells, &mut self.grapheme, row, &mut row_data)?;
                 row.set_dirty(false).map_err(Error)?;
                 self.cached_rows.push(Arc::new(row_data));
@@ -469,9 +480,8 @@ impl Terminal {
             let mut row_idx = 0usize;
             while let Some(row) = rows.next() {
                 if row.dirty().map_err(Error)? {
-                    self.next_row_generation = self.next_row_generation.wrapping_add(1);
                     let mut row_data = self.spare_rows.pop().unwrap_or_default();
-                    row_data.clear_for_cols(cols, self.next_row_generation);
+                    row_data.clear_for_cols(cols, next_row_generation());
                     extract_row(&mut self.cells, &mut self.grapheme, row, &mut row_data)?;
                     row.set_dirty(false).map_err(Error)?;
                     if let Some(slot) = self.cached_rows.get_mut(row_idx) {
@@ -1170,6 +1180,35 @@ mod tests {
             &mut full_screen,
             "clear screen",
         );
+    }
+
+    #[test]
+    fn row_generations_are_nonzero_and_disjoint_across_terminals() {
+        let mut first = Terminal::new(16, 4, 0).unwrap();
+        let mut second = Terminal::new(16, 4, 0).unwrap();
+        first.write(b"alpha\r\nbeta");
+        second.write(b"gamma\r\ndelta");
+        let mut screen_a = Screen::default();
+        let mut screen_b = Screen::default();
+        first.read_screen(&mut screen_a).unwrap();
+        second.read_screen(&mut screen_b).unwrap();
+
+        let gens_a: std::collections::HashSet<u64> =
+            (0..4).map(|r| screen_a.row_generation(r)).collect();
+        let gens_b: std::collections::HashSet<u64> =
+            (0..4).map(|r| screen_b.row_generation(r)).collect();
+        assert_eq!(gens_a.len(), 4);
+        assert_eq!(gens_b.len(), 4);
+        assert!(!gens_a.contains(&0));
+        assert!(!gens_b.contains(&0));
+        assert!(gens_a.is_disjoint(&gens_b));
+        assert_eq!(screen_a.row_generation(4), 0);
+
+        let mut manual = Screen::default();
+        manual.clear(4, 2);
+        manual.push("x", Width::Narrow, Style::default());
+        assert_eq!(manual.row_generation(0), 0);
+        assert_eq!(manual.row_generation(1), 0);
     }
 }
 

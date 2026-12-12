@@ -31,6 +31,8 @@ use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
 pub(crate) mod backend;
+#[cfg(test)]
+mod perf_r2;
 pub(crate) mod remote;
 use backend::Backend;
 mod clipboard;
@@ -241,6 +243,8 @@ fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
                 grid.layout.iter().map(|pane| pane.id).collect();
             grid.screens.retain(|id, _| visible.contains(id));
         }
+        grid.paint_cache.retain_panes(&grid.screens);
+        grid.a11y_cache.retain_panes(&grid.screens);
     }
     update
         .screens
@@ -311,11 +315,65 @@ impl gpui::EventEmitter<Disconnected> for TerminalView {}
 pub(crate) struct Focus;
 impl gpui::EventEmitter<Focus> for TerminalView {}
 
+/// Frame-level parameters that invalidate cached per-row shaped lines and
+/// background runs when changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaintConfig {
+    appearance_gen: u64,
+    font_size_bits: u32,
+    cell_width_bits: u32,
+    batch_ascii: bool,
+}
+
+/// Cache key for a single terminal row's background runs and shaped text runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaintRowKey {
+    row_gen: u64,
+    cursor_col: Option<u16>,
+    selected_start: u16,
+    selected_end: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BgRun {
+    start_col: u16,
+    len: u16,
+    color: Hsla,
+}
+
+struct ShapedRun {
+    col: u16,
+    line: gpui::ShapedLine,
+}
+
+struct CachedPaintRow {
+    key: PaintRowKey,
+    bg_runs: Vec<BgRun>,
+    text_runs: Vec<ShapedRun>,
+}
+
+#[derive(Default)]
+struct GridPaintCache {
+    config: Option<PaintConfig>,
+    panes: HashMap<PaneId, Vec<Option<CachedPaintRow>>>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl GridPaintCache {
+    fn retain_panes(&mut self, screens: &HashMap<PaneId, Screen>) {
+        self.panes.retain(|id, _| screens.contains_key(id));
+    }
+}
+
 /// What the grid draws, shared with the paint callback of each frame.
 struct Grid {
     layout: Vec<PaneLayout>,
     screens: HashMap<PaneId, Screen>,
     appearance: Appearance,
+    appearance_gen: u64,
     cell: Size<Pixels>,
     /// Whether runs of ASCII text may be shaped together: only with a
     /// monospaced font, so that no character moves off its column.
@@ -332,6 +390,8 @@ struct Grid {
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
+    paint_cache: GridPaintCache,
+    a11y_cache: accessibility::A11yCache,
 }
 
 impl TerminalView {
@@ -465,6 +525,7 @@ impl TerminalView {
                 screens: HashMap::new(),
                 original_font_size: appearance.font_size,
                 appearance,
+                appearance_gen: 1,
                 cell,
                 original_cell: cell,
                 bounds: None,
@@ -474,6 +535,8 @@ impl TerminalView {
                 requested: None,
                 contributes_size: false,
                 hold_size: false,
+                paint_cache: GridPaintCache::default(),
+                a11y_cache: accessibility::A11yCache::default(),
             })),
             input: (!embedded).then_some(input),
             initial_input: input,
@@ -546,6 +609,7 @@ impl TerminalView {
         if same_font {
             grid.appearance.font_size = scaled;
         }
+        grid.appearance_gen = grid.appearance_gen.wrapping_add(1);
         drop(grid);
         cx.notify();
     }
@@ -1324,7 +1388,7 @@ impl Render for TerminalView {
                     .role(gpui::Role::Terminal)
                     .aria_label("Terminal input")
                     .a11y_synthetic_children(move |builder| {
-                        accessibility::terminal(builder, &accessible_grid.borrow(), pane, display_scale, embedded);
+                        accessibility::terminal(builder, &mut accessible_grid.borrow_mut(), pane, display_scale, embedded);
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
@@ -1838,7 +1902,26 @@ impl Grid {
         self.appearance.font_size = self.original_font_size * scale;
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let config = PaintConfig {
+            appearance_gen: self.appearance_gen,
+            font_size_bits: self.appearance.font_size.to_bits(),
+            cell_width_bits: f32::from(self.cell.width).to_bits(),
+            batch_ascii: self.batch_ascii,
+        };
+        if self.paint_cache.config != Some(config) {
+            self.paint_cache.panes.clear();
+            self.paint_cache.config = Some(config);
+        }
+        if self.paint_cache.panes.len() > self.screens.len() {
+            self.paint_cache.retain_panes(&self.screens);
+        }
+        let style = PaintStyle {
+            appearance: &self.appearance,
+            cell: self.cell,
+            batch_ascii: self.batch_ascii,
+            font: &self.font,
+        };
         for pane in &self.layout {
             let selection = self
                 .selection
@@ -1847,42 +1930,119 @@ impl Grid {
             let Some(screen) = self.screens.get(&pane.id) else {
                 continue;
             };
+            let pane_rows = self.paint_cache.panes.entry(pane.id).or_default();
+            let row_count = usize::from(screen.rows());
+            if pane_rows.len() != row_count {
+                pane_rows.resize_with(row_count, || None);
+            }
             let origin = bounds.origin
                 + point(
                     self.cell.width * f32::from(pane.left),
                     self.cell.height * f32::from(pane.top),
                 );
+            let cursor = screen.cursor();
+            let cols = screen.cols();
             for row in 0..screen.rows() {
                 let y = origin.y + self.cell.height * f32::from(row);
                 let selected = selection.map_or(0..0, |selection| selection.row_range(screen, row));
-                self.paint_backgrounds(screen, row, origin.x, y, selected.clone(), window);
-                self.paint_text(screen, row, origin.x, y, selected, window, cx);
+                let sel_start = selected.start.min(cols);
+                let sel_end = selected.end.min(cols);
+                let (selected_start, selected_end) = if sel_start < sel_end {
+                    (sel_start, sel_end)
+                } else {
+                    (0, 0)
+                };
+                let cursor_col = (cursor.visible && cursor.row == row && cursor.col < cols)
+                    .then_some(cursor.col);
+                let row_gen = screen.row_generation(row);
+                let slot = &mut pane_rows[usize::from(row)];
+                if row_gen == 0 {
+                    *slot = None;
+                    #[cfg(test)]
+                    {
+                        self.paint_cache.misses += 1;
+                    }
+                    let bg_runs =
+                        style.build_bg_runs(screen, row, cursor_col, selected_start..selected_end);
+                    let text_runs = style.build_text_runs(
+                        screen,
+                        row,
+                        cursor_col,
+                        selected_start..selected_end,
+                        window.text_system(),
+                    );
+                    style.paint_row_runs(&bg_runs, &text_runs, origin.x, y, window, cx);
+                    continue;
+                }
+                let key = PaintRowKey {
+                    row_gen,
+                    cursor_col,
+                    selected_start,
+                    selected_end,
+                };
+                let hit = slot.as_ref().is_some_and(|entry| entry.key == key);
+                if !hit {
+                    #[cfg(test)]
+                    {
+                        self.paint_cache.misses += 1;
+                    }
+                    let bg_runs =
+                        style.build_bg_runs(screen, row, cursor_col, selected_start..selected_end);
+                    let text_runs = style.build_text_runs(
+                        screen,
+                        row,
+                        cursor_col,
+                        selected_start..selected_end,
+                        window.text_system(),
+                    );
+                    *slot = Some(CachedPaintRow {
+                        key,
+                        bg_runs,
+                        text_runs,
+                    });
+                } else {
+                    #[cfg(test)]
+                    {
+                        self.paint_cache.hits += 1;
+                    }
+                }
+                if let Some(entry) = slot.as_ref() {
+                    style.paint_row_runs(&entry.bg_runs, &entry.text_runs, origin.x, y, window, cx);
+                }
             }
         }
     }
+}
 
-    /// Fills each run of cells whose background is not the default.
-    fn paint_backgrounds(
+/// Borrowed paint styling for building and drawing cached terminal rows while
+/// mutating [`Grid::paint_cache`].
+struct PaintStyle<'a> {
+    appearance: &'a Appearance,
+    cell: Size<Pixels>,
+    batch_ascii: bool,
+    font: &'a Font,
+}
+
+impl PaintStyle<'_> {
+    /// Collects each run of cells whose background is not the default.
+    fn build_bg_runs(
         &self,
         screen: &Screen,
         row: u16,
-        x: Pixels,
-        y: Pixels,
+        cursor_col: Option<u16>,
         selected: std::ops::Range<u16>,
-        window: &mut Window,
-    ) {
-        let cursor = screen.cursor();
+    ) -> Vec<BgRun> {
         // A block cursor on a wide character covers both of its columns.
-        let cursor_cols = match screen.cell(cursor.row, cursor.col) {
+        let cursor_cols = match cursor_col.and_then(|col| screen.cell(row, col)) {
             Some((_, cell)) if cell.width == Width::Wide => 2,
             _ => 1,
         };
+        let mut runs = Vec::new();
         let mut run: Option<(u16, Hsla)> = None;
         for col in 0..=screen.cols() {
             let background = screen.cell(row, col).and_then(|(_, cell)| {
-                let is_cursor = cursor.visible
-                    && cursor.row == row
-                    && (cursor.col..cursor.col + cursor_cols).contains(&col);
+                let is_cursor =
+                    cursor_col.is_some_and(|c| (c..c.saturating_add(cursor_cols)).contains(&col));
                 if selected.contains(&col) {
                     Some(self.appearance.selection.into())
                 } else if is_cursor {
@@ -1895,30 +2055,27 @@ impl Grid {
                 continue;
             }
             if let Some((start, color)) = run.take() {
-                let left = x + self.cell.width * f32::from(start);
-                let width = self.cell.width * f32::from(col - start);
-                window.paint_quad(fill(
-                    Bounds::new(point(left, y), size(width, self.cell.height)),
+                runs.push(BgRun {
+                    start_col: start,
+                    len: col - start,
                     color,
-                ));
+                });
             }
             run = background.map(|color| (col, color));
         }
+        runs
     }
 
-    /// Shapes and paints the row's text at the cells' own columns.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_text(
+    /// Shapes the row's text runs at their column offsets.
+    fn build_text_runs(
         &self,
         screen: &Screen,
         row: u16,
-        x: Pixels,
-        y: Pixels,
+        cursor_col: Option<u16>,
         selected: std::ops::Range<u16>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let cursor = screen.cursor();
+        text_system: &gpui::WindowTextSystem,
+    ) -> Vec<ShapedRun> {
+        let mut runs = Vec::new();
         let mut run = String::new();
         let mut run_start = 0;
         let mut run_style: Option<TextRun> = None;
@@ -1936,14 +2093,20 @@ impl Grid {
             if !self.batch_ascii && undecorated_blank {
                 continue;
             }
-            let is_cursor = cursor.visible && cursor.row == row && cursor.col == col;
+            let is_cursor = cursor_col == Some(col);
             let is_selected = selected.contains(&col);
             let text = if raw_text.is_empty() { " " } else { raw_text };
             let plain = self.batch_ascii
                 && cell.width == Width::Narrow
                 && matches!(text.as_bytes(), [byte] if byte.is_ascii_graphic() || *byte == b' ');
             if !(plain && !is_cursor) && undecorated_blank {
-                self.paint_run(&mut run, run_start, run_style.take(), x, y, window, cx);
+                self.push_shaped_run(
+                    &mut runs,
+                    &mut run,
+                    run_start,
+                    run_style.take(),
+                    text_system,
+                );
                 run_key = None;
                 continue;
             }
@@ -1963,7 +2126,13 @@ impl Grid {
                 run_key = Some(key);
                 continue;
             }
-            self.paint_run(&mut run, run_start, run_style.take(), x, y, window, cx);
+            self.push_shaped_run(
+                &mut runs,
+                &mut run,
+                run_start,
+                run_style.take(),
+                text_system,
+            );
             if plain && !is_cursor {
                 run.push_str(text);
                 run_start = col;
@@ -1971,23 +2140,21 @@ impl Grid {
                 run_key = Some(key);
             } else {
                 let mut single = text.to_owned();
-                self.paint_run(&mut single, col, Some(style), x, y, window, cx);
+                self.push_shaped_run(&mut runs, &mut single, col, Some(style), text_system);
             }
         }
-        self.paint_run(&mut run, run_start, run_style, x, y, window, cx);
+        self.push_shaped_run(&mut runs, &mut run, run_start, run_style, text_system);
+        runs
     }
 
-    /// Paints `text`, which starts at column `col`, and empties it.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_run(
+    /// Shapes `text`, which starts at column `col`, appends it to `runs`, and empties it.
+    fn push_shaped_run(
         &self,
+        runs: &mut Vec<ShapedRun>,
         text: &mut String,
         col: u16,
         style: Option<TextRun>,
-        x: Pixels,
-        y: Pixels,
-        window: &mut Window,
-        cx: &mut App,
+        text_system: &gpui::WindowTextSystem,
     ) {
         let Some(mut style) = style else {
             text.clear();
@@ -2004,14 +2171,38 @@ impl Grid {
         style.len = text.len();
         // Every character advances exactly one cell, whatever the font's own
         // advances are.
-        let line = window.text_system().shape_line(
+        let line = text_system.shape_line(
             SharedString::from(std::mem::take(text)),
             px(self.appearance.font_size),
             &[style],
             Some(self.cell.width),
         );
-        let origin = point(x + self.cell.width * f32::from(col), y);
-        let _ = line.paint(origin, self.cell.height, TextAlign::Left, None, window, cx);
+        runs.push(ShapedRun { col, line });
+    }
+
+    fn paint_row_runs(
+        &self,
+        bg_runs: &[BgRun],
+        text_runs: &[ShapedRun],
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for bg in bg_runs {
+            let left = x + self.cell.width * f32::from(bg.start_col);
+            let width = self.cell.width * f32::from(bg.len);
+            window.paint_quad(fill(
+                Bounds::new(point(left, y), size(width, self.cell.height)),
+                bg.color,
+            ));
+        }
+        for run in text_runs {
+            let origin = point(x + self.cell.width * f32::from(run.col), y);
+            let _ = run
+                .line
+                .paint(origin, self.cell.height, TextAlign::Left, None, window, cx);
+        }
     }
 
     /// Returns the text style of a cell, with its length left at zero.
@@ -2834,6 +3025,137 @@ mod tests {
                 .as_deref(),
                 Some("paste exceeds 4 MiB")
             );
+        }
+
+        #[gpui::test]
+        fn paint_cache_reuses_unchanged_rows_and_invalidates_on_changes(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut term = agent_interface_term::Terminal::new(40, 10, 0).unwrap();
+            term.write(b"\x1b[1;1HRow0\x1b[2;1HRow1\x1b[3;1HRow2\x1b[1;5H");
+            let mut screen = Screen::default();
+            term.read_screen(&mut screen).unwrap();
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let backend = Arc::new(TestBackend {
+                pending: Mutex::new(Some(Update {
+                    layout: layout.clone(),
+                    screens: vec![(pane, screen.clone())],
+                })),
+                sent: Mutex::new(Vec::new()),
+                sent_cv: Condvar::new(),
+                visible: Mutex::new(Vec::new()),
+                sizes: Mutex::new(Vec::new()),
+                ignore_size_calls: AtomicUsize::new(0),
+                closed: AtomicBool::new(false),
+                finished: AtomicBool::new(false),
+                failure: Mutex::new(None),
+            });
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+
+            let reset_stats = |view: &gpui::Entity<TerminalView>,
+                               vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |t, _| {
+                    let mut grid = t.grid.borrow_mut();
+                    let stats = (grid.paint_cache.hits, grid.paint_cache.misses);
+                    grid.paint_cache.hits = 0;
+                    grid.paint_cache.misses = 0;
+                    stats
+                })
+            };
+
+            // Initial mount painted all 10 rows as misses (with no hits yet or only subsequent hits).
+            let (_, initial_misses) = reset_stats(&view, vcx);
+            assert_eq!(initial_misses, 10);
+
+            // Idle repaint hits every row with zero misses.
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (10, 0));
+
+            // Single-row edit on row 0: only row 0 misses, rows 1..10 hit.
+            term.write(b"\x1b[1;5HX");
+            term.read_screen(&mut screen).unwrap();
+            *backend.pending.lock().unwrap() = Some(Update {
+                layout: layout.clone(),
+                screens: vec![(pane, screen.clone())],
+            });
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (9, 1));
+
+            // Cursor-only move from row 0 to row 3: only old and new cursor rows miss.
+            term.write(b"\x1b[4;10H");
+            term.read_screen(&mut screen).unwrap();
+            *backend.pending.lock().unwrap() = Some(Update {
+                layout: layout.clone(),
+                screens: vec![(pane, screen.clone())],
+            });
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (8, 2));
+
+            // Selection across row 1 only invalidates row 1.
+            let (start, end) = view.read_with(vcx, |t, _| {
+                let grid = t.grid.borrow();
+                let bounds = grid.bounds.unwrap();
+                let y = bounds.origin.y + grid.cell.height * 1.5;
+                (
+                    point(bounds.origin.x + grid.cell.width * 0.2, y),
+                    point(bounds.origin.x + grid.cell.width * 3.8, y),
+                )
+            });
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            let _ = reset_stats(&view, vcx);
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (10, 0));
+
+            // Appearance change invalidates the entire paint cache.
+            let mut next_appearance = test_appearance();
+            next_appearance.foreground = Rgba {
+                r: 0.2,
+                g: 0.8,
+                b: 0.4,
+                a: 1.0,
+            };
+            view.update(vcx, |t, cx| t.set_appearance(&next_appearance, cx));
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (0, 10));
+
+            // Manually constructed screens (row_generation == 0) never hit cache.
+            let mut manual = Screen::default();
+            manual.clear(40, 10);
+            manual.push("A", Width::Narrow, Style::default());
+            *backend.pending.lock().unwrap() = Some(Update {
+                layout: layout.clone(),
+                screens: vec![(pane, manual)],
+            });
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (0, 10));
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            assert_eq!(reset_stats(&view, vcx), (0, 10));
+
+            // Removing a pane from layout prunes both caches.
+            *backend.pending.lock().unwrap() = Some(Update {
+                layout: Vec::new(),
+                screens: Vec::new(),
+            });
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh().unwrap();
+            view.read_with(vcx, |t, _| {
+                let grid = t.grid.borrow();
+                assert!(grid.paint_cache.panes.is_empty());
+                assert!(grid.a11y_cache.is_empty());
+            });
         }
     }
 }
