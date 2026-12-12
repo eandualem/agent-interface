@@ -3376,8 +3376,8 @@ Refusals keep Backbone's `reason` and what to do next (`home_machine`, `current`
 doesn't take. Pages it may open are offered only as Backbone's own on loopback with a port
 or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
 Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
-Access's GitHub tab (`views/access/github.rs`, one home for the App's state; the
-Settings row only points there): while the tab is shown the pane's three-second poll
+Access's GitHub tab (`views/access/github.rs`, one home for setting the App up and
+signing in; the Settings row keeps its one-line state and points there): while the tab is shown the pane's three-second poll
 reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
 is followed without a stream. Changes go one at a time, and a read that started before
 a change's reply is dropped rather than shown over it. A start opens Backbone's page

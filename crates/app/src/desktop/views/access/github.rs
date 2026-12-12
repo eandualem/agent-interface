@@ -109,12 +109,26 @@ impl GitHub {
             let _ = this.update(cx, |view, cx| {
                 view.reading = false;
                 if writes == view.writes {
-                    view.read = Some(read_of(identity, setup));
+                    let read = read_of(identity, setup);
                     match sign_in {
                         Some(Ok(sign_in)) => view.sign_in = Some(sign_in),
+                        // Backbone no longer has it: sign in again.
+                        Some(Err(failure @ Failure::Refused(_))) => {
+                            view.sign_in = None;
+                            view.note = Some((unsent(failure), true));
+                        }
                         Some(Err(failure)) => view.note = Some((unsent(failure), true)),
+                        // A finished sign-in whose token was removed since.
+                        None if read
+                            .identity
+                            .as_ref()
+                            .is_some_and(|identity| !identity.personal_token_stored) =>
+                        {
+                            view.sign_in = None
+                        }
                         None => {}
                     }
+                    view.read = Some(read);
                 }
                 if std::mem::take(&mut view.again) {
                     view.read(cx);
@@ -219,6 +233,7 @@ impl GitHub {
     /// with `replace`.
     pub(super) fn sign_in(&mut self, replace: bool, cx: &mut Context<Self>) {
         self.replacing_token = false;
+        self.sign_in_off = None;
         self.send(
             move |connection| connection.start_github_sign_in(replace, &[]),
             |view, result, cx| match result {
@@ -618,6 +633,7 @@ impl GitHub {
                 .child(meta(
                     "It stays in use until the new App is confirmed. Agents keep their choices and grants.",
                 ))
+                .when(source == Source::Create, |el| el.child(self.write_options(cx)))
                 .child(
                     actions()
                         .child(
@@ -642,22 +658,7 @@ impl GitHub {
                 .child(meta(
                     "A new App is registered on GitHub from Agent Backbone's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
                 ))
-                .child(self.write_option(
-                    "access-github-actions",
-                    "Let it write Actions",
-                    "Running workflows, and destructive operations such as deleting runs, logs and artifacts.",
-                    self.actions_write,
-                    Self::toggle_actions,
-                    cx,
-                ))
-                .child(self.write_option(
-                    "access-github-workflows",
-                    "Let it change workflow files",
-                    "Workflow files run with the repository's secrets.",
-                    self.workflows_write,
-                    Self::toggle_workflows,
-                    cx,
-                ));
+                .child(self.write_options(cx));
         }
         let buttons = if configured {
             actions()
@@ -706,6 +707,30 @@ impl GitHub {
                 )
         };
         offer.child(buttons.when(busy, |el| el.opacity(c.pane_dim)))
+    }
+
+    /// What a new App may also write, each with its risk.
+    fn write_options(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens().space.s8))
+            .child(self.write_option(
+                "access-github-actions",
+                "Let it write Actions",
+                "Running workflows, and destructive operations such as deleting runs, logs and artifacts.",
+                self.actions_write,
+                Self::toggle_actions,
+                cx,
+            ))
+            .child(self.write_option(
+                "access-github-workflows",
+                "Let it change workflow files",
+                "Workflow files run with the repository's secrets.",
+                self.workflows_write,
+                Self::toggle_workflows,
+                cx,
+            ))
     }
 
     fn write_option(
@@ -854,18 +879,19 @@ impl GitHub {
     /// signing in with GitHub's device code.
     fn account(&self, read: &Read, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let stored = read
+        let known = read
             .identity
             .as_ref()
-            .is_some_and(|identity| identity.personal_token_stored);
+            .map(|identity| identity.personal_token_stored);
+        let stored = known == Some(true);
         let mut lines = card().child(
             row(true)
                 .child(ui::icon("user", t.size.icon, c.muted))
                 .child(div().text_color(c.text).child("Your GitHub token"))
-                .child(if stored {
-                    ui::tag("Stored", Tone::Done)
-                } else {
-                    ui::tag("Not stored", Tone::Quiet)
+                .child(match known {
+                    Some(true) => ui::tag("Stored", Tone::Done),
+                    Some(false) => ui::tag("Not stored", Tone::Quiet),
+                    None => ui::tag("Couldn't read", Tone::Quiet),
                 })
                 .child(div().flex_1())
                 .child(meta("What agents acting as you write appears as yours.")),
@@ -877,7 +903,7 @@ impl GitHub {
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
         if let Some(off) = &self.sign_in_off {
-            return column.child(meta(off.clone()));
+            column = column.child(meta(off.clone()));
         }
         if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
             return column;
@@ -994,37 +1020,6 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
                         .child(ui::icon("circle-check", t.size.icon, c.ok))
                         .child(format!("Signed in as {}{scopes}", account.login)),
                 );
-            }
-            for readable in sign_in
-                .repository_access
-                .iter()
-                .filter(|r| r.state != "readable")
-            {
-                let mut line = row(false)
-                    .child(ui::icon("git-branch", t.size.icon, c.muted))
-                    .child(ui::text(
-                        ui::mono(readable.repository.clone()),
-                        &t.text.status,
-                    ))
-                    .child(meta(if readable.state == "sso_required" {
-                        "needs the organization's single sign-on approved"
-                    } else {
-                        "can't be read with this account"
-                    }));
-                if let Some(url) = readable.action_url().map(str::to_owned) {
-                    line = line.child(
-                        ui::button(
-                            SharedString::from(format!(
-                                "access-github-sso-{}",
-                                readable.repository
-                            )),
-                            "Approve on GitHub",
-                            Button::Quiet,
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                    );
-                }
-                lines = lines.child(line);
             }
         }
         _ => {

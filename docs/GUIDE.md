@@ -1103,15 +1103,14 @@ granted to it that the App still doesn't reach. If that changed after it was sho
 tab shows it again and asks you to confirm once more. **Cancel setup** stops
 an attempt at any step; a connected App stays. With an App, **Verify again**
 checks it, and **Replace with a new App** asks first; the old App stays in
-use until the new one is confirmed. The App's private key never passes
+use until the new one is confirmed, and the same two switches say what the new
+one may write. The App's private key never passes
 through Agent Interface.
 
 **YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
 with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
 GitHub**) and which agents act as you once you do; the tab follows it until
-you are signed in, then shows your account and its scopes, and any
-repository it can't read, with **Approve on GitHub** where an organization's
-single sign-on still needs approving. Signing in again
+you are signed in, then shows your account and its scopes. Signing in again
 when a token is stored asks before replacing it.
 
 ## Pro
