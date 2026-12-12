@@ -151,16 +151,25 @@ impl GitHub {
                         }
                         None => {}
                     }
-                    // Another client replaced or set up the App since the
-                    // confirm was asked for: it no longer says what it replaces.
+                    // The confirm names an App this read doesn't show as the
+                    // one configured, replaced elsewhere or unread: asking
+                    // again names the current one.
                     let now = read.identity.as_ref().and_then(|i| i.bot_login.as_deref());
                     let asked = view
                         .replacing
                         .as_ref()
                         .and_then(|r| r.existing.as_ref())
                         .and_then(|e| e.bot_login.as_deref());
-                    if asked.zip(now).is_some_and(|(asked, now)| asked != now) {
+                    if asked.is_some_and(|asked| now != Some(asked)) {
                         view.replacing = None;
+                    }
+                    // No token left to replace.
+                    if read
+                        .identity
+                        .as_ref()
+                        .is_some_and(|identity| !identity.personal_token_stored)
+                    {
+                        view.replacing_token = false;
                     }
                     view.read = Some(read);
                 }
@@ -197,6 +206,7 @@ impl GitHub {
             let _ = this.update(cx, |view, cx| {
                 view.sending = false;
                 view.writes += 1;
+                view.sign_in_unread = false;
                 done(view, result, cx);
                 view.read(cx);
                 cx.notify();
@@ -316,6 +326,8 @@ impl GitHub {
     /// Leaving the tab forgets a finished sign-in: the token may be
     /// replaced elsewhere, such as in Settings, before it is shown again.
     pub(super) fn leave(&mut self) {
+        self.note = None;
+        self.sign_in_unread = false;
         if self
             .sign_in
             .as_ref()
@@ -957,7 +969,9 @@ impl GitHub {
         );
         let mut column = div().flex().flex_col().gap(px(t.space.s12));
         let sign_in = self.sign_in.as_ref();
-        if let Some(sign_in) = sign_in {
+        // A connected sign-in says whose token it stored, and only while
+        // one is: it may have been replaced or removed since.
+        if let Some(sign_in) = sign_in.filter(|s| stored || s.state != SignInState::Connected) {
             lines = sign_in_lines(sign_in, lines);
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
@@ -1077,7 +1091,7 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
                 lines = lines.child(
                     row(false)
                         .child(ui::icon("circle-check", t.size.icon, c.ok))
-                        .child(format!("Signed in as {}{scopes}", account.login)),
+                        .child(format!("Signed in here as {}{scopes}", account.login)),
                 );
             }
         }

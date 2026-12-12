@@ -2576,6 +2576,18 @@ fn confirming_an_installation_sends_the_preview_seen_and_adopts_a_moved_one(
 #[gpui::test]
 fn replacing_the_configured_app_asks_first_then_sends_replace(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-replace", FakeReply::raw(404, ""));
+    // The App the refusal names is the one configured.
+    h.backbone.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(
+            200,
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+            )
+            .replace("example-helper[bot]", "previous-helper[bot]"),
+        ),
+    );
     h.backbone.enqueue(
         "POST",
         "/api/github/bot-setup",
@@ -2630,6 +2642,17 @@ fn a_member_machine_is_sent_to_the_home(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-sign-in", FakeReply::raw(404, ""));
+    // A token is stored, so signing in asks before replacing it.
+    h.backbone.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(
+            200,
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+            ),
+        ),
+    );
     // A stored token is replaced only once the person says so.
     h.backbone.enqueue(
         "POST",
