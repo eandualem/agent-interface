@@ -3116,14 +3116,15 @@ mod tests {
                     point(bounds.origin.x + grid.cell.width * 3.8, y),
                 )
             });
-            let _ = reset_stats(&view, vcx);
             vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+            let _ = reset_stats(&view, vcx);
             vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
             vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
             vcx.refresh().unwrap();
             let (sel_hits, sel_misses) = reset_stats(&view, vcx);
             assert!(
-                sel_misses >= 1 && sel_hits >= 9,
+                sel_misses == 1 && sel_hits >= 9,
                 "selection on row 1 should invalidate only row 1 (hits={sel_hits}, misses={sel_misses})"
             );
             view.read_with(vcx, |t, _| {
