@@ -1020,6 +1020,11 @@ impl GitHub {
             lines = sign_in_lines(sign_in, lines);
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
+        // What signing in turns on, as Settings and each agent's row say it:
+        // the first line is the card's own.
+        column = column.child(meta(
+            crate::desktop::profile_management::github::PERSONAL[1..].join(" "),
+        ));
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
         }
