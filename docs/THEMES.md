@@ -129,7 +129,7 @@ built-in settings that a theme file cannot override.
 | `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
-| `ok` | Saved light, connected |
+| `ok` | Active presence dot, connected, done |
 | `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Agent Backbone views) |
 | `code` | Inline code in a document |
 | `shadow` | Popover shadow |

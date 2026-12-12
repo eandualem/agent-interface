@@ -233,8 +233,6 @@ pub(super) struct Pane {
     all_main: bool,
     /// The chosen agent's row opened in place, if any.
     fold: Option<agents::Fold>,
-    /// This profile's name, for the header.
-    profile_name: Option<String>,
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
@@ -561,7 +559,6 @@ impl Pane {
             width: Default::default(),
             all_main: false,
             fold: None,
-            profile_name: None,
             menu: None,
             adding: None,
             add_field,
@@ -648,16 +645,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Tell the pane its profile's name, which can arrive after it was made.
-    /// Says whether it changed.
-    pub(super) fn place(&mut self, name: Option<&str>) -> bool {
-        let name = name.map(str::to_owned);
-        let changed = self.profile_name != name;
-        self.profile_name = name;
-        changed
-    }
-
-    /// Read the agents and browsers, unless the pane is hidden. A
+    /// Read the agents and browsers, unless the view is hidden. A
     /// read asked for while one is under way follows it, so a change's
     /// result is never left behind an older read.
     fn read(&mut self, cx: &mut Context<Self>) {

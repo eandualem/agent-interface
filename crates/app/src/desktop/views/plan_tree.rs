@@ -268,28 +268,15 @@ fn zoom(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
     zoom
 }
 
-/// The way out a level and the path to what is in focus, each part going
-/// back to its level; none at the fleet.
-fn path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<(Stateful<Div>, Div)> {
+/// The path to what is in focus, each part going back to its level; none at
+/// the fleet.
+fn path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Div> {
     let (t, c) = (tokens(), colors());
-    let level = tree.focus.map_or(0, Focus::level);
     let plan = tree.focus.and_then(|focus| tree.plan_of(&focus.author));
     let mut path = path_line();
     let (Some(focus), Some(plan)) = (tree.focus, plan) else {
         return None;
     };
-    let out = match level {
-        3 => Some(Focus {
-            work: None,
-            ..focus.clone()
-        }),
-        2 => Some(Focus {
-            author: focus.author.clone(),
-            ..Focus::default()
-        }),
-        _ => None,
-    };
-    let back = ui::icon_button("plans-out", "chevron-left").on_click(cx.listener(go(out)));
     let mut crumbs: Vec<(String, Option<Focus>)> = vec![
         ("All agents".into(), None),
         (
@@ -351,7 +338,7 @@ fn path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<(Stateful<Div>, D
                 .on_click(cx.listener(go(to)))
         });
     }
-    Some((back, path))
+    Some(path)
 }
 
 /// The line the path is drawn on, hiding what does not fit.
@@ -388,7 +375,7 @@ pub(super) fn quick_controls(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div
 /// The path under a quick view's header, once an agent is open.
 pub(super) fn quick_path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Div> {
     let t = tokens();
-    let (_, path) = path(tree, cx)?;
+    let path = path(tree, cx)?;
     Some(
         div()
             .flex()
@@ -1077,12 +1064,7 @@ fn work_link(
 
 /// One agent's plan, at the focus: its directions, one opened into its
 /// work, one work item into its steps.
-pub(super) fn agent(
-    tree: &Tree<'_>,
-    plan: &Plan,
-    focus: &Focus,
-    cx: &mut Context<ViewPane>,
-) -> Div {
+fn agent(tree: &Tree<'_>, plan: &Plan, focus: &Focus, cx: &mut Context<ViewPane>) -> Div {
     let t = tokens();
     let level = focus.level();
     // The agent's card says its name.

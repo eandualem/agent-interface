@@ -70,6 +70,7 @@ impl State {
     }
 
     fn select_agent(&mut self, agent: Option<String>) {
+        self.waiting.drop_links();
         self.agent = agent;
         self.query = match &self.query {
             ReportQuery::Documents(..) => ReportQuery::Documents(None, None),
@@ -141,23 +142,6 @@ fn first(query: &ReportQuery) -> ReportQuery {
 }
 
 /// A record feed's name and the first page it reads.
-type Feed = (&'static str, fn() -> ReportQuery);
-
-/// The record feeds, by the name a record opened from one goes back to.
-const FEEDS: [Feed; 3] = [
-    ("Waiting on You", || ReportQuery::Waiting),
-    ("Responses", || ReportQuery::Responses(None)),
-    ("Documents", || ReportQuery::Documents(None, None)),
-];
-
-/// The name of the feed `query` reads.
-fn section_name(query: &ReportQuery) -> &'static str {
-    FEEDS
-        .iter()
-        .find(|(_, make)| std::mem::discriminant(&make()) == std::mem::discriminant(query))
-        .map_or("Workspace", |(name, _)| name)
-}
-
 /// The bar a workspace view shares, without the view's own controls: in a
 /// pane, the button that leaves the view for the new-pane chooser, then the
 /// documents and the sheets as tabs; a quick view shows its feed's name and
@@ -167,7 +151,6 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
     if pane.quick {
         let title = match (pane.shown, &pane.reports.query) {
             (Shown::Plans, _) => "Plans",
-            (Shown::Interactions, _) => "Interactions",
             (_, ReportQuery::Waiting) => "Decisions",
             _ => "Responses",
         };
@@ -226,7 +209,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
 
 /// How far the bar reaches across its pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reach {
+enum Reach {
     /// The views' centred column, over a list or a plan drawn in it.
     Column,
     /// The pane's two edges, over something opened that fills the pane, such
@@ -320,13 +303,10 @@ pub(super) fn section_frame(
         .into_any_element()
 }
 
-/// Something opened from a section, such as a plan or a workbook: the bar
-/// reaching as far as what is under it, its own toolbar under it (or none
-/// when the content draws its own), and the content.
+/// A workbook opened from Sheets: the Documents/Sheets pane bar spanning
+/// the full pane width above the workbook's own toolbar and grid.
 pub(super) fn plain_frame(
     pane: &ViewPane,
-    reach: Reach,
-    toolbar: Option<gpui::Div>,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
@@ -334,8 +314,7 @@ pub(super) fn plain_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(top_bar(pane, reach, cx))
-        .children(toolbar)
+        .child(top_bar(pane, Reach::Pane, cx))
         .child(
             div()
                 .w_full()
@@ -394,10 +373,16 @@ pub(super) fn when(created_at: &str) -> String {
 }
 
 pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     pane.reports.dismiss_agents();
     pane.reports.undo = None;
-    if let Some(connection) = &pane.connection {
-        seen::mark(&item, connection.identity(), cx);
+    match &item.content {
+        ReportContent::Response { .. } => super::inbox::mark_seen(pane, &item, cx),
+        ReportContent::Document(_) => {
+            if let Some(connection) = &pane.connection {
+                seen::mark(&item, connection.identity(), cx);
+            }
+        }
     }
     super::documents::select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);
@@ -476,7 +461,7 @@ fn reader_toolbar(
                 if pane.from_interactions {
                     "Interactions"
                 } else {
-                    section_name(&pane.reports.query)
+                    "Responses"
                 },
             )
             .on_click(cx.listener(|pane, _, window, cx| pane.close_record(window, cx))),
@@ -541,7 +526,12 @@ fn reader(
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
         markdown::render_in(&markdown::authored(text), look, pane, cx)
     };
-    let mut column = ui::reader_column().gap(px(t.space.s16));
+    let mut column = ui::reader_column().gap(px(t.space.s16)).children(
+        pane.reports
+            .waiting
+            .link_failure(Shown::Records)
+            .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None)),
+    );
     match &item.content {
         ReportContent::Document(_) => unreachable!("document has an isolated reader"),
         ReportContent::Response {
@@ -658,17 +648,7 @@ pub(super) fn body(
     if matches!(pane.reports.query, ReportQuery::Documents(..)) {
         return super::document_list::body(pane, page, window, cx);
     }
-    if matches!(pane.reports.query, ReportQuery::Responses(_)) {
-        return super::inbox::body(pane, page, window, cx);
-    }
-    // Waiting on You before its decisions are read, over the records of the
-    // section it came from: its bar alone.
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(controls(pane, &page.agents, false, cx))
-        .into_any_element()
+    super::inbox::body(pane, page, window, cx)
 }
 
 /// The bar with a view's own controls at its right: Open and History for

@@ -75,6 +75,15 @@ pub(super) struct State {
 /// The most answers whose chain is remembered beyond the page read.
 const CHAINS: usize = 4096;
 
+/// The inbox's current tab and open-response selection, used to detect user
+/// navigation while an async linked-response read is in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    tab: Tab,
+    selected: Option<String>,
+    opened: Option<u64>,
+}
+
 impl State {
     /// Entered again: Unread lists only what is unread now.
     pub(super) fn enter(&mut self) {
@@ -89,6 +98,15 @@ impl State {
     pub(super) fn leave_page(&mut self) {
         self.undo = None;
         self.close();
+    }
+
+    /// What tab and response are currently selected in the inbox.
+    pub(super) fn selection(&self) -> Selection {
+        Selection {
+            tab: self.tab,
+            selected: self.selected.clone(),
+            opened: self.opened.as_ref().map(|item| item.id),
+        }
     }
 
     /// Nothing open: for another agent, another page or another tab.
@@ -424,6 +442,7 @@ fn newest<'a>(page: &'a ReportPage, key: &str) -> Option<&'a ReportItem> {
 /// opened while unread stays on Unread for this visit.
 /// One the page does not hold leaves nothing open.
 fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     pane.reports.inbox.close();
     if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data)
         && let Some(item) = newest(page, &key)
@@ -435,28 +454,45 @@ fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) 
     cx.notify();
 }
 
+/// Mark `item` read; if it was unread, keep its chain on Unread for this visit.
+pub(super) fn mark_seen(pane: &mut ViewPane, item: &ReportItem, cx: &mut Context<ViewPane>) {
+    if let Some(connection) = &pane.connection {
+        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
+            seen.item(item).0
+        });
+        if !read {
+            pane.reports.inbox.visit.insert(chain(item));
+        }
+        seen::mark(item, connection.identity(), cx);
+    }
+}
+
 /// Keep `item` as the open response, and mark it read: unread, it stays on
 /// Unread for this visit.
 fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
-    if let Some(connection) = &pane.connection {
-        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
-            seen.item(&item).0
-        });
-        if !read {
-            pane.reports.inbox.visit.insert(chain(&item));
-        }
-        seen::mark(&item, connection.identity(), cx);
-    }
+    mark_seen(pane, &item, cx);
     pane.reports.inbox.opened = Some(item);
 }
 
-/// The open response under the key its chain has now, when a read named
-/// the chain since it was opened: it stays open, and on Unread.
+/// The open response and visited chains under the key their chain has now,
+/// when a read named the chain since it was opened: it stays open, and on Unread.
 fn follow_chain(pane: &mut ViewPane) {
     let Some(super::Data::Reports(page)) = &pane.data else {
         return;
     };
-    let inbox = &pane.reports.inbox;
+    let mut promote = Vec::new();
+    for item in &page.items {
+        let key = chain(item);
+        if let Some((first, _)) = key.split_once('@')
+            && pane.reports.inbox.visit.contains(first)
+        {
+            promote.push(key);
+        }
+    }
+    let inbox = &mut pane.reports.inbox;
+    for key in promote {
+        inbox.visit.insert(key);
+    }
     let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {
         return;
     };
@@ -474,7 +510,7 @@ fn follow_chain(pane: &mut ViewPane) {
     };
     let inbox = &mut pane.reports.inbox;
     let (was, key) = (inbox.selected.take(), chain(&now));
-    if was.is_some_and(|was| inbox.visit.remove(&was)) {
+    if was.as_ref().is_some_and(|was| inbox.visit.contains(was)) {
         inbox.visit.insert(key.clone());
     }
     inbox.selected = Some(key);
@@ -774,6 +810,14 @@ pub(super) fn body(
             (unread > 0).then(|| format!("{unread} unread")),
             cx,
         ))
+        .children(
+            pane.reports
+                .waiting
+                .link_failure(super::Shown::Records)
+                .map(|failure| {
+                    ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+                }),
+        )
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()
 }
@@ -817,6 +861,7 @@ fn list(
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
                 if pane.reports.inbox.tab != which {
+                    pane.reports.waiting.drop_links();
                     pane.reports.inbox.tab = which;
                     pane.reports.inbox.close();
                 }
@@ -1594,14 +1639,16 @@ mod tests {
                 .expect("start bound live agents");
             let pane_agents = agents.clone();
             let (window, mut visual) = open_window(cx, |window, cx| {
-                ViewPane::new_bound(
+                let mut pane = ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
                     pane_agents,
                     test_folders(),
                     window,
                     cx,
-                )
+                );
+                pane.make_quick(cx);
+                pane
             });
 
             let cursor = backbone.request_cursor();
@@ -1965,6 +2012,64 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn opening_response_link_in_quick_responses_opens_linked_response(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::views::decisions::{Link, Target};
+        let mut h = InboxHarness::open(cx, "inbox-response-link");
+        h.backbone.route(
+            "GET",
+            "/api/responses/404",
+            FakeReply::ok(response_record(
+                404,
+                404,
+                "2026-12-10T12:00:00Z",
+                "Did the build pass?",
+                "All checks passed.",
+                None,
+            )),
+        );
+        let cursor = h.backbone.request_cursor();
+        let link = Link {
+            title: "Did the build pass?".into(),
+            target: Target::Response {
+                conversation_id: 404,
+            },
+            state: Default::default(),
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.open_on(super::super::Opening::Link(link), window, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/responses/404",
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.reports
+                .open
+                .as_ref()
+                .is_some_and(|item| item.id == 404)
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let origin = origin(pane).expect("origin");
+                let opened = pane.reports.open.as_ref().expect("opened linked response");
+                assert!(
+                    seen::lookup(&origin, |s| s.item(opened).0),
+                    "opening a linked response must mark it seen"
+                );
+            })
+            .unwrap();
         h.finish();
     }
 }

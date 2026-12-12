@@ -278,7 +278,7 @@ pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> O
 
 /// A store skill's delivery as pills: `all`, its tags, and how many agents it
 /// names directly.
-pub(super) fn delivery(tags: &[String]) -> Div {
+fn delivery(tags: &[String]) -> Div {
     let t = tokens();
     let direct = tags.iter().filter(|tag| tag.starts_with("agent:")).count();
     let mut pills = div().flex().flex_wrap().gap(px(t.space.s4));
@@ -548,7 +548,7 @@ fn found<'a>(
 
 fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::view_header(pane, "diamond", "Skills", cx)
+    let header = ui::quick_header("Skills")
         .child("every skill an agent can load, by where it lives")
         .children(super::additions::button(pane, Kind::Skill, cx));
     let search = div()
@@ -660,7 +660,7 @@ fn detail(
     let Target::Skill(folder) = &open.target else {
         return div().into_any_element();
     };
-    let header = super::view_header(pane, "diamond", "Skills", cx).child("reading SKILL.md");
+    let header = ui::quick_header("Skills").child("reading SKILL.md");
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
     let (store, local) = found(library, open, folder);

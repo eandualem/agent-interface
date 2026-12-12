@@ -1,14 +1,14 @@
 //! Quick views: Decisions, Responses, Notes, Plans, Activity, Interactions,
 //! Usage, Team, Access, Skills and Policies, opened from the status row and
-//! lifted over the panes, closed as easily. Each but Notes is the view a pane
-//! shows, kept while the workspace's profile stays, so it opens again where it
-//! was left; pop out moves it into a pane.
+//! lifted over the panes, closed as easily. Each other than Notes is kept while
+//! the workspace's profile stays, so it opens again where it was left (Access
+//! is read afresh on each open so its browser stream stays closed while hidden).
 //! Notes is the window's notes pad, kept on this computer, so it opens with
 //! or without a profile.
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
-use agent_interface_core::{Attachment, View, ViewKind};
+use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     profiles::{Connection, ConnectionKey, Identity},
     views::{
@@ -168,7 +168,7 @@ impl Quick {
         }
     }
 
-    /// The view it shows, as a pane would; Notes is no pane's.
+    /// The view backing this quick view; Notes is its own scratchpad.
     fn view(self) -> Option<View> {
         Some(View::of(match self {
             Self::Decisions | Self::Responses | Self::Plans | Self::Interactions => {
@@ -485,7 +485,15 @@ impl Browser {
         self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
         self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
-            Some((pane, _)) => pane.clone(),
+            Some((pane, _)) => {
+                if kind == Quick::Responses {
+                    pane.update(cx, |pane, cx| {
+                        pane.enter_responses(cx);
+                        cx.notify();
+                    });
+                }
+                pane.clone()
+            }
             None => {
                 let pane = self.new_quick_view(kind, view, connection, window, cx);
                 let events =
@@ -768,17 +776,6 @@ impl Browser {
                 beside(self, Beside::View(view.clone()), window, cx)
             }
             views::ViewEvent::OpenLinkBeside(link) => self.open_link_from_quick(link, window, cx),
-            views::ViewEvent::RunView(session) => {
-                let Some(connection) = self.quick_connection() else {
-                    return;
-                };
-                let attachment = Attachment {
-                    remote_profile: None,
-                    session: session.clone(),
-                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
-                };
-                beside(self, Beside::Session(attachment), window, cx)
-            }
             views::ViewEvent::WatchBrowser(watch) => {
                 let Some(connection) = self.quick_connection() else {
                     return;
@@ -788,11 +785,8 @@ impl Browser {
                 self.focus_before_overlay = None;
                 self.watch_browser(&profile, watch, window, cx)
             }
-            views::ViewEvent::Connect => {
-                self.close_quick(cx);
-                self.focus_before_overlay = None;
-                self.connect_from_view(window, cx);
-            }
+            // Emitted only by pane views (Agent card, Documents/Sheets).
+            views::ViewEvent::RunView(_) | views::ViewEvent::Connect => {}
             // A field let go of the keys: they go back to the view.
             views::ViewEvent::Focus => {
                 if let Some(focus) = &self.navigation {
@@ -828,8 +822,7 @@ impl Browser {
             Target::PlanNode { .. } => Quick::Plans,
             _ => {
                 self.close_quick(cx);
-                let opening = views::Opening::Link(link.clone());
-                return self.open_from_quick(Beside::Opening(opening), window, cx);
+                return self.open_from_quick(Beside::Link(link.clone()), window, cx);
             }
         };
         self.open_quick(home, window, cx);
@@ -860,8 +853,8 @@ impl Browser {
             && leaf.view.is_none()
             && !self.browser_panes.contains_key(&leaf.id);
         match (content, empty) {
-            (Beside::Opening(opening), true) => {
-                self.open_workspace_on(&leaf.id, opening, window, cx)
+            (Beside::Link(link), true) => {
+                self.open_workspace_on(&leaf.id, views::Opening::Link(link), window, cx)
             }
             (Beside::View(view), true) => {
                 self.open_view(&leaf.id, view, window, cx);
@@ -887,8 +880,7 @@ impl Browser {
         let event = match content {
             Beside::View(view) => NewPaneEvent::OpenView(view),
             Beside::Session(attachment) => NewPaneEvent::Attach(attachment.session),
-            Beside::Opening(views::Opening::Section(section)) => NewPaneEvent::OpenSection(section),
-            Beside::Opening(views::Opening::Link(link)) => NewPaneEvent::OpenLink(link),
+            Beside::Link(link) => NewPaneEvent::OpenLink(link),
         };
         self.choose_in_draft(&event, None, owner, window, cx);
     }
@@ -935,16 +927,6 @@ impl Browser {
             return Some(self.lifted_layer(panel, cx));
         }
         let pane = self.quick.shown()?;
-        // Access says which profile it shows, which may load after it opens.
-        let profile = self.layout.as_ref().and_then(|layout| {
-            let space = layout.model().workspace()?;
-            self.workspace_profiles
-                .profile_name(space)
-                .map(str::to_owned)
-        });
-        pane.update(cx, |pane, cx| {
-            pane.place_connections(profile.as_deref(), window, cx)
-        });
         let shown = !self.window_hidden;
         let (appeared, _) = pane.read(cx).set_visible(shown, false, cx);
         if appeared {

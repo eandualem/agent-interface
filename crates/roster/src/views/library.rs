@@ -1,6 +1,6 @@
-//! Team-wide libraries: every skill and every policy an agent can receive,
-//! and what each tag brings. Nothing here names an agent in its results; it
-//! says how a thing is delivered and how many agents that reaches.
+//! Team-wide libraries: every skill and every policy an agent can receive.
+//! Nothing here names an agent in its results; it says how a thing is
+//! delivered and how many agents that reaches.
 //!
 //! Backbone serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
@@ -24,7 +24,7 @@ use crate::valid_agent;
 pub const PREVIEW_LIMIT: usize = 32;
 
 /// How long one refresh keeps starting per-agent reads, so a library stops
-/// soon after its pane is gone and never holds its worker for minutes.
+/// soon after its view is closed and never holds its worker for minutes.
 pub const BUDGET: Duration = Duration::from_secs(10);
 
 /// The agents a refresh reads, in order, until the budget is spent or the

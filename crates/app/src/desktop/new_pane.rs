@@ -1,12 +1,11 @@
 //! The new-pane chooser: what an empty pane offers before anything runs.
 //!
-//! One prompt over one list. Without text the list holds Open terminal and,
-//! in a workspace with a profile, the workspace views, the agents that need
-//! you or work, and a row holding the other views. Text searches everything
-//! at once, documents and sheets among it, grouped by kind with the best
-//! group first; Tab on a group's row searches inside it. Nothing is created
-//! until a choice is made, and the owner makes it from the [`NewPaneEvent`]
-//! this emits.
+//! One prompt over one list. Without text the list holds terminal and, in a
+//! workspace with a profile, Documents, Sheets, and the agents that need you
+//! or work. Text searches everything at once, documents, sheets, connections
+//! and agents among it, grouped by kind with the best group first; Tab on a
+//! group's row searches inside it. Nothing is created until a choice is made,
+//! and the owner makes it from the [`NewPaneEvent`] this emits.
 
 use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
@@ -65,8 +64,8 @@ pub(super) enum NewPaneEvent {
     Dismiss,
 }
 
-/// What the finder is open for: it says where Open terminal starts, what
-/// Escape does with nothing typed, and the line under the finder.
+/// What the finder is open for: it says where opening a terminal starts and
+/// whether Escape with nothing typed dismisses it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) enum Purpose {
     /// A saved empty pane.
@@ -93,14 +92,9 @@ impl Purpose {
         }
     }
 
-    /// What Escape does with nothing typed, if anything.
-    fn escape(&self) -> Option<&'static str> {
-        match self {
-            Self::NewTab => Some("drop the new tab"),
-            Self::NewPane => Some("close the slot"),
-            // Its draft stays while the workspace has no tabs.
-            Self::FirstTab(_) | Self::Pane => None,
-        }
+    /// Whether Escape with nothing typed dismisses this draft.
+    fn dismissable(&self) -> bool {
+        matches!(self, Self::NewTab | Self::NewPane)
     }
 }
 
@@ -1088,7 +1082,7 @@ impl NewPane {
             "enter" => self.activate(cx),
             "escape" if !empty => self.clear(cx),
             "escape" | "backspace" if empty && self.scope.is_some() => self.leave(false, cx),
-            "escape" if empty && self.purpose.escape().is_some() => cx.emit(NewPaneEvent::Dismiss),
+            "escape" if empty && self.purpose.dismissable() => cx.emit(NewPaneEvent::Dismiss),
             digit if empty && self.scope.is_none() && digit.len() == 1 => {
                 match digit.parse::<usize>() {
                     Ok(number) if number > 0 => self.choose_number(number, cx),

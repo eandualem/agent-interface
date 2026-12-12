@@ -1038,11 +1038,6 @@ impl BrowserHarness {
             );
             server.route(
                 "GET",
-                "/api/policies",
-                FakeReply::ok(serde_json::json!({ "items": [] })),
-            );
-            server.route(
-                "GET",
                 "/api/documents?limit=100",
                 FakeReply::ok(serde_json::json!({
                     "items": [],

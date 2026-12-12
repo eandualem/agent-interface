@@ -1,4 +1,4 @@
-//! Read-only data for the Backbone views a pane can show.
+//! Read-only data for the Backbone views (pane views and status-row quick views).
 //!
 //! Each [`Request`] is a few GETs of fixed paths of the profile's API, on its
 //! verified connection, as the roster's reads are. Decoding keeps only the

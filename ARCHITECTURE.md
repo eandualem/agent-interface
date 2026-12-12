@@ -556,10 +556,11 @@ Subsequent settings saves include the accepted terms as usual.
   the profile's home) and runs `git config --global` there. This is best
   effort: a failure is logged, the profile still works, and the person can set
   them later inside the profile.
-- Access to repositories is not set up. A profile that keeps its own accounts
-  has its own home, so the GitHub CLI sign-in and SSH keys of the person's own
-  account are not visible to its agents. Running `gh auth login` and `gh auth setup-git` in a
-  shell in that profile is the supported way today.
+- Repository access is not set up during first-run onboarding itself. A profile
+  that keeps its own accounts has its own home, so the person's own SSH keys or
+  terminal `gh` login are not visible to its agents; set up the profile's GitHub
+  App and sign in from **Access › GitHub** (below), or run `gh auth login` in a
+  profile shell if needed.
 - First run's setup makes the person's first profile (named on its first
   screen, Personal unless they change it), or keeps the one this computer
   already has, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
@@ -831,8 +832,8 @@ read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
 read followed, so the runs stop showing when the roster does. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
-runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar,
-the status bar and the agent card read.
+runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
+and the agent card read.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1051,16 +1052,16 @@ states Backbone observed. It reads from six hours before the hour, so a state
 that began within those six hours is drawn from the hour's start; an older
 one is not known. It follows the `before_id` cursor for up to four pages of
 500, says so when that limit leaves the oldest observations unread, and stops
-when the pane closes. Deliveries are ticks and
+when the view closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
 Interactions, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
 nowhere else (`Layout::show_view` refuses them in a pane). Which of
-them the row shows, in what order, and whether it shows the presence, the
-Agents switch and Saved is `[status_row]` in `settings.toml` (`order`, then
-`off`); a view the file does not name shows after those it does, so a new
+them the row shows, in what order, which groups are folded, and whether it shows
+the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
+a view the file does not name shows after those it does, so a new
 view appears without a migration. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
 it is never saved in the layout. Opened
@@ -1786,9 +1787,10 @@ view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
 The view is hidden while native overlays or pane dragging need that space. A
-view pane lives while its pane is saved in the layout, except Access, whose
-browser stream would stay open: when another tab or workspace hides it, its
-web view is hidden and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
+saved view pane lives while its pane is in the layout (quick views live in
+`QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
+when another tab or workspace hides a saved view pane, its web view is hidden
+and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
 document. Closing the document or its pane releases the web view, so
 reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.
@@ -2491,8 +2493,8 @@ connection through pagination, range reads, exports and feedback. Prepared
 feedback retains that client for exact retries; another profile cannot submit
 them. Binding refusals preserve drafts.
 
-`desktop::views::sheets` supplies a read-only native GPUI grid beside Documents and
-Responses in the workspace views. Agents manage workbook creation, cell and structural
+`desktop::views::sheets` supplies a read-only native GPUI grid beside Documents
+in the workspace pane bar. Agents manage workbook creation, cell and structural
 edits, saved views and imports through Backbone. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates

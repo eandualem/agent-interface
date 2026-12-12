@@ -121,7 +121,13 @@ pub fn plan(
                 attachment: None,
                 cwd: None,
                 empty: false,
-                view: Some(View::of(ViewKind::Reports)),
+                view: Some(View {
+                    kind: ViewKind::Reports,
+                    agent: None,
+                    section: None,
+                    registration_id: None,
+                    feed: Some(agent_interface_core::Feed::Documents),
+                }),
             });
             let focus = leaves[0].id.clone();
             tab_list.push(Tab {

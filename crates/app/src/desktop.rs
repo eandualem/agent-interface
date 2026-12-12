@@ -120,8 +120,8 @@ actions!(
 enum Beside {
     View(View),
     Session(Attachment),
-    /// The workspace pane, opening on this once its view appears.
-    Opening(views::Opening),
+    /// A Documents or Sheets pane opening on this link once its view appears.
+    Link(agent_interface_roster::views::decisions::Link),
 }
 
 struct EditingName {
@@ -433,8 +433,6 @@ struct ReconcileCache {
     retire_key: Option<(Option<u64>, u64)>,
     /// `(structure_rev, profiles_rev)` last reconciled with a `LeafIndex`.
     structure_key: Option<(u64, u64)>,
-    /// `(selection_rev, drag_visitor)` last checked for dropping hidden `Access` views.
-    selection_key: Option<(u64, Option<String>)>,
     /// `(structure_rev, profiles_rev, roster_sig)` last used for hidden terminals.
     hidden_terms_key: Option<(u64, u64, u64)>,
     /// `(structure_rev, profiles_rev, library_generation)` last used to refresh

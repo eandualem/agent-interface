@@ -145,14 +145,16 @@ mod view_tests {
                 .expect("start bound live agents");
             let pane_agents = agents.clone();
             let (window, mut visual) = open_window(cx, |window, cx| {
-                ViewPane::new_bound(
+                let mut pane = ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
                     pane_agents,
                     test_folders(),
                     window,
                     cx,
-                )
+                );
+                pane.make_quick(cx);
+                pane
             });
 
             let cursor = backbone.request_cursor();
@@ -666,52 +668,6 @@ mod view_tests {
         h.finish();
     }
 
-    #[gpui::test]
-    fn leaving_with_unsent_answers_warns_first_before_emitting_leave(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let mut h = WaitingHarness::open(cx, "dec-leave-warn");
-        let left = Rc::new(RefCell::new(0usize));
-        let left_count = left.clone();
-        let pane_entity = h.window.root(&mut h.visual).unwrap();
-        let _sub = h.visual.update(|_, cx| {
-            cx.subscribe(&pane_entity, move |_, event: &ViewEvent, _| {
-                if matches!(event, ViewEvent::Leave) {
-                    *left_count.borrow_mut() += 1;
-                }
-            })
-        });
-
-        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
-        let escape = Keystroke::parse("escape").unwrap();
-
-        // First Escape warns without emitting Leave.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&escape, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-
-        h.window
-            .read_with(&h.visual, |pane, _| {
-                assert!(pane.leave_warned);
-            })
-            .unwrap();
-        assert_eq!(*left.borrow(), 0);
-
-        // Second Escape confirms discard and emits ViewEvent::Leave.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&escape, window, cx));
-            })
-            .unwrap();
-        h.visual.run_until_parked();
-        assert_eq!(*left.borrow(), 1);
-
-        h.finish();
-    }
-
     /// Escape in a note with nothing open over it gives the keys back, so a
     /// quick view's own Escape can close it next.
     #[gpui::test]
@@ -746,103 +702,51 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn opening_document_link_from_waiting_does_not_read_documents_list(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn opening_document_link_from_waiting_emits_open_link_beside(cx: &mut gpui::TestAppContext) {
         let mut h = WaitingHarness::open(cx, "dec-doc-link");
+        let opened = Rc::new(RefCell::new(Vec::<Link>::new()));
+        let opened_links = opened.clone();
+        let pane_entity = h.window.root(&mut h.visual).unwrap();
+        let _sub = h.visual.update(|_, cx| {
+            cx.subscribe(&pane_entity, move |_, event: &ViewEvent, _| {
+                if let ViewEvent::OpenLinkBeside(link) = event {
+                    opened_links.borrow_mut().push(link.clone());
+                }
+            })
+        });
+
         let doc: Value =
             serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
         let doc_id = doc["document_id"].as_str().unwrap().to_owned();
-        let rev_id = doc["id"].as_u64().unwrap();
-        let head_path = format!("/api/documents/{doc_id}/revisions?limit=1");
-        let rev_path = format!("/api/documents/{rev_id}");
-
-        h.backbone.route(
-            "GET",
-            &head_path,
-            FakeReply::ok(json!({
-                "items": [{
-                    "revision_id": rev_id.to_string(),
-                    "created_at": doc["created_at"],
-                    "author_id": doc["author_id"],
-                    "author_name": doc["author_name"],
-                    "agent_name": doc["agent_name"]
-                }]
-            })),
-        );
-        h.backbone.route("GET", &rev_path, FakeReply::ok(&doc));
-        h.backbone.route(
-            "GET",
-            "/api/documents?limit=100",
-            FakeReply::ok(json!({
-                "items": [&doc],
-                "has_more": false,
-                "next_before_id": null
-            })),
-        );
-
         let cursor = h.backbone.request_cursor();
         let link = Link {
             title: doc["title"].as_str().unwrap().into(),
             target: Target::Document {
-                document_id: doc_id,
+                document_id: doc_id.clone(),
             },
             state: Default::default(),
         };
         h.window
             .update(&mut h.visual, |pane, window, cx| {
-                pane.occlude_web(true, cx);
                 open_link(pane, &link, window, cx);
             })
             .unwrap();
+        h.visual.run_until_parked();
 
-        drive_until_request(
-            &h.backbone,
-            &mut h.visual,
-            cursor,
-            "GET",
-            &head_path,
-            TEST_TIMEOUT,
+        assert_eq!(opened.borrow().len(), 1);
+        assert_eq!(
+            opened.borrow()[0].target,
+            Target::Document {
+                document_id: doc_id
+            }
         );
-        drive_until_request(
-            &h.backbone,
-            &mut h.visual,
-            cursor,
-            "GET",
-            &rev_path,
-            TEST_TIMEOUT,
-        );
-        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-            pane.documents
-                .loaded
-                .as_ref()
-                .is_some_and(|m| m.id == rev_id)
-                && pane.documents.served_html().is_some()
-        });
-        draw_window(&mut h.visual);
-
         let requests = h.backbone.requests();
-        let since = &requests[cursor..];
         assert!(
-            since
+            !requests[cursor..]
                 .iter()
-                .any(|req| req.method == "GET" && req.path == head_path),
-            "expected linked document head read in {since:?}"
-        );
-        assert!(
-            since
-                .iter()
-                .any(|req| req.method == "GET" && req.path == rev_path),
-            "expected linked document revision read in {since:?}"
-        );
-        let list_reads: Vec<_> = since
-            .iter()
-            .filter(|req| req.path.starts_with("/api/documents?"))
-            .map(|req| format!("{} {}", req.method, req.path))
-            .collect();
-        assert!(
-            list_reads.is_empty(),
-            "opening a document link from Waiting on You must not read the documents list, got: {list_reads:?}"
+                .any(|req| req.path.starts_with("/api/documents")),
+            "quick Decisions emits OpenLinkBeside without reading documents: {:?}",
+            &requests[cursor..]
         );
 
         h.finish();

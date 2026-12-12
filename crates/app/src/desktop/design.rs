@@ -263,7 +263,7 @@ group!(
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
-        view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
+        view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
         fact_label: f32 = number, prompt: f32 = number, entry_row: f32 = number, entry_name: f32 = number,
@@ -567,8 +567,8 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
     draw()
 }
 
-/// An element drawn in the lifted colours, as a quick view or the new-pane
-/// card: views and entities inside it read them from [`colors`] unaware.
+/// An element drawn in the lifted colours, as a quick view or overlay:
+/// views and entities inside it read them from [`colors`] unaware.
 pub struct Lifted(pub AnyElement);
 
 impl IntoElement for Lifted {

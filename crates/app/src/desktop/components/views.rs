@@ -885,8 +885,8 @@ pub fn agent_tile(name: &str, size: f32) -> Div {
     )
 }
 
-/// The room at a chooser row's end for the button that looks inside a
-/// group; rows without one keep it empty, so their keys line up.
+/// The room at a chooser row's end for the fold chevron on agent rows;
+/// rows without one keep it empty, so their keys line up.
 pub fn choice_peek_slot() -> Div {
     div().flex_shrink_0().w(px(tokens().size.icon_button))
 }

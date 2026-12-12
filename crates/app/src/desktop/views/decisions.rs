@@ -96,6 +96,9 @@ pub(super) struct State {
     rendered: HashMap<String, u32>,
     /// Counts links chosen, so only the last one chosen opens.
     links: u64,
+    /// Whether a linked document's head lookup is in flight; pauses the
+    /// Reports list worker so opening a link never reads the documents list.
+    pub(super) linking: bool,
     /// Machines asking to join the pane's profile, answered here, and what
     /// redraws the pane when they change.
     joins: Option<(
@@ -244,6 +247,7 @@ impl State {
     /// A link chosen and not yet open opens nothing: the pane has moved on.
     pub(super) fn drop_links(&mut self) {
         self.links += 1;
+        self.linking = false;
         self.link_failure = None;
     }
 
@@ -265,15 +269,6 @@ impl State {
             self.stale.remove(id);
             self.refused.remove(id);
         }
-    }
-
-    /// Whether answers would be lost with the pane: written and not sent,
-    /// being sent, or sent and not confirmed.
-    pub(super) fn unsent(&self) -> bool {
-        self.sending
-            || self.unconfirmed.is_some()
-            || !self.written.is_empty()
-            || self.picks.values().any(|pick| pick.option.is_some())
     }
 
     #[cfg(test)]
@@ -615,6 +610,16 @@ pub(super) fn opens(target: &Target) -> bool {
     }
 }
 
+struct LinkOrigin {
+    chosen: u64,
+    from: super::Shown,
+    query: views::ReportQuery,
+    agent: Option<String>,
+    open: Option<u64>,
+    inbox: super::inbox::Selection,
+    moves: Option<u64>,
+}
+
 /// Open what a link names: a document, response or sheet in its section,
 /// a plan node in Plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
@@ -625,6 +630,10 @@ pub(super) fn open_link(
     cx: &mut Context<ViewPane>,
 ) {
     let from = pane.shown;
+    let query = pane.reports.query.clone();
+    let agent = pane.reports.agent.clone();
+    let open = pane.reports.open.as_ref().map(|item| item.id);
+    let inbox = pane.reports.inbox.selection();
     let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
@@ -632,6 +641,9 @@ pub(super) fn open_link(
     waiting.links += 1;
     let chosen = waiting.links;
     if let Some(url) = web_target(&link.target) {
+        if std::mem::take(&mut pane.reports.waiting.linking) {
+            pane.pace();
+        }
         cx.open_url(&url);
         return;
     }
@@ -646,12 +658,32 @@ pub(super) fn open_link(
         _ => false,
     };
     if pane.quick && !home {
+        if std::mem::take(&mut pane.reports.waiting.linking) {
+            pane.pace();
+        }
         cx.emit(super::ViewEvent::OpenLinkBeside(link.clone()));
         return;
     }
+    let origin = LinkOrigin {
+        chosen,
+        from,
+        query,
+        agent,
+        open,
+        inbox,
+        moves,
+    };
     match link.target.clone() {
-        Target::PlanNode { author_id, node_id } => pane.show_plan_of(author_id, Some(node_id), cx),
+        Target::PlanNode { author_id, node_id } => {
+            if std::mem::take(&mut pane.reports.waiting.linking) {
+                pane.pace();
+            }
+            pane.show_plan_of(author_id, Some(node_id), cx);
+        }
         Target::Sheet { sheet_id } => {
+            if std::mem::take(&mut pane.reports.waiting.linking) {
+                pane.pace();
+            }
             pane.show_sheets(window, cx);
             if pane.shown == super::Shown::Sheets
                 && let Some(sheets) = pane.sheets.clone()
@@ -660,6 +692,12 @@ pub(super) fn open_link(
             }
         }
         Target::Response { conversation_id } => {
+            if std::mem::take(&mut pane.reports.waiting.linking) {
+                pane.pace();
+            }
+            if pane.reports.opening.take().is_some() {
+                pane.refetch(false, cx);
+            }
             let Some(connection) = pane.connection.clone() else {
                 return;
             };
@@ -674,7 +712,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, moves, cx) {
+                    if !still_waiting(pane, &origin, cx) {
                         return;
                     }
                     let opened = match result {
@@ -683,7 +721,7 @@ pub(super) fn open_link(
                     };
                     if !opened {
                         pane.reports.waiting.link_failure =
-                            Some((from, "That response could not be opened.".into()));
+                            Some((origin.from, "That response could not be opened.".into()));
                     }
                     cx.notify();
                 });
@@ -692,8 +730,13 @@ pub(super) fn open_link(
         }
         Target::Document { document_id } => {
             let Some(connection) = pane.connection.clone() else {
+                if std::mem::take(&mut pane.reports.waiting.linking) {
+                    pane.pace();
+                }
                 return;
             };
+            pane.reports.waiting.linking = true;
+            pane.pace();
             let title = link.title.clone();
             // Only the newest revision's number is read here; the reader
             // reads the document itself, once.
@@ -703,7 +746,11 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from, moves, cx) {
+                    if pane.reports.waiting.links == origin.chosen {
+                        pane.reports.waiting.linking = false;
+                    }
+                    if !still_waiting(pane, &origin, cx) {
+                        pane.pace();
                         return;
                     }
                     match result {
@@ -715,13 +762,15 @@ pub(super) fn open_link(
                         }
                         Ok(None) => {
                             pane.reports.waiting.link_failure = Some((
-                                from,
+                                origin.from,
                                 "That document is no longer in Agent Backbone.".into(),
                             ));
+                            pane.pace();
                         }
                         Err(_) => {
                             pane.reports.waiting.link_failure =
-                                Some((from, "That document could not be opened.".into()));
+                                Some((origin.from, "That document could not be opened.".into()));
+                            pane.pace();
                         }
                     }
                     cx.notify();
@@ -729,25 +778,28 @@ pub(super) fn open_link(
             })
             .detach();
         }
-        _ => {}
+        _ => {
+            if std::mem::take(&mut pane.reports.waiting.linking) {
+                pane.pace();
+            }
+        }
     }
 }
 
-/// Whether the link `chosen` from the section `from` still waits to open:
-/// none chosen since, and the section still shown as it was, Plans still at
-/// the place `moves` counts.
-fn still_waiting(
-    pane: &ViewPane,
-    chosen: u64,
-    from: super::Shown,
-    moves: Option<u64>,
-    cx: &Context<ViewPane>,
-) -> bool {
-    pane.reports.waiting.links == chosen
-        && pane.shown == from
-        && plan_moves(pane, cx) == moves
-        && (from != super::Shown::Records
-            || (pane.reports.open.is_none() && pane.reports.query == views::ReportQuery::Waiting))
+/// Whether the link captured in `origin` still waits to open: the view is
+/// still visible, no newer link was chosen, the section, feed, agent filter,
+/// open record and inbox tab/selection remain unchanged, and Plans is still
+/// at the same place.
+fn still_waiting(pane: &ViewPane, origin: &LinkOrigin, cx: &Context<ViewPane>) -> bool {
+    pane.visible.get()
+        && pane.reports.waiting.links == origin.chosen
+        && pane.shown == origin.from
+        && plan_moves(pane, cx) == origin.moves
+        && (origin.from != super::Shown::Records
+            || (pane.reports.open.as_ref().map(|item| item.id) == origin.open
+                && pane.reports.query == origin.query
+                && pane.reports.agent == origin.agent
+                && pane.reports.inbox.selection() == origin.inbox))
 }
 
 /// How often Plans changed focus, while they are shown.

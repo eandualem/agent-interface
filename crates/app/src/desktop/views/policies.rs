@@ -648,7 +648,7 @@ pub(super) fn body(
     if pane.split_shown() {
         return quick(pane, library, cx);
     }
-    let header = super::view_header(pane, "align-left", "Policies", cx).child("who is given what");
+    let header = ui::quick_header("Policies").child("who is given what");
     if let Some(open) = &pane.open
         && let Target::Policy(path) = &open.target
     {
