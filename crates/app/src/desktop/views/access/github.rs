@@ -355,7 +355,8 @@ impl GitHub {
 
     /// Reads made while the tab was not shown may be out of date: confirms
     /// are dropped, the next read draws the tab afresh and one already under
-    /// way is not shown. A sign-in and its outcome stay.
+    /// way is not shown. A pending or unsuccessful sign-in stays; a
+    /// connected one goes, since its token may have been replaced meanwhile.
     pub(super) fn stale(&mut self) {
         // A confirm is answered from what is shown now: shown again after
         // other reads were missed, it may name what changed.
@@ -364,6 +365,13 @@ impl GitHub {
         self.visit += 1;
         self.read = None;
         self.writes += 1;
+        if self
+            .sign_in
+            .as_ref()
+            .is_some_and(|s| s.state == SignInState::Connected)
+        {
+            self.sign_in = None;
+        }
     }
 
     /// The setup attempt shown, if any.
