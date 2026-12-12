@@ -1138,8 +1138,9 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
     }
 }
 
-/// Each agent's direction now, by agent name: its first active direction,
-/// else its first open one.
+/// Each registered agent's direction now, by agent name: its first active
+/// direction, else its first open one. A former agent's plan names no one
+/// here, even when its name is reused.
 pub(super) fn directions_now(
     fleet: &agent_interface_roster::views::agent_plans::Fleet,
 ) -> std::collections::HashMap<String, String> {
@@ -1148,12 +1149,13 @@ pub(super) fn directions_now(
         .plans
         .iter()
         .filter_map(|plan| {
+            let name = plan.agent_name.clone()?;
             let now = plan
                 .directions
                 .iter()
                 .find(|direction| direction.state == NodeState::Active)
                 .or_else(|| plan.directions.first())?;
-            Some((plan.name().to_owned(), now.title.clone()))
+            Some((name, now.title.clone()))
         })
         .collect()
 }

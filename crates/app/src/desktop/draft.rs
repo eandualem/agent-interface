@@ -129,7 +129,10 @@ impl Browser {
         let Some((chooser, _)) = self.new_panes.get(pane) else {
             return;
         };
-        chooser.update(cx, |chooser, _| chooser.ask_folder(cwd.clone()));
+        chooser.update(cx, |chooser, cx| {
+            chooser.ask_folder(cwd.clone());
+            cx.notify();
+        });
         let chooser = chooser.downgrade();
         let line = cx.background_executor().spawn({
             let cwd = cwd.clone();

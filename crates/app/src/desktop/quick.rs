@@ -801,7 +801,10 @@ impl Browser {
                     .any(|kind| kind == Quick::Decisions);
                 if !shown {
                     self.close_quick(cx);
-                    let waiting = views::Opening::Section(views::Section::Waiting);
+                    let waiting = match decision {
+                        Some(decision) => views::Opening::Decision(decision.clone()),
+                        None => views::Opening::Section(views::Section::Waiting),
+                    };
                     return self.open_from_quick(Beside::Opening(waiting), window, cx);
                 }
                 self.open_quick(Quick::Decisions, window, cx);
@@ -864,6 +867,9 @@ impl Browser {
             Beside::Session(attachment) => NewPaneEvent::Attach(attachment.session),
             Beside::Opening(views::Opening::Section(section)) => NewPaneEvent::OpenSection(section),
             Beside::Opening(views::Opening::Link(link)) => NewPaneEvent::OpenLink(link),
+            Beside::Opening(views::Opening::Decision(decision)) => {
+                NewPaneEvent::OpenDecision(decision)
+            }
         };
         self.choose_in_draft(&event, None, owner, window, cx);
     }

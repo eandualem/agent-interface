@@ -980,6 +980,9 @@ impl Render for Browser {
                 }
                 let socket = self.source.clone().and_then(Result::ok);
                 let pane = id.clone();
+                // A bound pane saves "/" as a placeholder; its shell starts
+                // in the profile's home, so no folder is shown for it.
+                let cwd = cwd.filter(|cwd| connection.is_none() || cwd != "/");
                 let chooser = cx.new(|cx| {
                     let mut chooser = match connection {
                         Some(connection) => {
@@ -1726,6 +1729,12 @@ impl Browser {
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
             }
+            new_pane::NewPaneEvent::OpenDecision(decision) => browser.open_workspace_on(
+                &pane,
+                views::Opening::Decision(decision.clone()),
+                window,
+                cx,
+            ),
             new_pane::NewPaneEvent::Settings => {
                 window.dispatch_action(Box::new(OpenSettings), cx);
             }

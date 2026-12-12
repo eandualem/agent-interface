@@ -266,6 +266,8 @@ pub(super) use agent_interface_core::Feed as Section;
 pub(super) enum Opening {
     Section(Section),
     Link(views::decisions::Link),
+    /// Waiting on You, with this decision expanded.
+    Decision(String),
 }
 
 /// Something a list can open in the reader, by the provider's path for it.
@@ -1552,6 +1554,7 @@ impl ViewPane {
         match opening {
             Opening::Section(section) => self.open_section(section, window, cx),
             Opening::Link(link) => decisions::open_link(self, &link, window, cx),
+            Opening::Decision(decision) => self.show_waiting(Some(&decision), window, cx),
         }
     }
 
@@ -2232,6 +2235,7 @@ impl ViewPane {
         open.removal.sending = true;
         open.removal.error = None;
         let ticket = bound.ticket();
+        let retiring = open.target.clone();
         let delete = cx
             .background_executor()
             .spawn(async move { artifact.delete_policy() });
@@ -2245,27 +2249,32 @@ impl ViewPane {
                     .is_some_and(|bound| bound.accepts(&ticket));
                 match result {
                     Ok(agent_interface_roster::library_snapshots::Deleted::Retired) => {
-                        if accepted {
-                            // Side by side, the policy beside it takes its
-                            // place. It leaves the list read before at once,
-                            // or its first would open it again.
-                            let next = pane.split_shown().then(|| pane.neighbour()).flatten();
-                            if let (Some(open), Some(Data::Policies(library))) =
-                                (&pane.open, &mut pane.data)
-                                && let Target::Policy(path) = &open.target
-                            {
-                                let kept =
-                                    |source: &views::Source| source.path.as_ref() != path.as_str();
-                                for category in &mut library.categories {
-                                    category.sources.retain(kept);
-                                }
-                                library.unassigned.retain(kept);
-                                library.amendments.retain(kept);
+                        // Still open, even opened again since: side by side,
+                        // the policy beside it takes its place.
+                        let shown = pane
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| open.target == retiring);
+                        let next = (shown && pane.split_shown())
+                            .then(|| pane.neighbour())
+                            .flatten();
+                        // It leaves the list read before at once, or its
+                        // first would open it again.
+                        if let (Some(Data::Policies(library)), Target::Policy(path)) =
+                            (&mut pane.data, &retiring)
+                        {
+                            let kept =
+                                |source: &views::Source| source.path.as_ref() != path.as_str();
+                            for category in &mut library.categories {
+                                category.sources.retain(kept);
                             }
-                            match next {
-                                Some(next) => pane.open(next, cx),
-                                None => pane.close(cx),
-                            }
+                            library.unassigned.retain(kept);
+                            library.amendments.retain(kept);
+                        }
+                        match next {
+                            Some(next) => pane.open(next, cx),
+                            None if shown => pane.close(cx),
+                            None => {}
                         }
                     }
                     // The reply's text is the default, shown as Backbone
@@ -2550,6 +2559,12 @@ impl ViewPane {
             cx.notify();
             return true;
         }
+        // The audience menu closes first, with or without a policy open.
+        if self.audience_menu && key.key == "escape" {
+            self.audience_menu = false;
+            cx.notify();
+            return true;
+        }
         if self.open.is_none() {
             if self.carriers_of.is_some() && key.key == "escape" {
                 self.close(cx);
@@ -2574,10 +2589,6 @@ impl ViewPane {
             match key.key.as_str() {
                 "[" => self.step(-1, cx),
                 "]" => self.step(1, cx),
-                "escape" if self.audience_menu => {
-                    self.audience_menu = false;
-                    cx.notify();
-                }
                 _ => return self.leave_on(key, cx),
             }
             return true;

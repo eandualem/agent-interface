@@ -802,15 +802,16 @@ impl Browser {
                 let open = self.quick.open();
                 centre.extend(notes.map(|kind| quick_item(kind, open == Some(kind), 0, cx)));
             }
-            // A group unfolded in a row too narrow for it is cut at the
-            // end; the edit control keeps its place.
+            // A group unfolded in a row too narrow for it scrolls; the edit
+            // control keeps its place.
             right.push(
                 div()
+                    .id("row-groups")
                     .flex()
                     .items_center()
                     .gap(px(t.space.s2))
                     .min_w_0()
-                    .overflow_hidden()
+                    .overflow_x_scroll()
                     .children(
                         groups
                             .iter()

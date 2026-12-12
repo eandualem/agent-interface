@@ -62,6 +62,8 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
     /// The workspace pane, opening this document or sheet in its section.
     OpenLink(Link),
+    /// The workspace pane, opening Waiting on You on this decision.
+    OpenDecision(String),
     /// Escape with nothing typed: a draft's finder drops its tab or pane.
     Dismiss,
 }
@@ -351,8 +353,12 @@ impl NewPane {
     }
 
     /// Where Open terminal starts: `cwd`, shown on the terminal's row once
-    /// its line is read by [`Self::set_folder`].
+    /// its line is read by [`Self::set_folder`]. A line shown for another
+    /// folder goes at once.
     pub fn ask_folder(&mut self, cwd: String) {
+        if self.folder_of.as_deref() != Some(cwd.as_str()) {
+            self.folder = None;
+        }
         self.folder_of = Some(cwd);
     }
 
