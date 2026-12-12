@@ -82,7 +82,8 @@ pub(super) const QUIET_AGENTS: usize = 3;
 /// How many documents or sheets a search inside their shelf lists; the
 /// last row opens the whole table.
 pub(super) const SHELF_ROWS: usize = 50;
-/// How often the documents and sheets are read again while the chooser shows.
+/// How often the documents, sheets and agents' directions are read again
+/// while the chooser shows.
 pub(super) const SHELF_EVERY: Duration = Duration::from_secs(15);
 
 /// A document or sheet, as the list finds and shows it.

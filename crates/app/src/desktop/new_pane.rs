@@ -330,25 +330,35 @@ impl NewPane {
         chooser
     }
 
-    /// Read each agent's direction now, for the agents' rows.
+    /// Read each agent's direction now, for the agents' rows, and every
+    /// [`SHELF_EVERY`] after until the chooser is hidden.
     fn read_plans(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.origin.connection().cloned() else {
             return;
         };
         self._plans = Some(cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(
-                    async move { agent_interface_roster::views::content::agent_plans(&connection) },
-                )
-                .await;
-            let Ok(fleet) = read else { return };
-            let _ = this.update(cx, |chooser, cx| {
-                let directions = directions_now(&fleet);
-                if chooser.visible && keep(&mut chooser.directions, directions) {
-                    cx.notify();
+            loop {
+                let connection = connection.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move {
+                        agent_interface_roster::views::content::agent_plans(&connection)
+                    })
+                    .await;
+                // A read that failed keeps what was read before.
+                let updated = this.update(cx, |chooser, cx| {
+                    if let Ok(fleet) = read
+                        && chooser.visible
+                        && keep(&mut chooser.directions, directions_now(&fleet))
+                    {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
                 }
-            });
+                cx.background_executor().timer(SHELF_EVERY).await;
+            }
         }));
     }
 

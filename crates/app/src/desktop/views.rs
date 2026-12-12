@@ -2559,8 +2559,9 @@ impl ViewPane {
             cx.notify();
             return true;
         }
-        // The audience menu closes first, with or without a policy open.
-        if self.audience_menu && key.key == "escape" {
+        // The audience menu, drawn only side by side, closes first, with or
+        // without a policy open.
+        if self.audience_menu && self.split_shown() && key.key == "escape" {
             self.audience_menu = false;
             cx.notify();
             return true;

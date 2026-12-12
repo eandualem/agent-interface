@@ -693,8 +693,6 @@ impl Interactions {
         self.detail_error = None;
         self.close_conversation(cx);
         self.selected = None;
-        // Its text is no longer drawn: nothing of it stays to copy.
-        *self.selection.borrow_mut() = Selection::default();
         cx.notify();
     }
 

@@ -1570,6 +1570,8 @@ impl Interactions {
             .when(self.quick, |frame| frame.child(quick_header(self, cx)))
             // Side by side, the messages have a bar of their own.
             .when(!split, |frame| frame.child(toolbar(self, cx)));
+        // Text not drawn this frame cannot be selected or copied.
+        self.selection.borrow_mut().begin();
         let main = if split && summary(self).is_some() {
             quick_split(self, window, cx)
         } else if self.snapshot.is_none() && self.selected.is_none() {
@@ -1640,6 +1642,7 @@ impl Interactions {
             }
             content.into_any_element()
         };
+        self.selection.borrow_mut().finish();
         frame = frame.child(div().relative().flex_1().min_h_0().flex().child(main));
         if let Some(error) = self.detail_error.filter(|_| self.selected.is_none()) {
             frame = frame.child(ui::notice("info", error.message(), None));
