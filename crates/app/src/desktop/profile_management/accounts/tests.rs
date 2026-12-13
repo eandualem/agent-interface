@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn only_the_latest_read_of_a_stored_login_is_shown() {
-    let said = |said: &str| (said.to_owned(), None);
+    let said = |said: &str| ((said.to_owned(), None), false);
     let mut row = Row::default();
     let first = row.start_read();
     let second = row.start_read();
@@ -10,9 +10,99 @@ fn only_the_latest_read_of_a_stored_login_is_shown() {
     // The later read answers first; the earlier one, arriving after, is old.
     row.finish_read(second, said("Signed in (login stored)"));
     row.finish_read(first, said("Not signed in"));
-    assert_eq!(row.stored, Some(said("Signed in (login stored)")));
+    assert_eq!(row.stored, Some(said("Signed in (login stored)").0));
     // A read that is the latest when it answers is shown.
     let third = row.start_read();
     row.finish_read(third, said("Not signed in"));
-    assert_eq!(row.stored, Some(said("Not signed in")));
+    assert_eq!(row.stored, Some(said("Not signed in").0));
+}
+
+#[gpui::test]
+fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::tests::{FakeCore, FakeReply};
+    use serde_json::json;
+    crate::desktop::tests::allow_external_wakes(cx);
+
+    let server = FakeCore::start("switch");
+    let status = |runtime: &str, extra: serde_json::Value| {
+        let mut reply = json!({
+            "schema_version": 1, "profile_id": server.profile_id(),
+            "instance_id": "instance-switch", "runtime": runtime, "storage": "present"
+        });
+        reply
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        FakeReply::ok(reply)
+    };
+    for runtime in ["claude", "codex", "antigravity"] {
+        let path = format!("/api/profile/accounts/status?runtime={runtime}");
+        server.route("GET", &path, status(runtime, json!({})));
+    }
+    let sandboxed = "/api/profile/accounts/status?runtime=claude&sandboxed=true";
+    server.route(
+        "GET",
+        sandboxed,
+        status("claude", json!({"replace_available": true})),
+    );
+    let running =
+        json!({"detail": {"code": "conflict", "reason": "sign_in_running", "message": "busy"}});
+    server.route(
+        "POST",
+        "/api/profile/accounts/sign-in",
+        FakeReply::json(409, running),
+    );
+    let tmux = server.connection().tmux_socket().to_path_buf();
+    let profile = Profile::parse(
+        &serde_json::to_vec(&json!({
+            "state": "serving", "protocol_version": 2,
+            "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+            "profile_id": server.profile_id(), "display_name": "switch",
+            "instance_id": "instance-switch",
+            "machine": {"id": "machine-switch", "name": "laptop"}, "home": true,
+            "socket": tmux.parent().unwrap().join("api.sock"), "tmux_socket": tmux,
+            "credential_reference": {"type": "socket"}, "accounts": "own"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(profile, cx));
+    cx.run_until_parked();
+    server.wait_for_request(0, "GET", sandboxed);
+    cx.run_until_parked();
+
+    // Only the sandboxed agents' login can be switched, and only once confirmed.
+    section.update(cx, |section, cx| {
+        assert!(section.rows[1].replaceable);
+        assert!(!section.rows[0].replaceable);
+        section.confirm(0, true, cx);
+        assert!(!section.rows[0].confirming);
+        section.confirm(1, true, cx);
+        assert!(section.rows[1].confirming);
+    });
+    let cursor = server.request_cursor();
+    section.update(cx, |section, cx| section.sign_in(1, true, cx));
+    cx.run_until_parked();
+    let asked = server.wait_for_request(cursor, "POST", "/api/profile/accounts/sign-in");
+    assert_eq!(
+        asked.json(),
+        json!({"schema_version": 1, "runtime": "claude", "sandboxed": true, "replace": true})
+    );
+    section.read_with(cx, |section, _| {
+        assert!(!section.rows[1].confirming);
+        assert_eq!(
+            section.rows[1].refused.as_deref(),
+            Some("A Claude Code sign-in is running already. Finish or close it first.")
+        );
+    });
+
+    // The sandboxed sign-in pane closing reads that store again.
+    let cursor = server.request_cursor();
+    section.update(cx, |section, cx| {
+        section.sign_in_ended("sandboxed-claude", cx)
+    });
+    cx.run_until_parked();
+    server.wait_for_request(cursor, "GET", sandboxed);
 }

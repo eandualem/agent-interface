@@ -30,14 +30,15 @@ fn stored_logins_decode_from_the_services_fixtures() {
         Ok::<_, Failure>(Stored {
             storage,
             message: message.map(str::to_owned),
+            replace_available: false,
         })
     };
     assert_eq!(
-        connection.stored_login("claude"),
+        connection.stored_login("claude", false),
         stored(Storage::Present, None)
     );
     assert_eq!(
-        connection.stored_login("codex"),
+        connection.stored_login("codex", false),
         stored(Storage::Missing, None)
     );
     let shared = fixture("account-status-unavailable")["message"]
@@ -45,7 +46,7 @@ fn stored_logins_decode_from_the_services_fixtures() {
         .unwrap()
         .to_owned();
     assert_eq!(
-        connection.stored_login("antigravity"),
+        connection.stored_login("antigravity", false),
         stored(Storage::Unavailable, Some(shared.as_str()))
     );
     let requests = server.join().unwrap();
@@ -77,14 +78,100 @@ fn an_answer_about_another_profile_cli_or_session_is_refused() {
     ]);
     let unreadable = Some(Failure::Connection(Error::Invalid));
     assert_eq!(
-        connection.stored_login("claude").err(),
+        connection.stored_login("claude", false).err(),
         Some(Failure::Connection(Error::BindingMismatch))
     );
     assert_eq!(connection.check_sign_in("claude").err(), unreadable);
-    assert_eq!(connection.start_sign_in("codex").err(), unreadable);
+    assert_eq!(
+        connection.start_sign_in("codex", false, false).err(),
+        unreadable
+    );
     // A stored login is one of three answers, in schema 1.
-    assert_eq!(connection.stored_login("claude").err(), unreadable);
-    assert_eq!(connection.stored_login("claude").err(), unreadable);
+    assert_eq!(connection.stored_login("claude", false).err(), unreadable);
+    assert_eq!(connection.stored_login("claude", false).err(), unreadable);
     assert_eq!(connection.check_sign_in("claude").err(), unreadable);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_sandboxed_claude_login_is_read_and_replaced_in_its_own_store() {
+    let mut status = fixture("account-status");
+    status["replace_available"] = json!(true);
+    let mut started = fixture("account-sign-in-started");
+    started["runtime"] = json!("claude");
+    started["session"] = json!("sign-in-sandboxed-claude");
+    // The profile's own session name is not the sandboxed store's.
+    let mut own = started.clone();
+    own["session"] = json!("sign-in-claude");
+    let (connection, server) = served(vec![(200, status), (200, started), (200, own)]);
+    assert!(
+        connection
+            .stored_login("claude", true)
+            .unwrap()
+            .replace_available
+    );
+    assert_eq!(
+        connection.start_sign_in("claude", true, true),
+        Ok(Started {
+            session: "sign-in-sandboxed-claude".into(),
+            created: true,
+        })
+    );
+    assert_eq!(
+        connection.start_sign_in("claude", true, false).err(),
+        Some(Failure::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].starts_with(
+            "GET /api/profile/accounts/status?runtime=claude&sandboxed=true HTTP/1.1\r\n"
+        ),
+        "{}",
+        requests[1]
+    );
+    let body = |request: &str| -> Json {
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    };
+    assert_eq!(
+        body(&requests[2]),
+        json!({"schema_version": 1, "runtime": "claude", "sandboxed": true, "replace": true})
+    );
+    assert_eq!(
+        body(&requests[3]),
+        json!({"schema_version": 1, "runtime": "claude", "sandboxed": true})
+    );
+}
+
+#[test]
+fn a_declined_sign_in_keeps_the_reason_the_app_words() {
+    let refusal = |status: u16, code: &str, reason: &str| {
+        (
+            status,
+            json!({"detail": {"code": code, "reason": reason, "message": "Core's words"}}),
+        )
+    };
+    let (connection, server) = served(vec![
+        refusal(400, "invalid_request", "replace_not_allowed"),
+        refusal(409, "conflict", "login_exists"),
+        refusal(409, "conflict", "login_missing"),
+        refusal(409, "conflict", "sign_in_running"),
+        refusal(409, "conflict", "something_newer"),
+    ]);
+    for declined in [
+        Declined::ReplaceNotAllowed,
+        Declined::LoginExists,
+        Declined::LoginMissing,
+        Declined::SignInRunning,
+    ] {
+        assert_eq!(
+            connection.start_sign_in("claude", true, true).err(),
+            Some(Failure::Declined(declined))
+        );
+    }
+    // A reason this app doesn't know falls back to Core's own words.
+    assert_eq!(
+        connection.start_sign_in("claude", true, true).err(),
+        Some(Failure::Refused(409, "Core's words".into()))
+    );
     server.join().unwrap();
 }
