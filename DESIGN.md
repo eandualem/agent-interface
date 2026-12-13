@@ -236,7 +236,7 @@ header (`view_header` for pane views, `quick_header` for quick views), controls
 and list; pane views also draw a footer and have no generic pane header. The workspace view's pane has one bar (`view_bar` high): a grid
 button that returns the pane to the chooser, then Documents and Sheets as
 tabs; as a quick view (Decisions, Responses, Plans) the bar
-names it and what waits there instead. Over a list, a plan, an opened document
+names it and what waits there instead. Over a list, an opened document
 or an opened workbook, the bar stays on the centred column; an opened document
 or workbook elevates its controls onto the right end of that same bar (with no
 second title or metadata row), and clicking the Documents or Sheets tab returns

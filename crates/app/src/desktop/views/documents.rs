@@ -990,8 +990,15 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .border_color(ui::rule())
                 .child(ui::icon("history", t.size.icon, c.accent_text))
                 .child(
-                    ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.body)
-                        .child("You're reading an earlier revision. A newer one is published."),
+                    ui::text(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(px(t.size.toolbar_title))
+                            .min_w_0()
+                            .text_color(c.text),
+                        &t.text.body,
+                    )
+                    .child("You're reading an earlier revision. A newer one is published."),
                 )
                 .child(ui::link(
                     div()

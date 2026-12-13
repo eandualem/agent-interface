@@ -407,7 +407,9 @@ impl Sheets {
             .child(
                 ui::text(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .whitespace_nowrap()
                         .font_family(t.font.mono.clone())
                         .text_color(c.muted),
