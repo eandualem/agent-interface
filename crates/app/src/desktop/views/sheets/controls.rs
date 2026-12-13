@@ -2,10 +2,10 @@ use super::*;
 use gpui::ClipboardItem;
 
 impl Sheets {
-    /// An open workbook's bar: back to the shelf, its title, the revision
-    /// being read, and Copy values, Export and Chat on the right. The shelf has
-    /// none; the section bar serves it.
-    pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// An open workbook's controls elevated into the shared top bar: revision
+    /// stepper, origin, Copy values, Share, Export, and Chat. On the shelf this
+    /// clears the Share menu and returns `None`.
+    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Some(open) = self.open.as_ref() else {
             // The shelf shares nothing.
             self.share.update(cx, |share, cx| share.show(None, cx));
@@ -22,9 +22,12 @@ impl Sheets {
         self.share
             .update(cx, |share, cx| share.show(Some(shown), cx));
         let mut export = ui::action("sheet-export", "download", "Export")
+            .debug_selector(|| "sheet-export".into())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .on_click(cx.listener(|s, _, _, cx| {
-                s.export_open = !s.export_open;
+                // A press on the button of the menu it just closed only closes it.
+                let dismissed = ui::just_dismissed(&mut s.export_dismissed, ());
+                s.export_open = !s.export_open && !dismissed;
                 cx.notify();
             }));
         if self.export_open {
@@ -35,9 +38,8 @@ impl Sheets {
                 .id("sheet-export-menu")
                 .occlude()
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                    // Dismiss this menu without activating the underlying trigger.
-                    cx.stop_propagation();
                     s.export_open = false;
+                    s.export_dismissed = Some(((), std::time::Instant::now()));
                     cx.notify();
                 }));
             for format in [Format::Json, Format::Xlsx, Format::Csv, Format::Tsv] {
@@ -61,26 +63,9 @@ impl Sheets {
                 .child(gpui::deferred(menu).with_priority(1));
         }
         Some(
-            ui::wrapping_view_toolbar()
-                .child(
-                    ui::back_button("sheets-back", "Sheets")
-                        .on_click(cx.listener(|s, _, _, cx| s.back(cx))),
-                )
-                .child(
-                    ui::text(
-                        div()
-                            .flex_grow(1.)
-                            .flex_basis(px(t.size.toolbar_title))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(c.text)
-                            .font_weight(t.text.row_selected.weight()),
-                        &t.text.row,
-                    )
-                    .child(open.record.title.clone()),
-                )
+            ui::toolbar_end()
+                .debug_selector(|| "sheet-header-controls".into())
+                .min_w_0()
                 .child(ui::revision_stepper(
                     ui::revision_step("sheet-older", "chevron-left", true)
                         .on_click(cx.listener(|s, _, _, cx| s.load_history(None, cx))),
@@ -94,33 +79,31 @@ impl Sheets {
                         }),
                     ),
                 ))
+                .children(super::super::share_menu::origin_line(
+                    open.record.origin.as_ref(),
+                ))
                 .child(
-                    ui::toolbar_end()
-                        .children(super::super::share_menu::origin_line(
-                            open.record.origin.as_ref(),
-                        ))
-                        .child(
-                            ui::action(
-                                "sheet-copy",
-                                "copy",
-                                if self.selection.is_some() {
-                                    "Copy selected values"
-                                } else {
-                                    "Copy displayed values"
-                                },
-                            )
-                            .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
-                        )
-                        .child(self.share.clone())
-                        .child(export)
-                        // Revision history hides the conversation.
-                        .when(self.history.is_none(), |end| {
-                            end.child(
-                                self.conversation
-                                    .update(cx, |conversation, cx| conversation.toggle_button(cx)),
-                            )
-                        }),
-                ),
+                    ui::action(
+                        "sheet-copy",
+                        "copy",
+                        if self.selection.is_some() {
+                            "Copy selected values"
+                        } else {
+                            "Copy displayed values"
+                        },
+                    )
+                    .debug_selector(|| "sheet-copy".into())
+                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+                )
+                .child(self.share.clone())
+                .child(export)
+                // Revision history hides the conversation.
+                .when(self.history.is_none(), |end| {
+                    end.child(
+                        self.conversation
+                            .update(cx, |conversation, cx| conversation.toggle_button(cx)),
+                    )
+                }),
         )
     }
 
@@ -882,6 +865,7 @@ impl Sheets {
     }
     pub(super) fn history_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         ui::view_toolbar()
+            .px_0()
             .child(
                 ui::chip("sheet-history-back", "Back to cells", false).on_click(cx.listener(
                     |s, _, _, cx| {
@@ -924,6 +908,7 @@ impl Sheets {
     ) -> gpui::Div {
         let receipt = receipt.clone();
         ui::view_toolbar()
+            .px_0()
             .h_auto()
             .flex_wrap()
             .child(format!("Last feedback: {}", receipt.delivery.message()))

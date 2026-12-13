@@ -125,7 +125,7 @@ impl Sheets {
                         .min_h_0(),
                     ),
             );
-        let sheet = div()
+        div()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -133,13 +133,7 @@ impl Sheets {
             .flex_col()
             .child(self.selection_bar(open))
             .child(table)
-            .child(self.page_controls(cx));
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(sheet)
-            .child(self.conversation.clone())
+            .child(self.page_controls(cx))
             .into_any_element()
     }
 
@@ -173,7 +167,7 @@ impl Sheets {
                 .items_center()
                 .gap(px(t.space.s10))
                 .h(px(t.size.view_toolbar - t.space.s4))
-                .px(px(t.space.s12))
+                .px_0()
                 .border_b(px(t.size.hairline))
                 .border_color(c.line)
                 .text_color(c.muted),
@@ -342,13 +336,16 @@ impl Sheets {
         let more_columns = next_col < open.grid.total_columns;
         let previous_row = open.pages.rows.last().copied().unwrap_or(0);
         let previous_col = open.pages.columns.last().copied().unwrap_or(0);
-        // Tabs that do not fit scroll sideways rather than hide.
+        // Tabs that do not fit scroll sideways rather than hide; keep a minimum
+        // basis so pagination wraps onto a second line before crushing the tabs.
         let mut tabs = div()
             .id("sheet-tabs")
+            .debug_selector(|| "sheet-tabs".into())
             .flex()
-            .flex_1()
-            .gap(px(t.space.s4))
+            .flex_grow(1.)
+            .flex_basis(px(t.size.toolbar_title))
             .min_w_0()
+            .gap(px(t.space.s4))
             .overflow_x_scroll();
         for tab in &open.record.tabs {
             let id = tab.tab_id.clone();
@@ -391,72 +388,84 @@ impl Sheets {
             (Some(a), Some(b)) => format!("{}–{}", column_name(a.index), column_name(b.index)),
             _ => String::new(),
         };
+        let paging = ui::toolbar_end()
+            .debug_selector(|| "sheet-paging".into())
+            .min_w_0()
+            .gap(px(t.space.s4))
+            .when(self.copied.1, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s4))
+                        .text_color(c.text)
+                        .child(ui::icon("check", t.size.icon - 1.0, c.accent))
+                        .child("Copied"),
+                )
+            })
+            .child(
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.muted),
+                    &t.text.key,
+                )
+                .font_weight(gpui::FontWeight::NORMAL)
+                .child(format!(
+                    "rows {first}–{last} of {} · {columns}",
+                    open.grid.total_rows
+                )),
+            )
+            .when(row > 0, |el| {
+                el.child(
+                    ui::action("sheet-rows-prev", "chevron-left", "Earlier rows").on_click(
+                        cx.listener(move |s, _, _, cx| s.navigate(previous_row, col, cx)),
+                    ),
+                )
+            })
+            .when_some(next_row, |el, next| {
+                el.child(
+                    ui::action("sheet-rows-next", "chevron-right", "More rows")
+                        .on_click(cx.listener(move |s, _, _, cx| s.navigate(next, col, cx))),
+                )
+            })
+            // Columns page only when the tab has more than one page of them.
+            .when(col > 0, |el| {
+                el.child(
+                    ui::action("sheet-cols-prev", "chevron-left", "Earlier columns").on_click(
+                        cx.listener(move |s, _, _, cx| s.navigate(row, previous_col, cx)),
+                    ),
+                )
+            })
+            .when(more_columns, |el| {
+                el.child(
+                    ui::action("sheet-cols-next", "chevron-right", "More columns")
+                        .on_click(cx.listener(move |s, _, _, cx| s.navigate(row, next_col, cx))),
+                )
+            });
         ui::text(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s4))
-                .h(px(t.size.sheet_tabs))
+                .min_h(px(t.size.sheet_tabs))
                 .px(px(t.space.s10))
+                .py(px(t.space.s4))
+                .overflow_hidden()
                 .bg(c.panel)
                 .border_t(px(t.size.hairline))
                 .border_color(c.line),
             &t.text.status,
         )
         .child(tabs)
-        .when(self.copied.1, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .text_color(c.text)
-                    .child(ui::icon("check", t.size.icon - 1.0, c.accent))
-                    .child("Copied"),
-            )
-        })
-        .child(
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .font_family(t.font.mono.clone())
-                    .text_color(c.muted),
-                &t.text.key,
-            )
-            .font_weight(gpui::FontWeight::NORMAL)
-            .child(format!(
-                "rows {first}–{last} of {} · {columns}",
-                open.grid.total_rows
-            )),
-        )
-        .when(row > 0, |el| {
-            el.child(
-                ui::action("sheet-rows-prev", "chevron-left", "Earlier rows")
-                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(previous_row, col, cx))),
-            )
-        })
-        .when_some(next_row, |el, next| {
-            el.child(
-                ui::action("sheet-rows-next", "chevron-right", "More rows")
-                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(next, col, cx))),
-            )
-        })
-        // Columns page only when the tab has more than one page of them.
-        .when(col > 0, |el| {
-            el.child(
-                ui::action("sheet-cols-prev", "chevron-left", "Earlier columns")
-                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(row, previous_col, cx))),
-            )
-        })
-        .when(more_columns, |el| {
-            el.child(
-                ui::action("sheet-cols-next", "chevron-right", "More columns")
-                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(row, next_col, cx))),
-            )
-        })
+        .child(paging)
     }
     fn navigate(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {

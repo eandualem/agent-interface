@@ -236,11 +236,13 @@ header (`view_header` for pane views, `quick_header` for quick views), controls
 and list; pane views also draw a footer and have no generic pane header. The workspace view's pane has one bar (`view_bar` high): a grid
 button that returns the pane to the chooser, then Documents and Sheets as
 tabs; as a quick view (Decisions, Responses, Plans) the bar
-names it and what waits there instead. Inside something, its own toolbar is a
-second row under the bar. The bar reaches as far as what is under it: over a
-list it stays on the centred column, and over something that fills the
-pane (a document, a workbook) it runs from edge to edge,
-its grid glyph on the second row's left margin. Escape goes up one level,
+names it and what waits there instead. Over a list, an opened document
+or an opened workbook, the bar stays on the centred column; an opened document
+or workbook elevates its controls onto the right end of that same bar (with no
+second title or metadata row), and clicking the Documents or Sheets tab returns
+to its list. An opened workbook also centres its grid and controls on that
+column beside its optional conversation panel. A response reader keeps its own
+toolbar as a second row under a full-width bar. Escape goes up one level,
 and at a view's top level it does what the grid button does.
 A view keeps its last data when Agent Interface Core stops answering and says so in a
 band at the bottom.
