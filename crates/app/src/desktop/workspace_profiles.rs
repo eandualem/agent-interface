@@ -1180,10 +1180,11 @@ impl Browser {
                                 && browser.directory == expected_directory
                                 && browser.onboarding.is_none()
                             {
-                                if browser.settings.is_some() {
-                                    // Do not steal keyboard focus from an open Settings
-                                    // overlay; attach once Settings closes if still needed.
-                                    browser.deferred_upgrade_onboarding = Some((generation, probe));
+                                if browser.has_upgrade_blocking_overlay() {
+                                    // Do not steal keyboard focus behind Settings,
+                                    // a keyed quick view, or an open popover; recheck
+                                    // Core readiness once they close.
+                                    browser.deferred_upgrade_onboarding = Some(generation);
                                 } else {
                                     let directory = browser.directory.clone();
                                     let onboarding = cx.new(|cx| {
@@ -1203,17 +1204,33 @@ impl Browser {
         .detach();
     }
 
-    /// Attach a delayed upgrade setup check once Settings has closed, after
-    /// revalidating the current setup preferences and library generation.
+    /// Whether an overlay or popover that sits above onboarding (or holds
+    /// keyboard focus) is currently open.
+    fn has_upgrade_blocking_overlay(&self) -> bool {
+        self.settings.is_some()
+            || self.quick.keyed()
+            || self.profile_picker.is_some()
+            || self.jump.is_some()
+            || self.icon_picker
+            || self.tab_menu.is_some()
+            || self.agent_menu.is_some()
+            || self.peer_menu.is_some()
+            || self.presence_menu.is_some()
+            || self.workspace_menu
+    }
+
+    /// Re-run a deferred upgrade setup check once Settings and popovers have
+    /// closed, so Core readiness is verified afresh (e.g. after joining a
+    /// profile inside Settings).
     pub(super) fn maybe_start_deferred_upgrade_onboarding(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() {
+        if self.has_upgrade_blocking_overlay() {
             return;
         }
-        let Some((generation, probe)) = self.deferred_upgrade_onboarding.take() else {
+        let Some(generation) = self.deferred_upgrade_onboarding.take() else {
             return;
         };
         if self.library_generation == generation
@@ -1221,9 +1238,7 @@ impl Browser {
             && self.onboarding.is_none()
             && super::onboarding::needs_core_setup(&super::settings::Settings::current())
         {
-            let onboarding =
-                cx.new(|cx| super::onboarding::Onboarding::new_from_probe(None, probe, window, cx));
-            self.attach_onboarding(onboarding, window, cx);
+            self.check_core_upgrade_setup(window, cx);
         }
     }
 
@@ -1378,9 +1393,10 @@ impl Browser {
             cx.notify();
             return true;
         }
-        // Upgrade and Settings recovery setup must never overwrite an existing
-        // workspace; only a genuine first run may claim the untouched starting one.
-        let claim = (!super::settings::Settings::current().setup_done)
+        // Upgrade, explicit `--data-dir`, and Settings recovery setup must never
+        // overwrite an existing workspace; only a genuine default-library first
+        // run may claim the untouched starting workspace.
+        let claim = (self.directory.is_none() && !super::settings::Settings::current().setup_done)
             .then(|| {
                 self.layout.as_ref().and_then(|layout| {
                     super::workspace::claim_first(layout, &bind.item.display_name)

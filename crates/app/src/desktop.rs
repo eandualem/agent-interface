@@ -514,8 +514,9 @@ struct Browser {
     focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
-    /// Upgrade setup deferred while Settings was open, pinned to its library generation.
-    deferred_upgrade_onboarding: Option<(u64, onboarding::probe::Probe)>,
+    /// Upgrade setup deferred while Settings or a popover was open, pinned to
+    /// its library generation; rechecked afresh once overlays close.
+    deferred_upgrade_onboarding: Option<u64>,
     /// First run asked to open its guide's pane and waits to hear how it went.
     first_open: bool,
     /// That pane is in the save now running: first run hears when it ends.

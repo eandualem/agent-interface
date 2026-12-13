@@ -26,6 +26,8 @@ pub(super) fn claim_first(window: &WindowLayout, label: &str) -> Option<(Documen
         return None;
     };
     if only.name != "Workspace 1"
+        || only.icon.is_some()
+        || only.symbol.is_some()
         || !only.tabs.is_empty()
         || only.profile_id.is_some()
         || proposed.selected != only.id
@@ -77,8 +79,21 @@ mod tests {
         let (_, claimed) = claim_first(&untouched, "Personal").expect("claims default Workspace 1");
         assert_eq!(claimed.workspaces[0].name, "Personal");
 
-        // A user-renamed empty workspace must never be overwritten by claim_first.
+        // A user-renamed or icon/symbol-customized empty workspace must never
+        // be overwritten by claim_first.
         let customized = window();
         assert!(claim_first(&customized, "Personal").is_none());
+
+        let with_icon_raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace 1","icon":"★","tabs":[],"selected":""}],"selected":"000000000001","focus":true}"#;
+        let with_icon = WindowLayout::new(
+            Document::parse(with_icon_raw.into(), Path::new("layouts.db")).unwrap(),
+        );
+        assert!(claim_first(&with_icon, "Personal").is_none());
+
+        let with_symbol_raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace 1","symbol":"folder","tabs":[],"selected":""}],"selected":"000000000001","focus":true}"#;
+        let with_symbol = WindowLayout::new(
+            Document::parse(with_symbol_raw.into(), Path::new("layouts.db")).unwrap(),
+        );
+        assert!(claim_first(&with_symbol, "Personal").is_none());
     }
 }
