@@ -817,6 +817,10 @@ impl Render for Browser {
         self.sync_browser_views(shown_browsers, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
+            if terminal.read(cx).is_window_hidden() != self.window_hidden {
+                let hidden = self.window_hidden;
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(hidden, cx));
+            }
             if !drawn_terminal_ids.contains(id.as_str())
                 || expanded.is_some_and(|focused| focused != id)
             {

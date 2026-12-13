@@ -948,11 +948,19 @@ impl Browser {
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
+        // GPUI's cached prepaint does not reconstruct AccessKit nodes; bypass
+        // caching when accessibility is active or the view paints a native webview.
+        let content = if window.is_a11y_active() || pane.read(cx).paints_webview() {
+            pane.into_any_element()
+        } else {
+            pane.cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element()
+        };
         let panel = self.lifted_panel(
             &focus,
             size(px(t.size.quick_width), px(t.size.quick_height)),
             false,
-            pane.into_any_element(),
+            content,
             vec![actions.into_any_element()],
             cx,
         );

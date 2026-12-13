@@ -820,7 +820,13 @@ impl Panes {
             if visible {
                 if !state.closed && !state.finished {
                     if let Some(stale) = state.update.take() {
-                        state.revealed = Some(stale);
+                        if state.revealed.is_none() {
+                            state.revealed = Some(stale);
+                        } else {
+                            state
+                                .spare
+                                .extend(stale.screens.into_iter().map(|(_, screen)| screen));
+                        }
                     }
                     state.reveal_refresh = true;
                 }
@@ -1354,6 +1360,7 @@ fn work(
     let mut drained_since_publish: usize = 0;
     let mut state = shared.lock();
     let mut hidden = state.hidden;
+    let mut hidden_unpublished = false;
     window.hidden = hidden;
     loop {
         if state.cancelled || state.failure.is_some() {
@@ -1524,7 +1531,8 @@ fn work(
             state.failure = Some("timed out recovering the pane".into());
             break;
         }
-        if !window.geometry_changed
+        if (!state.hidden || state.closed)
+            && !window.geometry_changed
             && let Some(joining) = joining(&state, &changed)
         {
             // A pane that changed after the waiting update was made, and is
@@ -1554,10 +1562,12 @@ fn work(
         } else if !state.cancelled
             && matches!(state.queue.front(), Some(Event::Output(..)))
             && !state.has_ready_urgent_input()
-            && (state.update.is_some() || drained_since_publish < OUTPUT_DRAIN_BUDGET)
+            && (state.hidden
+                || state.update.is_some()
+                || drained_since_publish < OUTPUT_DRAIN_BUDGET)
         {
             drain_buf.clear();
-            let budget = if state.update.is_some() {
+            let budget = if state.hidden || state.update.is_some() {
                 OUTPUT_DRAIN_BUDGET
             } else {
                 OUTPUT_DRAIN_BUDGET.saturating_sub(drained_since_publish)
@@ -1576,7 +1586,7 @@ fn work(
                 batch_bytes += len;
                 drain_buf.push((pane, bytes));
             }
-            if state.update.is_none() {
+            if !state.hidden && state.update.is_none() {
                 drained_since_publish = drained_since_publish.saturating_add(batch_bytes);
             }
             let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
@@ -1604,10 +1614,14 @@ fn work(
                 },
             );
             state = next_state;
+            if state.hidden && !changed.is_empty() {
+                hidden_unpublished = true;
+            }
             if fatal {
                 break;
             }
-        } else if (!changed.is_empty() || window.geometry_changed)
+        } else if (!state.hidden || state.closed)
+            && (!changed.is_empty() || window.geometry_changed)
             && state.update.is_none()
             && !state.cancelled
             && window.ready()
@@ -1635,6 +1649,7 @@ fn work(
             }
             window.geometry_changed = false;
             window.drawn_since_layout = false;
+            hidden_unpublished = false;
             drained_since_publish = 0;
             drop(state);
             wake();
@@ -1644,13 +1659,44 @@ fn work(
         {
             state.queue_head_seq += 1;
             state.queued = state.queued.saturating_sub(event.size());
+            let layout_event =
+                matches!(&event, Event::Layout(change) if change.window == window.layout.window);
+            let geometry_mutation =
+                layout_event || matches!(&event, Event::Geometry(value) if !window.holds(value));
+            let snapshot_before_resize =
+                state.hidden && hidden_unpublished && geometry_mutation && window.ready();
+            let mut pre_resize_spare = if snapshot_before_resize {
+                std::mem::take(&mut state.spare)
+            } else {
+                Vec::new()
+            };
             let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
             drop(state);
             if wake_reader {
                 shared.changed.notify_all();
             }
-            let layout_event =
-                matches!(&event, Event::Layout(change) if change.window == window.layout.window);
+            if snapshot_before_resize {
+                let ids: Vec<PaneId> = window.layout.panes.iter().map(|p| p.id).collect();
+                let snapshot = window.copy_screens(ids, &mut pre_resize_spare);
+                let mut state = shared.lock();
+                state.spare.extend(pre_resize_spare);
+                if let Ok(screens) = snapshot {
+                    if let Some(older) = state.update.take() {
+                        state
+                            .spare
+                            .extend(older.screens.into_iter().map(|(_, screen)| screen));
+                    }
+                    if let Some(replaced) = state.revealed.replace(Update {
+                        layout: published_layout(&window),
+                        screens,
+                    }) {
+                        state
+                            .spare
+                            .extend(replaced.screens.into_iter().map(|(_, screen)| screen));
+                    }
+                    hidden_unpublished = false;
+                }
+            }
             let had_recovery = recovering.is_some();
             let result = apply(
                 event,
@@ -1686,6 +1732,9 @@ fn work(
                         break;
                     }
                 }
+            }
+            if state.hidden && !geometry_mutation && !changed.is_empty() {
+                hidden_unpublished = true;
             }
             if layout_event || missing_retired || (had_recovery && recovering.is_none()) {
                 let protected = recovering.as_ref().map(|(r, _, _, _)| r.pane());
@@ -2749,21 +2798,44 @@ mod tests {
             }
         };
 
-        // Hidden, the pane's newer output waits as an update nobody takes.
+        // Seed an older pending pre-hide update so reveal must not overwrite
+        // the newer coherent pre-resize snapshot with the older waiting frame.
+        {
+            let mut state = panes.shared.lock();
+            assert!(state.update.is_none());
+            state.update = Some(Update {
+                layout: initial.panes.clone(),
+                screens: vec![(pane, Screen::default())],
+            });
+        }
+
+        // Hidden, the pane's newer output is drained into its terminal without
+        // copying screens or waking the UI; read_rows confirms it is current.
         panes.set_visible(false);
         panes
             .send_input(pane, format!("\r{newer}").as_bytes())
             .unwrap();
-        wait("the newer output waits", &|state| {
-            state.update.as_ref().is_some_and(|update| {
-                update
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = panes.read_rows(pane, 0..1).unwrap();
+            if row(&current) == newer {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the newer output was not drained"
+            );
+            thread::yield_now();
+        }
+        assert!(
+            panes.shared.lock().update.as_ref().is_none_or(|update| {
+                !update
                     .screens
                     .iter()
                     .any(|(id, screen)| *id == pane && row(screen) == newer)
-            })
-        });
-        // Read in order with its output: the pane is current again.
-        panes.read_rows(pane, 0..1).unwrap();
+            }),
+            "hidden pane must not publish new screen updates or wake the UI"
+        );
 
         // A resize makes it stale. tmux reports the layout change, then the
         // new geometry, and perhaps the old geometry first: once two events

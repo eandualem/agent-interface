@@ -716,6 +716,14 @@ impl TerminalView {
         Some((grid.bounds?, grid.cell))
     }
 
+    /// Pause screen copies and UI wakes while the host window is hidden or
+    /// occluded, without releasing tmux size contribution (so window occlusion
+    /// never triggers `ignore-size` reflows when switching apps).
+    pub(crate) fn pause_for_window_hide(&mut self) {
+        self.hidden.set(true);
+        self.panes().set_visible(false);
+    }
+
     /// A retained hidden view must not constrain a displayed client's size.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.hidden.set(true);

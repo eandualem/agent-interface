@@ -4,8 +4,6 @@
 //! to `assets/design/tokens.toml` reaches every use. `DESIGN.md` lists
 //! each component and its states.
 
-use std::sync::atomic::Ordering;
-
 use gpui::{
     AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, Svg, div, point, prelude::*, px,
     relative, svg,
@@ -16,14 +14,14 @@ use super::{
     icons,
 };
 
-mod cards;
+pub(super) mod cards;
 mod conversation;
 mod interactions;
 mod reveal;
 mod views;
 pub use cards::spinner;
 pub use cards::*;
-use cards::{ARC_STEP, ARC_STEPS, card_selected, ticking, turning_arc};
+use cards::{card_selected, review_pulse_mark, script_cursor_mark, turning_arc};
 pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
@@ -569,21 +567,17 @@ pub fn waiting_symbol() -> Div {
 /// A script running under an agent: a prompt and a blinking cursor.
 pub fn script_symbol() -> Div {
     let (t, c) = (tokens(), colors());
-    let on = ARC_STEP.load(Ordering::Relaxed) < ARC_STEPS / 2;
     div()
         .flex_shrink_0()
         .size(px(t.size.agent_symbol))
         .flex()
         .items_center()
         .child(icon("chevron-right", t.size.glance_icon, c.accent))
-        .child(
-            div()
-                .w(px(t.space.s4 + 1.0))
-                .h(px(t.size.glance_icon - t.space.s2))
-                .bg(c.accent)
-                .when(!on, |cursor| cursor.invisible()),
-        )
-        .child(ticking())
+        .child(script_cursor_mark(
+            t.space.s4 + 1.0,
+            t.size.glance_icon - t.space.s2,
+            c.accent,
+        ))
 }
 
 /// A review run's mark, the size of [`agent_symbol`]. Running, a dot pulses
@@ -600,10 +594,6 @@ pub fn review_symbol(running: bool) -> Div {
         .justify_center();
     let centre = |color: Rgba| div().size(px(t.space.s4)).rounded_full().bg(color);
     if running {
-        // Full, half and back once a turn of the working arc's clock.
-        let phase = ARC_STEP.load(Ordering::Relaxed) as f32 / ARC_STEPS as f32;
-        let swell = 0.75 + 0.25 * (phase * std::f32::consts::TAU).cos();
-        let dot = t.space.s6 * swell;
         frame
             .child(
                 div()
@@ -613,14 +603,7 @@ pub fn review_symbol(running: bool) -> Div {
                     .border(px(t.size.minimap_stroke * 1.5))
                     .border_color(c.accent_soft),
             )
-            .child(
-                div()
-                    .size(px(dot))
-                    .rounded_full()
-                    .bg(c.accent)
-                    .opacity(0.5 + 0.5 * (swell - 0.5) / 0.5),
-            )
-            .child(ticking())
+            .child(review_pulse_mark(t.space.s6, c.accent))
     } else {
         frame
             .child(

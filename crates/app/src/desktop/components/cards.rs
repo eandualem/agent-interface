@@ -7,11 +7,13 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, BoxShadow, Div, Rgba, SharedString, Stateful, Transformation, div,
-    percentage, point, prelude::*, px,
+    Animation, AnimationExt, Bounds, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful,
+    Transformation, TransformationMatrix, Window, div, percentage, point, prelude::*, px, radians,
+    size,
 };
 
 use super::super::design::{colors, tokens};
+use super::super::icons;
 use super::{Button, Tone, button, button_frame, icon, tag, text};
 
 // ---------------------------------------------------------------- records
@@ -151,29 +153,13 @@ fn still_arc(size: f32) -> Div {
         .child(icon("agent-arc", size, colors().accent))
 }
 
-/// The accent arc that turns around a working mark of `size`.
-pub(super) fn turning_arc(size: f32) -> Div {
-    let turn = ARC_STEP.load(Ordering::Relaxed) as f32 / ARC_STEPS as f32;
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            icon("agent-arc", size, colors().accent)
-                .with_transformation(Transformation::rotate(percentage(turn))),
-        )
-        .child(ticking())
-}
-
-/// Keeps the view it is drawn in moving with the working arc's clock.
-pub(super) fn ticking() -> gpui::Canvas<()> {
-    gpui::canvas(
-        |_, window, cx| {
-            if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
-                turn_arcs_in(window.current_view(), cx);
-            }
-        },
-        |_, _, _, _| (),
-    )
+/// The kind of clock-driven animated mark painted inline once confirmed
+/// visible inside the current content mask and viewport.
+#[derive(Clone, Copy)]
+enum AnimatedMarkKind {
+    Arc { color: Rgba },
+    ScriptCursor { color: Rgba },
+    ReviewPulse { max_dot: f32, color: Rgba },
 }
 
 /// Positions in one turn of the working-agent arc.
@@ -181,8 +167,113 @@ pub(super) const ARC_STEPS: u32 = 24;
 pub(super) static ARC_STEP: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Views that drew a working-agent arc, and whether the clock is running.
+    /// Views that drew a visible working-agent arc, and whether the clock is running.
     static ARC_VIEWS: RefCell<(HashSet<gpui::EntityId>, bool)> = RefCell::default();
+}
+
+fn mark_visible(bounds: Bounds<Pixels>, window: &Window) -> bool {
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return false;
+    }
+    let viewport = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+    bounds.intersects(&window.content_mask().bounds) && bounds.intersects(&viewport)
+}
+
+fn paint_animated_mark(
+    bounds: Bounds<Pixels>,
+    kind: AnimatedMarkKind,
+    window: &mut Window,
+    cx: &gpui::App,
+) {
+    let step = if cx.reduce_motion() {
+        0
+    } else {
+        ARC_STEP.load(Ordering::Relaxed)
+    };
+    match kind {
+        AnimatedMarkKind::Arc { color } => {
+            let turn = step as f32 / ARC_STEPS as f32;
+            let center = bounds.center();
+            let scale = window.scale_factor();
+            let transformation = TransformationMatrix::unit()
+                .translate(center.scale(scale))
+                .rotate(radians(turn * std::f32::consts::TAU))
+                .translate(center.scale(-scale));
+            let _ = window.paint_svg(
+                bounds,
+                icons::path("agent-arc"),
+                None,
+                transformation,
+                color.into(),
+                cx,
+            );
+        }
+        AnimatedMarkKind::ScriptCursor { color } => {
+            if step < ARC_STEPS / 2 {
+                window.paint_quad(gpui::fill(bounds, color));
+            }
+        }
+        AnimatedMarkKind::ReviewPulse { max_dot, color } => {
+            let phase = step as f32 / ARC_STEPS as f32;
+            let swell = 0.75 + 0.25 * (phase * std::f32::consts::TAU).cos();
+            let dot = max_dot * swell;
+            let alpha = 0.5 + 0.5 * (swell - 0.5) / 0.5;
+            let center = bounds.center();
+            let half = px(dot / 2.0);
+            let rect = Bounds::new(
+                point(center.x - half, center.y - half),
+                size(px(dot), px(dot)),
+            );
+            let tint = Rgba {
+                a: color.a * alpha,
+                ..color
+            };
+            window.paint_quad(gpui::fill(rect, tint).corner_radii(gpui::Corners::all(half)));
+        }
+    }
+}
+
+fn animated_mark_canvas(kind: AnimatedMarkKind) -> gpui::Canvas<bool> {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            if !mark_visible(bounds, window) {
+                return false;
+            }
+            if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
+                turn_arcs_in(window.current_view(), cx);
+            }
+            true
+        },
+        move |bounds, visible, window, cx| {
+            if visible {
+                paint_animated_mark(bounds, kind, window, cx);
+            }
+        },
+    )
+}
+
+/// The accent arc that turns around a working mark of `size`.
+pub(super) fn turning_arc(size: f32) -> Div {
+    let color = colors().accent;
+    div().absolute().inset_0().size(px(size)).child(
+        animated_mark_canvas(AnimatedMarkKind::Arc { color })
+            .absolute()
+            .inset_0(),
+    )
+}
+
+/// The blinking cursor of a running script mark.
+pub(super) fn script_cursor_mark(width: f32, height: f32, color: Rgba) -> gpui::Canvas<bool> {
+    animated_mark_canvas(AnimatedMarkKind::ScriptCursor { color })
+        .w(px(width))
+        .h(px(height))
+}
+
+/// The pulsing dot of a running review mark.
+pub(super) fn review_pulse_mark(max_dot: f32, color: Rgba) -> gpui::Canvas<bool> {
+    animated_mark_canvas(AnimatedMarkKind::ReviewPulse { max_dot, color })
+        .absolute()
+        .inset_0()
 }
 
 /// Keep the arc in `view` turning. A frame-driven animation redraws its view
@@ -219,6 +310,32 @@ fn turn_arcs_in(view: gpui::EntityId, cx: &mut gpui::App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn bench_step_arc_clock(vcx: &mut gpui::VisualTestContext) -> usize {
+    let views = ARC_VIEWS.with_borrow_mut(|(views, _)| std::mem::take(views));
+    let count = views.len();
+    ARC_STEP.store(
+        (ARC_STEP.load(Ordering::Relaxed) + 1) % ARC_STEPS,
+        Ordering::Relaxed,
+    );
+    vcx.update(|_, cx| {
+        for view in views {
+            cx.notify(view);
+        }
+    });
+    count
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn pending_arc_view_count() -> usize {
+    ARC_VIEWS.with_borrow(|(views, _)| views.len())
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn clear_arc_views() {
+    ARC_VIEWS.with_borrow_mut(|(views, _)| views.clear());
 }
 
 /// A plan's card on the list: hovered, and ringed while selected.

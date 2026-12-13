@@ -71,6 +71,8 @@ mod launch;
 mod lifecycle;
 mod menu_actions;
 mod pane_open;
+#[cfg(test)]
+mod perf_pr2;
 mod render;
 #[cfg(test)]
 mod scenarios;
@@ -693,6 +695,8 @@ struct Browser {
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
+    /// Cached shaped text widths for `status_bar()` folding decisions.
+    status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
     /// The quick views the status row opens over the panes.
