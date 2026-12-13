@@ -1,6 +1,6 @@
 //! Shared-layout merge cases: each gives the expected result or a conflict.
 
-use agent_interface_core::merge::{LayoutConflict, merge_shared_layout};
+use agent_interface_model::merge::{LayoutConflict, merge_shared_layout};
 use serde_json::{Value, json};
 
 #[test]

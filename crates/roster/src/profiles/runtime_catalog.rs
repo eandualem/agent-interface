@@ -53,7 +53,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Decode the Rust service's `backbone runtimes --json` (schema 1) for the
+    /// Decode the Rust service's `agent-interface runtimes --json` (schema 1) for the
     /// profile `expected`. It names no profile and runs no setup check: what
     /// it lists is this machine's. Another machine's list, from
     /// `GET /api/profile/machines/{machine}/runtimes`, has the same shape,

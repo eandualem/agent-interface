@@ -1,5 +1,5 @@
 //! The ended runs each profile's agents showed, kept across starts of the
-//! app: Agent Backbone lists only active runs, so after a restart they would
+//! app: Agent Interface Core lists only active runs, so after a restart they would
 //! be gone. Only their IDs are kept, newest first, one per line, in
 //! `$XDG_STATE_HOME/agent-interface/finished-runs/PROFILE_ID`, else under
 //! `~/.local/state`; the runs themselves are read again from the service.

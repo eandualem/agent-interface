@@ -662,7 +662,7 @@ fn finish_pin_check(
 
 /// After the Documents list's first page is read: keep what it shows of
 /// pinned documents, and read the newest revision of each pinned document
-/// not on it, so the list can show it at the top. A document Backbone no
+/// not on it, so the list can show it at the top. A document Core no
 /// longer has loses its pin; one that cannot be read now is left out.
 pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if !pane.visible.get() {
@@ -737,7 +737,7 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             return (refusal, results);
         }
         // Bound parallel pin checks to 4 workers so pinned documents resolve
-        // in parallel without flooding the Backbone socket. Any worker seeing
+        // in parallel without flooding the Core socket. Any worker seeing
         // a binding refusal records it immediately and stops further reads.
         let refusal = std::sync::Mutex::new(None::<content::Error>);
         let workers = unlisted.len().min(4);
@@ -1352,7 +1352,7 @@ mod tests {
         use super::*;
         use crate::desktop::views::{
             Data, Opening, Section, pins, seen,
-            test_backbone::{BoundViewHarness, FakeReply},
+            test_core::{BoundViewHarness, FakeReply},
         };
         use agent_interface_roster::views::decisions::{Link, Target};
         use serde_json::{Value, json};
@@ -1412,7 +1412,7 @@ mod tests {
                 "https://github.com/Owner/Name.git",
             );
             let html = format!(
-                r#"<figure data-backbone-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
+                r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
             );
             let own = document(1, &html);
             let mut peer = document(2, &html);
@@ -1480,18 +1480,18 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-open-html",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{rev_id}"),
                         FakeReply::ok(doc),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1509,7 +1509,7 @@ mod tests {
             );
             harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let meta = harness.read(|pane, _| {
                 let Some(Data::Reports(page)) = &pane.data else {
                     panic!("expected documents list");
@@ -1565,15 +1565,15 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-step-older",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                    backbone.route("GET", "/api/documents/41", FakeReply::ok(rev41));
-                    backbone.route(
+                    core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
+                    core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1608,7 +1608,7 @@ mod tests {
             });
             harness.draw();
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let older = harness.read(|pane, _| {
                 let current = pane.documents.loaded.as_ref().expect("rev 42 loaded");
                 let prev_id = current.supersedes_id.expect("rev 42 supersedes 41");
@@ -1641,14 +1641,14 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-close-reader",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
-                    backbone.route(
+                    core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({ "items": [] })),
@@ -1672,7 +1672,7 @@ mod tests {
             harness.wait_until(|pane, _| pane.documents.loaded.is_some());
             harness.draw();
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let escape = gpui::Keystroke::parse("escape").unwrap();
             harness.update(|pane, window, cx| assert!(pane.key(&escape, window, cx)));
             harness.drive_until_request(since, "GET", "/api/documents?limit=100");
@@ -1704,13 +1704,13 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-unlisted-pin",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![listed])),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1729,7 +1729,7 @@ mod tests {
             harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
 
             // Pin a document that is absent from the first page, then trigger pin check.
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let origin = pane.connection.as_ref().unwrap().identity().clone();
                 pins::toggle_document(&origin, &pinned_meta, cx);
@@ -1758,8 +1758,8 @@ mod tests {
             let doc = fixture_doc_41();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let rev_id = doc["id"].as_u64().unwrap();
-            let view = agent_interface_core::View {
-                kind: agent_interface_core::ViewKind::Reports,
+            let view = agent_interface_model::View {
+                kind: agent_interface_model::ViewKind::Reports,
                 agent: None,
                 section: None,
                 registration_id: None,
@@ -1768,8 +1768,8 @@ mod tests {
             let mut harness = BoundViewHarness::open_configured(
                 "doc-open-link",
                 view,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1782,7 +1782,7 @@ mod tests {
                             }]
                         })),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{rev_id}"),
                         FakeReply::ok(doc),
@@ -1824,7 +1824,7 @@ mod tests {
                     && pane.documents.page().is_some()
             });
             harness.draw();
-            let requests = harness.backbone.requests();
+            let requests = harness.core.requests();
             assert!(
                 !requests.iter().any(|req| {
                     req.path.starts_with("/api/decisions")

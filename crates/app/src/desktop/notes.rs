@@ -1,7 +1,7 @@
 //! Notes: a pad of notes kept on this computer beside the settings, in
 //! `agent-interface/notes.json`, opened from the status row. A note is kept
 //! as it is typed. Dragged onto an agent in the Agents list, it is sent to
-//! that agent through Agent Backbone, and stays here.
+//! that agent through Agent Interface Core, and stays here.
 
 use std::{
     sync::{

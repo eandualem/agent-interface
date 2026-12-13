@@ -935,7 +935,7 @@ impl Pane {
     }
 
     /// Whether the OS confines the agent, the way to switch it once
-    /// Backbone has said what switching does, and whether an unsandboxed
+    /// Core has said what switching does, and whether an unsandboxed
     /// agent skips its CLI's permission prompts.
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let access = &agent.access;
@@ -1022,7 +1022,7 @@ impl Pane {
         card.child(fold_note("Switching starts a fresh CLI session."))
     }
 
-    /// Weigh switching the agent `name` to `mode`: ask Backbone what the
+    /// Weigh switching the agent `name` to `mode`: ask Core what the
     /// switch would do, which shows before it is confirmed.
     pub(super) fn start_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
         self.switching = Some(Switching {
@@ -1353,7 +1353,7 @@ impl Pane {
         id.is_none_or(|id| id == &self.connection.identity().installation_id)
     }
 
-    /// Look up this installation's machine name from Backbone's reported records.
+    /// Look up this installation's machine name from Core's reported records.
     pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
         let local_id = self.connection.identity().installation_id.trim();
         if local_id.is_empty() {
@@ -1491,7 +1491,7 @@ impl Pane {
     }
 
     /// Who the agent `name` acts as on GitHub: the profile's default, or
-    /// set apart from it as the bot or as you. What Backbone refuses shows
+    /// set apart from it as the bot or as you. What Core refuses shows
     /// above.
     fn acts_as(
         &self,
@@ -1994,7 +1994,7 @@ impl Pane {
                 |pane, _, event: &NameEvent, window, cx| match event {
                     NameEvent::Save => pane.submit_secret(window, cx),
                     NameEvent::Cancel => pane.close_secret(window, cx),
-                    // Replace was offered for the name Backbone checked, so
+                    // Replace was offered for the name Core checked, so
                     // another name is checked anew.
                     NameEvent::Changed(_) => {
                         if let Some(form) = &mut pane.secret {
@@ -2091,7 +2091,7 @@ impl Pane {
     }
 
     /// The add-secret form: its name, its value, the machine it is stored
-    /// on, Replace once Backbone said one exists, and why the last add
+    /// on, Replace once Core said one exists, and why the last add
     /// failed.
     fn secret_form(&self, form: &SecretForm, agent: &Agent, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
@@ -2374,7 +2374,7 @@ fn status_tag(entry: &GrantEntry) -> Div {
     ui::tag(model::status_label(entry.status), tone).flex_shrink_0()
 }
 
-/// What Backbone says of a grant's status, filling the row's free space.
+/// What Core says of a grant's status, filling the row's free space.
 fn status_detail(entry: Option<&GrantEntry>) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(

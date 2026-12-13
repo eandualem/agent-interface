@@ -2,7 +2,7 @@
 //! Nothing here names an agent in its results; it says how a thing is
 //! delivered and how many agents that reaches.
 //!
-//! Backbone serves skills and briefs per agent, so a library is gathered
+//! Core serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
 //! file path. For skills, a refresh where every such read fails is an error,
 //! so the view keeps its last data and says it is stale; the policies are the
@@ -37,7 +37,7 @@ fn sampled<'a>(api: &'a Api<'_>, agents: &'a [Member]) -> impl Iterator<Item = &
         .take_while(move |_| started.elapsed() < BUDGET && api.live())
 }
 
-/// The configured agents, in Backbone's order.
+/// The configured agents, in Core's order.
 pub(super) fn agents(api: &Api<'_>) -> Result<Vec<Member>, &'static str> {
     Ok(items::<Member>(&document(&api.get("/api/agents")?)?)?
         .into_iter()
@@ -76,7 +76,7 @@ pub struct Loadout {
     pub user_directories: Vec<String>,
     /// Skills in those directories.
     pub user: Vec<LocalSkill>,
-    /// Backbone's notes about this preview.
+    /// Core's notes about this preview.
     pub notices: Vec<String>,
 }
 
@@ -116,7 +116,7 @@ impl Reason {
         if let Some(tag) = skill_tags.iter().find(|tag| tags.contains(tag)) {
             return Some(Self::Tag(tag.clone()));
         }
-        // Backbone matches the name without regard to case: `agent:worker`
+        // Core matches the name without regard to case: `agent:worker`
         // reaches an agent named `Worker`.
         skill_tags
             .iter()
@@ -716,15 +716,16 @@ struct Amendment {
     text: Option<String>,
 }
 
-/// Why the amendments could not be listed: Backbone did not answer with
+/// Why the amendments could not be listed: Core did not answer with
 /// them.
-const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
+const AMENDMENTS_UNAVAILABLE: &str = "Agent Interface Core could not list the amendments.";
 /// Why: more than this view holds.
-const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
+const AMENDMENTS_LIMIT: &str = "Agent Interface Core's amendments exceed this view's limits.";
 /// Why: a list this version cannot read.
-const AMENDMENTS_UNREADABLE: &str = "Agent Backbone listed amendments this version cannot read.";
+const AMENDMENTS_UNREADABLE: &str =
+    "Agent Interface Core listed amendments this version cannot read.";
 /// Why an opened amendment shows no text.
-const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
+const AMENDMENT_UNREAD: &str = "Agent Interface Core could not read this amendment's text.";
 
 /// The longest amendment name whose text is asked for; the service's
 /// names are at most 41 characters.

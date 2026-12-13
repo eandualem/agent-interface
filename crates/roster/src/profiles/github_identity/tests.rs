@@ -2,7 +2,7 @@ use super::*;
 use crate::profiles::secrets::tests::served;
 use serde_json::Value as Json;
 
-/// Agent Backbone's own fixtures, copied byte for byte from its protocol
+/// Agent Interface Core's own fixtures, copied byte for byte from its protocol
 /// crate.
 fn fixture(name: &str) -> &'static str {
     match name {

@@ -1,8 +1,8 @@
-//! Another profile is part of Pro. When Agent Backbone's plan allows one
+//! Another profile is part of Pro. When Agent Interface Core's plan allows one
 //! profile, the name step says so before anything is typed, and its button
 //! starts the browser sign-in. The name is kept while it runs, and the
 //! profile is made as soon as Pro is on, with no second press. When the plan
-//! wasn't known and Agent Backbone refuses the profile for want of Pro, the
+//! wasn't known and Agent Interface Core refuses the profile for want of Pro, the
 //! same step gains the note: never a red line, never a new screen.
 use super::{Flow, Parts, Screen, Stalled, ui};
 use crate::desktop::{
@@ -58,7 +58,7 @@ enum Shown {
 }
 
 impl Flow {
-    /// Whether making this profile waits for Pro: Agent Backbone refused it,
+    /// Whether making this profile waits for Pro: Agent Interface Core refused it,
     /// or its plan allows one profile, one is listed, and Pro isn't on. The
     /// first profile, made at first run or while none is listed, never does,
     /// and a request already sent or a profile already made goes on as it is.
@@ -121,7 +121,7 @@ impl Flow {
         cx.notify();
     }
 
-    /// Agent Backbone refused the profile for want of Pro: the plan is read
+    /// Agent Interface Core refused the profile for want of Pro: the plan is read
     /// again, so the note can say its offer.
     pub(super) fn refused_for_pro(&mut self, cx: &mut Context<Self>) {
         self.listen(cx).update(cx, |s, cx| s.refresh(cx));

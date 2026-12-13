@@ -42,7 +42,7 @@ run_step() {
 }
 usage() {
     printf '%s\n' 'Usage: sh install.sh [--archive PATH]' \
-        'Installs the latest published build and Agent Backbone, or only the app from' \
+        'Installs the latest published build and Agent Interface Core, or only the app from' \
         'a local archive with its .sha256 file.' \
         'Quit the app before updating. Layouts and settings in the agent-interface folders are preserved.'
 }
@@ -81,19 +81,18 @@ if [ "$platform" = apple-darwin ]; then
     parent=$HOME/Applications
     destination="$parent/Agent Interface.app"
     payload='Agent Interface.app'
-    executable=Contents/MacOS/agent-interface
+    executable=Contents/MacOS/agent-interface-desktop
     marker=Contents/Resources/INSTALLER
 else
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail 'This build requires glibc Linux (not musl).'
     parent=$HOME/.local/lib
     destination=$parent/agent-interface
     payload=agent-interface
-    executable=bin/agent-interface
+    executable=bin/agent-interface-desktop
     marker=INSTALLER
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     case $data in /*) ;; *) fail 'XDG_DATA_HOME must be an absolute path.';; esac
     launcher=$data/applications/io.github.eandualem.agent-interface.desktop
-    link=$HOME/.local/bin/agent-interface
     if [ -n "${WSL_DISTRO_NAME:-}" ]; then
         # WSLg scans system application directories, not XDG_DATA_HOME.
         # Keep the desktop ID aligned with the window ID for taskbar grouping.
@@ -108,17 +107,13 @@ else
     if [ -e "$launcher" ] || [ -L "$launcher" ]; then
         [ -f "$launcher" ] && grep -qx 'X-AgentInterface-Installer=1' "$launcher" || fail "Refusing to replace $launcher."
     fi
-    if [ -e "$link" ] || [ -L "$link" ]; then
-        [ -L "$link" ] && [ "$(readlink "$link")" = "$destination/bin/agent-interface" ] ||
-            fail "Refusing to replace $link."
-    fi
 fi
 if [ -e "$destination" ] || [ -L "$destination" ]; then
     [ ! -L "$destination" ] && [ -f "$destination/$marker" ] &&
         [ "$(cat "$destination/$marker")" = io.github.eandualem.agent-interface ] ||
         fail "Refusing to replace an installation not owned by this installer: $destination"
 fi
-# Make folders no other account can change, as Backbone's installer requires
+# Make folders no other account can change, as Core's installer requires
 # of ~/Applications and ~/.local/bin, keeping what a stricter umask withholds.
 make_folder() {
     # A leading 0 reads the umask as octal whether or not the shell prints one.
@@ -132,7 +127,6 @@ backup=
 launcher_stage=
 launcher_backup=
 installed=false
-new_link=false
 new_launcher=false
 # Set once the app is in place: an interrupt after that keeps it.
 app_kept=false
@@ -155,7 +149,6 @@ cleanup() {
             fi
         fi
         if [ "$installed" = true ]; then rm -rf "$destination"; fi
-        if [ "$new_link" = true ]; then rm -f "$link"; fi
         if [ -n "$backup" ] && [ -e "$backup" ]; then
             if ! mv "$backup" "$destination"; then
                 printf 'Previous app retained at %s\n' "$backup" >&2
@@ -402,10 +395,6 @@ fi
 mv "$prepared" "$destination"
 installed=true
 if [ "$platform" = unknown-linux-gnu ]; then
-    if [ ! -L "$link" ]; then
-        new_link=true
-        ln -s "$destination/$executable" "$link"
-    fi
     new_launcher=true
     mv -f "$launcher_stage" "$launcher"
     chmod 644 "$launcher"
@@ -430,170 +419,55 @@ else
     else
         printf '%s\n' 'Open Agent Interface from your applications menu.'
     fi
-    printf 'Or run: "%s/.local/bin/agent-interface"\n' "$HOME"
+    printf 'Or run: "%s/%s"\n' "$destination" "$executable"
 fi
 if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ]; then
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
-path_present() { [ -e "$1" ] || [ -L "$1" ]; }
-
-# Status 4 also covers unrelated installations. Recognize the uv entry point
-# and the service that ran it before offering to remove either of them.
-earlier_uv_installation() {
-    tool_dir=$("$uv" tool dir) && bin_dir=$("$uv" tool dir --bin) || return 1
-    case $tool_dir in /*) ;; *) return 1 ;; esac
-    case $bin_dir in /*) ;; *) return 1 ;; esac
-    tool=$tool_dir/agent-backbone
-    old=$tool/bin/backbone
-    entry=$bin_dir/backbone
-    [ ! -L "$tool" ] && [ -f "$tool/uv-receipt.toml" ] && [ ! -L "$tool/uv-receipt.toml" ] &&
-        [ -f "$old" ] && [ -x "$old" ] &&
-        [ ! -L "$old" ] && [ -L "$entry" ] && [ "$entry" -ef "$old" ] || return 1
-    if path_present "$HOME/.local/bin/backbone"; then
-        [ "$HOME/.local/bin" -ef "$bin_dir" ] || return 1
-    fi
-    plist=$HOME/Library/LaunchAgents/dev.agent-backbone.plist
-    unit=$HOME/.config/systemd/user/agent-backbone.service
-    # Match the signed installer's absolute-only directory overrides.
-    configured_unit=$unit
-    case ${XDG_CONFIG_HOME:-} in /*) configured_unit=$XDG_CONFIG_HOME/systemd/user/agent-backbone.service ;; esac
-    [ "$configured_unit" = "$unit" ] || ! path_present "$configured_unit" || return 1
-    if [ "$platform" = apple-darwin ]; then
-        service=$plist
-        backbone_dir=$HOME/.local/share/backbone
-        case ${XDG_DATA_HOME:-} in /*) backbone_dir=$XDG_DATA_HOME/backbone ;; esac
-        case ${BACKBONE_DIR:-} in /*) backbone_dir=$BACKBONE_DIR ;; esac
-        ! path_present "$unit" && ! path_present "$placed" &&
-            ! path_present "$backbone_dir/bin/backbone" || return 1
-    else
-        service=$unit
-        ! path_present "$plist" || return 1
-    fi
-    if path_present "$service"; then
-        [ -f "$service" ] && [ ! -L "$service" ] || return 1
-        if [ "$service" = "$plist" ]; then
-            [ "$(plutil -extract Label raw -o - "$plist")" = dev.agent-backbone ] || return 1
-            service_program=$(plutil -extract ProgramArguments.0 raw -o - "$plist") || return 1
-        else
-            # 0.3.0's user unit quotes the program and doubles $ and %.
-            service_command=$(sed -n 's/^ExecStart=//p' "$unit") || return 1
-            case $service_command in *' up') ;; *) return 1 ;; esac
-            service_program=$(printf '%s\n' "${service_command% up}" | sed 's/\$\$/\$/g; s/%%/%/g')
-            case $service_program in
-                \'*\') service_program=${service_program#\'}; service_program=${service_program%\'} ;;
-                \"*\") service_program=${service_program#\"}; service_program=${service_program%\"}
-                      # The unit uses JSON quoting for paths with apostrophes or backslashes.
-                      service_program=$(printf '%s\n' "$service_program" | sed 's/\\\(["\\]\)/\1/g') ;;
-            esac
+# Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
+drop_owned_gui_link() {
+    [ "$platform" = unknown-linux-gnu ] || return 0
+    old_link=$HOME/.local/bin/agent-interface
+    if [ -L "$old_link" ]; then
+        link_target=$(readlink "$old_link" 2>/dev/null || true)
+        if [ "$link_target" = "$destination/bin/agent-interface" ]; then
+            rm -f "$old_link"
         fi
-        [ "$service_program" = "$old" ] || [ "$service_program" = "$entry" ] || return 1
-    else
-        service=
     fi
 }
 
-# Ask whether to replace the earlier uv tool, and print what the person
-# agreed to remove. Exits 1 when it is not there or the answer is no.
-ask_earlier_backbone() (
-    # stdin may hold the installer itself (curl | sh). Open the controlling
-    # terminal for both the question and its answer, defaulting to refusal.
-    { exec 3<>/dev/tty; } 2>/dev/null || exit 1
-    uv=$(command -v uv) || uv=$HOME/.local/bin/uv
-    [ -x "$uv" ] && earlier_uv_installation || exit 1
-    # What the person is shown and agrees to remove.
-    identity=$(earlier_identity 2>/dev/null) || exit 1
-    printf 'Found the earlier uv tool agent-backbone in %s.\n' "$tool" >&3
-    if [ -n "$service" ]; then
-        printf 'Removing the login service at %s stops the agents it runs.\n' "$service" >&3
-    fi
-    printf '%s\n' 'If you started Backbone with "backbone up --detach", answer no, run "backbone down", then rerun the installer.' \
-        'Its data and profiles stay on disk.' >&3
-    printf 'Remove the earlier installation and install the current Agent Backbone? [y/N] ' >&3
-    IFS= read -r answer <&3 || exit 1
-    case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
-    # Unchanged while the question was open; checked again just before
-    # removing.
-    earlier_uv_installation && [ "$(earlier_identity 2>/dev/null)" = "$identity" ] || exit 1
-    printf '%s\n' "$identity"
-)
-
-# The earlier installation's places, its tool folder's inode, which a
-# reinstall replaces, and its program's, receipt's and service's contents.
-earlier_identity() {
-    printf '%s\n%s\n%s\n' "$tool" "$service" "$entry"
-    inode=$(ls -di -- "$tool") || return 1
-    inode=${inode#"${inode%%[! ]*}"}
-    printf '%s\n' "${inode%% *}"
-    cksum < "$old" || return 1
-    cksum < "$tool/uv-receipt.toml" || return 1
-    if path_present "$service"; then cksum < "$service" || return 1; fi
-}
-
-# Remove the earlier installation `agreed` names, once the release that
-# replaces it has been downloaded and verified. Exits 1 when it is no longer
-# that installation, before anything is removed, and 10 when removal began
-# but did not finish.
-remove_earlier_backbone() (
-    agreed=$1
-    uv=$(command -v uv) || uv=$HOME/.local/bin/uv
-    [ -x "$uv" ] && earlier_uv_installation || exit 1
-    [ "$(earlier_identity 2>/dev/null)" = "$agreed" ] || exit 1
-    if [ "$service" = "$plist" ]; then
-        job=gui/$(id -u)/dev.agent-backbone
-        if loaded=$(launchctl print "$job" 2>/dev/null); then
-            definition=$(printf '%s\n' "$loaded" | sed -n 's/^[[:blank:]]*path = //p' | head -n 1)
-            [ "$definition" -ef "$plist" ] || exit 1
-            launchctl bootout "$job" || exit 10
-        else
-            # launchctl returns 113 for a service which isn't loaded.
-            [ "$?" -eq 113 ] || exit 1
-        fi
-        rm "$plist" || exit 10
-    elif [ -n "$service" ]; then
-        definition=$(systemctl --user show --property=FragmentPath --value agent-backbone.service) || exit 1
-        [ "$definition" -ef "$unit" ] || exit 1
-        systemctl --user disable --now agent-backbone.service &&
-            rm "$unit" && systemctl --user daemon-reload || exit 10
-    fi
-    "$uv" tool uninstall agent-backbone || exit 10
-)
-
-# The app stays installed whatever happens to the signed Backbone release.
-install_backbone() {
+# The app stays installed whatever happens to the signed Core release.
+install_core() {
     app=$destination/$executable
-    agreed=
     outcome='was not installed'
-    # On macOS, Backbone is an app bundle, and ~/.local/bin/backbone a link
-    # to its program.
-    placed=$HOME/.local/bin/backbone
-    case $target in *-apple-darwin) placed="$HOME/Applications/Agent Backbone.app" ;; esac
-    for found in "$HOME/.local/bin/backbone" "$placed"; do
+    # On macOS, Core has a login helper bundle and ~/.local/bin/agent-interface links to its CLI.
+    placed=$HOME/.local/bin/agent-interface
+    case $target in *-apple-darwin) placed="$HOME/Applications/Agent Interface Core.app" ;; esac
+    for found in "$HOME/.local/bin/agent-interface" "$placed"; do
         if [ -e "$found" ] || [ -L "$found" ]; then outcome='was not updated'; fi
     done
-    retry="Agent Interface is installed; Agent Backbone $outcome. Rerun the installer to try again."
-    printf '\n%s\n' 'Installing Agent Backbone...'
+    retry="Agent Interface is installed; Agent Interface Core $outcome. Rerun the installer to try again."
+    printf '\n%s\n' 'Installing Agent Interface Core...'
     if [ -n "$archive" ]; then
-        printf '%s\n' 'Agent Backbone is installed only from its published release: run the installer without --archive.'
+        printf '%s\n' 'Agent Interface Core is installed only from its published release: run the installer without --archive.'
         return 0
     fi
-    # Exit statuses of the app's backbone-install commands: 3, not published
-    # (no release key in this build); 4, an earlier Backbone left in place;
+    # Exit statuses of the app's core-install commands: 3, not published
+    # (no release key in this build); 4, an existing unowned installation left in place;
     # 5, a manifest or signature missing or not holding.
-    if check_message=$("$app" backbone-install check --target "$target" 2>&1); then :; else
-        backbone_status=$?
-        if [ "$backbone_status" -ne 4 ]; then
-            printf '%s\n' "$check_message" >&2
-            [ "$backbone_status" -eq 3 ] || printf '%s\n' "$retry" >&2
-            return 0
+    if check_message=$("$app" core-install check --target "$target" 2>&1); then :; else
+        core_status=$?
+        printf '%s\n' "$check_message" >&2
+        if [ "$core_status" -ne 3 ] && [ "$core_status" -ne 4 ]; then
+            printf '%s\n' "$retry" >&2
         fi
-        # The earlier installation stays until its replacement is verified.
-        agreed=$(ask_earlier_backbone) || { printf '%s\n' "$check_message" >&2; return 0; }
+        return 0
     fi
     downloads=https://github.com/eandualem/agent-interface/releases/download
-    backbone=$staging/backbone
-    mkdir "$backbone" || { printf '%s\n' "$retry" >&2; return 0; }
-    manifest=$backbone/backbone-release-manifest
+    core=$staging/core
+    mkdir "$core" || { printf '%s\n' "$retry" >&2; return 0; }
+    manifest=$core/agent-interface-core-release-manifest
     # The latest release's two files are replaced one after the other, so a
     # signature that does not hold, or a file missing, gets one more try.
     attempt=1
@@ -602,22 +476,17 @@ install_backbone() {
         for file in "$manifest" "$manifest.minisig"; do
             curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
                 --connect-timeout 15 --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-                "$downloads/backbone-latest/${file##*/}" -o "$file" || :
+                "$downloads/core-latest/${file##*/}" -o "$file" || :
         done
-        if offer=$("$app" backbone-install verify-manifest --target "$target" "$manifest" "$manifest.minisig"); then
+        if offer=$("$app" core-install verify-manifest --target "$target" "$manifest" "$manifest.minisig"); then
             break
         else
-            backbone_status=$?
+            core_status=$?
         fi
-        # An app older than this installer refuses to verify while the
-        # earlier Backbone is in place, which it then leaves.
-        if [ "$backbone_status" -eq 4 ]; then
-            if [ -n "${agreed:-}" ]; then
-                printf '%s\n' 'Replacing it needs a newer Agent Interface than the one installed now.' >&2
-            fi
+        if [ "$core_status" -eq 4 ]; then
             return 0
         fi
-        if [ "$backbone_status" -ne 5 ] || [ "$attempt" -eq 2 ]; then
+        if [ "$core_status" -ne 5 ] || [ "$attempt" -eq 2 ]; then
             printf '%s\n' "$retry" >&2
             return 0
         fi
@@ -627,38 +496,22 @@ install_backbone() {
     done
     version=$(printf '%s\n' "$offer" | sed -n 1p)
     name=$(printf '%s\n' "$offer" | sed -n 2p)
-    printf 'Downloading Agent Backbone %s...\n' "$version"
+    printf 'Downloading Agent Interface Core %s...\n' "$version"
     if ! curl --fail --location --progress-bar --show-error --proto '=https' --tlsv1.2 \
         --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-        "$downloads/backbone-v$version/$name" -o "$backbone/$name"; then
-        printf 'Agent Backbone %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
+        "$downloads/core-v$version/$name" -o "$core/$name"; then
+        printf 'Agent Interface Core %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
         return 0
     fi
-    if [ -n "${agreed:-}" ]; then
-        "$app" backbone-install verify-manifest --target "$target" \
-            "$manifest" "$manifest.minisig" "$backbone/$name" > /dev/null || {
-            printf '%s\n' "$retry" >&2
-            return 0
-        }
-        if remove_earlier_backbone "$agreed"; then
-            "$app" backbone-install check --target "$target" || { printf '%s\n' "$retry" >&2; return 0; }
-        else
-            if [ "$?" -eq 10 ]; then
-                printf '%s\n' 'Removal of the earlier Agent Backbone did not finish.' "$retry" >&2
-            else
-                printf '%s\n' "$check_message" >&2
-            fi
-            return 0
-        fi
-    fi
-    if version=$("$app" backbone-install install --target "$target" "$manifest" "$manifest.minisig" "$backbone/$name"); then
-        printf 'Installed Agent Backbone %s in %s\n' "$version" "$placed"
+    if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
+        printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
     else
         printf '%s\n' "$retry" >&2
     fi
 }
 app_kept=true
-install_backbone || :
+drop_owned_gui_link
+install_core || :
 
 }
 main "$@"

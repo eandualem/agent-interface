@@ -907,7 +907,7 @@ impl Render for Management {
                     {
                         section=section.child(ui::mono(shareable.clone())).child(ui::button("copy-profile-peer-id",if self.copied_peer_id{"Copied"}else{"Copy ID"},ui::Button::Secondary).on_click(cx.listener(move|p,_,_,cx|{
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(shareable.clone()));p.copied_peer_id=true;cx.notify();
-                        }))).child("Share outside the app so another profile can send a connection request. Agent Backbone owns keys, encryption and relay delivery.");
+                        }))).child("Share outside the app so another profile can send a connection request. Agent Interface Core owns keys, encryption and relay delivery.");
                     } else {
                         section = section.child("Connection ID unavailable");
                     }

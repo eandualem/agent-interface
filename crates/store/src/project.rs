@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 
-use agent_interface_core::{AgentSection, Direction, Feed, Layout, Node};
+use agent_interface_model::{AgentSection, Direction, Feed, Layout, Node};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, value::RawValue};
 
@@ -116,7 +116,7 @@ impl<'a> Projection<'a> {
                 optional(&mut item, "source_socket", socket);
                 let view = leaf.view.as_ref();
                 let connections =
-                    view.is_some_and(|v| v.kind == agent_interface_core::ViewKind::Connections);
+                    view.is_some_and(|v| v.kind == agent_interface_model::ViewKind::Connections);
                 if connections && leaf.empty {
                     return Err(format!("{}: a view pane cannot also be empty", leaf.id));
                 }

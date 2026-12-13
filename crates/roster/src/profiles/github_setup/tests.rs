@@ -3,7 +3,7 @@ use crate::profiles::github_identity::{AppState, Mode};
 use crate::profiles::secrets::tests::served;
 use serde_json::Value as Json;
 
-/// Agent Backbone's own fixtures, copied byte for byte from its protocol
+/// Agent Interface Core's own fixtures, copied byte for byte from its protocol
 /// crate.
 macro_rules! fixture {
     ($name:literal) => {
@@ -145,7 +145,7 @@ fn every_attempt_fixture_reads_with_its_state() {
 }
 
 #[test]
-fn only_backbones_own_page_or_github_is_offered_to_open() {
+fn only_cores_own_page_or_github_is_offered_to_open() {
     assert_eq!(
         setup(fixture!("github-bot-setup-registering")).action_url(),
         Some("http://127.0.0.1:49152/github/start")

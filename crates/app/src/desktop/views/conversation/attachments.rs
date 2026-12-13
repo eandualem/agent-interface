@@ -14,7 +14,7 @@ use crate::desktop::{
 
 impl Conversation {
     /// Whether the person may add images: in a Document's conversation that
-    /// Backbone keeps, which stores them with the message.
+    /// Core keeps, which stores them with the message.
     pub(super) fn attachable(&self) -> bool {
         !self.blocked
             && self.stored.as_ref().is_some_and(|stored| {
@@ -192,7 +192,7 @@ impl Conversation {
 
     /// Read the next image the thread keeps that isn't here yet, one at a
     /// time and only while the thread is in view, so a long thread never
-    /// crowds Backbone's readers: those asked for first, then the newest,
+    /// crowds Core's readers: those asked for first, then the newest,
     /// as the thread opens at its end. Only its thumbnail is kept.
     pub(super) fn read_images(&mut self, cx: &mut Context<Self>) {
         if self.reading_image || !self.open || !self.shown() {
@@ -236,7 +236,7 @@ impl Conversation {
     }
 
     /// Show `original` over the window, decoding it at a bounded size, and
-    /// reading it from Backbone first if it is stored.
+    /// reading it from Core first if it is stored.
     pub(super) fn open_image(
         &mut self,
         original: images::Original,

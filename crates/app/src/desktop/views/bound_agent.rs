@@ -5,7 +5,7 @@ use crate::desktop::{
     agent_status::{AgentState, LiveAgents, Status},
     design::{colors, tokens},
 };
-use agent_interface_core::{AgentSection, View};
+use agent_interface_model::{AgentSection, View};
 use agent_interface_roster::{
     library_snapshots::{self, Kind},
     profiles::{
@@ -439,7 +439,7 @@ impl Card {
                     Err(access::Failure::Connection(
                         agent_interface_roster::profiles::Error::Invalid,
                     )) => {
-                        "Agent Backbone's reply couldn't be read, so whether the run stopped couldn't be confirmed."
+                        "Agent Interface Core's reply couldn't be read, so whether the run stopped couldn't be confirmed."
                             .into()
                     }
                     Err(_) => "Couldn't reach the profile's service.".into(),
@@ -681,7 +681,7 @@ impl Card {
         if self.removal == Removal::Confirming {
             body = body
                 .child(ui::group_note(format!(
-                    "Remove {}? Its session stops and it leaves this profile. Your project folder and files stay. Agent Backbone removes only the skill links it added.",
+                    "Remove {}? Its session stops and it leaves this profile. Your project folder and files stay. Agent Interface Core removes only the skill links it added.",
                     self.name
                 )))
                 .child(
@@ -697,7 +697,7 @@ impl Card {
                 );
         }
         if self.removal == Removal::Done {
-            let done = "This agent was removed from the profile. Your project folder and files stay. Agent Backbone removed only the skill links it added.";
+            let done = "This agent was removed from the profile. Your project folder and files stay. Agent Interface Core removed only the skill links it added.";
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
         } else if let Some(message) = self.error {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));

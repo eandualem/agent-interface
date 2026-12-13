@@ -152,7 +152,9 @@ impl Source {
                     agent_interface_roster::profiles::Error::BindingRequired
                     | agent_interface_roster::profiles::Error::BindingMismatch,
                 ) => AnswerError::BindingRefused,
-                _ => AnswerError::Message("Agent Backbone could not provide the linked record."),
+                _ => AnswerError::Message(
+                    "Agent Interface Core could not provide the linked record.",
+                ),
             })
     }
 }
@@ -1210,7 +1212,7 @@ impl Interactions {
                             this.record_binding_refusal();
                         }
                         // A rejected cursor (422 -> Unreadable, e.g. after a
-                        // Backbone restart regenerated cursor signing keys)
+                        // Core restart regenerated cursor signing keys)
                         // cannot succeed by retrying the same cursor forever:
                         // mark the retained page truncated and expired so
                         // subsequent polls offer an explicit full reload
@@ -2165,7 +2167,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Section,
-        test_backbone::{BoundViewHarness, FakeBackbone, FakeReply},
+        test_core::{BoundViewHarness, FakeCore, FakeReply},
     };
     use agent_interface_roster::views::epoch_seconds;
     use serde_json::Value;
@@ -2224,34 +2226,34 @@ mod tests {
 
     fn open_interactions(
         label: &str,
-        setup: impl FnOnce(&FakeBackbone),
+        setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> BoundViewHarness {
         let mut harness = BoundViewHarness::open_section(
             label,
             Section::Interactions,
-            move |backbone| {
-                backbone.route_prefix(
+            move |core| {
+                core.route_prefix(
                     "GET",
                     "/api/interactions/summary?",
                     FakeReply::ok(summary_fixture()),
                 );
-                backbone.route_prefix(
+                core.route_prefix(
                     "GET",
                     "/api/interactions?",
                     FakeReply::ok(history_fixture()),
                 );
-                backbone.route_prefix(
+                core.route_prefix(
                     "GET",
                     "/api/interactions/state-spans?",
                     FakeReply::ok(state_spans_fixture()),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     "/api/interactions/11111111111111111111111111111111",
                     FakeReply::ok(detail_fixture()),
                 );
-                setup(backbone);
+                setup(core);
             },
             cx,
         );
@@ -2277,7 +2279,7 @@ mod tests {
     fn opening_agent_in_interactions_loads_ledger_history(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-agent-ledger", |_| {}, cx);
         let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
@@ -2306,7 +2308,7 @@ mod tests {
                         .is_some_and(|h| !h.items.is_empty())
             })
         });
-        let after_requests = harness.backbone.requests();
+        let after_requests = harness.core.requests();
         assert!(
             after_requests[since..]
                 .iter()
@@ -2321,7 +2323,7 @@ mod tests {
     #[gpui::test]
     fn selecting_interaction_fetches_detail_into_reader(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-select-detail", |_| {}, cx);
-        let agent_since = harness.backbone.requests().len();
+        let agent_since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
@@ -2345,7 +2347,7 @@ mod tests {
             })
         });
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.choose("11111111111111111111111111111111".into(), cx)
@@ -2388,7 +2390,7 @@ mod tests {
         let initial_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions
                 .clone()
@@ -2420,8 +2422,8 @@ mod tests {
     fn interactions_forbidden_response_surfaces_error_state(cx: &mut gpui::TestAppContext) {
         let harness = open_interactions(
             "inter-forbidden",
-            |backbone| {
-                backbone.route_prefix("GET", "/api/interactions/summary?", FakeReply::raw(403, ""));
+            |core| {
+                core.route_prefix("GET", "/api/interactions/summary?", FakeReply::raw(403, ""));
             },
             cx,
         );
@@ -2451,12 +2453,12 @@ mod tests {
             })
         });
         // Seed a pending snapshot and make detail return a profile binding mismatch.
-        harness.backbone.route(
+        harness.core.route(
             "GET",
             "/api/interactions/11111111111111111111111111111111",
             FakeReply::raw(409, r#"{"detail":{"code":"binding_mismatch"}}"#),
         );
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 let snap = v.snapshot.clone().unwrap();
@@ -2524,8 +2526,8 @@ mod tests {
 
         let mut harness = open_interactions(
             "inter-expired-cursor",
-            |backbone| {
-                backbone.route_prefix("GET", "/api/interactions?", FakeReply::ok(page1));
+            |core| {
+                core.route_prefix("GET", "/api/interactions?", FakeReply::ok(page1));
             },
             cx,
         );
@@ -2548,7 +2550,7 @@ mod tests {
         });
 
         harness
-            .backbone
+            .core
             .route_prefix("GET", "/api/interactions?", FakeReply::ok(full_history));
         harness.update(|pane, _, cx| {
             pane.interactions
@@ -2644,9 +2646,9 @@ mod tests {
 
         // Reopen the pane and wake: it must resume continuation from the retained cursor.
         harness
-            .backbone
+            .core
             .route_prefix("GET", "/api/interactions?", FakeReply::ok(full_history));
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             let _ = pane.set_visible(true, false, cx);
             pane.wake(cx);
@@ -2780,12 +2782,12 @@ mod tests {
 
         // 2. Failed state-only continuation (transport error -> state_error) must NOT clear refusal
         //    or its visible binding-refusal diagnostic.
-        harness.backbone.route_prefix(
+        harness.core.route_prefix(
             "GET",
             "/api/interactions/state-spans?",
             FakeReply::raw(500, ""),
         );
-        let state_since = harness.backbone.requests().len();
+        let state_since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.error = Some(Error::Connection(
@@ -2920,7 +2922,7 @@ mod tests {
         outside["id"] = Value::String("77777777777777777777777777777777".into());
         outside["conversation"]["artifact_id"] =
             Value::String("77777777777777777777777777777777".into());
-        harness.backbone.route(
+        harness.core.route(
             "GET",
             "/api/interactions/77777777777777777777777777777777",
             FakeReply::ok(outside),
@@ -2935,7 +2937,7 @@ mod tests {
             });
             let _ = pane.set_visible(false, true, cx);
         });
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             let _ = pane.set_visible(true, false, cx);
             pane.wake(cx);
@@ -2959,7 +2961,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let mut harness = open_interactions("inter-find-escape", |_| {}, cx);
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
                 v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)

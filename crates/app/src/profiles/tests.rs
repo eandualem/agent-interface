@@ -170,7 +170,7 @@ pub(super) fn first_agent(
 ) -> profiles::setup::Prepared {
     use profiles::setup::{Agent, Brief, Prepared};
     let entry = json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": profile_id, "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
@@ -214,7 +214,7 @@ pub(super) fn answer(
     code: &str,
     retry: &str,
 ) -> Value {
-    json!({"schema_version": 3, "request_id": request_id, "seq": 1, "type": "result",
+    json!({"schema_version": 4, "request_id": request_id, "seq": 1, "type": "result",
         "action": action, "status": status, "code": code, "message": "", "data": {},
         "completed_steps": [], "retry": retry})
 }
@@ -232,6 +232,6 @@ pub(super) fn cancelled(request_id: &str) -> Value {
 }
 /// A completed step, as the command prints it once the profile answered.
 pub(super) fn step(request_id: &str, seq: u64, step: &str) -> Value {
-    json!({"schema_version": 3, "request_id": request_id, "seq": seq, "type": "step",
+    json!({"schema_version": 4, "request_id": request_id, "seq": seq, "type": "step",
         "step": step, "status": "completed"})
 }

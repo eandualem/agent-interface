@@ -104,7 +104,7 @@ impl Attempt {
             .show(&self.profile_id, &live)
             .and_then(|profile| {
                 reason.clone_from(&profile.item().reason);
-                // Agent Backbone serves no profile locked without Pro: say so.
+                // Agent Interface Core serves no profile locked without Pro: say so.
                 if profile.item().state == State::Locked {
                     reason = Some(Feature::InactiveProfile.needs_pro().to_owned());
                 }

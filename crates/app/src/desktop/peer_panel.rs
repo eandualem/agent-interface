@@ -454,8 +454,8 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::desktop::{
-        scenarios::{close_browser, open_bound_browser, route_default_backbone, wait_until},
-        tests::{FakeBackbone, FakeReply},
+        scenarios::{close_browser, open_bound_browser, route_default_core, wait_until},
+        tests::{FakeCore, FakeReply},
     };
     use serde_json::{Value, json};
 
@@ -463,8 +463,8 @@ mod tests {
     fn sidebar_refusal_keeps_the_draft_and_retry_renames_without_opening_a_pane(
         cx: &mut gpui::TestAppContext,
     ) {
-        let service = FakeBackbone::start("sidebar-alias");
-        route_default_backbone(&service);
+        let service = FakeCore::start("sidebar-alias");
+        route_default_core(&service);
         service.enable_peer_stream();
         let mut overview: Value = serde_json::from_str(include_str!(
             "../../../roster/src/profiles/peers/fixtures/peer-overview.json"

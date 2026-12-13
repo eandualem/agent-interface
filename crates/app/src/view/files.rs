@@ -103,12 +103,12 @@ fn refusal(error: AddError) -> String {
     match error {
         AddError::Refused(reason) => reason,
         AddError::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone refused the file (HTTP {status}).")
+            format!("Agent Interface Core refused the file (HTTP {status}).")
         }
         AddError::Connection(Error::Invalid) => {
-            "Agent Backbone returned an invalid file path or size.".into()
+            "Agent Interface Core returned an invalid file path or size.".into()
         }
-        _ => "Agent Backbone could not confirm the transfer.".into(),
+        _ => "Agent Interface Core could not confirm the transfer.".into(),
     }
 }
 

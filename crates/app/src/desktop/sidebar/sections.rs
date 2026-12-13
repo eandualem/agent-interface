@@ -357,7 +357,7 @@ impl Browser {
     /// attention, a machine join request is waiting, or a peer connection needs review.
     fn workspace_slot_needs_you(
         &self,
-        space: &agent_interface_core::Workspace,
+        space: &agent_interface_model::Workspace,
         cx: &gpui::App,
     ) -> bool {
         self.workspace_needs_you(space)

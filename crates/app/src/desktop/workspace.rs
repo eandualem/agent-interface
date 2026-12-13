@@ -1,7 +1,7 @@
 //! Detached workspace choices for the native chooser.
 
 use crate::library::WindowLayout;
-use agent_interface_core::{Layout, RenameOutcome};
+use agent_interface_model::{Layout, RenameOutcome};
 use agent_interface_store::Document;
 
 pub(super) fn create(window: &WindowLayout, name: &str) -> Option<(Document, Layout)> {

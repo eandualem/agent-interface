@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-const CARRIER: &str = "backbone-terminal-v1";
+const CARRIER: &str = "agent-interface-terminal-v1";
 const FRAME: usize = 65536;
 const CHUNK: usize = 32768;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -339,7 +339,7 @@ fn open(
             tokio::spawn(connection.with_upgrades());
             let request = Request::post("/api/terminals/open")
                 .header("Host", "localhost")
-                .header("x-backbone-profile-id", profile)
+                .header("x-agent-interface-profile-id", profile)
                 .header("Connection", "Upgrade")
                 .header("Upgrade", CARRIER)
                 .header("Content-Type", "application/json")

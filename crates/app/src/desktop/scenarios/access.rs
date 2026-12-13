@@ -17,13 +17,13 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    close_browser, open_bound_browser, route_default_backbone, start_tmux_session,
-    wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
+    close_browser, open_bound_browser, route_default_core, start_tmux_session, wait_for_request,
+    wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
     quick::Quick,
-    tests::{FakeBackbone, FakeReply},
+    tests::{FakeCore, FakeReply},
     views::ViewPane,
 };
 
@@ -81,18 +81,18 @@ fn find_access_view(
 /// - Switch to Agent Y with an unknown grant -> only that grant row is partitioned
 ///   under OTHER ACCESS with no revoke/change control, while adding a valid grant
 ///   sends the atomic mutation (`POST /api/agents/agent-y/grant`).
-/// - FakeBackbone replies `409 stale_revision` carrying rev 2 -> open draft stays
+/// - FakeCore replies `409 stale_revision` carrying rev 2 -> open draft stays
 ///   intact, refusal names what changed, and record refreshes to rev 2.
 #[gpui::test]
 fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().expect("dummy tmux dir");
     let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("acc-lock", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("acc-lock", Some(tmux_socket));
+    route_default_core(&core);
 
     let mut agents_json: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
-    let local_machine = backbone.connection().identity().installation_id.clone();
+    let local_machine = core.connection().identity().installation_id.clone();
 
     let template = agents_json["items"][0].clone();
 
@@ -150,29 +150,29 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     let missing_cap_access = access_record_from_fixture(&agents_json, "agent-missing-cap");
     let agent_y_access = access_record_from_fixture(&agents_json, "agent-y");
 
-    backbone.route("GET", "/api/agents", FakeReply::ok(&agents_json));
-    backbone.route(
+    core.route("GET", "/api/agents", FakeReply::ok(&agents_json));
+    core.route(
         "GET",
         "/api/agents/agent-bad-schema/access",
         FakeReply::ok(&bad_schema_access),
     );
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents/agent-bad-mode/access",
         FakeReply::ok(&bad_mode_access),
     );
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents/agent-missing-cap/access",
         FakeReply::ok(&missing_cap_access),
     );
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents/agent-y/access",
         FakeReply::ok(&agent_y_access),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Open Access from bound Browser.
     window
@@ -184,18 +184,18 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     let view_pane = find_access_view(window, &mut vcx);
 
     // Check each of the three fail-closed guards independently so no guard masks another.
-    let write_cursor = backbone.request_cursor();
+    let write_cursor = core.request_cursor();
     for (idx, name) in ["agent-bad-schema", "agent-bad-mode", "agent-missing-cap"]
         .into_iter()
         .enumerate()
     {
         if idx > 0 {
-            let sel_cursor = backbone.request_cursor();
+            let sel_cursor = core.request_cursor();
             view_pane.update_in(&mut vcx, |pane, window, cx| {
                 pane.access_select_agent_for_test(name, window, cx);
             });
             wait_for_request(
-                &backbone,
+                &core,
                 &mut vcx,
                 sel_cursor,
                 "GET",
@@ -256,12 +256,12 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     }
 
     // Switch to Agent Y and wait for its GET /access to fence any prior async work.
-    let y_cursor = backbone.request_cursor();
+    let y_cursor = core.request_cursor();
     view_pane.update_in(&mut vcx, |pane, window, cx| {
         pane.access_select_agent_for_test("agent-y", window, cx);
     });
     wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         y_cursor,
         "GET",
@@ -275,7 +275,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     });
 
     // Fenced zero-writes check covering all three fail-closed agents.
-    let mutations_before_y: Vec<_> = backbone
+    let mutations_before_y: Vec<_> = core
         .requests()
         .into_iter()
         .skip(write_cursor)
@@ -321,7 +321,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     let mut rev2_y = agent_y_access.clone();
     rev2_y["access_revision"] = json!(2);
     rev2_y["capabilities"]["docker"] = json!(true);
-    backbone.enqueue(
+    core.enqueue(
         "POST",
         "/api/agents/agent-y/grant",
         FakeReply::json(
@@ -337,7 +337,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     );
 
     // Add a valid repository grant on Agent Y -> sends atomic POST /api/agents/agent-y/grant.
-    let grant_cursor = backbone.request_cursor();
+    let grant_cursor = core.request_cursor();
     view_pane.update_in(&mut vcx, |pane, window, cx| {
         pane.access_start_add_repo_for_test(RepositoryAccess::Write, "example/extra", window, cx);
         assert!(
@@ -346,7 +346,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
         );
     });
     let req = wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         grant_cursor,
         "POST",
@@ -400,7 +400,7 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
     });
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
@@ -420,10 +420,10 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     start_tmux_session(&tmux, "worker", "MODE_AGENT_READY");
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("acc-mode", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("acc-mode", Some(tmux_socket));
+    route_default_core(&core);
 
-    let local_machine = backbone.connection().identity().installation_id.clone();
+    let local_machine = core.connection().identity().installation_id.clone();
     let mut agents_json: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
     for item in agents_json["items"].as_array_mut().unwrap() {
         item["machine"]["id"] = json!(local_machine);
@@ -455,7 +455,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         let switched = Arc::clone(&switched);
         let before = agents_json.clone();
         let after = updated_agents.clone();
-        backbone.route_fn("GET", "/api/agents", move |_| {
+        core.route_fn("GET", "/api/agents", move |_| {
             if switched.load(Ordering::Acquire) {
                 FakeReply::ok(&after)
             } else {
@@ -467,7 +467,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         let switched = Arc::clone(&switched);
         let before = worker_access.clone();
         let after = sandboxed_worker.clone();
-        backbone.route_fn("GET", "/api/agents/worker/access", move |_| {
+        core.route_fn("GET", "/api/agents/worker/access", move |_| {
             if switched.load(Ordering::Acquire) {
                 FakeReply::ok(&after)
             } else {
@@ -475,7 +475,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
             }
         });
     }
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents/reviewer/access",
         FakeReply::ok(&reviewer_access),
@@ -483,7 +483,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     {
         let switched = Arc::clone(&switched);
         let after = sandboxed_worker.clone();
-        backbone.route_fn("PUT", "/api/agents/worker/mode", move |req| {
+        core.route_fn("PUT", "/api/agents/worker/mode", move |req| {
             if serde_json::from_slice::<Value>(&req.body).ok()
                 != Some(json!({ "mode": "sandboxed" }))
             {
@@ -498,7 +498,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         });
     }
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Wait for roster to report worker as Unsandboxed.
     wait_until(&mut vcx, window, |browser, _| {
@@ -552,12 +552,12 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     });
 
     // Verify Skip prompts is absent on sandboxed agent ("reviewer").
-    let cursor = backbone.request_cursor();
+    let cursor = core.request_cursor();
     view_pane.update_in(&mut vcx, |pane, window, cx| {
         pane.access_select_agent_for_test("reviewer", window, cx);
     });
     wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         cursor,
         "GET",
@@ -581,17 +581,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     });
 
     // Select unsandboxed "worker" (Skip prompts ON) and run preflight to Sandboxed.
-    let cursor = backbone.request_cursor();
+    let cursor = core.request_cursor();
     view_pane.update_in(&mut vcx, |pane, window, cx| {
         pane.access_select_agent_for_test("worker", window, cx);
     });
-    wait_for_request(
-        &backbone,
-        &mut vcx,
-        cursor,
-        "GET",
-        "/api/agents/worker/access",
-    );
+    wait_for_request(&core, &mut vcx, cursor, "GET", "/api/agents/worker/access");
     wait_until(&mut vcx, window, |_, cx| {
         view_pane.read(cx).access_selected_agent(cx).as_deref() == Some("worker")
     });
@@ -602,7 +596,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         assert!(pane.access_shows_skip_prompts("worker", cx));
     });
 
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents/worker/mode/preflight?mode=sandboxed",
         FakeReply::ok(json!({
@@ -616,12 +610,12 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         })),
     );
 
-    let preflight_cursor = backbone.request_cursor();
+    let preflight_cursor = core.request_cursor();
     view_pane.update(&mut vcx, |pane, cx| {
         pane.access_start_switch_for_test("worker", Mode::Sandboxed, cx);
     });
     wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         preflight_cursor,
         "GET",
@@ -644,7 +638,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     // Confirm mode switch to Sandboxed through the real Confirm button handler (`confirm_switch`).
     // GET /api/agents and GET /api/agents/worker/access flip to `sandboxed` atomically
     // inside the PUT /api/agents/worker/mode handler above.
-    let put_cursor = backbone.request_cursor();
+    let put_cursor = core.request_cursor();
     view_pane.update(&mut vcx, |pane, cx| {
         assert!(
             pane.access_confirm_switch_for_test(cx),
@@ -652,7 +646,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         );
     });
     let put_req = wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         put_cursor,
         "PUT",
@@ -687,7 +681,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     });
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux);
     drop(dir);
 }

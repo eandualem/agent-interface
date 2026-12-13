@@ -28,7 +28,7 @@ fn store(directory: &std::path::Path) -> agent_interface_store::Store {
     agent_interface_store::Store::open_existing_writable(directory).unwrap()
 }
 
-fn workspace_names(model: &agent_interface_core::Layout) -> Vec<&str> {
+fn workspace_names(model: &agent_interface_model::Layout) -> Vec<&str> {
     model
         .workspaces
         .iter()
@@ -36,7 +36,7 @@ fn workspace_names(model: &agent_interface_core::Layout) -> Vec<&str> {
         .collect()
 }
 
-fn tab_names(model: &agent_interface_core::Layout) -> Vec<&str> {
+fn tab_names(model: &agent_interface_model::Layout) -> Vec<&str> {
     let space = model.workspace().unwrap();
     space.tabs.iter().map(|tab| tab.name.as_str()).collect()
 }
@@ -44,7 +44,7 @@ fn tab_names(model: &agent_interface_core::Layout) -> Vec<&str> {
 /// Save `change` to the library as another save would, and return its result.
 fn save_change(
     library: &mut agent_interface_store::Store,
-    change: impl FnOnce(&mut agent_interface_core::Layout),
+    change: impl FnOnce(&mut agent_interface_model::Layout),
 ) -> agent_interface_store::Reconciliation {
     let mut base = library.load().unwrap();
     let mut changed = base.model().clone();
@@ -288,7 +288,7 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
 #[test]
 fn attention_and_attachment_state_respect_profile_server_boundaries() {
     use super::{AgentState, Browser, tab_needs_you_in};
-    use agent_interface_core::Attachment;
+    use agent_interface_model::Attachment;
     use std::collections::HashMap;
 
     let (_dir, connection) = crate::roster::content::tests::provider_joined("a");

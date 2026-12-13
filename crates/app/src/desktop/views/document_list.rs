@@ -823,7 +823,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data, Section,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
     use gpui::{Keystroke, Modifiers};
     use serde_json::{Value, json};
@@ -868,8 +868,8 @@ mod tests {
         let mut harness = BoundViewHarness::open_section(
             label,
             Section::Documents,
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     "/api/documents?limit=100",
                     FakeReply::ok(catalog_page(items)),

@@ -1,4 +1,4 @@
-//! GPUI test-window helpers over the shared [`crate::desktop::tests::FakeBackbone`].
+//! GPUI test-window helpers over the shared [`crate::desktop::tests::FakeCore`].
 
 use std::{
     cell::RefCell,
@@ -7,12 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_core::View;
+use agent_interface_model::View;
 use gpui::{VisualTestContext, WindowHandle};
 
 use crate::desktop::agent_status::{LiveAgents, start_bound};
 
-pub(super) use crate::desktop::tests::{FakeBackbone, FakeReply, RecordedRequest};
+pub(super) use crate::desktop::tests::{FakeCore, FakeReply, RecordedRequest};
 
 /// Bounded timeout used by deterministic view test waits.
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,7 +43,7 @@ pub(super) fn draw_window(visual: &mut VisualTestContext) {
 }
 
 fn drive_until_matching(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     visual: &mut VisualTestContext,
     since: usize,
     method: &str,
@@ -55,7 +55,7 @@ fn drive_until_matching(
     let deadline = Instant::now() + timeout;
     loop {
         visual.run_until_parked();
-        let recorded = backbone.requests();
+        let recorded = core.requests();
         if let Some(found) = recorded.get(since..).and_then(|slice| {
             slice
                 .iter()
@@ -80,16 +80,16 @@ fn drive_until_matching(
 
 /// Pump GPUI's `VisualTestContext` (which drives `TestDispatcher` tasks
 /// spawned via `cx.background_executor()`) while waiting for a matching request
-/// recorded by `backbone` from either GPUI tasks or OS worker threads.
+/// recorded by `agent-interface` from either GPUI tasks or OS worker threads.
 pub(super) fn drive_until_request(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     visual: &mut VisualTestContext,
     since: usize,
     method: &str,
     path: &str,
     timeout: Duration,
 ) -> RecordedRequest {
-    drive_until_matching(backbone, visual, since, method, path, timeout, |actual| {
+    drive_until_matching(core, visual, since, method, path, timeout, |actual| {
         actual == path
     })
 }
@@ -129,11 +129,11 @@ pub(super) fn close_window<V: gpui::Render + 'static>(
     visual.run_until_parked();
 }
 
-/// Shared harness for [`super::ViewPane`] GPUI tests backed by [`FakeBackbone`].
+/// Shared harness for [`super::ViewPane`] GPUI tests backed by [`FakeCore`].
 /// Owns the fake server, bound roster source, GPUI window, captured [`super::ViewEvent`]s,
 /// and deterministic teardown in [`Self::finish`].
 pub(super) struct BoundViewHarness {
-    pub backbone: FakeBackbone,
+    pub core: FakeCore,
     agents: LiveAgents,
     pub window: WindowHandle<super::ViewPane>,
     pub visual: VisualTestContext,
@@ -141,13 +141,13 @@ pub(super) struct BoundViewHarness {
 }
 
 impl BoundViewHarness {
-    /// Start a fake Backbone with `setup` routes, open a bound [`super::ViewPane`] for `view`,
+    /// Start a fake Core with `setup` routes, open a bound [`super::ViewPane`] for `view`,
     /// run `configure` before activating visibility, subscribe to its [`super::ViewEvent`]s,
     /// and activate visibility.
     pub fn open_configured(
         label: &str,
         view: View,
-        setup: impl FnOnce(&FakeBackbone),
+        setup: impl FnOnce(&FakeCore),
         configure: impl FnOnce(
             &mut super::ViewPane,
             &mut gpui::Window,
@@ -155,19 +155,19 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        let backbone = FakeBackbone::start(label);
-        backbone.route(
+        let core = FakeCore::start(label);
+        core.route(
             "GET",
             "/api/agents",
             FakeReply::ok(serde_json::json!({ "items": [], "agents": [] })),
         );
-        backbone.route(
+        core.route(
             "GET",
             "/api/profile/join-requests",
             FakeReply::ok(serde_json::json!({ "items": [] })),
         );
-        setup(&backbone);
-        let connection = backbone.connection();
+        setup(&core);
+        let connection = core.connection();
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));
         let agents_out = agents_slot.clone();
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -211,7 +211,7 @@ impl BoundViewHarness {
             })
             .expect("activate view pane");
         Self {
-            backbone,
+            core,
             agents,
             window,
             visual,
@@ -219,13 +219,13 @@ impl BoundViewHarness {
         }
     }
 
-    /// Start a fake Backbone with `setup` routes, open a bound [`super::ViewPane`] for `view`,
+    /// Start a fake Core with `setup` routes, open a bound [`super::ViewPane`] for `view`,
     /// subscribe to its [`super::ViewEvent`]s, and activate visibility.
     /// Views that only open from the status row are configured as quick views.
     pub fn open(
         label: &str,
         view: View,
-        setup: impl FnOnce(&FakeBackbone),
+        setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
         let quick = !view.opens_in_pane();
@@ -246,12 +246,12 @@ impl BoundViewHarness {
     pub fn open_section(
         label: &str,
         section: super::Section,
-        setup: impl FnOnce(&FakeBackbone),
+        setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
         Self::open_configured(
             label,
-            View::of(agent_interface_core::ViewKind::Reports),
+            View::of(agent_interface_model::ViewKind::Reports),
             setup,
             move |pane, window, cx| {
                 // Only documents and sheets open in a pane; the rest are quick
@@ -299,7 +299,7 @@ impl BoundViewHarness {
         path: &str,
     ) -> RecordedRequest {
         drive_until_request(
-            &self.backbone,
+            &self.core,
             &mut self.visual,
             since,
             method,
@@ -315,7 +315,7 @@ impl BoundViewHarness {
         prefix: &str,
     ) -> RecordedRequest {
         drive_until_request_prefix(
-            &self.backbone,
+            &self.core,
             &mut self.visual,
             since,
             method,
@@ -325,7 +325,7 @@ impl BoundViewHarness {
     }
 
     /// Stop polling, remove the window, drop background roster workers, and shut down
-    /// the fake Backbone server before `#[gpui::test]` teardown runs `run_until_parked`.
+    /// the fake Core server before `#[gpui::test]` teardown runs `run_until_parked`.
     pub fn finish(mut self) {
         let _ = self.window.update(&mut self.visual, |pane, _, cx| {
             let _ = pane.set_visible(false, true, cx);
@@ -333,14 +333,14 @@ impl BoundViewHarness {
         close_window(&mut self.visual, self.window);
         drop(self.agents);
         self.visual.run_until_parked();
-        drop(self.backbone);
+        drop(self.core);
     }
 }
 
 /// Pump GPUI's `VisualTestContext` while waiting for a recorded request whose
 /// path starts with `prefix` at or after `since`.
 pub(super) fn drive_until_request_prefix(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     visual: &mut VisualTestContext,
     since: usize,
     method: &str,
@@ -348,7 +348,7 @@ pub(super) fn drive_until_request_prefix(
     timeout: Duration,
 ) -> RecordedRequest {
     drive_until_matching(
-        backbone,
+        core,
         visual,
         since,
         method,

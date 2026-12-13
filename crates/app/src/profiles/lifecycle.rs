@@ -150,7 +150,7 @@ impl Operation {
                     .observe_created(&profile)
                     .map_err(Error::Profile);
             }
-            // Agent Backbone refuses a second profile without Pro.
+            // Agent Interface Core refuses a second profile without Pro.
             Some(1) if !repeat || self.unnamed(&name, live)? => {
                 if pro::Refusal::parse(&bytes).is_some_and(|r| r.pro_required().is_some()) {
                     "pro_required"

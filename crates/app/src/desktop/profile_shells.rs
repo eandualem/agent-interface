@@ -10,7 +10,7 @@
 
 use std::{path::Path, process::Command};
 
-use agent_interface_core::Layout;
+use agent_interface_model::Layout;
 
 /// Those of `ids` no pane in `layout` holds: a pane closed here, not one
 /// that moved to another tab, and not a shell another pane is attached to.
@@ -96,7 +96,7 @@ mod tests {
             std::slice::from_ref(&closed)
         );
         // A pane attached to the closed pane's shell still holds it.
-        assert!(model.attach(Some(agent_interface_core::Attachment {
+        assert!(model.attach(Some(agent_interface_model::Attachment {
             session: format!("shell-{closed}"),
             remote_profile: None,
             source_socket: None,

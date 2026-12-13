@@ -1,13 +1,13 @@
 //! Shared black-box scenario harness for end-to-end desktop tests.
 //!
 //! Scenarios mount real [`Browser`] windows over isolated [`Store`] directories,
-//! private [`TmuxServer`] instances, and route-table [`FakeBackbone`] Unix-socket
+//! private [`TmuxServer`] instances, and route-table [`FakeCore`] Unix-socket
 //! servers. Shell panes run `/bin/sh` with a cleared environment and a private
 //! home, never the person's login shell or its files. Nothing in this module
 //! reads host PATH or touches the default tmux server.
 
 mod access;
-mod backbone_terminals;
+mod core_terminals;
 mod input_and_resize;
 mod standalone;
 mod waiting_and_profiles;
@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_core::{Direction, Layout};
+use agent_interface_model::{Direction, Layout};
 use agent_interface_store::Store;
 use agent_interface_test_support::TmuxServer;
 use gpui::{
@@ -30,7 +30,7 @@ use gpui::{
 use super::{
     Browser, ClosePane, CloseTab, CloseWindow, DetachSession, OpenLibrary, OpenSettings, launch,
     settings, settings_window, shortcuts,
-    tests::{FakeBackbone, FakeReply, RecordedRequest},
+    tests::{FakeCore, FakeReply, RecordedRequest},
 };
 
 pub(super) const SCENARIO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -313,34 +313,29 @@ pub(super) fn wait_for_save(window: WindowHandle<Browser>, vcx: &mut VisualTestC
 }
 
 pub(super) fn wait_for_request(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     vcx: &mut VisualTestContext,
     since: usize,
     method: &str,
     path: &str,
 ) -> RecordedRequest {
-    wait_for_request_matching(backbone, vcx, since, method, path, |actual| actual == path)
+    wait_for_request_matching(core, vcx, since, method, path, |actual| actual == path)
 }
 
 pub(super) fn wait_for_request_prefix(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     vcx: &mut VisualTestContext,
     since: usize,
     method: &str,
     prefix: &str,
 ) -> RecordedRequest {
-    wait_for_request_matching(
-        backbone,
-        vcx,
-        since,
-        method,
-        &format!("{prefix}*"),
-        |actual| actual.starts_with(prefix),
-    )
+    wait_for_request_matching(core, vcx, since, method, &format!("{prefix}*"), |actual| {
+        actual.starts_with(prefix)
+    })
 }
 
 fn wait_for_request_matching(
-    backbone: &FakeBackbone,
+    core: &FakeCore,
     vcx: &mut VisualTestContext,
     since: usize,
     method: &str,
@@ -352,7 +347,7 @@ fn wait_for_request_matching(
     loop {
         vcx.run_until_parked();
         let _ = vcx.refresh();
-        let recorded = backbone.requests();
+        let recorded = core.requests();
         if let Some(found) = recorded.get(since..).and_then(|slice| {
             slice
                 .iter()
@@ -718,10 +713,10 @@ pub(super) fn print_terminal_marker(vcx: &mut VisualTestContext, prefix: &str, s
     );
 }
 
-/// Seed safe empty default routes on a [`FakeBackbone`] so unrelated workspace
+/// Seed safe empty default routes on a [`FakeCore`] so unrelated workspace
 /// background pollers (join requests, peer inbox, runs, swarms, presence) answer
 /// cleanly with 200 JSON while tests override only the endpoints they exercise.
-pub(super) fn route_default_backbone(server: &FakeBackbone) {
+pub(super) fn route_default_core(server: &FakeCore) {
     use serde_json::json;
     server.route(
         "GET",
@@ -774,7 +769,7 @@ pub(super) fn bind_workspace(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
     workspace_index: usize,
-    server: &FakeBackbone,
+    server: &FakeCore,
 ) {
     window
         .update(vcx, |browser, _, cx| {
@@ -827,7 +822,7 @@ pub(super) fn seed_library(dir: &Path, workspaces: &[(&str, Option<&str>, bool)]
 /// `Browser.source` is intentionally unavailable so bound panes must route
 /// exclusively through `connection.tmux_socket()`.
 pub(super) fn open_bound_browser(
-    server: &FakeBackbone,
+    server: &FakeCore,
     empty_pane: bool,
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
@@ -877,8 +872,8 @@ pub(super) struct TwoProfileBrowser {
     pub dir: tempfile::TempDir,
     pub tmux_a: Option<TmuxServer>,
     pub tmux_b: Option<TmuxServer>,
-    pub backbone_a: FakeBackbone,
-    pub backbone_b: FakeBackbone,
+    pub core_a: FakeCore,
+    pub core_b: FakeCore,
     pub workspace_a: String,
     pub workspace_b: String,
     pub window: WindowHandle<Browser>,
@@ -889,8 +884,8 @@ impl TwoProfileBrowser {
     pub fn start(
         label_a: &str,
         label_b: &str,
-        setup_a: impl FnOnce(&FakeBackbone),
-        setup_b: impl FnOnce(&FakeBackbone),
+        setup_a: impl FnOnce(&FakeCore),
+        setup_b: impl FnOnce(&FakeCore),
         cx: &mut TestAppContext,
     ) -> Self {
         Self::start_with_mode(label_a, label_b, true, setup_a, setup_b, cx)
@@ -899,8 +894,8 @@ impl TwoProfileBrowser {
     pub fn start_without_tmux(
         label_a: &str,
         label_b: &str,
-        setup_a: impl FnOnce(&FakeBackbone),
-        setup_b: impl FnOnce(&FakeBackbone),
+        setup_a: impl FnOnce(&FakeCore),
+        setup_b: impl FnOnce(&FakeCore),
         cx: &mut TestAppContext,
     ) -> Self {
         Self::start_with_mode(label_a, label_b, false, setup_a, setup_b, cx)
@@ -910,37 +905,37 @@ impl TwoProfileBrowser {
         label_a: &str,
         label_b: &str,
         with_tmux: bool,
-        setup_a: impl FnOnce(&FakeBackbone),
-        setup_b: impl FnOnce(&FakeBackbone),
+        setup_a: impl FnOnce(&FakeCore),
+        setup_b: impl FnOnce(&FakeCore),
         cx: &mut TestAppContext,
     ) -> Self {
-        let (tmux_a, tmux_b, backbone_a, backbone_b) = if with_tmux {
+        let (tmux_a, tmux_b, core_a, core_b) = if with_tmux {
             let tmux_a = TmuxServer::start().expect("start tmux A");
             let tmux_b = TmuxServer::start().expect("start tmux B");
             start_tmux_session(&tmux_a, "worker", "WORKER_A_READY");
             start_tmux_session(&tmux_b, "worker", "WORKER_B_READY");
-            let backbone_a = FakeBackbone::start_with_tmux(label_a, Some(tmux_a.socket().unwrap()));
-            let backbone_b = FakeBackbone::start_with_tmux(label_b, Some(tmux_b.socket().unwrap()));
-            (Some(tmux_a), Some(tmux_b), backbone_a, backbone_b)
+            let core_a = FakeCore::start_with_tmux(label_a, Some(tmux_a.socket().unwrap()));
+            let core_b = FakeCore::start_with_tmux(label_b, Some(tmux_b.socket().unwrap()));
+            (Some(tmux_a), Some(tmux_b), core_a, core_b)
         } else {
             (
                 None,
                 None,
-                FakeBackbone::start(label_a),
-                FakeBackbone::start(label_b),
+                FakeCore::start(label_a),
+                FakeCore::start(label_b),
             )
         };
-        route_default_backbone(&backbone_a);
-        route_default_backbone(&backbone_b);
-        setup_a(&backbone_a);
-        setup_b(&backbone_b);
+        route_default_core(&core_a);
+        route_default_core(&core_b);
+        setup_a(&core_a);
+        setup_b(&core_b);
 
         let dir = tempfile::tempdir().expect("create two-profile library dir");
         let layout = seed_library(
             dir.path(),
             &[
-                ("Workspace A", Some(backbone_a.profile_id()), true),
-                ("Workspace B", Some(backbone_b.profile_id()), true),
+                ("Workspace A", Some(core_a.profile_id()), true),
+                ("Workspace B", Some(core_b.profile_id()), true),
             ],
         );
         let workspace_a = layout.workspaces[0].id.clone();
@@ -953,15 +948,15 @@ impl TwoProfileBrowser {
             cx,
         );
         wait_for_browser_loaded(window, &mut vcx);
-        bind_workspace(window, &mut vcx, 0, &backbone_a);
-        bind_workspace(window, &mut vcx, 1, &backbone_b);
+        bind_workspace(window, &mut vcx, 0, &core_a);
+        bind_workspace(window, &mut vcx, 1, &core_b);
 
         Self {
             dir,
             tmux_a,
             tmux_b,
-            backbone_a,
-            backbone_b,
+            core_a,
+            core_b,
             workspace_a,
             workspace_b,
             window,
@@ -984,8 +979,8 @@ impl TwoProfileBrowser {
 
     pub fn close(mut self) {
         close_browser(self.window, &mut self.vcx);
-        drop(self.backbone_a);
-        drop(self.backbone_b);
+        drop(self.core_a);
+        drop(self.core_b);
         drop(self.tmux_a);
         drop(self.tmux_b);
         drop(self.dir);

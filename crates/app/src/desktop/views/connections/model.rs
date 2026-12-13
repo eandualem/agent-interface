@@ -1,4 +1,4 @@
-//! The pane's preview: sample records in Agent Backbone's own shapes, so the
+//! The pane's preview: sample records in Agent Interface Core's own shapes, so the
 //! preview is drawn by the live pane's code. Its actions change only these
 //! records, in this pane, and are gone when the preview closes.
 use crate::desktop::peer_inbox::Selection;

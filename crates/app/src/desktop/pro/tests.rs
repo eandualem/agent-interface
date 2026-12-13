@@ -9,7 +9,7 @@ const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"emai
 const PENDING: &str =
     r#"printf '{"login_id":"%s","state":"pending","status":null,"error":null}\n' "$5""#;
 
-/// A fake `backbone` logging each call in `dir/calls.log`; `poll` answers
+/// A fake `agent-interface` logging each call in `dir/calls.log`; `poll` answers
 /// `login status` with the login's ID in `$5`; `dir/done` makes `status`
 /// report the trial.
 fn script(dir: &Path, poll: &str) -> String {
@@ -44,7 +44,7 @@ fn polls(dir: &Path) -> usize {
 
 fn mount(dir: &Path, poll: &str, cx: &mut TestAppContext) -> Entity<Session> {
     allow_external_wakes(cx);
-    let path = write_test_script(dir, "backbone", &script(dir, poll));
+    let path = write_test_script(dir, "core", &script(dir, poll));
     let client = Client::for_test(
         path,
         dir.to_path_buf(),
@@ -282,7 +282,7 @@ fn a_failed_read_keeps_the_plan_shown_and_says_it_may_be_old(cx: &mut TestAppCon
         "#!/bin/sh\nif [ -f '{seen}' ]; then exit 3; fi\ntouch '{seen}'\nprintf '%s\\n' '{TRIAL}'\n",
         seen = seen.display()
     );
-    let path = write_test_script(dir.path(), "backbone", &body);
+    let path = write_test_script(dir.path(), "core", &body);
     let client = Client::for_test(
         path,
         dir.path().to_path_buf(),
@@ -307,7 +307,7 @@ fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
     allow_external_wakes(cx);
     let path = write_test_script(
         d,
-        "backbone",
+        "core",
         &format!("#!/bin/sh\ncat '{}'\n", status.display()),
     );
     let client = Client::for_test(path, d.to_path_buf(), vec![]);

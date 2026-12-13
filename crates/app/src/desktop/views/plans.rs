@@ -1,4 +1,4 @@
-//! Plans in the Workspace view: the plans agents publish to Agent Backbone,
+//! Plans in the Workspace view: the plans agents publish to Agent Interface Core,
 //! one per agent, read from `/api/agent-plans`. The section opens on every
 //! agent's direction side by side and zooms into one agent's plan, a
 //! direction and a work item (`plan_tree`). This view only reads them.
@@ -46,7 +46,7 @@ pub(super) struct Source(pub Connection);
 /// Why the plans could not be read. Fixed text; no response body is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Error {
-    /// Agent Backbone did not provide plans, as one without them.
+    /// Agent Interface Core did not provide plans, as one without them.
     Unavailable,
     /// The profile's binding was refused.
     Refused,
@@ -77,9 +77,9 @@ impl Error {
 
     fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Agent Backbone could not provide plans.",
-            Self::Refused => "The original Agent Backbone profile binding was refused.",
-            Self::Unreachable => "The original Agent Backbone profile is unavailable.",
+            Self::Unavailable => "Agent Interface Core could not provide plans.",
+            Self::Refused => "The original Agent Interface Core profile binding was refused.",
+            Self::Unreachable => "The original Agent Interface Core profile is unavailable.",
         }
     }
 }
@@ -100,7 +100,7 @@ struct Read {
     detail: Option<Node>,
     /// Why a part of the read beyond the fleet failed.
     partial: Option<Error>,
-    /// The agents Agent Backbone runs, by name; empty when they could not
+    /// The agents Agent Interface Core runs, by name; empty when they could not
     /// be read.
     agents: Vec<String>,
 }
@@ -248,7 +248,7 @@ struct Frame {
     fleet: Arc<Fleet>,
     /// The plan in focus, read whole.
     plan: Option<Arc<Plan>>,
-    /// The agents Agent Backbone runs, by name.
+    /// The agents Agent Interface Core runs, by name.
     agents: Arc<Vec<String>>,
     /// What is in focus; none for the fleet.
     focus: Option<Focus>,
@@ -450,7 +450,7 @@ impl Frame {
         self.details = Some(Arc::new((author.to_owned(), details)));
     }
 
-    /// The agents Agent Backbone runs that have published no plan.
+    /// The agents Agent Interface Core runs that have published no plan.
     fn without_plan(&self) -> Vec<&str> {
         self.agents
             .iter()
@@ -1467,13 +1467,13 @@ mod tests {
         agent_status::{LiveAgents, start_bound},
         views::{
             Section, ViewPane,
-            test_backbone::{
-                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
-                drive_until_request, open_window, test_folders, wait_until,
+            test_core::{
+                FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
+                open_window, test_folders, wait_until,
             },
         },
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
@@ -1492,7 +1492,7 @@ mod tests {
     const WORK_GUIDED_SETUP: &str = "019b0d4e000001327a108b203c40d5e6";
 
     struct PlansHarness {
-        backbone: FakeBackbone,
+        core: FakeCore,
         agents: LiveAgents,
         window: WindowHandle<ViewPane>,
         visual: VisualTestContext,
@@ -1502,25 +1502,25 @@ mod tests {
         fn open(
             cx: &mut gpui::TestAppContext,
             label: &str,
-            configure: impl FnOnce(&FakeBackbone),
+            configure: impl FnOnce(&FakeCore),
         ) -> Self {
-            let backbone = FakeBackbone::start(label);
-            backbone.route(
+            let core = FakeCore::start(label);
+            core.route(
                 "GET",
                 "/api/agent-plans",
                 FakeReply::raw(200, AGENT_PLANS_FIXTURE),
             );
-            backbone.route(
+            core.route(
                 "GET",
                 &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
                 FakeReply::raw(200, AGENT_PLAN_FIXTURE),
             );
-            backbone.route(
+            core.route(
                 "GET",
                 &format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}"),
                 FakeReply::raw(200, AGENT_PLAN_NODE_FIXTURE),
             );
-            backbone.route(
+            core.route(
                 "GET",
                 "/api/agents",
                 FakeReply::ok(json!({
@@ -1531,11 +1531,11 @@ mod tests {
                     ]
                 })),
             );
-            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
-            configure(&backbone);
+            core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+            configure(&core);
 
             cx.executor().allow_parking();
-            let connection = backbone.connection();
+            let connection = core.connection();
             let agents = cx
                 .update(|cx| start_bound(connection.clone(), cx))
                 .expect("start bound live agents");
@@ -1551,7 +1551,7 @@ mod tests {
                 )
             });
 
-            let cursor = backbone.request_cursor();
+            let cursor = core.request_cursor();
             window
                 .update(&mut visual, |pane, window, cx| {
                     pane.make_quick(cx);
@@ -1561,7 +1561,7 @@ mod tests {
                 .unwrap();
 
             drive_until_request(
-                &backbone,
+                &core,
                 &mut visual,
                 cursor,
                 "GET",
@@ -1576,7 +1576,7 @@ mod tests {
             draw_window(&mut visual);
 
             Self {
-                backbone,
+                core,
                 agents,
                 window,
                 visual,
@@ -1585,7 +1585,7 @@ mod tests {
 
         fn focus_builder_plan(&mut self) {
             let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
-            let cursor = self.backbone.request_cursor();
+            let cursor = self.core.request_cursor();
             self.window
                 .update(&mut self.visual, |pane, _, cx| {
                     let plans = pane.plans.clone().expect("plans entity");
@@ -1601,7 +1601,7 @@ mod tests {
                 })
                 .unwrap();
             drive_until_request(
-                &self.backbone,
+                &self.core,
                 &mut self.visual,
                 cursor,
                 "GET",
@@ -1625,7 +1625,7 @@ mod tests {
             close_window(&mut self.visual, self.window);
             drop(self.agents);
             self.visual.run_until_parked();
-            drop(self.backbone);
+            drop(self.core);
         }
     }
 
@@ -1675,7 +1675,7 @@ mod tests {
         h.focus_builder_plan();
 
         let node_path = format!("/api/agent-plans/{BUILDER_ID}/nodes/{DIRECTION_CLOSED_FIRST_RUN}");
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 let plans = pane.plans.clone().expect("plans entity");
@@ -1693,7 +1693,7 @@ mod tests {
             .unwrap();
 
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "GET",
@@ -1734,13 +1734,13 @@ mod tests {
         let mut first = plan.clone();
         first["closed"]["items"] = json!([]);
         first["closed"]["older"] = json!("c1");
-        let mut h = PlansHarness::open(cx, "plans-older-link", |backbone| {
-            backbone.route(
+        let mut h = PlansHarness::open(cx, "plans-older-link", |core| {
+            core.route(
                 "GET",
                 &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
                 FakeReply::ok(&first),
             );
-            backbone.route(
+            core.route(
                 "GET",
                 &format!("/api/agent-plans/{BUILDER_ID}?limit=20&before=c1"),
                 FakeReply::ok(&plan),
@@ -1931,8 +1931,8 @@ mod tests {
     fn partial_plan_read_failure_keeps_retained_fleet_with_unavailable_error(
         cx: &mut gpui::TestAppContext,
     ) {
-        let mut h = PlansHarness::open(cx, "plans-partial-err", |backbone| {
-            backbone.route(
+        let mut h = PlansHarness::open(cx, "plans-partial-err", |core| {
+            core.route(
                 "GET",
                 &format!("/api/agent-plans/{BUILDER_ID}?limit=20"),
                 FakeReply::raw(500, ""),
@@ -1940,7 +1940,7 @@ mod tests {
         });
 
         let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 let plans = pane.plans.clone().expect("plans entity");
@@ -1956,14 +1956,7 @@ mod tests {
             })
             .unwrap();
 
-        drive_until_request(
-            &h.backbone,
-            &mut h.visual,
-            cursor,
-            "GET",
-            &path,
-            TEST_TIMEOUT,
-        );
+        drive_until_request(&h.core, &mut h.visual, cursor, "GET", &path, TEST_TIMEOUT);
         wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
             pane.plans
                 .as_ref()
@@ -1987,8 +1980,8 @@ mod tests {
     fn binding_refusal_on_agents_refuses_whole_plan_read_even_when_fleet_succeeds(
         cx: &mut gpui::TestAppContext,
     ) {
-        let h = PlansHarness::open(cx, "plans-refused", |backbone| {
-            backbone.route(
+        let h = PlansHarness::open(cx, "plans-refused", |core| {
+            core.route(
                 "GET",
                 "/api/agents",
                 FakeReply::refused(409, "binding_mismatch", "Binding refused."),
@@ -2054,9 +2047,9 @@ mod tests {
             let fleet_payload = fleet_plans_json(count);
             let target_plan = fleet_payload["plans"][target_ix].clone();
             let target_path = format!("/api/agent-plans/{target_id}?limit=20");
-            let mut h = PlansHarness::open(cx, label, move |backbone| {
-                backbone.route("GET", "/api/agent-plans", FakeReply::ok(fleet_payload));
-                backbone.route("GET", &target_path, FakeReply::ok(target_plan));
+            let mut h = PlansHarness::open(cx, label, move |core| {
+                core.route("GET", "/api/agent-plans", FakeReply::ok(fleet_payload));
+                core.route("GET", &target_path, FakeReply::ok(target_plan));
             });
             h.visual.simulate_resize(gpui::size(px(900.0), px(480.0)));
             draw_window(&mut h.visual);
@@ -2111,7 +2104,7 @@ mod tests {
                 draw_window(&mut h.visual);
             }
 
-            let cursor = h.backbone.request_cursor();
+            let cursor = h.core.request_cursor();
             let target_for_focus = target_id.clone();
             let (offset_right_after_focus, virtual_top_after_focus) = h
                 .window
@@ -2149,7 +2142,7 @@ mod tests {
                 );
             }
             drive_until_request(
-                &h.backbone,
+                &h.core,
                 &mut h.visual,
                 cursor,
                 "GET",

@@ -1,6 +1,6 @@
 //! Schema-v2 and read-only SQLite compatibility.
 
-use agent_interface_core::{AgentSection, Direction, Feed, Node, View, ViewKind};
+use agent_interface_model::{AgentSection, Direction, Feed, Node, View, ViewKind};
 use agent_interface_store::{Document, MAX_RECORD_BYTES, Store};
 use rusqlite::Connection;
 use std::path::Path;

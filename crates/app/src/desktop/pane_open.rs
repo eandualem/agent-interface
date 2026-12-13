@@ -2,7 +2,7 @@
 //! editor; library picking; agent-restart following; and setup-agent layout
 //! placement.
 
-use agent_interface_core::{Attachment, Direction, Layout, Leaf, View};
+use agent_interface_model::{Attachment, Direction, Layout, Leaf, View};
 use agent_interface_store::Document;
 use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*};
 
@@ -861,7 +861,7 @@ pub(super) fn setup_agent_layout(
     first_run: bool,
 ) -> Option<(Document, Layout)> {
     let bound =
-        |space: &agent_interface_core::Workspace| space.profile_id.as_deref() == Some(profile_id);
+        |space: &agent_interface_model::Workspace| space.profile_id.as_deref() == Some(profile_id);
     let shows_agent = layout
         .model()
         .workspaces
@@ -923,7 +923,7 @@ pub(super) fn setup_agent_layout(
 /// or the sheets, as the section or the link names, so it reopens there.
 fn workspace_view(opening: &views::Opening) -> View {
     use agent_interface_roster::views::decisions::Target;
-    let mut view = View::of(agent_interface_core::ViewKind::Reports);
+    let mut view = View::of(agent_interface_model::ViewKind::Reports);
     view.feed = Some(match opening {
         views::Opening::Section(section) => *section,
         views::Opening::Link(link) => match link.target {
@@ -936,7 +936,7 @@ fn workspace_view(opening: &views::Opening) -> View {
 
 #[cfg(test)]
 mod tests {
-    use agent_interface_core::{Direction, View, ViewKind};
+    use agent_interface_model::{Direction, View, ViewKind};
     use agent_interface_roster::Snapshot;
     use gpui::TestAppContext;
 

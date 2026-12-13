@@ -1,7 +1,7 @@
 //! Renaming a connection or a request in place: the owner's own name for
 //! the other profile, which only they see. A rename is not one of the
 //! pane's changes: it needs no review, and it still works while Agent
-//! Backbone sends no updates.
+//! Agent Interface Core sends no updates.
 use super::*;
 
 /// A connection or request whose name is a field, or was just saved from

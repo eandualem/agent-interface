@@ -1,5 +1,5 @@
 //! Access's GitHub view: the profile's GitHub App, set up or connected
-//! through each of Backbone's setup states, and the owner's own GitHub
+//! through each of Core's setup states, and the owner's own GitHub
 //! sign-in. All of it runs on the profile's home machine; a member machine
 //! is told which machine to open instead. The pane reads it again while the
 //! view is shown, which also follows a pending sign-in.
@@ -26,7 +26,7 @@ pub(super) struct Read {
     pub identity: Option<Identity>,
     /// The latest setup attempt; none before the first.
     pub setup: Option<Setup>,
-    /// Why Backbone won't set GitHub up from here, such as `home_only`.
+    /// Why Core won't set GitHub up from here, such as `home_only`.
     pub blocked: Option<Refusal>,
     /// Why the setup couldn't be read.
     pub unread: Option<String>,
@@ -36,7 +36,7 @@ pub(super) struct Read {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Replacing {
     pub source: Source,
-    /// What Backbone knows of the App it replaces.
+    /// What Core knows of the App it replaces.
     pub existing: Option<Existing>,
     /// The setup attempt shown when it was asked: another one since means
     /// the App may have changed under it.
@@ -61,10 +61,10 @@ pub(super) struct GitHub {
     pub(super) replacing: Option<Replacing>,
     /// The owner's latest sign-in, while it is shown.
     pub(super) sign_in: Option<SignIn>,
-    /// Why signing in can't start on this Backbone.
+    /// Why signing in can't start on this Core.
     pub(super) sign_in_off: Option<String>,
     /// Signing in again replaces the stored token: waiting for the confirm.
-    /// Backbone's words on the credential a sign-in would replace, which
+    /// Core's words on the credential a sign-in would replace, which
     /// may be the App's rather than a stored token.
     pub(super) replacing_token: Option<String>,
     /// Why the sign-in couldn't be started or followed; the App's
@@ -130,7 +130,7 @@ impl GitHub {
                             view.sign_in_note = None;
                             view.sign_in = Some(sign_in);
                         }
-                        // Backbone no longer has it, or its reply wasn't usable
+                        // Core no longer has it, or its reply wasn't usable
                         // for this attempt: clear the pending state so the owner
                         // can sign in again.
                         Some(Err(
@@ -226,7 +226,7 @@ impl GitHub {
     }
 
     /// Start setting the App up from `source`, replacing the one configured
-    /// only with `replace`. Backbone's page opens once it is asked for.
+    /// only with `replace`. Core's page opens once it is asked for.
     pub(super) fn start(&mut self, source: Source, replace: bool, cx: &mut Context<Self>) {
         if self.sending {
             return;
@@ -462,12 +462,14 @@ fn unsent(failure: Failure) -> String {
     match failure {
         Failure::Refused(refusal) => refusal.message,
         Failure::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone refused it (HTTP {status}).")
+            format!("Agent Interface Core refused it (HTTP {status}).")
         }
         Failure::Connection(Error::Unavailable) => {
-            "Agent Backbone did not answer, so it may not have been done.".into()
+            "Agent Interface Core did not answer, so it may not have been done.".into()
         }
-        Failure::Connection(Error::Invalid) => "Agent Backbone's reply couldn't be read.".into(),
+        Failure::Connection(Error::Invalid) => {
+            "Agent Interface Core's reply couldn't be read.".into()
+        }
         Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
     }
 }
@@ -777,7 +779,7 @@ impl GitHub {
         if !configured {
             offer = offer
                 .child(meta(
-                    "A new App is registered on GitHub from Agent Backbone's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
+                    "A new App is registered on GitHub from Agent Interface Core's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
                 ))
                 .child(self.write_options(cx));
         }
@@ -911,9 +913,9 @@ impl GitHub {
                 "1 of 3 · Register",
                 match &until {
                     Some(until) => format!(
-                        "Register the App on GitHub from Agent Backbone's page, before {until}."
+                        "Register the App on GitHub from Agent Interface Core's page, before {until}."
                     ),
-                    None => "Register the App on GitHub from Agent Backbone's page.".into(),
+                    None => "Register the App on GitHub from Agent Interface Core's page.".into(),
                 },
             ),
             SetupState::AwaitingInstallation => (
@@ -954,7 +956,7 @@ impl GitHub {
         let mut buttons = actions();
         if let Some(url) = setup.action_url().map(str::to_owned) {
             let label = if setup.state == SetupState::Registering {
-                "Open Agent Backbone's page"
+                "Open Agent Interface Core's page"
             } else {
                 "Install on GitHub"
             };

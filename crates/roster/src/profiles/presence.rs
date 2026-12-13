@@ -1,7 +1,7 @@
 //! The owner's presence on the profile: `GET` and `PUT /api/presence`, and
 //! the stream's `presence` event. Presence is only what the person chose:
 //! at the desk, reachable elsewhere, or not to be disturbed. What Agent
-//! Backbone does in each state is its own behaviour.
+//! Core does in each state is its own behaviour.
 
 use std::time::Duration;
 

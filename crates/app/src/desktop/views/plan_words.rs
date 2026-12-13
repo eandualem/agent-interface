@@ -179,7 +179,7 @@ pub(super) fn current_direction(plan: &Plan) -> Option<&Node> {
         .or_else(|| plan.directions.first())
 }
 
-/// What a direction's work is doing, as Agent Backbone shows it: what is
+/// What a direction's work is doing, as Agent Interface Core shows it: what is
 /// worked on now, what waits on you or another agent, and what comes next.
 pub(super) struct Ahead<'a> {
     pub now: Vec<&'a Node>,

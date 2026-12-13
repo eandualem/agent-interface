@@ -152,15 +152,15 @@ pub enum Deleted {
     /// A policy of the owner's own left the library; its past versions stay
     /// readable.
     Retired,
-    /// An edited built-in policy has Backbone's default text again: this
+    /// An edited built-in policy has Core's default text again: this
     /// text.
     Restored(String),
 }
 
 impl Artifact {
     /// Delete this policy: one of the owner's own leaves the library, and a
-    /// built-in one the owner edited gets Backbone's default text back.
-    /// Backbone refuses a built-in one already at its default. Runs on an
+    /// built-in one the owner edited gets Core's default text back.
+    /// Core refuses a built-in one already at its default. Runs on an
     /// I/O worker.
     pub fn delete_policy(&self) -> Result<Deleted, crate::profiles::access::Failure> {
         #[derive(Deserialize)]
@@ -183,7 +183,7 @@ impl Artifact {
             .map_err(|_| {
                 crate::profiles::access::Failure::Refused(crate::profiles::access::Refusal {
                     code: "outcome_unknown".into(),
-                    message: "Agent Backbone answered in a way this version can't read, so \
+                    message: "Agent Interface Core answered in a way this version can't read, so \
                               the policy may have changed."
                         .into(),
                     reason: None,

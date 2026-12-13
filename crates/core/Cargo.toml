@@ -1,5 +1,5 @@
 [package]
-name = "agent-interface-core"
+name = "agent-interface-model"
 description = "Workspace, tab and layout model, validation and merge rules for Agent Interface"
 version.workspace = true
 edition.workspace = true

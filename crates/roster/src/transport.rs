@@ -41,7 +41,7 @@ pub(super) mod tests {
         let (health_listener, identity) =
             (listener.try_clone().unwrap(), listener.try_clone().unwrap());
         let handshake = thread::spawn(move || {
-            let version = crate::profiles::MINIMUM_BACKBONE.to_string();
+            let version = crate::profiles::MINIMUM_CORE.to_string();
             let health = ok(&serde_json::json!({"version": version}).to_string());
             serve_on(health_listener, None, health, Duration::ZERO)
                 .join()

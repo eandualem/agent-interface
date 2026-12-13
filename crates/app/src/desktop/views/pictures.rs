@@ -1,7 +1,7 @@
 //! A picture of each document's page as the person last opened it, shown on
 //! its pinned card. The pictures are PNG files in `agent-interface/pictures/`
 //! beside the settings, listed in `pictures.json` there. They copy what was
-//! on screen, stay on this computer, and are never part of Agent Backbone.
+//! on screen, stay on this computer, and are never part of Agent Interface Core.
 //!
 //! One picture is kept per document, by profile and `document_id`, with the
 //! digest of the revision it shows, so a card can say when its picture is of

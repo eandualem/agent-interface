@@ -73,7 +73,7 @@ uzers = { version = "=0.12.2", default-features = false }
 # this version with the same feature, so it adds no new package.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 sha2 = "=0.10.9"
-# Skill files travel to the Rust Backbone service in Base64 (MIT OR Apache-2.0).
+# Skill files travel to the Agent Interface Core service in Base64 (MIT OR Apache-2.0).
 base64 = "=0.23.1"
 # Structured local diagnostics; filtering and file I/O belong to the app.
 tracing = "=0.1.44"

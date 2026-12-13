@@ -947,11 +947,11 @@ pub mod trial {
     }
 
     /// Asserts that the current process runs inside an isolated disposable
-    /// trial environment and returns `(backbone_executable, PATH)`.
-    pub fn backbone_from_env() -> (PathBuf, OsString) {
+    /// trial environment and returns `(core_executable, PATH)`.
+    pub fn core_from_env() -> (PathBuf, OsString) {
         for (name, required) in [
             ("HOME", true),
-            ("BACKBONE_DIR", true),
+            ("AGENT_INTERFACE_CORE_DIR", true),
             ("TMUX_TMPDIR", true),
             ("XDG_CACHE_HOME", false),
             ("XDG_CONFIG_HOME", false),
@@ -971,18 +971,20 @@ pub mod trial {
             );
         }
         assert!(std::env::var_os("TMUX").is_none(), "TMUX must be unset");
-        // A shell an agent runs in carries more of its own Backbone than the
+        // A shell an agent runs in carries more of its own Core than the
         // directory, so nothing else of that kind may be set.
         let own: Vec<_> = std::env::vars_os()
             .filter_map(|(name, _)| name.into_string().ok())
-            .filter(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+            .filter(|name| {
+                name.starts_with("AGENT_INTERFACE_CORE_") && name != "AGENT_INTERFACE_CORE_DIR"
+            })
             .collect();
         assert!(own.is_empty(), "these must be unset: {own:?}");
         let path = std::env::var_os("PATH").unwrap();
         let executable = std::env::split_paths(&path)
-            .map(|directory| directory.join("backbone"))
+            .map(|directory| directory.join("agent-interface"))
             .find(|candidate| candidate.is_file())
-            .expect("backbone on PATH");
+            .expect("agent-interface on PATH");
         (executable, path)
     }
 }

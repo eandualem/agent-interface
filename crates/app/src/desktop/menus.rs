@@ -341,7 +341,7 @@ impl Browser {
         let icon_origin = origin.clone();
         let profile_origin = origin.clone();
         // A workspace without a profile, or whose profile does not answer,
-        // can be given one while Agent Backbone is there.
+        // can be given one while Agent Interface Core is there.
         let profile = (!matches!(self.profile_client, Some(Err(_))))
             .then(|| match space.profile_id {
                 None => Some("Choose profile…"),

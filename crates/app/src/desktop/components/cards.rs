@@ -18,7 +18,7 @@ use super::{Button, Tone, button, button_frame, icon, tag, text};
 
 // ---------------------------------------------------------------- records
 //
-// Authored records from Agent Backbone: the rows that list them and the
+// Authored records from Agent Interface Core: the rows that list them and the
 // pieces their readers are made of.
 
 /// A selected row inside a card: the selected fill with an inset focus ring.

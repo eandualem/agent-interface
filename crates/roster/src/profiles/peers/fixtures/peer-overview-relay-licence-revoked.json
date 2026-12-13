@@ -51,7 +51,7 @@
   "orchestrator": "main",
   "relay": {
     "state": "licence_revoked",
-    "note": "The relay refused this profile: its Agent Backbone Pro licence's account has been revoked.",
+    "note": "The relay refused this profile: its Agent Interface Pro licence's account has been revoked.",
     "code": "licence_revoked"
   }
 }

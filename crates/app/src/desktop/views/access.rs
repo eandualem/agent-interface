@@ -1,6 +1,6 @@
 //! The Access pane: what each agent may reach, who is above whom, and the
-//! named browsers. It reads Agent Backbone live; every change goes to
-//! Backbone, and the pane shows what Backbone returns, a refusal and its
+//! named browsers. It reads Agent Interface Core live; every change goes to
+//! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
 use crate::desktop::profile_management::secrets::field::{self as masked, Masked};
@@ -35,7 +35,7 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
-/// How often the pane reads Backbone again, as the other live views do.
+/// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
 
 /// What one read of the pane returns: the agents, the browsers and the
@@ -81,7 +81,7 @@ enum Adding {
     ExternalFolder,
 }
 
-/// A change sent to Backbone.
+/// A change sent to Core.
 #[derive(Clone, Debug)]
 enum Change {
     Grant(String, Grant),
@@ -120,7 +120,7 @@ enum BrowserChange {
     Delete(String),
 }
 
-/// What Backbone returned for a change.
+/// What Core returned for a change.
 enum Applied {
     /// An agent's record now, with what the reply said of the change.
     Access(AgentAccess, Option<String>),
@@ -129,14 +129,14 @@ enum Applied {
     GitHub(String, AgentGitHub),
     /// How a bulk edit went for each agent.
     Bulk(Vec<BulkResult>),
-    /// A browser as Backbone returned it.
+    /// A browser as Core returned it.
     Browser(Box<Detail>),
     /// A browser taken back or deleted, by its ID and whether it was
     /// deleted.
     Released(String, bool),
 }
 
-/// A line at the top of the pane about the last change: a warning Backbone
+/// A line at the top of the pane about the last change: a warning Core
 /// served with it, or why it refused it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Notice {
@@ -145,7 +145,7 @@ struct Notice {
 }
 
 /// A mode the person is weighing for an agent, with what switching to it
-/// would do once Backbone has said.
+/// would do once Core has said.
 pub(super) struct Switching {
     pub agent: String,
     pub mode: Mode,
@@ -169,7 +169,7 @@ pub(super) struct SecretForm {
     pub machine: Option<String>,
     /// Whether to overwrite a secret of the same name there.
     pub replace: bool,
-    /// Whether Backbone said one already exists, which offers Replace.
+    /// Whether Core said one already exists, which offers Replace.
     pub exists: bool,
     pub error: Option<String>,
     /// Whether an add from this form is in flight, for the name and machine
@@ -975,8 +975,8 @@ impl Pane {
         }
     }
 
-    /// Send `change` to Backbone from the control `key`, unless another
-    /// change is under way, then show what Backbone returned and read again.
+    /// Send `change` to Core from the control `key`, unless another
+    /// change is under way, then show what Core returned and read again.
     fn send(&mut self, key: String, change: Change, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
@@ -1197,7 +1197,7 @@ impl Pane {
                         }
                         Err(Failure::Connection(Error::Invalid))
                     }
-                    // A change Backbone may have made is not known to have
+                    // A change Core may have made is not known to have
                     // failed: its agents are shown read-only until a read.
                     (Err(Failure::Refused(refused)), Some(model))
                         if model::outcome_unknown(&refused) =>
@@ -1986,9 +1986,9 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
     }
 }
 
-/// Apply a change's result to `model` as Backbone returned it, and say what
-/// Backbone warned of or why it refused. A refusal changes nothing, so the
-/// controls keep what Backbone holds.
+/// Apply a change's result to `model` as Core returned it, and say what
+/// Core warned of or why it refused. A refusal changes nothing, so the
+/// controls keep what Core holds.
 fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<Notice> {
     let refused = |failure| Notice {
         text: refusal(failure),
@@ -2057,7 +2057,9 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
 /// What the pane says when a read fails, over the records still drawn.
 fn failure(error: Error) -> String {
     match error {
-        Error::Unavailable => "Agent Backbone is not answering. Showing the last data read.".into(),
+        Error::Unavailable => {
+            "Agent Interface Core is not answering. Showing the last data read.".into()
+        }
         _ => format!(
             "{} Showing the last data read.",
             agent_interface_roster::views::UNAVAILABLE
@@ -2065,7 +2067,7 @@ fn failure(error: Error) -> String {
     }
 }
 
-/// What the pane says for a change Backbone did not make: its own message,
+/// What the pane says for a change Core did not make: its own message,
 /// or what is known when it gave none.
 pub(super) fn refusal(failure: Failure) -> String {
     match failure {
@@ -2075,21 +2077,21 @@ pub(super) fn refusal(failure: Failure) -> String {
             "A browser's limits changed elsewhere, so the switch was not made.".into()
         }
         Failure::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone did not make the change (HTTP {status}).")
+            format!("Agent Interface Core did not make the change (HTTP {status}).")
         }
         Failure::Connection(Error::Unavailable) => {
-            "Agent Backbone did not answer, so the change may not have been made.".into()
+            "Agent Interface Core did not answer, so the change may not have been made.".into()
         }
         Failure::Connection(Error::Invalid) => {
-            "This change cannot be sent to Agent Backbone.".into()
+            "This change cannot be sent to Agent Interface Core.".into()
         }
         Failure::Connection(error) => {
-            format!("Agent Backbone did not make the change ({error:?}).")
+            format!("Agent Interface Core did not make the change ({error:?}).")
         }
     }
 }
 
-/// What the person reads of a revocation Backbone did not say is done:
+/// What the person reads of a revocation Core did not say is done:
 /// pending, with why, or not confirmed yet. None once it is done.
 fn unconfirmed(revocation: &Revocation) -> Option<String> {
     let reason = revocation.reason.as_deref();
@@ -2105,7 +2107,7 @@ fn unconfirmed(revocation: &Revocation) -> Option<String> {
 }
 
 /// A refusal in plain words: what this version knows of its code, else
-/// Backbone's own message.
+/// Core's own message.
 fn refused_words(refused: Refusal) -> String {
     let Refusal {
         code,
@@ -2143,7 +2145,7 @@ fn refused_words(refused: Refusal) -> String {
                 .into()
         }
         ("invalid_request", _) => format!(
-            "Agent Backbone can't take this change: {}.",
+            "Agent Interface Core can't take this change: {}.",
             message.trim_end_matches('.')
         ),
         ("secret_exists", _) => {
@@ -2195,7 +2197,7 @@ fn unanswered(agent: &str) -> Refusal {
     Refusal {
         code: "outcome_unknown".into(),
         message: format!(
-            "Agent Backbone's reply did not say how the edit went for {agent}, so it may have \
+            "Agent Interface Core's reply did not say how the edit went for {agent}, so it may have \
              been made. Its access is shown read-only until it is read again."
         ),
         reason: None,

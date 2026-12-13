@@ -58,7 +58,7 @@ fn malformed_noncanonical_and_foreign_records_fail_closed() {
     // A result of another schema is not one this app reads.
     let mut envelope: Checkpoint = serde_json::from_slice(&bytes).unwrap();
     let mut result: Value = serde_json::from_str(&envelope.result).unwrap();
-    result["schema_version"] = 4.into();
+    result["schema_version"] = 5.into();
     envelope.result = serde_json::to_string(&result).unwrap();
     assert_eq!(
         prepared.restore_outcome(Action::FirstAgent, &serde_json::to_vec(&envelope).unwrap()),

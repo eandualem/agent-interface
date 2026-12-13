@@ -135,7 +135,7 @@ fn summarize_usage_owned(usage: &Usage, by: UsageBy) -> (Vec<CachedRow>, usize) 
             UsageBy::Cli => session.runtime.clone(),
             UsageBy::Model if session.models.is_empty() => "unknown model".into(),
             UsageBy::Model if session.models.len() == 1 => session.models[0].clone(),
-            // Backbone counts a session's tokens as a whole, so a session that
+            // Core counts a session's tokens as a whole, so a session that
             // used several models is its own group rather than counted twice.
             UsageBy::Model => session.models.join(" + "),
         };
@@ -663,9 +663,9 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use agent_interface_roster::views::{Session, Tokens, Usage, epoch_seconds};
     use serde_json::json;
 
@@ -781,8 +781,8 @@ mod tests {
         let mut harness = BoundViewHarness::open(
             "usage-range-switch",
             View::of(ViewKind::Usage),
-            |backbone| {
-                backbone.route_prefix(
+            |core| {
+                core.route_prefix(
                     "GET",
                     "/api/usage?refresh=false&limit=1000&since=",
                     FakeReply::ok(usage_payload()),
@@ -798,7 +798,7 @@ mod tests {
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Usage(_))));
         harness.draw();
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| pane.set_range(Range::Week, cx));
         let week_req = harness.drive_until_request_prefix(
             since,

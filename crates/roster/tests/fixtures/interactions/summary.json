@@ -99,7 +99,7 @@
       "illustrative_fixture"
     ],
     "declared_scope": [
-      "backbone_messages",
+      "core_messages",
       "steers",
       "artifact_conversations",
       "owner_questions"
@@ -107,7 +107,7 @@
     "truncated": false,
     "state_history": "observed_partial",
     "message_intervals": [],
-    "quiet_scope": "capture_enabled_backbone_paths"
+    "quiet_scope": "capture_enabled_core_paths"
   },
   "conversation_supported": true
 }

@@ -132,9 +132,9 @@ pub(super) fn underway(
                 .filter(|at| *at > now)
                 .and_then(|at| moment(&at.to_rfc3339(), today));
             let next = match next {
-                Some((Some(clock), _)) => format!("Agent Backbone tries again at {clock}."),
-                Some((None, day)) => format!("Agent Backbone tries again on {day}."),
-                None => "Agent Backbone is trying again now.".to_owned(),
+                Some((Some(clock), _)) => format!("Agent Interface Core tries again at {clock}."),
+                Some((None, day)) => format!("Agent Interface Core tries again on {day}."),
+                None => "Agent Interface Core is trying again now.".to_owned(),
             };
             Some(Underway {
                 sending: false,
@@ -215,7 +215,7 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
                 .upload_failure
                 .as_ref()
                 .and_then(|f| f.retry_at.as_deref())
-                .map(|at| format!(" · Agent Backbone retries {}", clock(at)))
+                .map(|at| format!(" · Agent Interface Core retries {}", clock(at)))
                 .unwrap_or_default();
             line(
                 "triangle-alert",
@@ -434,14 +434,14 @@ pub(super) fn cut_label(more: usize, open: bool) -> String {
 pub(super) enum IdCheck {
     /// Nothing typed yet.
     Empty,
-    /// The ID as Agent Backbone will take it, and its last eight hex
+    /// The ID as Agent Interface Core will take it, and its last eight hex
     /// characters to confirm it by.
     Valid { id: String, ending: String },
     /// This profile's own ID, or a malformed one: the reason.
     Invalid(&'static str),
 }
 
-/// Check a pasted ID as Agent Backbone does: `v1:` and 64 lowercase hex
+/// Check a pasted ID as Agent Interface Core does: `v1:` and 64 lowercase hex
 /// characters. A paste may carry spaces or a line break, which are dropped.
 pub(super) fn check_id(input: &str, local: &str) -> IdCheck {
     let id: String = input.split_whitespace().collect();
@@ -515,7 +515,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_connection_id_is_checked_as_agent_backbone_checks_it() {
+    fn a_connection_id_is_checked_as_agent_interface_core_checks_it() {
         let local = format!("v1:{}", "1a".repeat(32));
         let other = format!("v1:{}5c0ffee1", "0".repeat(56));
         assert_eq!(check_id("  ", &local), IdCheck::Empty);
@@ -641,13 +641,13 @@ mod tests {
         assert_eq!(refused.words(), "Not delivered yet");
         assert_eq!(
             refused.line,
-            format!("It was refused (unauthorized). Agent Backbone tries again at {next}.")
+            format!("It was refused (unauthorized). Agent Interface Core tries again at {next}.")
         );
         let lost = retrying("unreachable", "2026-11-21T11:59:00Z");
         assert!(!lost.refused);
         assert_eq!(
             lost.line,
-            "It couldn\u{2019}t get through yet. Agent Backbone is trying again now."
+            "It couldn\u{2019}t get through yet. Agent Interface Core is trying again now."
         );
         let sending = underway(&sent(serde_json::json!({"state": "sending"})), now, today);
         assert_eq!(sending.map(|u| u.words()), Some("Sending request"));
@@ -804,7 +804,7 @@ mod tests {
         });
         let failed = state_line(&msg, "main").unwrap();
         assert!(failed.text.contains("Not sent: mailbox full"));
-        assert!(failed.text.contains("Agent Backbone retries"));
+        assert!(failed.text.contains("Agent Interface Core retries"));
 
         msg.state = "delivered".into();
         msg.receipt = Receipt::Confirmed {

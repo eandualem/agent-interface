@@ -1,6 +1,6 @@
 [package]
 name = "agent-interface-install"
-description = "The installer's commands that install Agent Backbone from its signed release"
+description = "The installer's commands that install Agent Interface Core from its signed release"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-backbone-release = { path = "../release" }
+agent-interface-core-release = { path = "../release" }
 semver = "=1.0.28"
 tempfile.workspace = true
-# Reads Backbone's release archive, a gzip-compressed tar. Only what reading
+# Reads Core's release archive, a gzip-compressed tar. Only what reading
 # needs: no extended attributes.
 flate2 = "=1.1.10"
 tar = { version = "=0.4.46", default-features = false }

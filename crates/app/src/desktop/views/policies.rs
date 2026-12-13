@@ -615,7 +615,7 @@ fn side(
                 .gap(px(t.space.s10))
                 .when(!open.removal.asking, |el| {
                     el.child(div().flex_1().min_w_0().child(if source.has_default {
-                        "Changed from Agent Backbone's default. Restoring it keeps the earlier \
+                        "Changed from Agent Interface Core's default. Restoring it keeps the earlier \
                          versions readable."
                     } else {
                         "A policy of your own. Deleting it gives it to no one; its earlier \
@@ -698,7 +698,7 @@ fn index(
     let candidates: std::sync::Arc<[String]> = library.members.clone().into();
     let mut number = 0;
     // A row says every scope that gives its policy, or an amendment's
-    // runtime or model, and whether the text is Backbone's own.
+    // runtime or model, and whether the text is Core's own.
     let mut card = |sources: &[Source], cx: &mut Context<ViewPane>| {
         let mut card = ui::group_card();
         for (at, source) in sources.iter().enumerate() {
@@ -842,7 +842,7 @@ pub(super) struct Removal {
     pub asking: bool,
     /// Whether it was sent and is not answered yet.
     pub sending: bool,
-    /// Why Backbone did not do it.
+    /// Why Core did not do it.
     pub error: Option<String>,
 }
 
@@ -857,7 +857,7 @@ fn removal(source: &Source, removal: &Removal, cx: &mut Context<ViewPane>) -> Op
     let (action, question) = if source.has_default {
         (
             "Restore default",
-            "Replace this policy's text with Agent Backbone's default? Earlier versions stay \
+            "Replace this policy's text with Agent Interface Core's default? Earlier versions stay \
              readable.",
         )
     } else {
@@ -921,7 +921,7 @@ const BASE: &str = "The frame of every agent's brief: it marks where the policie
 
 /// What the Amendments section's note says.
 const AMENDMENTS: &str = "Not policies: each is added after the policies to the brief of every \
-     agent started in one runtime or with one model. Set with backbone templates amend.";
+     agent started in one runtime or with one model. Set with agent-interface templates amend.";
 
 /// The policy at `at` of `sources` as a reader page, returning to `back`.
 /// Whether it applies is one agent's fact, so only `one_agent` says it.
@@ -970,7 +970,7 @@ pub(super) fn page<'a>(
             None if !source.applied => reader::Text::Note(
                 "Not applied to this agent, so its text is not part of this brief.",
             ),
-            None => reader::Text::Failed("Agent Backbone could not read this file."),
+            None => reader::Text::Failed("Agent Interface Core could not read this file."),
         },
         // Among the policies a brief has no number; in an agent's brief it
         // is the first of its texts.
@@ -1005,9 +1005,9 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
@@ -1049,19 +1049,19 @@ mod tests {
         let mut harness = BoundViewHarness::open(
             "policies-reader",
             View::of(ViewKind::Policies),
-            move |backbone| {
-                backbone.route("GET", "/api/policies", FakeReply::ok(policies_fixture()));
-                backbone.route(
+            move |core| {
+                core.route("GET", "/api/policies", FakeReply::ok(policies_fixture()));
+                core.route(
                     "GET",
                     "/api/amendments",
                     FakeReply::ok(amendments_fixture()),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/policies/{artifact_id}/versions?limit=1"),
                     FakeReply::ok(json!({ "items": [{ "revision_id": "12" }] })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/policies/{artifact_id}/versions/12"),
                     FakeReply::ok(json!({
@@ -1090,7 +1090,7 @@ mod tests {
             Target::Policy(source.path.to_string())
         });
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| pane.open(target, cx));
         harness.drive_until_request(
             since,
@@ -1127,8 +1127,8 @@ mod tests {
         let mut harness = BoundViewHarness::open(
             "policies-delete-first",
             View::of(ViewKind::Policies),
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     "/api/policies",
                     FakeReply::ok(json!({
@@ -1142,17 +1142,17 @@ mod tests {
                         }]
                     })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     "/api/amendments",
                     FakeReply::ok(json!({ "items": [] })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/policies/{artifact_id}/versions?limit=1"),
                     FakeReply::ok(json!({ "items": [{ "revision_id": "1" }] })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/policies/{artifact_id}/versions/1"),
                     FakeReply::ok(json!({
@@ -1163,7 +1163,7 @@ mod tests {
                         "content": content
                     })),
                 );
-                backbone.route(
+                core.route(
                     "DELETE",
                     &format!("/api/policies/{artifact_id}"),
                     FakeReply::raw(200, "null"),
@@ -1190,7 +1190,7 @@ mod tests {
         // before `/api/policies` responds, and drawing never reopens it.
         let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let refresh_gate = gate.clone();
-        harness.backbone.route_fn("GET", "/api/policies", move |_| {
+        harness.core.route_fn("GET", "/api/policies", move |_| {
             let (lock, condvar) = &*refresh_gate;
             let mut released = lock.lock().unwrap();
             while !*released {
@@ -1204,7 +1204,7 @@ mod tests {
             }
             FakeReply::ok(json!({ "items": [] }))
         });
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.ask_removal(true, cx);
             pane.remove_policy(cx);

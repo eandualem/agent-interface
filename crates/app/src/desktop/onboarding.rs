@@ -20,7 +20,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-use self::probe::{Backbone, Probe};
+use self::probe::{Core, Probe};
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -202,7 +202,7 @@ enum NeedsScreen {
         names: Vec<&'static str>,
         allows_terminals: bool,
     },
-    BackboneMissing,
+    CoreMissing,
     ServiceFailed {
         reason: String,
         outdated: Option<String>,
@@ -217,7 +217,7 @@ enum NeedsChoice {
     InstallMissing,
     CheckMissingAgain,
     ContinueWithTerminals,
-    CheckBackboneAgain,
+    CheckCoreAgain,
     RetryService,
     ToggleDetails,
 }
@@ -353,8 +353,8 @@ impl Onboarding {
     }
 
     #[cfg(test)]
-    pub(super) fn shows_backbone_missing(&self) -> bool {
-        matches!(self.needs_screen(), Some(NeedsScreen::BackboneMissing))
+    pub(super) fn shows_core_missing(&self) -> bool {
+        matches!(self.needs_screen(), Some(NeedsScreen::CoreMissing))
     }
 
     #[cfg(test)]
@@ -363,7 +363,7 @@ impl Onboarding {
             matches!(
                 self.needs_screen(),
                 Some(
-                    NeedsScreen::BackboneMissing
+                    NeedsScreen::CoreMissing
                         | NeedsScreen::Missing {
                             allows_terminals: true,
                             ..
@@ -513,13 +513,13 @@ impl Onboarding {
         let Service::Failed(reason) = &self.service else {
             return None;
         };
-        // Nothing failed without Agent Backbone: terminals are the way on,
+        // Nothing failed without Agent Interface Core: terminals are the way on,
         // and checking again finds it once it is installed.
-        if probe.path("backbone").is_none() {
-            return Some(NeedsScreen::BackboneMissing);
+        if probe.path("agent-interface").is_none() {
+            return Some(NeedsScreen::CoreMissing);
         }
-        let outdated = match &probe.backbone {
-            Backbone::Outdated(note) => Some(note.clone()),
+        let outdated = match &probe.core {
+            Core::Outdated(note) => Some(note.clone()),
             _ => None,
         };
         Some(NeedsScreen::ServiceFailed {
@@ -546,7 +546,7 @@ impl Onboarding {
                 cx.emit(Event::Terminal);
                 self.leave(cx);
             }
-            NeedsChoice::CheckBackboneAgain => {
+            NeedsChoice::CheckCoreAgain => {
                 self.service = Service::Checking;
                 self.repaired = false;
                 self.check(cx);
@@ -564,22 +564,22 @@ impl Onboarding {
         }
     }
 
-    /// Go on to the first profile once Agent Backbone is here and nothing is
+    /// Go on to the first profile once Agent Interface Core is here and nothing is
     /// missing. Its setup runs when the person names that profile, and keeps
     /// a profile this computer already has. A first run that closed partway
     /// carries on with what it made, so a service that doesn't answer is
-    /// started first, with Agent Backbone's own setup.
+    /// started first, with Agent Interface Core's own setup.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if probe.path("backbone").is_none() {
+        if probe.path("agent-interface").is_none() {
             self.service =
-                Service::Failed("Agent Backbone isn't installed on this computer.".into());
+                Service::Failed("Agent Interface Core isn't installed on this computer.".into());
             return;
         }
         // Starting an older service again would not change its version.
-        if let Backbone::Outdated(reason) = &probe.backbone {
+        if let Core::Outdated(reason) = &probe.core {
             self.service = Service::Failed(reason.clone());
             return;
         }
@@ -599,11 +599,13 @@ impl Onboarding {
         };
         // Repair runs once; if the service still doesn't answer, say so.
         if self.repaired {
-            self.service = Service::Failed(match &probe.backbone {
-                Backbone::Unreachable(reason) => {
-                    format!("Agent Backbone stopped answering after it was started ({reason}).")
+            self.service = Service::Failed(match &probe.core {
+                Core::Unreachable(reason) => {
+                    format!(
+                        "Agent Interface Core stopped answering after it was started ({reason})."
+                    )
                 }
-                _ => "Agent Backbone stopped answering after it was started.".to_owned(),
+                _ => "Agent Interface Core stopped answering after it was started.".to_owned(),
             });
             return;
         }
@@ -932,7 +934,7 @@ impl Onboarding {
                     body,
                 ))
             }
-            NeedsScreen::BackboneMissing => {
+            NeedsScreen::CoreMissing => {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(
                         ui::setup_button("terminals-only", "Continue with terminals", true, false)
@@ -943,13 +945,13 @@ impl Onboarding {
                 )
                 .child(ui::setup_actions().justify_end().child(
                     ui::text_action("service-again", "Check again").on_click(cx.listener(
-                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckBackboneAgain, cx),
+                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckCoreAgain, cx),
                     )),
                 ))
                 .into_any_element();
                 Some((
-                    "Agent Backbone isn\u{2019}t installed".into(),
-                    "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
+                    "Agent Interface Core isn\u{2019}t installed".into(),
+                    "Agent Interface Core runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
                     body,
                 ))
             }
@@ -1021,7 +1023,7 @@ impl Onboarding {
                         ),
                 )
                 .into_any_element();
-                // An older Backbone is not a failure to start: say what to do.
+                // An older Core is not a failure to start: say what to do.
                 let line = match outdated {
                     Some(reason) => reason.into(),
                     None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
@@ -1325,15 +1327,17 @@ fn set_up(
     saved: Option<&str>,
     name: &str,
 ) -> Result<install::FirstProfile, String> {
-    let Some(backbone) = probe.path("backbone") else {
-        return Err("Agent Backbone isn't installed on this computer.".into());
+    let Some(core) = probe.path("agent-interface") else {
+        return Err("Agent Interface Core isn't installed on this computer.".into());
     };
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_backbone(backbone, &probe.path_env, request, name)
+    install::initialize_core(core, &probe.path_env, request, name)
         .map_err(failure)?
-        .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())
+        .ok_or_else(|| {
+            "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
+        })
 }
 
 /// Forget the saved identity only if it belongs to the removed profile.
@@ -1355,9 +1359,9 @@ enum Resume {
 fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
     let client = probe
         .client()
-        .ok_or("Agent Backbone couldn't be reached.")?;
+        .ok_or("Agent Interface Core couldn't be reached.")?;
     let mut state = probe::answers(Some(client.clone()), Some(id));
-    if state == Backbone::ListUnavailable {
+    if state == Core::ListUnavailable {
         let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
         let result = client
             .discover_result(key, &|| true)
@@ -1372,15 +1376,15 @@ fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Resu
             }
             let reason = result.message.or(result.code).unwrap_or_default();
             return Err(probe::saved_failure(Some(client), Some(id))
-                .unwrap_or_else(|| format!("Agent Backbone's setup stopped: {reason}")));
+                .unwrap_or_else(|| format!("Agent Interface Core's setup stopped: {reason}")));
         }
         *request = None;
         state = probe::answers(Some(client), Some(id));
     }
     match wait_for_profile(probe, id, state, true) {
-        Backbone::Running => Ok(Resume::Ready),
-        Backbone::Gone => Ok(Resume::Gone),
-        Backbone::Failed(reason) | Backbone::Outdated(reason) => Err(reason),
+        Core::Running => Ok(Resume::Ready),
+        Core::Gone => Ok(Resume::Gone),
+        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
         _ => Err(wait_failure(probe, id, None)),
     }
 }
@@ -1389,8 +1393,8 @@ fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Resu
 fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
     let state = probe::answers(probe.client(), Some(id));
     match wait_for_profile(probe, id, state, false) {
-        Backbone::Running => Ok(()),
-        Backbone::Outdated(reason) => Err(reason),
+        Core::Running => Ok(()),
+        Core::Outdated(reason) => Err(reason),
         _ => Err(wait_failure(probe, id, saved)),
     }
 }
@@ -1401,19 +1405,19 @@ fn wait_failure(probe: &Probe, id: &str, saved: Option<&str>) -> String {
         .or_else(|| saved.filter(|saved| *saved != id)
             .and_then(|saved| probe::saved_failure(probe.client(), Some(saved))))
         .unwrap_or_else(|| format!(
-            "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
+            "Agent Interface Core was set up but did not answer (waited {} s). Its log is service.log in Agent Interface Core's directory.",
             SERVICE_WAIT.as_secs()
         ))
 }
 
 /// Check only this ID. On resume the profile existed before; a readable
 /// listing can confirm its removal or failure as soon as it is available.
-fn wait_for_profile(probe: &Probe, id: &str, mut state: Backbone, resuming: bool) -> Backbone {
+fn wait_for_profile(probe: &Probe, id: &str, mut state: Core, resuming: bool) -> Core {
     let deadline = Instant::now() + SERVICE_WAIT;
     loop {
         match state {
-            Backbone::Running | Backbone::Outdated(_) => return state,
-            Backbone::Gone | Backbone::Failed(_) if resuming => return state,
+            Core::Running | Core::Outdated(_) => return state,
+            Core::Gone | Core::Failed(_) if resuming => return state,
             _ if Instant::now() >= deadline => return state,
             _ => std::thread::sleep(SERVICE_POLL),
         }
@@ -1496,13 +1500,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn missing_tools_backbone_retries_and_healthy_probe_drive_first_run_transitions(
+    fn missing_tools_core_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
     ) {
         let root = tempfile::tempdir().unwrap();
-        let backbone_bin = crate::desktop::tests::write_test_script(
+        let core_bin = crate::desktop::tests::write_test_script(
             root.path(),
-            "backbone",
+            "agent-interface",
             "#!/bin/sh\nexit 0\n",
         );
 
@@ -1531,7 +1535,7 @@ mod tests {
         });
 
         // Missing both tmux and git blocks terminal-only fallback.
-        let both_missing = Probe::for_test("/usr/bin", vec![], None, Backbone::NotSetUp);
+        let both_missing = Probe::for_test("/usr/bin", vec![], None, Core::NotSetUp);
         window
             .update(cx, |view, _, cx| {
                 view.apply_probe(both_missing, cx);
@@ -1551,7 +1555,7 @@ mod tests {
             "/usr/bin",
             vec![("git", PathBuf::from("/usr/bin/git"))],
             None,
-            Backbone::NotSetUp,
+            Core::NotSetUp,
         );
         window
             .update(cx, |view, _, cx| {
@@ -1573,7 +1577,7 @@ mod tests {
             "/usr/bin",
             vec![],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::NotSetUp,
+            Core::NotSetUp,
         );
         window
             .update(cx, |view, _, cx| {
@@ -1590,30 +1594,30 @@ mod tests {
             })
             .unwrap();
 
-        // Missing backbone (tmux + git present) offers Continue with terminals + Check again;
+        // Missing core (tmux + git present) offers Continue with terminals + Check again;
         // "Check again" resets service to Checking, clears repaired, and queues a recheck.
-        let missing_backbone = Probe::for_test(
+        let missing_core = Probe::for_test(
             "/usr/bin",
             vec![("git", PathBuf::from("/usr/bin/git"))],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::NotSetUp,
+            Core::NotSetUp,
         );
         window
             .update(cx, |view, _, cx| {
                 view.installing = Some(Installing::Opened);
                 view.service = Service::Checking;
-                view.apply_probe(missing_backbone, cx);
+                view.apply_probe(missing_core, cx);
                 assert_eq!(view.installing, None);
                 assert_eq!(view.next(), Some(Stage::Needs));
                 assert!(matches!(
                     view.needs_screen(),
-                    Some(NeedsScreen::BackboneMissing)
+                    Some(NeedsScreen::CoreMissing)
                 ));
 
                 view.repaired = true;
-                // Mark checking=true so CheckBackboneAgain records recheck without spawning Probe::run().
+                // Mark checking=true so CheckCoreAgain records recheck without spawning Probe::run().
                 view.checking = true;
-                view.apply_choice(NeedsChoice::CheckBackboneAgain, cx);
+                view.apply_choice(NeedsChoice::CheckCoreAgain, cx);
                 assert_eq!(view.service, Service::Checking);
                 assert!(!view.repaired);
                 assert!(view.recheck);
@@ -1622,15 +1626,15 @@ mod tests {
             })
             .unwrap();
 
-        // Outdated backbone stays on Needs and "Try again" resets service to Checking and queues a recheck.
+        // Outdated core stays on Needs and "Try again" resets service to Checking and queues a recheck.
         let outdated = Probe::for_test(
             "/usr/bin",
             vec![
                 ("git", PathBuf::from("/usr/bin/git")),
-                ("backbone", backbone_bin.clone()),
+                ("agent-interface", core_bin.clone()),
             ],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::Outdated("Upgrade Agent Backbone to continue.".into()),
+            Core::Outdated("Upgrade Agent Interface Core to continue.".into()),
         );
         window
             .update(cx, |view, _, cx| {
@@ -1642,7 +1646,7 @@ mod tests {
                     Some(NeedsScreen::ServiceFailed {
                         outdated: Some(note),
                         ..
-                    }) if note == "Upgrade Agent Backbone to continue."
+                    }) if note == "Upgrade Agent Interface Core to continue."
                 ));
 
                 view.repaired = true;
@@ -1661,10 +1665,10 @@ mod tests {
             "/usr/bin",
             vec![
                 ("git", PathBuf::from("/usr/bin/git")),
-                ("backbone", backbone_bin.clone()),
+                ("agent-interface", core_bin.clone()),
             ],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::Unreachable("service socket closed"),
+            Core::Unreachable("service socket closed"),
         );
         window
             .update(cx, |view, _, cx| {
@@ -1682,15 +1686,15 @@ mod tests {
             })
             .unwrap();
 
-        // Healthy backbone marks service Ready and constructing its flow advances next() to Stage::Profile.
+        // Healthy core marks service Ready and constructing its flow advances next() to Stage::Profile.
         let healthy = Probe::for_test(
             "/usr/bin",
             vec![
                 ("git", PathBuf::from("/usr/bin/git")),
-                ("backbone", backbone_bin),
+                ("agent-interface", core_bin),
             ],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::Running,
+            Core::Running,
         );
         window
             .update(cx, |view, window, cx| {
@@ -1721,7 +1725,7 @@ mod tests {
             "/usr/bin",
             vec![],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::NotSetUp,
+            Core::NotSetUp,
         );
         fallback_window
             .update(cx, |view, _, cx| {
@@ -1853,12 +1857,12 @@ if [ "$1 $2 $3 $4" = "profiles show --json --" ]; then
 fi
 exit 1
 "#;
-        let backbone = crate::desktop::tests::write_test_script(root.path(), "backbone", script);
+        let core = crate::desktop::tests::write_test_script(root.path(), "agent-interface", script);
         let probe = Probe::for_test(
             "/usr/bin:/bin",
-            vec![("backbone", backbone)],
+            vec![("agent-interface", core)],
             Some(PathBuf::from("/usr/bin/tmux")),
-            Backbone::NotSetUp,
+            Core::NotSetUp,
         );
         assert_eq!(
             wait_failure(&probe, "prof-target", Some("prof-saved")),

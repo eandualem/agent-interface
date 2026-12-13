@@ -11,7 +11,7 @@ use agent_interface_roster::views::decisions::Target;
 use api::Direction;
 use gpui::relative;
 
-/// The local agent's name when Agent Backbone does not give one: on records
+/// The local agent's name when Agent Interface Core does not give one: on records
 /// written before it did, and for an incoming message not yet handed over.
 pub(super) const LOCAL_AGENT: &str = "main";
 

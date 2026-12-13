@@ -16,7 +16,7 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `test-linux-desktop.py` | Opens the real Linux window with a private terminal fixture in a disposable Xvfb desktop, checks Motif and theme hints, captures a screenshot and verifies clean close. CI runs it. |
 | `test-linux-documents.py` | Renders a retained Document in a disposable Xvfb desktop for a given zoom and DPI setting, checking WebRTC and network isolation, WebKit's process sandbox, and (at 100%/96 DPI) file-chooser, navigation and popup denial and fail-closed sandbox override refusal. CI runs it across four zoom/DPI pairs. |
 | `accepted_terms.py` | Returns a `[terms]` table accepting the current `TERMS_VERSION` from `crates/core/src/lib.rs`, used by tests that open past the terms screen. |
-| `linux_smoke.py` | Shared isolated environment, stand-in `backbone` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
+| `linux_smoke.py` | Shared isolated environment, stand-in `agent-interface` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. |
 | `tests/test_sweep_target.py` | Tests which artifacts `sweep_target.py` keeps. |
 

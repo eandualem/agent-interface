@@ -1,5 +1,5 @@
-//! Pro, app-wide: the plan Agent Backbone reports, the one browser sign-in,
-//! and the action a person reached for before they had Pro. Agent Backbone
+//! Pro, app-wide: the plan Agent Interface Core reports, the one browser sign-in,
+//! and the action a person reached for before they had Pro. Agent Interface Core
 //! holds the licence, the offer and every limit; the app shows them and
 //! never works one out. Nothing about the plan is kept in Agent Interface:
 //! the action held for after sign-in lives in memory only.
@@ -47,7 +47,7 @@ pub(super) enum Flash {
 /// Where reading the plan stands.
 pub(super) enum Load {
     Loading,
-    /// Agent Backbone is not installed: no `backbone` command was found.
+    /// Agent Interface Core is not installed: no `agent-interface` command was found.
     Absent,
     /// The plan could not be read: why.
     Failed(SharedString),
@@ -57,7 +57,7 @@ pub(super) enum Load {
 /// Where the one sign-in stands.
 pub(super) enum Step {
     Idle,
-    /// Asking Agent Backbone to start it, before the browser opens.
+    /// Asking Agent Interface Core to start it, before the browser opens.
     Starting,
     /// Waiting for the browser, or for a pasted code to be checked.
     Waiting(Login),
@@ -66,18 +66,18 @@ pub(super) enum Step {
     /// Signed in with Pro on, and the held action waits for one click: its
     /// surface was closed, or the person had cancelled meanwhile.
     Ready,
-    /// It did not finish: why, in Agent Backbone's words or ours.
+    /// It did not finish: why, in Agent Interface Core's words or ours.
     Failed(SharedString),
 }
 
 /// A sign-in under way. Dropping it, by Cancel or a new sign-in, stops its
-/// polling and asks Agent Backbone to cancel it, unless it has ended.
+/// polling and asks Agent Interface Core to cancel it, unless it has ended.
 pub(super) struct Login {
     id: String,
     pub url: String,
     client: Client,
     executor: BackgroundExecutor,
-    /// Whether Agent Backbone may still be waiting on it.
+    /// Whether Agent Interface Core may still be waiting on it.
     armed: bool,
     /// Whether the field for a one-time code is shown.
     pub pasting: bool,
@@ -147,7 +147,7 @@ pub(super) fn session(cx: &mut App) -> Entity<Session> {
     session
 }
 
-/// Makes the app's session ask Agent Backbone through `client`.
+/// Makes the app's session ask Agent Interface Core through `client`.
 #[cfg(test)]
 pub(super) fn use_session(client: Client, cx: &mut App) -> Entity<Session> {
     let session = cx.new(|cx| Session::new(Some(client), cx));
@@ -304,7 +304,7 @@ impl Session {
     }
 
     /// The held action ran: on success it is let go; refused, the card says
-    /// Agent Backbone's sentence and keeps it.
+    /// Agent Interface Core's sentence and keeps it.
     pub fn resumed(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => self.release(cx),
@@ -414,7 +414,7 @@ impl Session {
         cx.refresh_windows();
     }
 
-    /// Starts the browser sign-in, then asks Agent Backbone once a second
+    /// Starts the browser sign-in, then asks Agent Interface Core once a second
     /// how it stands. Every Pro action label starts this same sign-in.
     pub fn start(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.signing_in() {
@@ -608,7 +608,7 @@ impl Session {
     }
 
     /// Finishes signing in with the one-time code in `field`, passed to
-    /// Agent Backbone on its stdin.
+    /// Agent Interface Core on its stdin.
     pub fn complete(&mut self, field: &Entity<NameField>, cx: &mut Context<Self>) {
         let Step::Waiting(login) = &mut self.step else {
             return;
@@ -702,7 +702,7 @@ impl Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     Free,
-    /// Free, and Agent Backbone says sign-up isn't open yet.
+    /// Free, and Agent Interface Core says sign-up isn't open yet.
     Closed,
     /// Pro, in its last days.
     Ending,
@@ -725,7 +725,7 @@ pub(super) fn phase(status: &Status) -> Phase {
     }
 }
 
-/// The one label that starts Pro, as Agent Backbone's status and offer say.
+/// The one label that starts Pro, as Agent Interface Core's status and offer say.
 pub(super) fn start_label(status: Option<&Status>) -> &'static str {
     let Some(status) = status else {
         return "Start free trial";

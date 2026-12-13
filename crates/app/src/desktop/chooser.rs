@@ -14,7 +14,7 @@ use super::{
     name::{NameEvent, NameField},
 };
 use crate::sessions::Observation;
-use agent_interface_core::SessionChoices;
+use agent_interface_model::SessionChoices;
 use agent_interface_roster::profiles::Connection;
 
 pub(super) enum Choice {

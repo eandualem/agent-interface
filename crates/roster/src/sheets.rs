@@ -1,4 +1,4 @@
-//! Retained workbooks, read through Backbone's authenticated local API.
+//! Retained workbooks, read through Core's authenticated local API.
 //!
 //! Reads pin immutable revisions. Agents edit workbooks; the person sends
 //! feedback, and a lost reply retains a byte-identical request for a
@@ -26,7 +26,7 @@ pub enum Error {
     ProviderChanged,
     /// The provider refused the original profile binding.
     BindingRefused,
-    /// A read did not complete: Backbone could not be reached, or the
+    /// A read did not complete: Core could not be reached, or the
     /// transport refused its reply.
     Unavailable,
     /// Invalid or oversized client input, before any request.
@@ -54,17 +54,17 @@ impl Error {
     pub fn message(&self) -> &'static str {
         match self {
             Self::ProviderChanged => {
-                "The Agent Backbone connection changed. Keep this draft and reconnect to its original provider."
+                "The Agent Interface Core connection changed. Keep this draft and reconnect to its original provider."
             }
             Self::BindingRefused => {
                 "The original profile binding was refused. Keep the draft and reconnect to that profile."
             }
-            Self::Unavailable => "Agent Backbone did not complete this Sheets read.",
+            Self::Unavailable => "Agent Interface Core did not complete this Sheets read.",
             Self::Invalid => {
                 "This request is invalid or exceeds the supported size. The draft is unchanged."
             }
             Self::Unreadable => {
-                "Agent Backbone returned an unreadable Sheets response. Existing data is unchanged."
+                "Agent Interface Core returned an unreadable Sheets response. Existing data is unchanged."
             }
             Self::Stale { .. } => {
                 "A newer revision exists. Your draft is retained; review the new revision before explicitly reapplying it."
@@ -72,21 +72,23 @@ impl Error {
             Self::RequestConflict => "Nothing changed. Use Edit to send it again.",
             Self::Refused(404) => "This workbook is unavailable.",
             Self::Refused(401 | 403) => {
-                "Agent Backbone refused this operation with the current identity."
+                "Agent Interface Core refused this operation with the current identity."
             }
             Self::Refused(413) | Self::RangeTooLarge | Self::ResponseTooLarge => {
                 "This data exceeds the supported size. The draft is unchanged."
             }
             Self::Refused(422) => {
-                "Agent Backbone could not validate or calculate this change. The draft is unchanged."
+                "Agent Interface Core could not validate or calculate this change. The draft is unchanged."
             }
             Self::Refused(503) => {
-                "Agent Backbone is busy calculating another workbook. Keep the draft and retry later."
+                "Agent Interface Core is busy calculating another workbook. Keep the draft and retry later."
             }
             Self::Refused(507) => {
                 "Retained Sheets storage is full. Existing history and this draft are unchanged."
             }
-            Self::Refused(_) => "Agent Backbone refused this operation. The draft is unchanged.",
+            Self::Refused(_) => {
+                "Agent Interface Core refused this operation. The draft is unchanged."
+            }
             Self::Unknown => {
                 "The reply was lost or unreadable. The change may have committed. Retry the same saved request to learn its outcome."
             }

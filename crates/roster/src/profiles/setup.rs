@@ -1,4 +1,4 @@
-//! Immutable schema-3 first-agent setup and cancellation, without execution.
+//! Immutable schema-4 first-agent setup and cancellation, without execution.
 //! Every event is checked against the request ID, and the result also
 //! against the action: events carry no other identity.
 
@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// The setup schema the Rust service takes.
-const SCHEMA_VERSION: u32 = 3;
+/// The setup schema the Agent Interface Core service takes.
+const SCHEMA_VERSION: u32 = 4;
 const REQUEST_LIMIT: usize = 32_768;
 /// A request of the most bytes, with its action changed to the longer one.
 const CANCEL_LIMIT: usize = 32_775;
@@ -69,7 +69,7 @@ pub struct Agent {
     /// Explicit brief input.
     pub brief: Brief,
     /// Make this agent the profile's orchestrator. Sent only when chosen,
-    /// so a request without it is the one every Backbone takes.
+    /// so a request without it is the one every Core takes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orchestrator: bool,
 }

@@ -1,4 +1,4 @@
-//! Verifying a release of Backbone before it is installed.
+//! Verifying a release of Core before it is installed.
 //!
 //! A release is published with a manifest, which names its version and,
 //! for each target, the artifact's file name and SHA-256 digest, and a
@@ -16,7 +16,7 @@
 //!
 //! [`verify`] makes both steps at once, for a caller that has the whole
 //! release at hand. Nothing in the manifest is read before its signature
-//! holds, and each refusal is its own [`Refusal`]. `backbone upgrade` and
+//! holds, and each refusal is its own [`Refusal`]. `agent-interface upgrade` and
 //! Agent Interface's installer both verify a release this way, so this
 //! crate depends on nothing else in the workspace.
 //!
@@ -25,10 +25,10 @@
 //! Plain UTF-8 text, one entry to a line, fields split by one space:
 //!
 //! ```text
-//! backbone-release-manifest 1
+//! agent-interface-core-release-manifest 1
 //! version 0.2.0
-//! artifact aarch64-apple-darwin backbone-0.2.0-aarch64-apple-darwin.tar.gz <digest>
-//! artifact x86_64-unknown-linux-gnu backbone-0.2.0-x86_64-unknown-linux-gnu.tar.gz <digest>
+//! artifact aarch64-apple-darwin agent-interface-core-0.2.0-aarch64-apple-darwin.tar.gz <digest>
+//! artifact x86_64-unknown-linux-gnu agent-interface-core-0.2.0-x86_64-unknown-linux-gnu.tar.gz <digest>
 //! ```
 //!
 //! The first line names the format and its version. Exactly one `version`

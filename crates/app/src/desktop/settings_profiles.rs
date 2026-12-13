@@ -18,7 +18,7 @@ use gpui::{
 
 enum List {
     Loading,
-    /// Agent Backbone is not installed: no `backbone` command was found.
+    /// Agent Interface Core is not installed: no `agent-interface` command was found.
     Absent,
     Failed(SharedString),
     Ready(Vec<Item>),
@@ -376,7 +376,7 @@ impl Render for Profiles {
             List::Loading => page = page.child(ui::group_note("Loading profiles…")),
             List::Absent => {
                 page = page.child(ui::group_note(
-                    "Agent Backbone is not installed, so there are no profiles.",
+                    "Agent Interface Core is not installed, so there are no profiles.",
                 ))
             }
             // Joining starts the profile's service itself, so it is offered

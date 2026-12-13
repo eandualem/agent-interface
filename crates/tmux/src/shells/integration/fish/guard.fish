@@ -1,20 +1,69 @@
 # Agent Interface defines claude, codex, opencode and agy in a fish terminal it
 # starts, through --init-command, after the person's own configuration. Typed
-# by hand at a terminal, each one asks whether to start an Agent Backbone agent
+# by hand at a terminal, each one asks whether to start an Agent Interface agent
 # instead.
+
+function __agent_interface_is_desktop --argument-names p
+    set -l depth 0
+    while test -L "$p"
+        if test $depth -ge 16
+            return 0
+        end
+        set -l target (readlink "$p" 2>/dev/null)
+        or return 0
+        if string match -q '/*' -- "$target"
+            set p "$target"
+        else
+            set p (string replace -r '/[^/]*$' '' -- "$p")"/$target"
+        end
+        set depth (math $depth + 1)
+    end
+    test (string replace -r '.*/' '' -- "$p") = agent-interface-desktop
+end
+
+function __agent_interface_find_core
+    set -l candidates
+    if string match -q '/*' -- "$HOME"
+        set -a candidates "$HOME/.local/bin/agent-interface"
+    end
+    set -l core_dir
+    if string match -q '/*' -- "$AGENT_INTERFACE_CORE_DIR"
+        set core_dir "$AGENT_INTERFACE_CORE_DIR"
+    else if string match -q '/*' -- "$XDG_DATA_HOME"
+        set core_dir "$XDG_DATA_HOME/agent-interface-core"
+    else if string match -q '/*' -- "$HOME"
+        set core_dir "$HOME/.local/share/agent-interface-core"
+    end
+    if test -n "$core_dir"
+        set -a candidates "$core_dir/bin/agent-interface"
+    end
+    for dir in $PATH
+        if test -n "$dir"
+            set -a candidates (string trim -r -c '/' -- "$dir")"/agent-interface"
+        end
+    end
+    for cand in $candidates
+        if test -f "$cand" -a -x "$cand"; and not __agent_interface_is_desktop "$cand"
+            echo "$cand"
+            return 0
+        end
+    end
+    return 1
+end
 
 function __agent_interface_guard
     set -l tool $argv[1]
     set -l runtime $argv[2]
     set -l label $argv[3]
     set -e argv[1..3]
-    # An agent's own session, a script or pipe, or a machine without the
-    # backbone program runs the tool as typed.
-    if test -n "$BACKBONE_AGENT"; or not test -t 0; or not test -t 1; or not command -q backbone
+    set -l cli (__agent_interface_find_core)
+    # An agent's own session, a script or pipe, or a machine without a non-desktop
+    # agent-interface CLI runs the tool as typed.
+    if test -n "$AGENT_INTERFACE_CORE_AGENT"; or not test -t 0; or not test -t 1; or test -z "$cli"
         command $tool $argv
         return
     end
-    read -l -P "You are starting $label outside Agent Backbone: no skills, policies or messaging. Start it as an Agent Backbone agent here instead? [Y/n] " answer
+    read -l -P "You are starting $label outside Agent Interface: no skills, policies or messaging. Start it as an Agent Interface agent here instead? [Y/n] " answer
     or return 130
     if string match -qr '^[Nn]' -- $answer
         command $tool $argv
@@ -29,7 +78,7 @@ function __agent_interface_guard
     if test -z "$name"
         return 1
     end
-    command backbone agent start --dir $PWD --runtime $runtime -- $name
+    "$cli" start --dir "$PWD" --runtime "$runtime" -- "$name"
 end
 
 # A function the person defined under one of these names is theirs to keep.

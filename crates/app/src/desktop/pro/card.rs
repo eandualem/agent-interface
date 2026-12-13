@@ -274,7 +274,7 @@ pub(super) fn with_session(
     }
 }
 
-/// The offer Agent Backbone reports: a tinted block with its count while a
+/// The offer Agent Interface Core reports: a tinted block with its count while a
 /// dated offer runs, one plain line otherwise, nothing while it is unknown.
 pub(in crate::desktop) fn offer(status: &Status) -> Option<Div> {
     let offer = status.offer.as_ref()?;
@@ -504,13 +504,13 @@ fn closed(gate: &Gate) -> Div {
         )
 }
 
-/// 10: no Agent Backbone on this machine.
+/// 10: no Agent Interface Core on this machine.
 fn absent(_gate: &Gate) -> Div {
     let c = colors();
     frame(Tone::Neutral)
-        .child(head("package", c.muted, "Pro needs Agent Backbone"))
+        .child(head("package", c.muted, "Pro needs Agent Interface Core"))
         .child(line(
-            "Agent Backbone keeps the plan and runs Connections. It isn't installed on this machine.",
+            "Agent Interface Core keeps the plan and runs Connections. It isn't installed on this machine.",
         ))
         .child(
             row().child(
@@ -528,7 +528,7 @@ fn unreachable(gate: &Gate, mine: bool) -> Div {
         .child(head(
             "link-2-off",
             c.attention,
-            "Can't reach Agent Backbone",
+            "Can't reach Agent Interface Core",
         ))
         .child(line(match kept {
             Some(kept) => {

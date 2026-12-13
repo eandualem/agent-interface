@@ -5,14 +5,14 @@
     "checks": [
       {
         "code": "linked_worktrees",
-        "message": "swarm worktrees must finish and be removed first: /Users/alice/code/app/.backbone/swarms/team",
+        "message": "swarm worktrees must finish and be removed first: /Users/alice/code/app/.agent-interface/swarms/team",
         "paths": [
-          "/Users/alice/code/app/.backbone/swarms/team"
+          "/Users/alice/code/app/.agent-interface/swarms/team"
         ]
       },
       {
         "code": "destination_outdated",
-        "message": "desktop runs a version of Backbone too old to check a start there: update it first"
+        "message": "desktop runs a version of Core too old to check a start there: update it first"
       }
     ],
     "not_checked": []

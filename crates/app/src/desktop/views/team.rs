@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use agent_interface_core::View;
+use agent_interface_model::View;
 use agent_interface_roster::views::{Member, Team};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
@@ -651,7 +651,7 @@ fn agent_row(
                     .text_color(c.muted),
                 &t.text.meta,
             )
-            // Backbone's time for a live agent is when it was last read, not
+            // Core's time for a live agent is when it was last read, not
             // when its state began; only an offline agent's says something.
             .child(if state == AgentState::Offline {
                 since(status.since)
@@ -683,9 +683,9 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
-    use agent_interface_core::ViewKind;
+    use agent_interface_model::ViewKind;
     use serde_json::json;
 
     const REG_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
@@ -720,16 +720,16 @@ mod tests {
 
     fn open_team(
         label: &str,
-        setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+        setup: impl FnOnce(&crate::desktop::views::test_core::FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> BoundViewHarness {
         let mut harness = BoundViewHarness::open(
             label,
             View::of(ViewKind::Team),
-            move |backbone| {
-                backbone.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
-                backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
-                setup(backbone);
+            move |core| {
+                core.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
+                core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+                setup(core);
             },
             cx,
         );
@@ -742,8 +742,8 @@ mod tests {
     fn team_start_action_posts_start_route_with_starting_notice(cx: &mut gpui::TestAppContext) {
         let mut harness = open_team(
             "team-start",
-            |backbone| {
-                backbone.route(
+            |core| {
+                core.route(
                     "POST",
                     "/api/agents/worker/start",
                     FakeReply::ok(json!({
@@ -758,7 +758,7 @@ mod tests {
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.run_team_action(
                 "worker".into(),
@@ -786,13 +786,13 @@ mod tests {
         let route_path = stop_path.clone();
         let mut harness = open_team(
             "team-stop",
-            move |backbone| {
-                backbone.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
+            move |core| {
+                core.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
             },
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.run_team_action(
                 "coord".into(),
@@ -818,8 +818,8 @@ mod tests {
     ) {
         let mut harness = open_team(
             "team-restart",
-            |backbone| {
-                backbone.route(
+            |core| {
+                core.route(
                     "POST",
                     "/api/agents/coord/restart",
                     FakeReply::ok(json!({ "ok": true })),
@@ -828,7 +828,7 @@ mod tests {
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
         });

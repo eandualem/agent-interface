@@ -1,5 +1,5 @@
 //! Typed wire records. IDs cannot become arbitrary URL paths. Cell results are
-//! supplied by Backbone; this module never evaluates formulas.
+//! supplied by Core; this module never evaluates formulas.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{

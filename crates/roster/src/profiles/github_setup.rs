@@ -10,7 +10,7 @@
 //! again.
 //!
 //! All of it needs the owner's `secret.manage`, on the home machine only.
-//! Backbone itself takes an existing App's key and every browser return:
+//! Core itself takes an existing App's key and every browser return:
 //! no key, path, token or callback passes through this app.
 
 use std::collections::BTreeMap;
@@ -28,13 +28,13 @@ const SIGN_IN: &str = "/api/github/sign-in";
 const REPOSITORIES: usize = 32;
 
 /// Why something went wrong, for the person: a code to map to the app's
-/// words, and Backbone's own message for a code the app doesn't know.
+/// words, and Core's own message for a code the app doesn't know.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Problem {
     /// Such as `app_suspended`.
     #[serde(default, deserialize_with = "crate::lenient_string")]
     pub code: String,
-    /// Backbone's own words.
+    /// Core's own words.
     #[serde(default, deserialize_with = "crate::lenient_string")]
     pub message: String,
 }
@@ -43,7 +43,7 @@ pub struct Problem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupState {
-    /// Backbone's page waits to be opened, before `expires_at`.
+    /// Core's page waits to be opened, before `expires_at`.
     Registering,
     /// The App is registered and waits to be installed.
     AwaitingInstallation,
@@ -70,9 +70,9 @@ pub enum SetupState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
-    /// A new private App, registered on GitHub from Backbone's page.
+    /// A new private App, registered on GitHub from Core's page.
     Create,
-    /// An App that exists, whose ID and key the person gives Backbone's own
+    /// An App that exists, whose ID and key the person gives Core's own
     /// page.
     Existing,
     /// The App already configured, verified again in place.
@@ -285,7 +285,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The page to open next, only when it is Backbone's own page on this
+    /// The page to open next, only when it is Core's own page on this
     /// machine or a page on GitHub.
     pub fn action_url(&self) -> Option<&str> {
         self.action_url
@@ -300,7 +300,7 @@ impl Setup {
 }
 
 /// What starts an App setup attempt. Options that don't apply to the
-/// source are left out, as Backbone refuses them.
+/// source are left out, as Core refuses them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     /// Where the App comes from.
@@ -496,7 +496,7 @@ pub struct HomeMachine {
     pub name: Option<String>,
 }
 
-/// The App already configured, as far as Backbone knows it.
+/// The App already configured, as far as Core knows it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Existing {
     /// Its bot account.
@@ -507,7 +507,7 @@ pub struct Existing {
     pub installation_account: Option<String>,
 }
 
-/// Backbone's refusal, with what the person can do next.
+/// Core's refusal, with what the person can do next.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refusal {
     /// Its HTTP status.
@@ -536,7 +536,7 @@ pub struct Refusal {
     /// The option to leave out, for `invalid_request`.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub field: Option<String>,
-    /// The setting Backbone needs, for `unavailable`.
+    /// The setting Core needs, for `unavailable`.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub setting: Option<String>,
     /// The sign-in already pending.
@@ -547,9 +547,9 @@ pub struct Refusal {
 /// Why a setup or sign-in call didn't come through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// Backbone refused it and said why.
+    /// Core refused it and said why.
     Refused(Box<Refusal>),
-    /// The connection failed, or Backbone gave no reason.
+    /// The connection failed, or Core gave no reason.
     Connection(Error),
 }
 
@@ -559,7 +559,7 @@ impl From<Error> for Failure {
     }
 }
 
-/// Backbone's own page on this machine: plain HTTP on a loopback address
+/// Core's own page on this machine: plain HTTP on a loopback address
 /// with a port named.
 fn local_page(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {

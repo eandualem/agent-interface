@@ -36,23 +36,23 @@ pub(super) struct State {
     outcome: Option<Result<String, String>>,
 }
 
-/// Recent document publications that Backbone took or did not answer, for the
+/// Recent document publications that Core took or did not answer, for the
 /// whole app, so they outlast the pane they were added from.
 static RECENT_DOCUMENTS: Mutex<Vec<Publication>> = Mutex::new(Vec::new());
 
 /// A recent document publication. Adding the same title and HTML to the same
 /// profile again, such as after a lost reply, resends it under the same
-/// request ID, so Backbone answers with the first result instead of
+/// request ID, so Core answers with the first result instead of
 /// publishing it twice.
 pub(super) struct Publication {
     content: String,
     request_id: String,
-    /// Wall-clock time, as Backbone measures an ID's age; a monotonic clock
+    /// Wall-clock time, as Core measures an ID's age; a monotonic clock
     /// stops while the computer sleeps.
     at: SystemTime,
 }
 
-/// Backbone keeps a request ID's first result for seven days; a day less
+/// Core keeps a request ID's first result for seven days; a day less
 /// leaves room for clock differences.
 const REUSE: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 
@@ -239,7 +239,7 @@ fn keeps_id(result: &Result<u64, AddError>, retried: bool) -> bool {
     }
 }
 
-/// Take the recent publication of the same content while Backbone still holds
+/// Take the recent publication of the same content while Core still holds
 /// its first result, and say so; anything else is a new publication.
 fn publication(
     recent: &mut Vec<Publication>,

@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent-interface-core = { path = "../core" }
+agent-interface-model = { path = "../core" }
 rusqlite = { workspace = true, features = ["limits", "serialize"] }
 serde.workspace = true
 serde_json.workspace = true

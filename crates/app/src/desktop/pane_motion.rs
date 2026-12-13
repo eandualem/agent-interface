@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
 
-use agent_interface_core::{Direction, Node};
+use agent_interface_model::{Direction, Node};
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Pixels, Point, Window, div, point, prelude::*, px,
 };

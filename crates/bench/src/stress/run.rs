@@ -319,7 +319,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         "config/agent-interface/settings.toml",
         &format!(
             "logging = \"off\"\n[setup]\nintro_seen = true\ndone = true\n\n[terms]\nversion = \"{}\"\naccepted_at = \"2026-01-01T00:00:00Z\"\n",
-            agent_interface_core::TERMS_VERSION
+            agent_interface_model::TERMS_VERSION
         ),
     )?;
     for name in ["data", "state", "cache", "run", "tmp", "o", "work"] {
@@ -352,7 +352,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         &load.history_limit.to_string(),
     ])?;
 
-    // The served profile and the `backbone` command that finds it.
+    // The served profile and the `agent-interface` command that finds it.
     let profile_dir = root.directory(&format!("b/profiles/{PROFILE}"))?;
     let served_socket = profile_dir.join("api.sock");
     serve::listen(
@@ -436,8 +436,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         "XDG_STATE_HOME": root.path("state"),
         "XDG_CACHE_HOME": root.path("cache"),
         "XDG_RUNTIME_DIR": root.path("run"),
-        "BACKBONE_DIR": root.path("b"),
-        "BACKBONE_SOCKET": root.path("b/absent.sock"),
+        "AGENT_INTERFACE_CORE_DIR": root.path("b"),
+        "AGENT_INTERFACE_CORE_SOCKET": root.path("b/absent.sock"),
         "PATH": path,
         "SHELL": "/bin/sh",
         "LANG": "en_US.UTF-8",
@@ -479,7 +479,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             "pid": server_pid,
         },
         "library": root.path("library"),
-        "profile": {"id": PROFILE, "socket": served_socket, "cli": bin.join("backbone")},
+        "profile": {"id": PROFILE, "socket": served_socket, "cli": bin.join("agent-interface")},
         "observe": root.path("o"),
         "app_environment": environment,
         "panes": seeded.panes.iter().map(|pane| pane_json(pane, started.iter().any(|s| s.leaf == pane.leaf))).collect::<Vec<_>>(),

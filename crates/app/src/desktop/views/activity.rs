@@ -142,7 +142,7 @@ fn lanes<'a>(
             .collect();
         let state = agents.get(&member.name).state;
         let active = state.working() || state.needs_you();
-        // Observations of an idle or offline agent are not activity: Backbone
+        // Observations of an idle or offline agent are not activity: Core
         // records one for every agent when it starts keeping history.
         // The newest state, begun this very moment at the hour's end, counts
         // though it has no width yet; one replaced at the same moment does not.
@@ -371,9 +371,9 @@ fn timeline(pane: &ViewPane, activity: &Activity, width: f32, cx: &Context<ViewP
             .child(swatch(c.line_strong, "idle"))
             // Its own block, so in a narrow pane it wraps under the swatches.
             .child(div().min_w_0().whitespace_normal().child(if *complete {
-                "states as Agent Backbone observed them; brief changes between looks can be missed"
+                "states as Agent Interface Core observed them; brief changes between looks can be missed"
             } else {
-                "states as Agent Backbone observed them; the oldest observations were not read, so \
+                "states as Agent Interface Core observed them; the oldest observations were not read, so \
                  states early in the hour may be missing"
             })),
         History::Failed(error) => legend.child(
@@ -446,7 +446,7 @@ pub(super) fn body(
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child("states and deliveries, as Agent Backbone saw them"),
+                .child("states and deliveries, as Agent Interface Core saw them"),
         )
         .when(pane.error.is_some(), |el| el.child(live))
         .child(segments);

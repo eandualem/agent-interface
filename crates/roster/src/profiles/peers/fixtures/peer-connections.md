@@ -40,7 +40,7 @@ Static route segments take precedence over generation IDs. For the two
 paged reads, omit `before` for the newest page. Supply the returned opaque
 `older` cursor as `before` for the next page in the same view. Items appear
 oldest first within a page. A null cursor marks the oldest page. Sending the
-same mutation again uses its original `x-backbone-request-id`. A stale
+same mutation again uses its original `x-agent-interface-request-id`. A stale
 generation or already decided review cannot authorize another delivery.
 
 | Operation | JSON body |
@@ -152,7 +152,7 @@ and decisions are read through the owner-authorized endpoints.
   page, or `refused` ([fixture](peer-overview-relay-refused.json)) while it
   answers and refuses the home's requests for a reason other than the licence. `note` is
   one plain sentence for the owner saying what stands and what to do, which
-  `backbone status`, `backbone doctor` and `backbone connections list` print too. `code`
+  `agent-interface status`, `agent-interface doctor` and `agent-interface connections list` print too. `code`
   is the relay's refusal code the state stands on: the state's own name for the three
   licence states, `unauthorized` or `internal` under `refused`, and null for `ok` and
   `unreachable`. A refusal of one envelope, such as `rate_limited` or `mailbox_full`,

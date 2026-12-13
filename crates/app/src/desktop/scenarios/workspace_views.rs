@@ -16,7 +16,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use agent_interface_core::{View, ViewKind};
+use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::profiles::peers::Generation;
 use agent_interface_test_support::TmuxServer;
 use gpui::TestAppContext;
@@ -25,11 +25,11 @@ use sha2::{Digest, Sha256};
 
 use super::{
     close_browser, jump_chord, next_tab_chord, next_workspace_chord, open_bound_browser,
-    reload_layout, route_default_backbone, start_tmux_session, terminal_screen_text,
-    wait_for_request, wait_for_request_prefix, wait_for_save, wait_for_terminal_text, wait_until,
+    reload_layout, route_default_core, start_tmux_session, terminal_screen_text, wait_for_request,
+    wait_for_request_prefix, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::peer_inbox::Selection as PeerSelection;
-use crate::desktop::tests::{FakeBackbone, FakeReply};
+use crate::desktop::tests::{FakeCore, FakeReply};
 use crate::desktop::views::Section;
 
 const DOCUMENT_SUMMARY_FIXTURE: &str =
@@ -62,8 +62,8 @@ const KEPT_INCOMING_SHARE_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4d0e";
 fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().unwrap();
     let tmux_socket = tmux_dir.path().join("tmux.sock");
-    let backbone = FakeBackbone::start_with_tmux("views-place", Some(tmux_socket.clone()));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("views-place", Some(tmux_socket.clone()));
+    route_default_core(&core);
 
     // Documents fixture routes.
     let doc_detail: Value =
@@ -82,14 +82,14 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         "supersedes_id": doc_detail["supersedes_id"],
         "superseded_by": doc_detail["superseded_by"],
     });
-    backbone.route(
+    core.route(
         "GET",
         "/api/documents?limit=100",
         FakeReply::ok(
             json!({ "items": [doc_list_item], "has_more": false, "next_before_id": null }),
         ),
     );
-    backbone.route(
+    core.route(
         "GET",
         "/api/documents/41",
         FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
@@ -119,23 +119,23 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         }],
         "next_row_offset": null
     });
-    backbone.route(
+    core.route(
         "GET",
         "/api/sheets?limit=50",
         FakeReply::ok(&sheets_fixture["list"]),
     );
-    backbone.route_prefix(
+    core.route_prefix(
         "GET",
         &format!("/api/sheets/{SHEET_ID}/tabs/dd01fcfa08e254d49cdd3d91819966ed/range?"),
         FakeReply::ok(&first_range),
     );
-    backbone.route_prefix(
+    core.route_prefix(
         "GET",
         &format!("/api/sheets/{SHEET_ID}/tabs/{SECOND_TAB_ID}/range?"),
         FakeReply::ok(&second_range),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Create a second workspace ("Notes") to switch away to later, then return to Workspace 1.
     let bound_ws_id = window
@@ -463,13 +463,13 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         .expect("typed into the chooser prompt");
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
 
 /// Scenario 19:
-/// In `Browser` with two workspaces (one bound to `FakeBackbone` with a live tmux
+/// In `Browser` with two workspaces (one bound to `FakeCore` with a live tmux
 /// agent), open Jump (`Cmd-K` / `Ctrl-K`) to jump to a tab in the other workspace,
 /// then open Jump again to focus/open the agent's pane.
 #[gpui::test]
@@ -478,20 +478,20 @@ fn jump_navigates_across_workspaces_to_tab_and_agent(cx: &mut TestAppContext) {
     let tmux_socket = tmux.socket().expect("tmux socket");
     start_tmux_session(&tmux, "worker", "JUMP_AGENT_READY");
 
-    let backbone = FakeBackbone::start_with_tmux("jump-bb", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("jump-bb", Some(tmux_socket));
+    route_default_core(&core);
     let mut agents: Value =
         serde_json::from_str(SWARMS_INTEGRATION_FIXTURE).expect("swarms-integration fixture");
-    let local_machine = backbone.connection().identity().installation_id.clone();
+    let local_machine = core.connection().identity().installation_id.clone();
     let mut worker = agents["items"][0].clone();
     worker["name"] = json!("worker");
     worker["session"] = json!("worker");
     worker["state"] = json!("idle");
     worker["machine"]["id"] = json!(local_machine);
     agents["items"] = json!([worker]);
-    backbone.route("GET", "/api/agents", FakeReply::ok(agents));
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Wait for bound workspace's roster to include "worker", attach "worker" in Tab 1,
     // add Tab 2 "DeployChecklist", and create a second standalone workspace "Scratch" (selected).
@@ -609,23 +609,23 @@ fn jump_navigates_across_workspaces_to_tab_and_agent(cx: &mut TestAppContext) {
     assert!(terminal_screen_text(window, &vcx, &worker_pane_id).contains("JUMP_AGENT_READY"));
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux);
     drop(dir);
 }
 
 /// Scenario 20:
 /// Open Connections from bound sidebar in `Browser`, choose `Keep as document`
-/// on a kept incoming share (`POST` to `FakeBackbone`), then click `Open document` ->
+/// on a kept incoming share (`POST` to `FakeCore`), then click `Open document` ->
 /// `Browser` splits beside Connections, persists split to `layouts.db`, and opens
 /// that Document in a Workspace `ViewPane`.
 #[gpui::test]
 fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().unwrap();
     let tmux_socket = tmux_dir.path().join("tmux.sock");
-    let backbone = FakeBackbone::start_with_tmux("conn-keep-doc", Some(tmux_socket.clone()));
-    route_default_backbone(&backbone);
-    backbone.enable_peer_stream();
+    let core = FakeCore::start_with_tmux("conn-keep-doc", Some(tmux_socket.clone()));
+    route_default_core(&core);
+    core.enable_peer_stream();
 
     let overview: Value =
         serde_json::from_str(PEER_OVERVIEW_FIXTURE).expect("peer overview fixture");
@@ -669,13 +669,13 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     let rev_path = format!("/api/documents/{kept_doc_id}/revisions?limit=1");
     let doc_path = format!("/api/documents/{kept_rev_id}");
 
-    backbone.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
-    backbone.route(
+    core.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+    core.route(
         "GET",
         "/api/peer-connections/reviews",
         FakeReply::ok(&reviews),
     );
-    backbone.route(
+    core.route(
         "GET",
         &format!("/api/peer-connections/{PEER_GEN_ID}/history"),
         FakeReply::ok(&history),
@@ -686,7 +686,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
         let kept = Arc::clone(&kept);
         let before = shares_before.clone();
         let after = shares_after.clone();
-        backbone.route_fn("GET", &shares_path, move |_| {
+        core.route_fn("GET", &shares_path, move |_| {
             if kept.load(Ordering::Acquire) {
                 FakeReply::ok(&after)
             } else {
@@ -697,9 +697,9 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     {
         let kept = Arc::clone(&kept);
         let reply = keep_reply.clone();
-        backbone.route_fn("POST", &keep_path, move |req| {
+        core.route_fn("POST", &keep_path, move |req| {
             if serde_json::from_slice::<Value>(&req.body).ok() != Some(json!({}))
-                || req.header("x-backbone-request-id").is_none()
+                || req.header("x-agent-interface-request-id").is_none()
             {
                 return FakeReply::raw(400, "unexpected keep-as request");
             }
@@ -707,7 +707,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
             FakeReply::json(201, &reply)
         });
     }
-    backbone.route(
+    core.route(
         "GET",
         &rev_path,
         FakeReply::ok(json!({
@@ -720,14 +720,14 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
             }]
         })),
     );
-    backbone.route("GET", &doc_path, FakeReply::ok(&doc_body));
-    backbone.route_prefix(
+    core.route("GET", &doc_path, FakeReply::ok(&doc_body));
+    core.route_prefix(
         "GET",
         "/api/documents?",
         FakeReply::ok(json!({ "items": [], "has_more": false, "next_before_id": null })),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Open Connections from the bound sidebar.
     window
@@ -775,7 +775,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
 
     // Submit `Keep as document` -> POST .../keep-as flips GET .../shares atomically
     // inside the server handler, and Connections refreshes automatically with no manual re-pick.
-    let keep_cursor = backbone.request_cursor();
+    let keep_cursor = core.request_cursor();
     conn_vp.update_in(&mut vcx, |pane, window, cx| {
         assert!(pane.connections_keep_share_as_document_for_test(
             KEPT_INCOMING_SHARE_ID,
@@ -783,11 +783,11 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
             cx
         ));
     });
-    let keep_req = wait_for_request(&backbone, &mut vcx, keep_cursor, "POST", &keep_path);
+    let keep_req = wait_for_request(&core, &mut vcx, keep_cursor, "POST", &keep_path);
     assert_eq!(keep_req.json(), json!({}));
     assert!(
-        keep_req.header("x-backbone-request-id").is_some(),
-        "Keep as document POST must carry X-Backbone-Request-ID"
+        keep_req.header("x-agent-interface-request-id").is_some(),
+        "Keep as document POST must carry X-Agent-Interface-Request-ID"
     );
     assert!(kept.load(Ordering::Acquire));
 
@@ -801,7 +801,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     });
 
     // Click "Open document" -> Browser splits beside Connections and opens Document 57.
-    let open_cursor = backbone.request_cursor();
+    let open_cursor = core.request_cursor();
     conn_vp.update(&mut vcx, |pane, cx| {
         assert!(pane.connections_open_kept_document_for_test(KEPT_INCOMING_SHARE_ID, cx));
     });
@@ -853,8 +853,8 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
 
     // Verify the new Workspace ViewPane fetches both the revision head AND the
     // full document body (`GET /api/documents/{kept_rev_id}`), and loads/serves it.
-    wait_for_request_prefix(&backbone, &mut vcx, open_cursor, "GET", &rev_path);
-    wait_for_request(&backbone, &mut vcx, open_cursor, "GET", &doc_path);
+    wait_for_request_prefix(&core, &mut vcx, open_cursor, "GET", &rev_path);
+    wait_for_request(&core, &mut vcx, open_cursor, "GET", &doc_path);
     wait_until(&mut vcx, window, |browser, cx| {
         browser.views.get(&doc_pane_id).is_some_and(|(vp, _)| {
             let p = vp.read(cx);
@@ -871,7 +871,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
     assert_eq!(doc_title.as_deref(), Some("Release plan"));
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
@@ -880,9 +880,9 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
 /// never reaches the pane's chooser under it, and Escape closes the view.
 #[gpui::test]
 fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
-    let backbone = FakeBackbone::start("quick-keys");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-keys");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let pane = window
         .read_with(&vcx, |browser, _| {
             browser
@@ -938,9 +938,9 @@ fn quick_view_keeps_typing_from_the_pane_under_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-command");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-command");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });
@@ -986,9 +986,9 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
 #[gpui::test]
 fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestAppContext) {
     use crate::desktop::{quick::Quick, settings_profiles::Origin};
-    let backbone = FakeBackbone::start("quick-settings-focus");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-settings-focus");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1042,9 +1042,9 @@ fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestApp
 #[gpui::test]
 fn close_over_a_quick_view_closes_the_view_not_the_pane(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-close-pane");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-close-pane");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1083,9 +1083,9 @@ fn close_over_a_quick_view_closes_the_view_not_the_pane(cx: &mut TestAppContext)
 #[gpui::test]
 fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-keys-under");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-keys-under");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1153,9 +1153,9 @@ fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_press_beside_a_quick_view_keeps_it_open(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-press-beside");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-press-beside");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1205,9 +1205,9 @@ fn a_press_beside_a_quick_view_keeps_it_open(cx: &mut TestAppContext) {
 #[gpui::test]
 fn close_typed_over_a_quick_view_closes_the_view_alone(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-close-typed");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-close-typed");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1243,9 +1243,9 @@ fn close_typed_over_a_quick_view_closes_the_view_alone(cx: &mut TestAppContext) 
 #[gpui::test]
 fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("quick-panel-keys");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-panel-keys");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });
@@ -1278,9 +1278,9 @@ fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_quick_view_switched_off_closes(cx: &mut TestAppContext) {
     use crate::desktop::{quick::Quick, settings::Settings};
-    let backbone = FakeBackbone::start("quick-switched-off");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-switched-off");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });
@@ -1307,13 +1307,13 @@ fn a_quick_view_switched_off_closes(cx: &mut TestAppContext) {
 
 /// The notes pad opens from the status row with its text taking the keys,
 /// keeps what is typed, closes on Escape, and a note dropped on an agent
-/// goes to it through Agent Backbone and is marked sent.
+/// goes to it through Agent Interface Core and is marked sent.
 #[gpui::test]
 fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &mut TestAppContext) {
     use crate::desktop::{notes, quick::Quick};
-    let backbone = FakeBackbone::start("notes-pad");
-    route_default_backbone(&backbone);
-    backbone.route(
+    let core = FakeCore::start("notes-pad");
+    route_default_core(&core);
+    core.route(
         "POST",
         "/api/messages",
         FakeReply::ok(json!({
@@ -1323,7 +1323,7 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
             "detail": "Delivered to worker"
         })),
     );
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });
@@ -1385,7 +1385,7 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
         })
         .expect("drop the note on worker");
     let since = 0;
-    let posted = wait_for_request(&backbone, &mut vcx, since, "POST", "/api/messages").json();
+    let posted = wait_for_request(&core, &mut vcx, since, "POST", "/api/messages").json();
     assert_eq!(posted["target_session"], "worker");
     assert_eq!(posted["message"], "ask leo");
     wait_until(&mut vcx, window, |_, _| {
@@ -1399,9 +1399,9 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
 #[gpui::test]
 fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    let backbone = FakeBackbone::start("draft-over-notes");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("draft-over-notes");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
@@ -1426,9 +1426,9 @@ fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppCo
 #[gpui::test]
 fn closing_settings_over_notes_gives_the_note_back_the_keys(cx: &mut TestAppContext) {
     use crate::desktop::{notes, quick::Quick, settings_profiles::Origin};
-    let backbone = FakeBackbone::start("settings-over-notes");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("settings-over-notes");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
@@ -1460,9 +1460,9 @@ fn a_link_from_a_quick_view_opens_as_the_first_tab_of_a_workspace_without_tabs(
     cx: &mut TestAppContext,
 ) {
     use crate::desktop::{quick::Quick, views::ViewEvent};
-    let backbone = FakeBackbone::start("quick-link-first-tab");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-link-first-tab");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         !browser.new_panes.is_empty() && browser.quick_connection().is_some()
     });
@@ -1505,9 +1505,9 @@ fn a_link_from_a_quick_view_opens_as_the_first_tab_of_a_workspace_without_tabs(
 #[gpui::test]
 fn no_chat_under_a_quick_view_counts_as_read_but_one_in_it_does(cx: &mut TestAppContext) {
     use crate::desktop::{quick::Quick, views::ReadCover};
-    let backbone = FakeBackbone::start("quick-covers-chat");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-covers-chat");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let behind = std::rc::Rc::new(std::cell::Cell::new(true));
     let covered = |visible: &std::rc::Rc<std::cell::Cell<bool>>,
                    vcx: &mut gpui::VisualTestContext| {
@@ -1555,9 +1555,9 @@ fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profile
 ) {
     use crate::desktop::quick::Quick;
 
-    let backbone = FakeBackbone::start("quick-draft-retain");
-    route_default_backbone(&backbone);
-    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let core = FakeCore::start("quick-draft-retain");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });

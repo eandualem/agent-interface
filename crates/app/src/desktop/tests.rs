@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::library::Update;
-use agent_interface_core::Direction;
+use agent_interface_model::Direction;
 use agent_interface_store::{Document, Error, Store};
 
 /// Write an executable test script at `dir/{name}` without this process holding
@@ -31,7 +31,7 @@ pub(in crate::desktop) fn write_test_script(
     target
 }
 
-/// One API request captured by [`FakeBackbone`] (excluding auto-served
+/// One API request captured by [`FakeCore`] (excluding auto-served
 /// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::desktop) struct RecordedRequest {
@@ -62,7 +62,7 @@ impl RecordedRequest {
     }
 }
 
-/// One canned HTTP response served by [`FakeBackbone`].
+/// One canned HTTP response served by [`FakeCore`].
 #[derive(Clone, Debug)]
 pub(in crate::desktop) struct FakeReply {
     pub status: u16,
@@ -133,14 +133,14 @@ struct ServerState {
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
 }
 
-/// Route-table HTTP-over-Unix-socket fake Agent Backbone server for desktop tests.
+/// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
 ///
 /// Automatically serves `GET /health`, `GET /api/profile`, and default 404
 /// `GET /api/stream*` unless explicitly routed, enqueued, or enabled via
 /// [`Self::enable_peer_stream`]. Default boilerplate replies are excluded from
 /// [`Self::requests`], whereas an enabled held peer stream and unmatched 404
 /// requests are recorded.
-pub(in crate::desktop) struct FakeBackbone {
+pub(in crate::desktop) struct FakeCore {
     socket_path: PathBuf,
     profile_id: String,
     identity: serde_json::Value,
@@ -155,7 +155,7 @@ pub(in crate::desktop) struct FakeBackbone {
     _dir: tempfile::TempDir,
 }
 
-impl FakeBackbone {
+impl FakeCore {
     const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -164,7 +164,7 @@ impl FakeBackbone {
     }
 
     pub fn start_with_tmux(label: &str, tmux_socket: Option<PathBuf>) -> Self {
-        use agent_interface_roster::profiles::{MINIMUM_BACKBONE, Profile};
+        use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
         use std::sync::{
@@ -172,14 +172,14 @@ impl FakeBackbone {
             atomic::{AtomicBool, Ordering},
         };
 
-        let dir = tempfile::tempdir().expect("create fake backbone tempdir");
+        let dir = tempfile::tempdir().expect("create fake core tempdir");
         let (socket_path, listener) =
-            unix_http::bind_private(dir.path(), "api.sock").expect("bind fake backbone socket");
+            unix_http::bind_private(dir.path(), "api.sock").expect("bind fake core socket");
         let profile_id = format!("profile-{label}");
-        let version = MINIMUM_BACKBONE.to_string();
+        let version = MINIMUM_CORE.to_string();
         let identity = json!({
             "protocol_version": 2,
-            "backbone_version": version,
+            "core_version": version,
             "profile_id": profile_id,
             "display_name": label,
             "instance_id": format!("instance-{label}"),
@@ -190,7 +190,7 @@ impl FakeBackbone {
         let entry = json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": identity["backbone_version"],
+            "core_version": identity["core_version"],
             "profile_id": identity["profile_id"],
             "display_name": label,
             "instance_id": identity["instance_id"],
@@ -215,13 +215,13 @@ impl FakeBackbone {
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
             identity_body: identity.to_string(),
-            health_body: json!({"version": MINIMUM_BACKBONE.to_string()}).to_string(),
+            health_body: json!({"version": MINIMUM_CORE.to_string()}).to_string(),
         };
 
         let server = std::thread::Builder::new()
-            .name(format!("fake-backbone-{label}"))
+            .name(format!("fake-core-{label}"))
             .spawn(move || serve_loop(listener, ctx))
-            .expect("spawn fake backbone server");
+            .expect("spawn fake core server");
 
         struct ConnectGuard<'a> {
             socket_path: &'a std::path::Path,
@@ -242,7 +242,7 @@ impl FakeBackbone {
             stop: &stop,
             server: Some(server),
         };
-        let connection = profile.connect().expect("connect to fake backbone");
+        let connection = profile.connect().expect("connect to fake core");
         let server = guard.server.take();
         drop(guard);
         debug_assert!(!stop.load(Ordering::Acquire));
@@ -264,7 +264,7 @@ impl FakeBackbone {
     }
 
     /// Upgrade `POST /api/terminals/open` for `agent` to `101 Switching Protocols`
-    /// (`backbone-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
+    /// (`agent-interface-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
     /// returning a shared buffer of every NDJSON client frame received on the stream.
     pub fn enable_remote_terminal(
         &self,
@@ -275,7 +275,7 @@ impl FakeBackbone {
         initial_output: Vec<u8>,
     ) -> std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
         let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         state.remote_terminals.insert(
             agent.to_owned(),
             RemoteTerminalConfig {
@@ -314,7 +314,7 @@ impl FakeBackbone {
     /// one-shot reply is queued for that key.
     pub fn route(&self, method: &str, path: &str, reply: FakeReply) {
         let key = RouteKey::new(method, path);
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         state.route_fns.remove(&key);
         state.routes.insert(key, reply);
     }
@@ -329,7 +329,7 @@ impl FakeBackbone {
         handler: impl Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static,
     ) {
         let key = RouteKey::new(method, path);
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         state.routes.remove(&key);
         state.route_fns.insert(key, std::sync::Arc::new(handler));
     }
@@ -339,7 +339,7 @@ impl FakeBackbone {
     /// `(method, prefix)` updates its reply in place.
     pub fn route_prefix(&self, method: &str, prefix: &str, reply: FakeReply) {
         let method = method.to_ascii_uppercase();
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         if let Some(slot) = state
             .prefixes
             .iter_mut()
@@ -352,16 +352,16 @@ impl FakeBackbone {
     }
 
     /// Answer `GET /api/stream*` with an HTTP 200 `text/event-stream` hello event
-    /// held open on a stoppable thread until [`FakeBackbone`] drops.
+    /// held open on a stoppable thread until [`FakeCore`] drops.
     pub fn enable_peer_stream(&self) {
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         state.peer_stream = true;
     }
 
     /// One-shot reply consumed in FIFO order before any standing route for the
     /// same `(method, path)` key.
     pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
-        let mut state = self.shared.0.lock().expect("lock fake backbone state");
+        let mut state = self.shared.0.lock().expect("lock fake core state");
         state
             .queues
             .entry(RouteKey::new(method, path))
@@ -374,7 +374,7 @@ impl FakeBackbone {
         self.shared
             .0
             .lock()
-            .expect("lock fake backbone state")
+            .expect("lock fake core state")
             .recorded
             .clone()
     }
@@ -385,7 +385,7 @@ impl FakeBackbone {
         self.shared
             .0
             .lock()
-            .expect("lock fake backbone state")
+            .expect("lock fake core state")
             .recorded
             .len()
     }
@@ -396,7 +396,7 @@ impl FakeBackbone {
         let expected_method = method.to_ascii_uppercase();
         let deadline = std::time::Instant::now() + Self::WAIT_TIMEOUT;
         let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().expect("lock fake backbone state");
+        let mut state = lock.lock().expect("lock fake core state");
         loop {
             if let Some(found) = state.recorded.get(since..).and_then(|slice| {
                 slice
@@ -420,17 +420,17 @@ impl FakeBackbone {
             };
             let (next_state, _) = condvar
                 .wait_timeout(state, remaining)
-                .expect("wait on fake backbone condvar");
+                .expect("wait on fake core condvar");
             state = next_state;
         }
     }
 }
 
-impl Drop for FakeBackbone {
+impl Drop for FakeCore {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         {
-            let mut stopped = self.sse_stop.0.lock().expect("lock fake backbone sse stop");
+            let mut stopped = self.sse_stop.0.lock().expect("lock fake core sse stop");
             *stopped = true;
             self.sse_stop.1.notify_all();
         }
@@ -442,16 +442,12 @@ impl Drop for FakeBackbone {
             &mut *self
                 .upgraded_sockets
                 .lock()
-                .expect("lock fake backbone upgraded sockets"),
+                .expect("lock fake core upgraded sockets"),
         ) {
             let _ = sock.shutdown(std::net::Shutdown::Both);
         }
-        let threads: Vec<_> = std::mem::take(
-            &mut *self
-                .sse_threads
-                .lock()
-                .expect("lock fake backbone sse threads"),
-        );
+        let threads: Vec<_> =
+            std::mem::take(&mut *self.sse_threads.lock().expect("lock fake core sse threads"));
         for handle in threads {
             let _ = handle.join();
         }
@@ -478,7 +474,7 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
         let stream = match unix_http::accept_until(
             &listener,
             Instant::now() + Duration::from_secs(1),
-            "fake backbone request",
+            "fake core request",
         ) {
             Ok(stream) => stream,
             Err(error)
@@ -517,7 +513,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         return;
     };
     let lower_headers = raw_headers.to_ascii_lowercase();
-    let Ok(body) = unix_http::read_body(&mut stream, &lower_headers, FakeBackbone::MAX_BODY_BYTES)
+    let Ok(body) = unix_http::read_body(&mut stream, &lower_headers, FakeCore::MAX_BODY_BYTES)
     else {
         return;
     };
@@ -548,7 +544,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
 
     let (action, defer_record) = {
         let (lock, condvar) = &**shared;
-        let mut state = lock.lock().expect("lock fake backbone state");
+        let mut state = lock.lock().expect("lock fake core state");
         let key = RouteKey::new(&recorded.method, &recorded.path);
         let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
             serde_json::from_slice::<serde_json::Value>(&recorded.body)
@@ -611,7 +607,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             let reply = handler(&recorded);
             if defer_record {
                 let (lock, condvar) = &**shared;
-                let mut state = lock.lock().expect("lock fake backbone state");
+                let mut state = lock.lock().expect("lock fake core state");
                 state.recorded.push(recorded);
                 condvar.notify_all();
             }
@@ -637,7 +633,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             if let Ok(closer) = stream.try_clone() {
                 upgraded_sockets
                     .lock()
-                    .expect("lock fake backbone upgraded sockets")
+                    .expect("lock fake core upgraded sockets")
                     .push(closer);
             }
             let opened = serde_json::json!({
@@ -652,7 +648,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                 "data_b64": STANDARD.encode(&initial_output),
             });
             let payload = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
             );
             let _ = stream.write_all(payload.as_bytes());
             let _ = stream.flush();
@@ -677,7 +673,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             {
                 sse_threads
                     .lock()
-                    .expect("lock fake backbone sse threads")
+                    .expect("lock fake core sse threads")
                     .push(handle);
             }
         }
@@ -690,18 +686,18 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
                     );
                     let _ = stream.flush();
-                    let mut guard = stop_sse.0.lock().expect("lock fake backbone sse stop");
+                    let mut guard = stop_sse.0.lock().expect("lock fake core sse stop");
                     while !*guard {
                         guard = stop_sse
                             .1
                             .wait(guard)
-                            .expect("wait on fake backbone sse stop");
+                            .expect("wait on fake core sse stop");
                     }
                 })
             {
                 sse_threads
                     .lock()
-                    .expect("lock fake backbone sse threads")
+                    .expect("lock fake core sse threads")
                     .push(handle);
             }
         }
@@ -995,7 +991,7 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
 }
 
 /// Enable cross-thread wakes from real OS threads (e.g. background saves,
-/// `input_queue`, or FakeBackbone-backed workers).
+/// `input_queue`, or FakeCore-backed workers).
 ///
 /// Calling `allow_parking()` sets `gpui-pre-scheduler`'s `parking_allowed_once`
 /// flag, which disables cross-thread `assert_correct_thread`, while immediately
@@ -1007,10 +1003,10 @@ pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
 }
 
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
-/// [`Store`] tempdir and optional [`FakeBackbone`] + [`LiveAgents`].
+/// [`Store`] tempdir and optional [`FakeCore`] + [`LiveAgents`].
 pub(super) struct BrowserHarness {
     pub dir: tempfile::TempDir,
-    pub server: Option<FakeBackbone>,
+    pub server: Option<FakeCore>,
     pub agents: Option<super::agent_status::LiveAgents>,
     pub window: gpui::WindowHandle<Browser>,
 }
@@ -1030,7 +1026,7 @@ impl BrowserHarness {
         drop(Store::open_or_create(dir.path()).unwrap());
 
         let server = bound_label.map(|label| {
-            let server = FakeBackbone::start(label);
+            let server = FakeCore::start(label);
             server.route(
                 "GET",
                 "/api/agents",

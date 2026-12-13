@@ -285,7 +285,7 @@ pub fn thread_pill(event: Div) -> Div {
         )
 }
 
-/// Above the message box when Backbone stopped answering: what the thread
+/// Above the message box when Core stopped answering: what the thread
 /// still shows, and a way to ask again.
 pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());

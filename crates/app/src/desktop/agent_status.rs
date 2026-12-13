@@ -18,7 +18,7 @@ use agent_interface_roster::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BorrowAppContext, Global, Task};
 
-/// How an agent is doing, as Agent Backbone reports it.
+/// How an agent is doing, as Agent Interface Core reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentState {
     NeedsYou,
@@ -79,7 +79,7 @@ impl AgentState {
 pub(super) struct Status {
     pub state: AgentState,
     pub online: bool,
-    /// True when Backbone marked a non-offline state as `state_source: "stale"`.
+    /// True when Core marked a non-offline state as `state_source: "stale"`.
     pub stale: bool,
     /// Sanitized evidence explaining why the state is stale (e.g. report age).
     pub stale_reason: Option<String>,
@@ -366,15 +366,15 @@ fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
 /// as unavailable.
 pub(super) const TOLERANCE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// What the person reads while Backbone does not answer, with how old the
+/// What the person reads while Core does not answer, with how old the
 /// last good read is, when there was one.
 pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
     match read {
         Some(read) => format!(
-            "Agent Backbone is not answering · last read {} ago",
+            "Agent Interface Core is not answering · last read {} ago",
             super::views::ago_now(read.elapsed().as_secs_f64())
         ),
-        None => "Agent Backbone is not answering".into(),
+        None => "Agent Interface Core is not answering".into(),
     }
 }
 
@@ -700,7 +700,7 @@ impl LiveAgents {
         self.0.current.borrow().snapshot.is_some()
     }
 
-    /// Whether the roster is reported unavailable because Backbone did not
+    /// Whether the roster is reported unavailable because Core did not
     /// answer, rather than because it refused the read.
     pub fn not_answering(&self) -> bool {
         let current = self.0.current.borrow();
@@ -797,7 +797,7 @@ impl LiveAgents {
     }
 
     fn replace_at(&self, mut snapshot: Snapshot, now: chrono::DateTime<chrono::Utc>) -> bool {
-        // For online agents Backbone supplies the read time, not the time of
+        // For online agents Core supplies the read time, not the time of
         // a state transition. Only offline timestamps have presentation meaning.
         // Normalizing here also preserves retained painting on unchanged polls.
         for (name, details) in &mut snapshot.details {
@@ -1327,7 +1327,7 @@ impl LiveAgents {
         runs || roster || reworded
     }
 
-    /// What the agents row says while Backbone is not answering.
+    /// What the agents row says while Core is not answering.
     fn not_answering_text(&self) -> Option<String> {
         self.not_answering()
             .then(|| not_answering(self.observed_at()))

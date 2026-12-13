@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-use agent_interface_core::{Attachment, Layout, Leaf, NameEdit, RenameOutcome, View};
+use agent_interface_model::{Attachment, Layout, Leaf, NameEdit, RenameOutcome, View};
 use agent_interface_store::Document;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Window, prelude::*};
@@ -673,7 +673,7 @@ impl Browser {
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
-        // Without Agent Backbone the name is typed in place, as it always was.
+        // Without Agent Interface Core the name is typed in place, as it always was.
         if matches!(self.profile_client, Some(Err(_))) {
             self.edit_name(None, false, window, cx);
         } else {
@@ -995,7 +995,7 @@ impl Browser {
     }
 
     /// The tmux server holding the sessions of a workspace's swarms.
-    pub(super) fn swarm_source(&self, space: &agent_interface_core::Workspace) -> Option<String> {
+    pub(super) fn swarm_source(&self, space: &agent_interface_model::Workspace) -> Option<String> {
         match self.workspace_profiles.route(space) {
             workspace_profiles::Route::Bound(connection) => {
                 connection.tmux_socket().to_str().map(str::to_owned)
@@ -1159,14 +1159,14 @@ impl Browser {
                 if let Some(view) = leaf
                     .view
                     .as_ref()
-                    .filter(|view| view.kind == agent_interface_core::ViewKind::Reports)
+                    .filter(|view| view.kind == agent_interface_model::ViewKind::Reports)
                 {
                     saved.insert(leaf.id.clone(), view.feed);
                 }
             });
         }
         let views = &self.views;
-        let feeds: HashMap<String, Option<agent_interface_core::Feed>> = self
+        let feeds: HashMap<String, Option<agent_interface_model::Feed>> = self
             .unsaved_feeds
             .iter()
             .filter_map(|id| {
@@ -1482,7 +1482,11 @@ mod tests {
         let mut store = Store::open_existing_writable(standalone_dir.path()).unwrap();
         let mut peer_base = store.load().unwrap();
         let mut peer_model = peer_base.model().clone();
-        peer_model.split(agent_interface_core::Direction::Right, "/work".into(), true);
+        peer_model.split(
+            agent_interface_model::Direction::Right,
+            "/work".into(),
+            true,
+        );
         assert!(!store.save(&mut peer_base, &peer_model).unwrap().conflict);
         standalone.reset_focus = false;
         standalone.apply(Update {
@@ -1611,7 +1615,7 @@ mod tests {
     }
 
     mod gpui_tests {
-        use agent_interface_core::Direction;
+        use agent_interface_model::Direction;
         use agent_interface_roster::{AgentDetails, Snapshot, Swarm};
         use gpui::{TestAppContext, point, px};
 
@@ -1683,7 +1687,7 @@ mod tests {
                 serde_json::json!({ "resume": true, "wait": false })
             );
             assert_eq!(
-                req.header("x-backbone-profile-id"),
+                req.header("x-agent-interface-profile-id"),
                 Some(server.profile_id())
             );
 

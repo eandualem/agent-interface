@@ -18,7 +18,7 @@ use gpui::{
     ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
+const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
 
 enum List {
     Loading,
@@ -357,10 +357,10 @@ fn failure(error: AddError) -> String {
         AddError::NeedsPro(feature) => feature.needs_pro().into(),
         error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(404)) => {
-            "This Agent Backbone version can\u{2019}t add machines.".into()
+            "This Agent Interface Core version can\u{2019}t add machines.".into()
         }
         AddError::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone refused it (status {status}).")
+            format!("Agent Interface Core refused it (status {status}).")
         }
         AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => {
             super::secrets::CHANGED.into()
@@ -563,7 +563,7 @@ impl Render for Section {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::tests::{FakeBackbone, FakeReply, write_test_script};
+    use crate::desktop::tests::{FakeCore, FakeReply, write_test_script};
     use serde_json::json;
 
     #[gpui::test]
@@ -581,11 +581,11 @@ mod tests {
              \x20 *) exit 1 ;;\nesac\n"
         );
         let client = crate::profiles::Client::for_test(
-            write_test_script(dir.path(), "backbone", &script),
+            write_test_script(dir.path(), "core", &script),
             dir.path().to_path_buf(),
             vec![("PATH".into(), "/usr/bin:/bin".into())],
         );
-        let server = FakeBackbone::start("machines-pro");
+        let server = FakeCore::start("machines-pro");
         server.route(
             "GET",
             "/api/profile/machines",

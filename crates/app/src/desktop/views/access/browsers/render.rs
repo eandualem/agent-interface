@@ -285,7 +285,7 @@ impl Pane {
                             })
                             .child(format!("{since}{tabs}")),
                     );
-                // Backbone serves its DevTools endpoint while its Chrome
+                // Core serves its DevTools endpoint while its Chrome
                 // runs, which can be reached only on its own machine.
                 let endpoint = detail
                     .and_then(|d| d.devtools.clone())
@@ -481,7 +481,7 @@ impl Pane {
         let mut lines = div().flex().flex_col();
         for given in &detail.grants {
             let key = format!("access-browser-grant-{}", given.agent);
-            // Backbone names no giver for the owner, nor for an agent since
+            // Core names no giver for the owner, nor for an agent since
             // forgotten, which keeps its ID.
             let by = match (&given.given_by, &given.given_by_id) {
                 (Some(agent), _) => format!("given by {agent}"),
@@ -1726,7 +1726,7 @@ fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
         .child(label)
 }
 
-/// A note Backbone gives for a sign-in.
+/// A note Core gives for a sign-in.
 fn note_line(note: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
@@ -1743,7 +1743,7 @@ fn note_line(note: String) -> Div {
     .child(div().flex_1().min_w_0().child(note))
 }
 
-/// A note Backbone gives for a sign-in, in the new browser sheet.
+/// A note Core gives for a sign-in, in the new browser sheet.
 fn warning_note(note: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(

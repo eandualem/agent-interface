@@ -1,4 +1,4 @@
-//! Agent Backbone's named browsers: Chrome profiles of their own, one machine
+//! Agent Interface Core's named browsers: Chrome profiles of their own, one machine
 //! each, that the owner signs in to once and gives to agents.
 //!
 //! The browsers are read with `GET /api/browsers` and `GET /api/browsers/{id}`
@@ -13,7 +13,7 @@
 //! change is pushed on the stream as `browser.changed`, which the Access pane
 //! follows together with `agent.access`.
 //!
-//! Backbone judges every change and replies with the browser as it is now, or
+//! Core judges every change and replies with the browser as it is now, or
 //! a refusal whose message is written for the person.
 use super::{
     Connection, Error,
@@ -207,7 +207,7 @@ pub struct Policies {
     pub stop_before_last_button: bool,
 }
 
-/// A browser's policies as Backbone holds them now, after a change drawn up
+/// A browser's policies as Core holds them now, after a change drawn up
 /// from an older revision of them was refused.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CurrentPolicies {
@@ -280,7 +280,7 @@ pub struct SessionPage {
 /// A new browser, as `POST /api/browsers` takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Create {
-    /// Its name; Backbone makes its ID from it.
+    /// Its name; Core makes its ID from it.
     pub name: String,
     /// The address it opens at: a host or an https URL.
     pub opens_at: String,
@@ -424,7 +424,7 @@ impl Connection {
     }
 
     /// Set what the browser `id`'s holder may do there, as a change to the
-    /// policies at `revision`: Backbone refuses it once they have changed
+    /// policies at `revision`: Core refuses it once they have changed
     /// since. Runs on an I/O worker.
     pub fn set_browser_policies(
         &self,
@@ -512,7 +512,7 @@ fn json(body: &impl Serialize) -> Result<serde_json::Value, Error> {
     serde_json::to_value(body).map_err(|_| Error::Invalid)
 }
 
-/// A browser's detail from a reply, or Backbone's refusal.
+/// A browser's detail from a reply, or Core's refusal.
 fn detail(response: &local::Response) -> Result<Detail, Failure> {
     super::access::refusal(response)?;
     Ok(read(&response.body).ok_or(Error::Invalid)?)

@@ -8,10 +8,9 @@ use crate::views::DocumentMetadata;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// What a keep says when Agent Backbone had no room for another Document or
+/// What a keep says when Agent Interface Core had no room for another Document or
 /// Sheet and gave no reason of its own.
-pub(crate) const NO_ROOM: &str =
-    "Agent Backbone has no room for another document or sheet. Make room, then keep it again.";
+pub(crate) const NO_ROOM: &str = "Agent Interface Core has no room for another document or sheet. Make room, then keep it again.";
 
 /// What a keep as a Sheet says when the agent named is not registered here.
 pub(crate) const NO_AGENT: &str = "That agent is not registered on this profile any more.";

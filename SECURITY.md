@@ -1,7 +1,7 @@
 # Security
 
 Agent Interface is a desktop client for your tmux sessions and
-Agent Backbone. It runs under
+Agent Interface Core. It runs under
 your account. This page describes its responsibilities, reporting process,
 and known limits.
 
@@ -20,7 +20,7 @@ access. Use a supported setup and remove private data from examples. If you
 cannot safely reproduce a suspected defect, report the evidence and uncertainty;
 a complete exploit is not required.
 
-Agent actions that Agent Backbone or their CLI harness already permits are not
+Agent actions that Agent Interface Core or their CLI harness already permits are not
 by themselves an Interface defect. Reports of defects in Interface's own
 handling or capabilities are still welcome, including when an agent or terminal
 output triggers them. Reports are handled in their private advisory thread.
@@ -32,10 +32,10 @@ unless you request otherwise. Only the latest release receives security fixes.
 **Your agents are your tools.** How an agent is confined depends on its
 execution mode:
 
-- **Sandboxed:** Agent Backbone enforces OS-level confinement to the agent's
+- **Sandboxed:** Agent Interface Core enforces OS-level confinement to the agent's
   workspace and grants, and handles credential custody (see
   `assets/docs/security.md` and `contributing/security.md` in the Agent
-  Backbone repository). No agent—regardless of role or access level—has
+  Interface Core repository). No agent—regardless of role or access level—has
   authority outside the profile's Dedicated Workspace Root; widening it or
   granting read access to any external host folder (including owner-approved
   **External, read-only** folders and `agents.toolchains`) is strictly
@@ -56,31 +56,31 @@ can access your files and tmux sessions directly.
 faithfully, route keyboard and paste input to the focused pane and pointer
 input to the pane under the pointer (which keeps any mouse drag or pixel scroll
 gesture it began), keep terminal data separate from control messages, and apply
-the intended identity and access checks to its Agent Backbone and document
+the intended identity and access checks to its Agent Interface Core and document
 capabilities. It opens no network listener and runs no daemon of its own.
 
 | Capability | Current behavior |
 | --- | --- |
 | Terminal output | Printed bytes are parsed as terminal data. Output does not automatically open links, run commands in the app, or access the clipboard. An allocated operating system command (OSC) sequence is discarded at 1 MiB, matching tmux's default input limit, so an unfinished sequence cannot keep growing the parser's memory. This is terminal robustness, not an agent execution policy. |
-| Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. For sandboxed and remote agents, explicit file drops and file or image pastes send copies of up to 32 MiB each through the owner’s profile socket. Only paths confirmed by Agent Backbone are pasted. Dropping a note with images on an agent row or terminal uses local paths only for a verified local unsandboxed agent or an ordinary shell. Other destinations refuse the note. Watch-only panes send no files. These safeguards help prevent unintended input. |
+| Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. For sandboxed and remote agents, explicit file drops and file or image pastes send copies of up to 32 MiB each through the owner’s profile socket. Only paths confirmed by Agent Interface Core are pasted. Dropping a note with images on an agent row or terminal uses local paths only for a verified local unsandboxed agent or an ordinary shell. Other destinations refuse the note. Watch-only panes send no files. These safeguards help prevent unintended input. |
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
-| Agent Backbone | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
+| Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
 | Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
 
 ## Threat model
 
-- **Agent confinement belongs to Agent Backbone (sandboxed), while unsandboxed
+- **Agent confinement belongs to Agent Interface Core (sandboxed), while unsandboxed
   agents rely on native CLI permission prompts:** Agent Interface is a native
-  desktop client for your tmux sessions and Agent Backbone—it runs no daemon of
+  desktop client for your tmux sessions and Agent Interface Core—it runs no daemon of
   its own and opens no network listener. When an agent runs **Sandboxed**,
-  Agent Backbone enforces OS confinement and credential custody, while
-  Interface renders the `GrantStatus` badge Agent Backbone returns (`Active in
+  Agent Interface Core enforces OS confinement and credential custody, while
+  Interface renders the `GrantStatus` badge Agent Interface Core returns (`Active in
   launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`, or
   `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
-  local actions under your OS account; Interface renders Agent Backbone's
+  local actions under your OS account; Interface renders Agent Interface Core's
   reported grant statuses—normally `Recorded only (unsandboxed)` for
   unsandboxed folder, secret-file and Docker grants (with `Revocation pending`
   and `Path missing` taking precedence when applicable), while repository and
@@ -88,7 +88,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
   grants can report `Active in launch` or `Configured (next launch)`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
-    single authoritative access record from Agent Backbone (separating what
+    single authoritative access record from Agent Interface Core (separating what
     the agent itself may reach from what it may do for others, **Manages**) and
     sends atomic per-capability and per-grant mutations rather than overwriting
     whole records (handling stale-revision refusals by showing what changed and
@@ -106,13 +106,13 @@ capabilities. It opens no network listener and runs no daemon of its own.
     control, row or section read-only while leaving the rest of a complete
     schema-1 record writable.
   - *Machine identity, mode switches and Skip prompts:* Interface displays the
-    machine names or IDs Agent Backbone reports, runs a preflight check before mode
+    machine names or IDs Agent Interface Core reports, runs a preflight check before mode
     switches (showing incompatibility reasons, upfront native-session reset and
     **Skip prompts** clear notices, and warnings before confirmation), and
     enforces the unsandboxed-only **Skip prompts** placement and upfront
-    warning described above while Agent Backbone enforces owner-only authority.
+    warning described above while Agent Interface Core enforces owner-only authority.
   - *Machine join requests:* **Waiting on You** shows one-click **Approve** and
-    **Deny** controls for profile join requests authorized by Agent Backbone
+    **Deny** controls for profile join requests authorized by Agent Interface Core
     (displaying the asking machine's name, expiry time and `SHA256:`
     fingerprint to verify against the joining machine).
   - *Terminal input routing:* Keyboard and paste input go to the focused
@@ -129,7 +129,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 - **Intended by design, real security defects, and non-goals:** Security
   reviews of Agent Interface follow the same boundaries as
   `assets/docs/security.md` and `contributing/security.md` in the Agent
-  Backbone repository:
+  Interface Core repository:
   - *Intended by design:* Running an agent **Unsandboxed** (by you, or by a
     manager you gave **Unsandbox agents**), allowing a manager you gave
     **Unsandboxed prompts** to answer an unsandboxed agent's prompts, setting
@@ -138,7 +138,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     owner-approved **External, read-only** folders outside the Dedicated
     Workspace Root (or `agents.toolchains`) are explicitly authorized
     behaviors, not Interface defects. See Agent
-    Backbone's security documentation for the defaults it owns (such as
+    Core's security documentation for the defaults it owns (such as
     role defaults, delegation separated from personal access, and network
     reach).
   - *Real security defects in Interface:* Failing open on unknown, missing or
@@ -147,13 +147,13 @@ capabilities. It opens no network listener and runs no daemon of its own.
     (such as presenting a missing path as active, hiding `Revocation pending`,
     or presenting `Recorded only (unsandboxed)` grants as OS-enforced); or
     unintended terminal input routing or bypassing watch-only restrictions. See
-    Agent Backbone's security documentation for enforcement defects on its
+    Agent Interface Core's security documentation for enforcement defects on its
     side (sandbox escape, silent fallback, self-modification, workspace-root
     escape or credential-custody leaks).
   - *Non-goals:* Interface is not a general-purpose secret vault or universal
     output/log redactor, and makes no OS-isolation promises for unsandboxed
     agents or other programs running under your OS account. See Agent
-    Backbone's security documentation for its non-goals.
+    Core's security documentation for its non-goals.
 
 ## Optional diagnostics and functional data
 
@@ -176,7 +176,7 @@ does not promise universal secret scrubbing. See the
 
 Off controls optional diagnostics, not the data needed to perform the work:
 saved layouts and settings, setup requests and resumable progress, terminal
-history held by tmux, and data retained by Agent Backbone or your agent harness remain
+history held by tmux, and data retained by Agent Interface Core or your agent harness remain
 subject to their own lifecycle. User-visible operation errors also remain
 available when diagnostics are off.
 
@@ -241,7 +241,7 @@ Security reviews so far:
 - **October 2026, trust boundary review**
   ([#88](https://github.com/eandualem/agent-interface/issues/88)): a source
   review of tmux command construction, terminal output, clipboard and links,
-  saved layouts and file paths, Agent Backbone data, and installation. It found no
+  saved layouts and file paths, Agent Interface Core data, and installation. It found no
   problem in command construction, quoting, storage, credentials or the
   installer. It confirmed that an unfinished OSC sequence the terminal stores
   could hold unbounded memory, now fixed with the 1 MiB limit. It also confirmed

@@ -1,4 +1,4 @@
-//! Backbone view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
+//! Core view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
@@ -7,7 +7,7 @@ use super::{icon, keycap, text};
 
 // ---------------------------------------------------------------- views
 //
-// The pieces Backbone views are built from. Each view composes these, so a
+// The pieces Core views are built from. Each view composes these, so a
 // view never styles its own headings, controls, bars or footers.
 
 /// A view's 28 px header: its icon in the accent and its title. Callers add

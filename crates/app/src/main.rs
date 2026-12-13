@@ -8,17 +8,17 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: agent-interface [--data-dir PATH]\n       agent-interface [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface backbone-install COMMAND ...\n\nOpen saved workspaces. The installer runs backbone-install to install\nAgent Backbone.\n";
+const USAGE: &str = "Usage: agent-interface-desktop [--data-dir PATH]\n       agent-interface-desktop [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface-desktop core-install COMMAND ...\n\nOpen saved workspaces. The installer runs core-install to install\nAgent Interface Core.\n";
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1).peekable();
     if arguments
-        .next_if(|argument| argument == "backbone-install")
+        .next_if(|argument| argument == "core-install")
         .is_some()
     {
         return agent_interface_install::main(
             arguments,
-            &agent_interface_roster::profiles::MINIMUM_BACKBONE,
+            &agent_interface_roster::profiles::MINIMUM_CORE,
         );
     }
     match options(arguments) {
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
             }
         }
         Ok(Options::Help) => print!("{USAGE}"),
-        Ok(Options::Version) => println!("agent-interface {}", env!("CARGO_PKG_VERSION")),
+        Ok(Options::Version) => println!("agent-interface-desktop {}", env!("CARGO_PKG_VERSION")),
         Err(error) => {
             eprintln!("agent-interface: {}\n{USAGE}", error.escape_debug());
             return ExitCode::FAILURE;
@@ -50,16 +50,17 @@ fn main() -> ExitCode {
 }
 
 /// A window opened from an agent's shell would otherwise act as that agent:
-/// the `backbone` program, Git and GitHub would see its restricted identity
+/// the `agent-interface` CLI, Git and GitHub would see its restricted identity
 /// and the agent's tmux server instead of the person's. Such a launch starts
-/// again without the agent's session. `BACKBONE_DIR` and `TMUX_TMPDIR` stay,
-/// so a private test instance keeps its own Backbone and tmux server. A
-/// launch from the person's own shell keeps its environment.
+/// again without the agent's session. `AGENT_INTERFACE_CORE_DIR` and
+/// `TMUX_TMPDIR` stay, so a private test instance keeps its own Core and tmux
+/// server, and desktop-owned `AGENT_INTERFACE_*` variables stay too. A launch
+/// from the person's own shell keeps its environment.
 fn person_environment(
     environment: impl Iterator<Item = (OsString, OsString)>,
 ) -> Option<Vec<(OsString, OsString)>> {
     let environment: Vec<_> = environment.collect();
-    let from_agent = environment.iter().any(|(name, _)| backbone_session(name));
+    let from_agent = environment.iter().any(|(name, _)| core_session(name));
     from_agent.then(|| {
         environment
             .into_iter()
@@ -68,18 +69,18 @@ fn person_environment(
     })
 }
 
-/// What only an agent's session carries. A person may set other Backbone
-/// variables, such as `BACKBONE_DATA_DIR`, in their own shell. Each is also
-/// dropped, so the second start never finds a session to drop.
-fn backbone_session(name: &OsStr) -> bool {
+/// What only an agent's session carries. A person may set other Core
+/// variables, such as `AGENT_INTERFACE_CORE_DATA_DIR`, in their own shell.
+/// Each is also dropped, so the second start never finds a session to drop.
+fn core_session(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
         matches!(
             name,
-            "BACKBONE_AGENT"
-                | "BACKBONE_SOCKET"
-                | "BACKBONE_STATE_DIR"
-                | "BACKBONE_REGISTRATION_ID"
-                | "BACKBONE_LAUNCH_ID"
+            "AGENT_INTERFACE_CORE_AGENT"
+                | "AGENT_INTERFACE_CORE_SOCKET"
+                | "AGENT_INTERFACE_CORE_STATE_DIR"
+                | "AGENT_INTERFACE_CORE_REGISTRATION_ID"
+                | "AGENT_INTERFACE_CORE_LAUNCH_ID"
         )
     })
 }
@@ -88,7 +89,7 @@ fn agent_session(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
-    (name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+    (name.starts_with("AGENT_INTERFACE_CORE_") && name != "AGENT_INTERFACE_CORE_DIR")
         || name.starts_with("GIT_CONFIG")
         || name.starts_with("AGENT_BROWSER_")
         || matches!(
@@ -175,15 +176,24 @@ mod tests {
                 .map(|name| (OsString::from(name), OsString::from("value")))
                 .collect::<Vec<_>>()
         };
-        let kept = ["BACKBONE_DIR", "TMUX_TMPDIR", "HOME", "PATH", "GIT_EDITOR"];
+        let kept = [
+            "AGENT_INTERFACE_CORE_DIR",
+            "AGENT_INTERFACE_DATA_DIR",
+            "AGENT_INTERFACE_PROBE",
+            "AGENT_INTERFACE_OBSERVE",
+            "TMUX_TMPDIR",
+            "HOME",
+            "PATH",
+            "GIT_EDITOR",
+        ];
         let dropped = [
-            "BACKBONE_AGENT",
-            "BACKBONE_SOCKET",
-            "BACKBONE_REGISTRATION_ID",
-            "BACKBONE_STATE_DIR",
-            "BACKBONE_LAUNCH_ID",
-            "BACKBONE_PROFILE_ID",
-            "BACKBONE_DATA_DIR",
+            "AGENT_INTERFACE_CORE_AGENT",
+            "AGENT_INTERFACE_CORE_SOCKET",
+            "AGENT_INTERFACE_CORE_REGISTRATION_ID",
+            "AGENT_INTERFACE_CORE_STATE_DIR",
+            "AGENT_INTERFACE_CORE_LAUNCH_ID",
+            "AGENT_INTERFACE_CORE_PROFILE_ID",
+            "AGENT_INTERFACE_CORE_DATA_DIR",
             "TMUX",
             "TMUX_PANE",
             "GH_TOKEN",
@@ -209,11 +219,11 @@ mod tests {
         assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
         // Any one of the agent's session markers is enough.
         for marker in [
-            "BACKBONE_AGENT",
-            "BACKBONE_SOCKET",
-            "BACKBONE_STATE_DIR",
-            "BACKBONE_REGISTRATION_ID",
-            "BACKBONE_LAUNCH_ID",
+            "AGENT_INTERFACE_CORE_AGENT",
+            "AGENT_INTERFACE_CORE_SOCKET",
+            "AGENT_INTERFACE_CORE_STATE_DIR",
+            "AGENT_INTERFACE_CORE_REGISTRATION_ID",
+            "AGENT_INTERFACE_CORE_LAUNCH_ID",
         ] {
             let only = variables(&[marker, "HOME"]);
             assert_eq!(
@@ -223,11 +233,12 @@ mod tests {
             );
         }
         // The person's own shell, even inside tmux with a GitHub token and
-        // their own Backbone settings.
+        // their own Core settings.
         let person = variables(&[
-            "BACKBONE_DIR",
-            "BACKBONE_DATA_DIR",
-            "BACKBONE_PROFILE_ID",
+            "AGENT_INTERFACE_CORE_DIR",
+            "AGENT_INTERFACE_CORE_DATA_DIR",
+            "AGENT_INTERFACE_CORE_PROFILE_ID",
+            "AGENT_INTERFACE_DATA_DIR",
             "TMUX",
             "GH_TOKEN",
             "HOME",

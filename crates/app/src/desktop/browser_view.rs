@@ -43,8 +43,8 @@ pub(super) struct BrowserView {
     pub agent: String,
     /// The agent's session, or none once it has ended.
     session: Option<Session>,
-    /// The name of the browser Agent Backbone runs that this view watches,
-    /// through the DevTools endpoint Backbone gives the owner; none for an
+    /// The name of the browser Agent Interface Core runs that this view watches,
+    /// through the DevTools endpoint Core gives the owner; none for an
     /// agent's session.
     watched: Option<String>,
     stream: Option<Stream>,
@@ -160,9 +160,9 @@ impl BrowserView {
         view
     }
 
-    /// A view, under `key`, of the browser `name` Agent Backbone runs,
+    /// A view, under `key`, of the browser `name` Agent Interface Core runs,
     /// through the DevTools `endpoint` it gives the owner: its page `target`
-    /// when one is named, else its first page. Backbone sizes and shows its
+    /// when one is named, else its first page. Core sizes and shows its
     /// window, so this view does neither.
     pub fn watching(
         key: String,
@@ -727,7 +727,7 @@ impl Render for BrowserView {
             .when_some(site, |names, site| names.child("·").child(named(site)));
         let header = ui::view_header("globe", "Browser")
             .child(names)
-            // Backbone's own browser is shown to the person from the Access quick view.
+            // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
             .when_some(self.clean.as_ref(), |header, clean| {
                 header.children(clean_header(clean, &self.agent, cx))
@@ -1600,12 +1600,12 @@ fn host(address: &str) -> Option<&str> {
 /// How often discovery looks for sessions.
 const DISCOVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A browser Agent Backbone runs, as a Browser pane watches it.
+/// A browser Agent Interface Core runs, as a Browser pane watches it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Watched {
     /// Its name for people.
     pub name: String,
-    /// The DevTools endpoint Backbone gives the owner.
+    /// The DevTools endpoint Core gives the owner.
     pub endpoint: String,
     /// The agent-browser session its holder drives it with, whose tab the
     /// view shows.
@@ -1676,7 +1676,7 @@ fn clean_key(profile: &str, agent: &str) -> String {
 }
 
 /// Whether `leaf` is an empty pane, the only kind a Browser view takes.
-fn holds_nothing(leaf: &agent_interface_core::Leaf) -> bool {
+fn holds_nothing(leaf: &agent_interface_model::Leaf) -> bool {
     leaf.empty && leaf.attachment.is_none() && leaf.view.is_none()
 }
 
@@ -1788,7 +1788,7 @@ impl super::Browser {
     /// hidden view closes its stream.
     pub(super) fn sync_browser_views(
         &mut self,
-        drawn: &[agent_interface_core::Leaf],
+        drawn: &[agent_interface_model::Leaf],
         expanded: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1899,7 +1899,7 @@ impl super::Browser {
         }
     }
 
-    /// Show a browser Agent Backbone runs, through the DevTools endpoint it
+    /// Show a browser Agent Interface Core runs, through the DevTools endpoint it
     /// gives the owner, as an agent's browser is shown. A view of it at an
     /// earlier endpoint is made anew.
     /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
@@ -2204,7 +2204,7 @@ impl super::Browser {
                     }
                     Err(error) => {
                         tracing::warn!(event = "clean_browser_close_failed", ?error);
-                        let why = "Agent Backbone could not be reached.".to_owned();
+                        let why = "Agent Interface Core could not be reached.".to_owned();
                         browser.clean_views_closing(&key, Some(why), cx);
                     }
                 }
@@ -2298,7 +2298,7 @@ impl super::Browser {
                 })
                 .map(|leaf| (tab.id.clone(), leaf.id.clone()))
         });
-        let free = |leaf: &&agent_interface_core::Leaf| {
+        let free = |leaf: &&agent_interface_model::Leaf| {
             holds_nothing(leaf) && !panes.contains_key(&leaf.id)
         };
         let empty = model.tab().and_then(|tab| {

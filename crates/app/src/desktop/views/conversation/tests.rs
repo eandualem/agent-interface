@@ -313,8 +313,8 @@ mod view_tests {
     use super::*;
     use crate::desktop::views::{
         Data, Section, ViewEvent,
-        test_backbone::{
-            BoundViewHarness, FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+        test_core::{
+            BoundViewHarness, FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window,
             drive_until_request, open_window, wait_until,
         },
     };
@@ -377,20 +377,16 @@ mod view_tests {
     }
 
     struct ConvHarness {
-        backbone: FakeBackbone,
+        core: FakeCore,
         window: WindowHandle<Conversation>,
         visual: VisualTestContext,
     }
 
     impl ConvHarness {
-        fn open(
-            label: &str,
-            setup: impl FnOnce(&FakeBackbone),
-            cx: &mut gpui::TestAppContext,
-        ) -> Self {
-            let backbone = FakeBackbone::start(label);
-            setup(&backbone);
-            let connection = backbone.connection();
+        fn open(label: &str, setup: impl FnOnce(&FakeCore), cx: &mut gpui::TestAppContext) -> Self {
+            let core = FakeCore::start(label);
+            setup(&core);
+            let connection = core.connection();
             let visible = Rc::new(Cell::new(true));
             let (window, mut visual) = open_window(cx, move |window, cx| {
                 let mut conv = Conversation::about_reference(
@@ -411,7 +407,7 @@ mod view_tests {
             });
             draw_window(&mut visual);
             Self {
-                backbone,
+                core,
                 window,
                 visual,
             }
@@ -424,7 +420,7 @@ mod view_tests {
             });
             close_window(&mut self.visual, self.window);
             self.visual.run_until_parked();
-            drop(self.backbone);
+            drop(self.core);
         }
     }
 
@@ -458,9 +454,9 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-read-through",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
-                backbone.route(
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
                     "POST",
                     &read_path,
                     FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
@@ -470,7 +466,7 @@ mod view_tests {
         );
         // Drawing the open thread defers mark_read(11) -> POST .../read.
         let req = drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             0,
             "POST",
@@ -496,8 +492,8 @@ mod view_tests {
         let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
         let mut harness = ConvHarness::open(
             "conv-close-give-back",
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     &path,
                     FakeReply::ok(conversation_page(vec![], None, None)),
@@ -532,8 +528,8 @@ mod view_tests {
         let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
         let mut harness = ConvHarness::open(
             "conv-close-focus",
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     &path,
                     FakeReply::ok(conversation_page(vec![], None, None)),
@@ -569,14 +565,14 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-send-accept",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
-                backbone.route(
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
                     "POST",
                     &read_path,
                     FakeReply::ok(json!({ "read_through": 10, "unread": 0, "total": 1 })),
                 );
-                backbone.route(
+                core.route(
                     "POST",
                     &msg_path,
                     FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
@@ -585,7 +581,7 @@ mod view_tests {
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
@@ -593,14 +589,14 @@ mod view_tests {
             })
             .unwrap();
         let req = drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since,
             "POST",
             &expected_msg_path,
             TEST_TIMEOUT,
         );
-        assert!(req.header("x-backbone-request-id").is_some());
+        assert!(req.header("x-agent-interface-request-id").is_some());
         let body: Value = serde_json::from_slice(&req.body).expect("message json");
         assert_eq!(body["text"], json!("Looks solid"));
 
@@ -633,9 +629,9 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-send-refused",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
-                backbone.route(
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
                     "POST",
                     &msg_path,
                     FakeReply::json(
@@ -651,7 +647,7 @@ mod view_tests {
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
@@ -659,7 +655,7 @@ mod view_tests {
             })
             .unwrap();
         drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since,
             "POST",
@@ -701,14 +697,14 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-send-retry",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
-                backbone.enqueue(
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.enqueue(
                     "POST",
                     &msg_path,
                     FakeReply::json(500, json!({ "error": "server_error" })),
                 );
-                backbone.enqueue(
+                core.enqueue(
                     "POST",
                     &msg_path,
                     FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
@@ -717,7 +713,7 @@ mod view_tests {
             cx,
         );
 
-        let since1 = harness.backbone.requests().len();
+        let since1 = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| {
@@ -725,7 +721,7 @@ mod view_tests {
             })
             .unwrap();
         let req1 = drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since1,
             "POST",
@@ -738,13 +734,13 @@ mod view_tests {
                 .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
         });
 
-        let since2 = harness.backbone.requests().len();
+        let since2 = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
             .unwrap();
         let req2 = drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since2,
             "POST",
@@ -752,11 +748,11 @@ mod view_tests {
             TEST_TIMEOUT,
         );
         let id1 = req1
-            .header("x-backbone-request-id")
-            .expect("first X-Backbone-Request-ID");
+            .header("x-agent-interface-request-id")
+            .expect("first X-Agent-Interface-Request-ID");
         let id2 = req2
-            .header("x-backbone-request-id")
-            .expect("retry X-Backbone-Request-ID");
+            .header("x-agent-interface-request-id")
+            .expect("retry X-Agent-Interface-Request-ID");
         assert_eq!(id1, id2);
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.messages
@@ -788,20 +784,20 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-older-cursor",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(newest));
-                backbone.route("GET", &before_path, FakeReply::ok(older));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(newest));
+                core.route("GET", &before_path, FakeReply::ok(older));
             },
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| c.load_earlier(cx))
             .unwrap();
         drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since,
             "GET",
@@ -845,9 +841,9 @@ mod view_tests {
 
         let mut harness = ConvHarness::open(
             "conv-redeliver",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
-                backbone.route(
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
                     "POST",
                     &redeliver_path,
                     FakeReply::ok(json!({ "result": "queued", "entry": queued })),
@@ -856,20 +852,20 @@ mod view_tests {
             cx,
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| c.redeliver(42, cx))
             .unwrap();
         let req = drive_until_request(
-            &harness.backbone,
+            &harness.core,
             &mut harness.visual,
             since,
             "POST",
             &expected_redeliver,
             TEST_TIMEOUT,
         );
-        assert!(req.header("x-backbone-request-id").is_some());
+        assert!(req.header("x-agent-interface-request-id").is_some());
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(|s| {
                 matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
@@ -898,8 +894,8 @@ mod view_tests {
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
         let mut harness = ConvHarness::open(
             "conv-attach-png",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
             },
             cx,
         );
@@ -942,8 +938,8 @@ mod view_tests {
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
         let mut harness = ConvHarness::open(
             "conv-drop-png",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
             },
             cx,
         );
@@ -974,8 +970,8 @@ mod view_tests {
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
         let mut harness = ConvHarness::open(
             "conv-drop-note",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
             },
             cx,
         );
@@ -1004,8 +1000,8 @@ mod view_tests {
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
         let mut harness = ConvHarness::open(
             "conv-attach-bad-type",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
             },
             cx,
         );
@@ -1048,8 +1044,8 @@ mod view_tests {
         let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
         let mut harness = ConvHarness::open(
             "conv-attach-oversize",
-            move |backbone| {
-                backbone.route("GET", &path, FakeReply::ok(initial));
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
             },
             cx,
         );
@@ -1097,8 +1093,8 @@ mod view_tests {
         let mut harness = BoundViewHarness::open_section(
             "conv-leave-warn",
             Section::Documents,
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     "/api/documents?limit=100",
                     FakeReply::ok(json!({
@@ -1107,13 +1103,13 @@ mod view_tests {
                         "next_before_id": null
                     })),
                 );
-                backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
-                backbone.route(
+                core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                core.route(
                     "GET",
                     &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
                     FakeReply::ok(json!({ "items": [] })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/conversations/document/{DOC_ID}?limit=50"),
                     FakeReply::ok(conversation_page(vec![], None, None)),
@@ -1248,10 +1244,9 @@ fn receive_reports_changes_and_text_invalidation_without_cloning() {
 #[gpui::test]
 fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui::TestAppContext) {
     let visible = Rc::new(Cell::new(true));
-    let (window, mut visual) =
-        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
-            Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
-        });
+    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
+        Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
+    });
     let long_msg =
         "line one\nline two\nline three\nline four\nline five\nline six\nline seven\n**bold**";
     window
@@ -1283,7 +1278,7 @@ fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui
             assert!(!Rc::ptr_eq(&a, &c));
         })
         .unwrap();
-    crate::desktop::views::test_backbone::close_window(&mut visual, window);
+    crate::desktop::views::test_core::close_window(&mut visual, window);
 }
 
 #[gpui::test]
@@ -1291,10 +1286,9 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
     cx: &mut gpui::TestAppContext,
 ) {
     let visible = Rc::new(Cell::new(true));
-    let (window, mut visual) =
-        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
-            Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
-        });
+    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
+        Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+    });
     window
         .update(cx, |_root, window, cx| {
             let mut cache = RetainedConversations::new(2);
@@ -1397,7 +1391,7 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
             assert!(cache.get("k5", |_| false, cx).is_some());
         })
         .unwrap();
-    crate::desktop::views::test_backbone::close_window(&mut visual, window);
+    crate::desktop::views::test_core::close_window(&mut visual, window);
 }
 
 /// Reproducible microbenchmark for PR 3 conversation hot paths (run with
@@ -1409,10 +1403,9 @@ fn perf_pr3_conversation_hot_paths(cx: &mut gpui::TestAppContext) {
     use std::time::Instant;
 
     let visible = Rc::new(Cell::new(true));
-    let (window, mut visual) =
-        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
-            Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
-        });
+    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
+        Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
+    });
 
     // 1. Per-message markdown AST cache vs global string-hash lookup on 200 x ~4 KB messages.
     let base_para = "Here is a **realistic** agent reply with `inline_code`, a [link](https://example.com/docs/perf), and a bullet list:\n- item one with *emphasis*\n- item two with ~~strike~~\n\n";
@@ -1522,5 +1515,5 @@ fn perf_pr3_conversation_hot_paths(cx: &mut gpui::TestAppContext) {
         baseline_poll.as_secs_f64() / zero_clone_poll.as_secs_f64().max(1e-9),
     );
 
-    crate::desktop::views::test_backbone::close_window(&mut visual, window);
+    crate::desktop::views::test_core::close_window(&mut visual, window);
 }

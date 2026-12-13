@@ -21,7 +21,7 @@ struct Step {
     /// the connection closed.
     abandoned: bool,
     replace: bool,
-    /// The `X-Backbone-Request-ID` the request must carry.
+    /// The `X-Agent-Interface-Request-ID` the request must carry.
     request_id: Option<&'static str>,
     /// A file the request must post: its `Content-Type` and bytes.
     upload: Option<(&'static str, &'static [u8])>,
@@ -70,7 +70,7 @@ fn provider_with_probe(
     .unwrap();
     let label = label.to_owned();
     let server = thread::spawn(move || {
-        let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+        let version = agent_interface_roster::profiles::MINIMUM_CORE.to_string();
         let mut steps = [
             Step::get("/health", json!({"version": version})),
             Step::get("/api/profile", identity),
@@ -103,13 +103,15 @@ fn provider_with_probe(
             }
             // `/health` names no profile.
             assert_eq!(
-                headers.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")),
+                headers.contains(&format!(
+                    "x-agent-interface-profile-id: profile-{label}\r\n"
+                )),
                 step.path != "/health",
                 "{headers}"
             );
             if let Some(id) = step.request_id {
                 assert!(
-                    headers.contains(&format!("\r\nx-backbone-request-id: {id}\r\n")),
+                    headers.contains(&format!("\r\nx-agent-interface-request-id: {id}\r\n")),
                     "{headers}"
                 );
             }
