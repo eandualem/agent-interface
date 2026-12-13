@@ -1472,6 +1472,36 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
         fs::set_permissions(&unmanaged.places.share, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    // A replaced macOS launcher link with a retained marker must also report
+    // Failure::Existing before a 0600 Core directory triggers chmod guidance.
+    let replaced_link = Fixture::new();
+    replaced_link.install_launcher("0.2.0");
+    fs::remove_file(replaced_link.places.program()).unwrap();
+    fs::write(replaced_link.places.program(), b"unmanaged").unwrap();
+    fs::set_permissions(
+        &replaced_link.places.share,
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let upgrade = replaced_link.launcher_release("0.3.0", &program("0.3.0"));
+    for command in [check(APPLE), verify_only(&upgrade)] {
+        assert_eq!(
+            replaced_link.run(&command),
+            Err(Failure::Existing),
+            "replaced launcher link must take precedence over 0600 Core dir"
+        );
+    }
+    assert_eq!(
+        replaced_link.run(&upgrade),
+        Err(Failure::Existing),
+        "replaced launcher link must take precedence over 0600 Core dir"
+    );
+    fs::set_permissions(
+        &replaced_link.places.share,
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+
     // A traversable foreign-owned directory (e.g. 0755) must not fail early
     // before unmanaged-file collision checks, and foreign ownership failures
     // must give ownership-specific remediation without suggesting chmod 700.

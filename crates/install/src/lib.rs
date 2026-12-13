@@ -681,6 +681,16 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 Some(Some((Layout::Launcher, _))) => true,
                 _ => return Err(Failure::Existing),
             };
+            if managed && let Some(metadata) = &found {
+                let target = metadata
+                    .is_symlink()
+                    .then(|| fs::read_link(&program))
+                    .transpose()
+                    .map_err(|error| unreadable(&program, &error))?;
+                if target.as_deref() != Some(places.launcher_program().as_path()) {
+                    return Err(Failure::Existing);
+                }
+            }
             check_core_root_traversable(places, own, managed)?;
             separate(places)?;
             let placed = exists(&places.launcher_program())?;
@@ -695,16 +705,6 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 Some(Some((Layout::Launcher, recorded))) => recorded,
                 _ => return Err(Failure::Existing),
             };
-            if let Some(metadata) = &found {
-                let target = metadata
-                    .is_symlink()
-                    .then(|| fs::read_link(&program))
-                    .transpose()
-                    .map_err(|error| unreadable(&program, &error))?;
-                if target.as_deref() != Some(places.launcher_program().as_path()) {
-                    return Err(Failure::Existing);
-                }
-            }
             let target = places.launcher_program();
             if places.programs.exists() {
                 programs_yours(places, own)?;
