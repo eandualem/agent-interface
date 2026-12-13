@@ -803,12 +803,16 @@ fn create_core_root(places: &Places) -> Result<(), Failure> {
 }
 
 /// Fails early with [`core_root_private`] remediation when `places.share`
-/// already exists but cannot be traversed (for example mode `0600`), while
-/// leaving traversable loose directories to be checked after unmanaged-file
-/// collision detection.
+/// already exists but cannot be traversed (for example mode `0600` or an
+/// inaccessible foreign directory), while leaving traversable directories to be
+/// checked after unmanaged-file collision detection.
 fn check_core_root_traversable(places: &Places, own: u32, managed: bool) -> Result<(), Failure> {
     if let Ok(metadata) = fs::metadata(&places.share)
-        && (!metadata.is_dir() || metadata.uid() != own || metadata.mode() & 0o100 == 0)
+        && (!metadata.is_dir()
+            || matches!(
+                fs::symlink_metadata(places.share.join(".")),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+            ))
     {
         core_root_private(places, own, managed)?;
     }

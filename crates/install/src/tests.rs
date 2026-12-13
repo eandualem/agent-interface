@@ -1471,4 +1471,30 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
         );
         fs::set_permissions(&unmanaged.places.share, fs::Permissions::from_mode(0o700)).unwrap();
     }
+
+    // A traversable foreign-owned directory (e.g. 0755) must not fail early
+    // before unmanaged-file collision checks, and foreign ownership failures
+    // must give ownership-specific remediation without suggesting chmod 700.
+    let foreign = Fixture::new();
+    fs::create_dir_all(&foreign.places.share).unwrap();
+    fs::set_permissions(&foreign.places.share, fs::Permissions::from_mode(0o755)).unwrap();
+    let other_uid = own().unwrap().wrapping_add(1);
+    assert_eq!(
+        check_core_root_traversable(&foreign.places, other_uid, false),
+        Ok(())
+    );
+    for managed in [false, true] {
+        let failure = core_root_private(&foreign.places, other_uid, managed).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(
+            failure.to_string().contains("belongs to another account"),
+            "{failure}"
+        );
+        assert!(!failure.to_string().contains("chmod 700"), "{failure}");
+        assert_eq!(
+            failure.to_string().contains("AGENT_INTERFACE_CORE_DIR"),
+            !managed,
+            "{failure}"
+        );
+    }
 }
