@@ -1344,10 +1344,16 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
         0o700
     );
 
-    // An existing user-managed Core directory with mode 0750 or 0755 is refused
-    // with actionable remediation while preserving its permissions untouched;
-    // tightening to 0700 unblocks installation.
-    for (target, mode) in [(TARGET, 0o750), (TARGET, 0o755), (APPLE, 0o755)] {
+    // An existing user-managed Core directory with mode 0600, 0750, or 0755 is
+    // refused with actionable remediation while preserving its permissions
+    // untouched; tightening to 0700 unblocks installation.
+    for (target, mode) in [
+        (TARGET, 0o600),
+        (APPLE, 0o600),
+        (TARGET, 0o750),
+        (TARGET, 0o755),
+        (APPLE, 0o755),
+    ] {
         let existing = Fixture::new();
         fs::create_dir_all(&existing.places.share).unwrap();
         fs::set_permissions(&existing.places.share, fs::Permissions::from_mode(mode)).unwrap();
@@ -1369,6 +1375,10 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
             );
             assert!(
                 failure.to_string().contains("chmod 700"),
+                "{target} {mode:o}: {failure}"
+            );
+            assert!(
+                failure.to_string().contains("AGENT_INTERFACE_CORE_DIR"),
                 "{target} {mode:o}: {failure}"
             );
         }
@@ -1395,5 +1405,42 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
             fs::metadata(&existing.places.share).unwrap().mode() & 0o777,
             0o700
         );
+    }
+
+    // For an already-managed installation whose Core directory mode drifted,
+    // remediation suggests `chmod 700` without recommending a different
+    // `AGENT_INTERFACE_CORE_DIR` (which would conflict with the marker).
+    for (target, mode) in [(TARGET, 0o600), (TARGET, 0o755), (APPLE, 0o600)] {
+        let managed = Fixture::new();
+        if target == TARGET {
+            managed.installed("0.2.0");
+        } else {
+            managed.install_launcher("0.2.0");
+        }
+        fs::set_permissions(&managed.places.share, fs::Permissions::from_mode(mode)).unwrap();
+        let upgrade = if target == TARGET {
+            managed.release("0.3.0", &good(&program("0.3.0")))
+        } else {
+            managed.launcher_release("0.3.0", &program("0.3.0"))
+        };
+        for command in [check(target), verify_only(&upgrade)] {
+            let failure = managed.run(&command).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::FAILED,
+                "{target} {mode:o}: {failure}"
+            );
+            assert!(
+                failure.to_string().contains("chmod 700"),
+                "{target} {mode:o}: {failure}"
+            );
+            assert!(
+                !failure.to_string().contains("AGENT_INTERFACE_CORE_DIR"),
+                "{target} {mode:o}: {failure}"
+            );
+        }
+        // Restore 0700 so tempdir cleanup and upgrade both succeed.
+        fs::set_permissions(&managed.places.share, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(managed.run(&upgrade), Ok("0.3.0\n".to_owned()));
     }
 }

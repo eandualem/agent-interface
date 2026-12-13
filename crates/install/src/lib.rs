@@ -633,15 +633,22 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             yours(folder, own, layout)?;
         }
     }
+    places.resolved_share()?;
+    let owned = marked(places, own)?;
+    let managed = matches!(owned, Some(Some((found_layout, _))) if found_layout == layout);
+    if (owned.is_none() || managed)
+        && let Ok(metadata) = fs::metadata(&places.share)
+        && (!metadata.is_dir() || metadata.uid() != own || metadata.mode() & 0o100 == 0)
+    {
+        core_root_private(places, own, managed)?;
+    }
     if layout == Layout::Launcher {
         separate(places)?;
     }
-    places.resolved_share()?;
     let program = places.program();
     let found = exists(&program)?;
     match layout {
         Layout::Program => {
-            let owned = marked(places, own)?;
             let Some(metadata) = found else {
                 match owned {
                     None => check_unmanaged_texts(places)?,
@@ -649,7 +656,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                     _ => return Err(Failure::Existing),
                 }
                 if places.share.exists() {
-                    core_root_private(places, own)?;
+                    core_root_private(places, own, managed)?;
                 }
                 return Ok(None);
             };
@@ -661,12 +668,11 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             }
             alone(&program, &metadata, own)?;
             if places.share.exists() {
-                core_root_private(places, own)?;
+                core_root_private(places, own, managed)?;
             }
             Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Launcher => {
-            let owned = marked(places, own)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
                 return Err(Failure::Existing);
@@ -676,7 +682,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 None if found.is_none() && bundle.is_none() && placed.is_none() => {
                     check_unmanaged_texts(places)?;
                     if places.share.exists() {
-                        core_root_private(places, own)?;
+                        core_root_private(places, own, false)?;
                     }
                     return Ok(None);
                 }
@@ -699,7 +705,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             }
             let Some(metadata) = program_at(own, &target)? else {
                 if places.share.exists() {
-                    core_root_private(places, own)?;
+                    core_root_private(places, own, true)?;
                 }
                 return Ok(None);
             };
@@ -707,7 +713,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 return Err(Failure::Existing);
             }
             if places.share.exists() {
-                core_root_private(places, own)?;
+                core_root_private(places, own, true)?;
             }
             Ok(Some(version(&target).unwrap_or(recorded)))
         }
@@ -787,12 +793,15 @@ fn create_core_root(places: &Places) -> Result<(), Failure> {
         create_synced_mode(places, parent, 0o755)?;
     }
     create_synced_mode(places, &places.share, 0o700)?;
-    core_root_private(places, own()?)
+    core_root_private(places, own()?, places.marker().exists())
 }
 
 /// Refuses Core's data root unless it is a folder owned by this account (`own`)
 /// with mode `0700`, matching the local `service.sock` parent-directory check.
-fn core_root_private(places: &Places, own: u32) -> Result<(), Failure> {
+/// For an existing managed installation (`managed`), remediation only suggests
+/// `chmod 700` because changing `AGENT_INTERFACE_CORE_DIR` would conflict with
+/// the recorded ownership marker.
+fn core_root_private(places: &Places, own: u32, managed: bool) -> Result<(), Failure> {
     let metadata = fs::metadata(&places.share).map_err(Failure::failed)?;
     if !metadata.is_dir() {
         return Err(Failure::failed(format_args!(
@@ -801,10 +810,17 @@ fn core_root_private(places: &Places, own: u32) -> Result<(), Failure> {
         )));
     }
     if metadata.uid() != own || metadata.mode() & 0o777 != 0o700 {
-        return Err(Failure::failed(format_args!(
-            "{} must be yours alone with mode 0700 (chmod 700), or set AGENT_INTERFACE_CORE_DIR to another folder",
-            places.share.display()
-        )));
+        return if managed {
+            Err(Failure::failed(format_args!(
+                "{} must be yours alone with mode 0700 (chmod 700), then run the installer again",
+                places.share.display()
+            )))
+        } else {
+            Err(Failure::failed(format_args!(
+                "{} must be yours alone with mode 0700 (chmod 700), or set AGENT_INTERFACE_CORE_DIR to another folder",
+                places.share.display()
+            )))
+        };
     }
     Ok(())
 }
