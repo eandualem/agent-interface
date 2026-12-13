@@ -120,15 +120,19 @@ impl Source {
             .continue_snapshot_while(since, until, agent, snapshot, live)
     }
 
-    fn detail(&self, id: &str) -> Result<Interaction, Error> {
-        api::Client::new(self.connection().clone()).detail(id)
+    fn detail_while(
+        &self,
+        id: &str,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Interaction, Error> {
+        api::Client::new(self.connection().clone()).detail_while(id, live)
     }
 
     /// The answer a message links to, as a one-record page.
     pub fn answer(
         &self,
         id: u64,
-    ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
+    ) -> Result<agent_interface_roster::views::ReportPage, AnswerError> {
         use agent_interface_roster::views::{self, content};
         content::read(self.connection(), &views::Request::Response(id), &|| true)
             .result
@@ -143,13 +147,28 @@ impl Source {
                 | content::Data::Decisions(_) => Err(content::Error::Content(views::UNREADABLE)),
             })
             .map_err(|error| match error {
-                content::Error::Content(message) => message,
+                content::Error::Content(message) => AnswerError::Message(message),
                 content::Error::Connection(
                     agent_interface_roster::profiles::Error::BindingRequired
                     | agent_interface_roster::profiles::Error::BindingMismatch,
-                ) => "The original profile binding was refused.",
-                _ => "Agent Backbone could not provide the linked record.",
+                ) => AnswerError::BindingRefused,
+                _ => AnswerError::Message("Agent Backbone could not provide the linked record."),
             })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AnswerError {
+    BindingRefused,
+    Message(&'static str),
+}
+
+impl AnswerError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::BindingRefused => "The original profile binding was refused.",
+            Self::Message(message) => message,
+        }
     }
 }
 
@@ -192,10 +211,14 @@ pub(super) struct Interactions {
     expanded_rev: u64,
     ledger_cache: RefCell<Option<LedgerCache>>,
     error: Option<Error>,
-    /// Whether any Interactions read (refresh, continuation, or detail) has
-    /// hit a profile binding refusal and has not yet been verified by a newer
-    /// accepted read.
+    /// Whether any Interactions read (refresh, continuation, detail, or linked
+    /// answer) has hit a profile binding refusal and has not yet been verified
+    /// by a newer successful bound read.
     binding_refused: bool,
+    /// Monotonic counter incremented on every genuine verified bound read so
+    /// obsolete pre-verification refusals never override newer verifications
+    /// while unverified stale refusals still invalidate pending activity.
+    verified_seq: u64,
     pending: Option<Pending>,
     /// Owning `(generation, cancel_epoch)` of an active refresh worker, if any.
     reading: Option<(u64, u64)>,
@@ -226,9 +249,13 @@ pub(super) struct Interactions {
     link_error: Option<&'static str>,
     link_generation: u64,
     detail_generation: u64,
-    detail_reading: bool,
-    detail_dirty: Option<String>,
-    /// The selected interaction whose detail a read found updated while
+    /// Shared mirror of `detail_generation` so background detail evidence
+    /// pagination stops as soon as the reader closes or changes selection.
+    live_detail_generation: Arc<AtomicU64>,
+    /// Owning `(detail_generation, cancel_epoch, interaction_id)` of an active
+    /// detail read, if any.
+    detail_reading: Option<(u64, u64, String)>,
+    /// The selected interaction whose detail was deferred or interrupted while
     /// the view was hidden, read again once it shows.
     detail_owed: Option<String>,
     direction: Direction,
@@ -273,6 +300,7 @@ pub(super) struct Interactions {
 pub(super) struct Answer {
     pub id: u64,
     pub request: u64,
+    pub verified_seq: u64,
     pub anchor: String,
 }
 impl gpui::EventEmitter<Answer> for Interactions {}
@@ -402,6 +430,7 @@ impl Interactions {
             ledger_cache: RefCell::new(None),
             error: None,
             binding_refused: false,
+            verified_seq: 0,
             pending: None,
             reading: None,
             continuing: None,
@@ -419,8 +448,8 @@ impl Interactions {
             link_error: None,
             link_generation: 0,
             detail_generation: 0,
-            detail_reading: false,
-            detail_dirty: None,
+            live_detail_generation: Arc::new(AtomicU64::new(0)),
+            detail_reading: None,
             detail_owed: None,
             direction: Direction::Both,
             peer: None,
@@ -491,11 +520,18 @@ impl Interactions {
             self.peer_menu = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
-            // Stop any active refresh or continuation while hidden; showing resumes it.
+            // Stop any active refresh, continuation, or detail pagination while
+            // hidden; showing resumes it.
             if self.is_reading() || self.is_continuing() {
                 self.bump_generation();
                 self.reading = None;
                 self.continuing = None;
+            }
+            if let Some((generation, _, id)) = self.detail_reading.take()
+                && generation == self.detail_generation
+            {
+                self.bump_detail_generation();
+                self.detail_owed = Some(id);
             }
         }
         if let Some(conversation) = &self.conversation {
@@ -510,10 +546,18 @@ impl Interactions {
         }
     }
 
-    /// Read the detail a hidden read found updated, if it is still the
-    /// one selected.
+    /// Read the detail a hidden read found updated or hiding interrupted, if it
+    /// is still the one selected.
     fn pay_detail(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.detail_owed.take()
+        let interrupted = self
+            .detail_reading
+            .as_ref()
+            .filter(|(g, e, _)| {
+                *g == self.detail_generation && *e != self.cancel_epoch.load(Ordering::Acquire)
+            })
+            .map(|(_, _, id)| id.clone());
+        if let Some(id) = self.detail_owed.take().or(interrupted)
+            && self.shown
             && self.visible.get()
             && self
                 .selected
@@ -533,13 +577,32 @@ impl Interactions {
         cx.emit(Answer {
             id,
             request: self.link_generation,
+            verified_seq: self.verified_seq,
             anchor: selected.id.clone(),
         });
     }
 
-    pub fn link_failed(&mut self, error: &'static str, cx: &mut Context<Self>) {
-        self.link_error = Some(error);
-        if self.shown && self.visible.get() {
+    pub(super) fn link_verified(&mut self) {
+        self.clear_binding_refusal();
+    }
+
+    pub(super) fn link_failed(
+        &mut self,
+        error: AnswerError,
+        request: u64,
+        anchor: &str,
+        verified_seq: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.is_selected(anchor, request);
+        let refused = error == AnswerError::BindingRefused && verified_seq == self.verified_seq;
+        if refused {
+            self.record_binding_refusal();
+        }
+        if selected {
+            self.link_error = Some(error.message());
+        }
+        if (selected || refused) && self.shown && self.visible.get() {
             cx.notify();
         }
     }
@@ -559,18 +622,25 @@ impl Interactions {
             .store(self.generation, Ordering::Release);
     }
 
+    fn bump_detail_generation(&mut self) {
+        self.detail_generation += 1;
+        self.live_detail_generation
+            .store(self.detail_generation, Ordering::Release);
+    }
+
     fn record_binding_refusal(&mut self) {
         self.binding_refused = true;
         self.pending = None;
         self.bump_generation();
         self.reading = None;
         self.continuing = None;
-        self.detail_generation += 1;
-        self.detail_dirty = None;
+        self.bump_detail_generation();
+        self.detail_reading = None;
         self.detail_owed = None;
     }
 
     fn clear_binding_refusal(&mut self) {
+        self.verified_seq = self.verified_seq.wrapping_add(1);
         self.binding_refused = false;
         if self.error.is_some_and(is_binding_refusal) {
             self.error = None;
@@ -675,6 +745,8 @@ impl Interactions {
         }
         let generation = self.generation;
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
+        let start_verified = self.verified_seq;
+        let expired_snapshot = self.expired_snapshot;
         self.reading = Some((generation, epoch));
         let pane_visible = Arc::clone(&self.pane_visible);
         let live_generation = Arc::clone(&self.live_generation);
@@ -737,7 +809,7 @@ impl Interactions {
                     Ok(full)
                 };
             if let Some((frozen_window, ids)) = frozen {
-                if frozen_window == requested {
+                if expired_snapshot || frozen_window == requested {
                     return read_complete(frozen_window, None)
                         .map(|snapshot| (snapshot, frozen_window, false));
                 }
@@ -805,12 +877,26 @@ impl Interactions {
                 if this.reading == Some((generation, epoch)) {
                     this.reading = None;
                 }
+                let current = generation == this.generation
+                    && epoch == this.cancel_epoch.load(Ordering::Acquire);
+                if let Err(error) = result
+                    && is_binding_refusal(error)
+                {
+                    if start_verified == this.verified_seq {
+                        this.record_binding_refusal();
+                        if current {
+                            this.error = Some(error);
+                        }
+                        if this.shown && this.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 let before_pending = this.pending.as_ref().map(Pending::summary_key);
                 let before_error = this.error;
                 let before_window = this.window;
-                if generation != this.generation
-                    || epoch != this.cancel_epoch.load(Ordering::Acquire)
-                {
+                if !current {
                     if this.shown && this.visible.get() && !this.binding_refused {
                         this.refresh(cx);
                     }
@@ -913,6 +999,15 @@ impl Interactions {
         cx: &mut Context<Self>,
     ) {
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
+        let start_verified = self.verified_seq;
+        let continued_history = seed
+            .history
+            .as_ref()
+            .is_some_and(|page| page.next_cursor.is_some());
+        let continued_states = seed
+            .states
+            .as_ref()
+            .is_some_and(|page| page.next_cursor.is_some());
         self.continuing = Some((generation, epoch));
         let source = self.source.clone();
         let agent = self.agent.clone();
@@ -938,9 +1033,23 @@ impl Interactions {
                 if this.continuing == Some((generation, epoch)) {
                     this.continuing = None;
                 }
-                if generation != this.generation
-                    || epoch != this.cancel_epoch.load(Ordering::Acquire)
+                let current = generation == this.generation
+                    && epoch == this.cancel_epoch.load(Ordering::Acquire);
+                if let Err(error) = result
+                    && is_binding_refusal(error)
                 {
+                    if start_verified == this.verified_seq {
+                        this.record_binding_refusal();
+                        if current {
+                            this.error = Some(error);
+                        }
+                        if this.shown && this.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                if !current {
                     if this.shown && this.visible.get() && !this.binding_refused {
                         this.refresh(cx);
                     }
@@ -951,7 +1060,9 @@ impl Interactions {
                         if !this.source.accepts(&full) {
                             return;
                         }
-                        this.clear_binding_refusal();
+                        if continued_history || (continued_states && full.state_error.is_none()) {
+                            this.clear_binding_refusal();
+                        }
                         if full.state_error.is_some() {
                             full.states = this
                                 .snapshot
@@ -1116,8 +1227,9 @@ impl Interactions {
 
     pub(super) fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
         self.return_on_back = false;
-        self.detail_generation += 1;
-        self.detail_dirty = None;
+        self.bump_detail_generation();
+        self.detail_reading = None;
+        self.detail_owed = None;
         self.detail_error = None;
         self.agent = Some(id);
         self.selected = None;
@@ -1161,8 +1273,9 @@ impl Interactions {
     }
 
     fn close_message(&mut self, cx: &mut Context<Self>) {
-        self.detail_generation += 1;
-        self.detail_dirty = None;
+        self.bump_detail_generation();
+        self.detail_reading = None;
+        self.detail_owed = None;
         self.detail_error = None;
         self.close_conversation(cx);
         self.selected = None;
@@ -1176,8 +1289,9 @@ impl Interactions {
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
-        self.detail_generation += 1;
-        self.detail_dirty = None;
+        self.bump_detail_generation();
+        self.detail_reading = None;
+        self.detail_owed = None;
         self.detail_error = None;
         self.link_error = None;
         self.close_conversation(cx);
@@ -1551,28 +1665,74 @@ impl Interactions {
         cx.notify();
     }
 
+    #[cfg(test)]
+    fn is_detail_reading(&self) -> bool {
+        self.detail_reading.as_ref().is_some_and(|(g, e, _)| {
+            *g == self.detail_generation && *e == self.cancel_epoch.load(Ordering::Acquire)
+        })
+    }
+
     fn load_detail(&mut self, id: String, cx: &mut Context<Self>) {
-        self.detail_generation += 1;
-        if self.detail_reading {
-            self.detail_dirty = Some(id);
+        if !self.shown || !self.visible.get() {
+            self.detail_owed = Some(id);
             return;
         }
+        self.bump_detail_generation();
+        self.detail_owed = None;
         let generation = self.detail_generation;
+        let epoch = self.cancel_epoch.load(Ordering::Acquire);
+        let start_verified = self.verified_seq;
         // The reader remains usable while changed() clears the ledger snapshot:
         // its source survives that refresh.
-        self.detail_reading = true;
+        self.detail_reading = Some((generation, epoch, id.clone()));
         let source = self.source.clone();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { source.detail(&id) });
+        let pane_visible = Arc::clone(&self.pane_visible);
+        let live_detail_generation = Arc::clone(&self.live_detail_generation);
+        let cancel_epoch = Arc::clone(&self.cancel_epoch);
+        let request_id = id.clone();
+        let worker = cx.background_executor().spawn(async move {
+            source.detail_while(&request_id, &|| {
+                pane_visible.load(Ordering::Acquire)
+                    && live_detail_generation.load(Ordering::Acquire) == generation
+                    && cancel_epoch.load(Ordering::Acquire) == epoch
+            })
+        });
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
-                this.detail_reading = false;
-                if generation != this.detail_generation {
-                    if let Some(id) = this.detail_dirty.take() {
-                        // Hidden, the newer detail is owed until it shows.
+                if this
+                    .detail_reading
+                    .as_ref()
+                    .is_some_and(|(g, e, _)| *g == generation && *e == epoch)
+                {
+                    this.detail_reading = None;
+                }
+                let current = generation == this.detail_generation
+                    && epoch == this.cancel_epoch.load(Ordering::Acquire);
+                if let Err(error) = result
+                    && is_binding_refusal(error)
+                {
+                    if start_verified == this.verified_seq {
+                        this.record_binding_refusal();
+                        if current {
+                            this.detail_error = Some(error);
+                        }
                         if this.shown && this.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                if !current {
+                    // Interrupted by hiding while the same record remained selected:
+                    // resume when visible or record it as owed for wake().
+                    if generation == this.detail_generation
+                        && this
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selected| selected.id == id)
+                    {
+                        if this.shown && this.visible.get() && !this.binding_refused {
                             this.load_detail(id, cx);
                         } else {
                             this.detail_owed = Some(id);
@@ -1587,9 +1747,6 @@ impl Interactions {
                         this.selected = Some(item);
                     }
                     Err(error) => {
-                        if is_binding_refusal(error) {
-                            this.record_binding_refusal();
-                        }
                         this.detail_error = Some(error);
                     }
                 }
@@ -2115,7 +2272,7 @@ mod tests {
         );
         harness.wait_until(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
-            !v.detail_reading && v.selected.is_some()
+            !v.is_detail_reading() && v.selected.is_some()
         });
         harness.draw();
         assert_eq!(
@@ -2233,7 +2390,7 @@ mod tests {
         );
         harness.wait_until(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
-            !v.detail_reading && v.detail_error.is_some()
+            !v.is_detail_reading() && v.detail_error.is_some()
         });
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, cx| {
@@ -2441,6 +2598,203 @@ mod tests {
         harness.read(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
             assert_eq!(v.agent.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn stale_detail_and_link_binding_refusals_invalidate_pending_activity(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-stale-refusals", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading()
+                && v.snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+        });
+
+        // 1. Detail binding refusal arriving after close_message() still invalidates pending.
+        //    Hold the server response open until close_message() runs so the HTTP request is
+        //    genuinely in flight (otherwise live() cancels before sending).
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        harness.backbone.route_fn(
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+            move |_| {
+                let _ = arrived_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                FakeReply::raw(409, r#"{"detail":{"code":"binding_mismatch"}}"#)
+            },
+        );
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                let snap = v.snapshot.clone().unwrap();
+                v.pending = Some(Pending::New {
+                    snapshot: snap,
+                    window: v.window,
+                    count: 1,
+                    at: std::time::Instant::now(),
+                });
+                v.choose("11111111111111111111111111111111".into(), cx);
+            });
+        });
+        harness.wait_until(|_, _| arrived_rx.try_recv().is_ok());
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.close_message(cx));
+        });
+        let _ = release_tx.send(());
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            v.binding_refused && v.pending.is_none()
+        });
+
+        // 2. Failed state-only continuation (transport error -> state_error) must NOT clear refusal.
+        harness.backbone.route_prefix(
+            "GET",
+            "/api/interactions/state-spans?",
+            FakeReply::raw(500, ""),
+        );
+        let state_since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                let mut seed = v.snapshot.clone().unwrap();
+                if let Some(states) = seed.states.as_mut() {
+                    states.next_cursor = Some("state-p2".into());
+                }
+                v.snapshot = Some(seed.clone());
+                v.incomplete_pages = true;
+                let generation = v.generation;
+                let window = v.window;
+                v.spawn_continue(generation, window, seed, cx);
+            });
+        });
+        harness.drive_until_request_prefix(state_since, "GET", "/api/interactions/state-spans?");
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_continuing() && !v.incomplete_pages
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(
+                v.binding_refused,
+                "failed state-only continuation must not clear binding_refused"
+            );
+        });
+
+        // 3. Linked-answer binding refusal clears pending even when deselected.
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.clear_binding_refusal();
+                let snap = v.snapshot.clone().unwrap();
+                let verified_seq = v.verified_seq;
+                v.pending = Some(Pending::New {
+                    snapshot: snap,
+                    window: v.window,
+                    count: 3,
+                    at: std::time::Instant::now(),
+                });
+                v.link_failed(
+                    AnswerError::BindingRefused,
+                    999,
+                    "11111111111111111111111111111111",
+                    verified_seq,
+                    cx,
+                );
+                assert!(v.binding_refused);
+                assert!(v.pending.is_none());
+            });
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn expired_cursor_recovery_preserves_frozen_window_and_hiding_resumes_detail_on_wake(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-expired-window-detail-wake", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading()
+                && v.snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+        });
+
+        // Shift the displayed relative window back by 60s and mark it expired;
+        // recovery must fetch the original frozen window rather than advancing.
+        let frozen_window = harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.window = TimeWindow::new(Preset::SevenHours, v.window.end - 60.0);
+                v.expired_snapshot = true;
+                let w = v.window;
+                v.refresh(cx);
+                w
+            })
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && v.pending.is_some()
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            match &v.pending {
+                Some(Pending::Reload { window, .. }) => assert_eq!(*window, frozen_window),
+                other => panic!(
+                    "expected Pending::Reload on frozen window, got {:?}",
+                    other.as_ref().map(Pending::summary_key)
+                ),
+            }
+        });
+
+        // Hide while a detail read is in flight, then reopen and wake:
+        // pay_detail must resume the interrupted detail read for the selected record.
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                let item = v.items()[0].clone();
+                let id = item.id.clone();
+                v.selected = Some(item);
+                let epoch = v.cancel_epoch.load(Ordering::Acquire);
+                v.detail_reading = Some((v.detail_generation, epoch, id));
+            });
+            let _ = pane.set_visible(false, true, cx);
+        });
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_detail_reading()
+                && v.selected.as_ref().and_then(|s| s.body.text.as_deref())
+                    == Some("Detail-only full body from /api/interactions/{id}.")
         });
         harness.finish();
     }

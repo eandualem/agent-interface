@@ -1738,35 +1738,38 @@ impl ViewPane {
                     let interactions::Answer {
                         id,
                         request,
+                        verified_seq,
                         anchor,
                     } = event;
                     let source = answers.clone();
                     let id = *id;
                     let request = *request;
+                    let verified_seq = *verified_seq;
                     let anchor = anchor.clone();
                     let worker = cx
                         .background_executor()
                         .spawn(async move { source.answer(id) });
                     cx.spawn(async move |this, cx| {
                         let result = worker.await;
-                        let _ = this.update(cx, |pane, cx| {
-                            if !pane.visible.get()
-                                || pane.shown != Shown::Interactions
-                                || !pane
-                                    .interactions
-                                    .as_ref()
-                                    .is_some_and(|view| view.read(cx).is_selected(&anchor, request))
-                            {
-                                return;
-                            }
-                            match result {
-                                Ok(page) => {
+                        let _ = this.update(cx, |pane, cx| match result {
+                            Ok(page) => {
+                                if let Some(view) = &pane.interactions {
+                                    view.update(cx, |view, _| view.link_verified());
+                                }
+                                if pane.visible.get()
+                                    && pane.shown == Shown::Interactions
+                                    && pane.interactions.as_ref().is_some_and(|view| {
+                                        view.read(cx).is_selected(&anchor, request)
+                                    })
+                                {
                                     pane.open_linked(page, true, cx);
                                 }
-                                Err(error) => {
-                                    if let Some(view) = &pane.interactions {
-                                        view.update(cx, |view, cx| view.link_failed(error, cx));
-                                    }
+                            }
+                            Err(error) => {
+                                if let Some(view) = &pane.interactions {
+                                    view.update(cx, |view, cx| {
+                                        view.link_failed(error, request, &anchor, verified_seq, cx)
+                                    });
                                 }
                             }
                         });

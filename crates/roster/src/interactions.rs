@@ -171,19 +171,21 @@ impl Client {
 
     /// Read one record and its evidence pages on the same captured connection.
     pub fn detail(&self, id: &str) -> Result<Interaction, Error> {
-        detail_using(self, id)
+        self.detail_while(id, &|| true)
+    }
+
+    /// Read one record and its evidence pages while `live()` remains `true`,
+    /// stopping between evidence pages when the reader closes or hides.
+    pub fn detail_while(
+        &self,
+        id: &str,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Interaction, Error> {
+        detail_using(self, id, live)
     }
 }
 
 impl Client {
-    fn get<T: serde::de::DeserializeOwned + Versioned>(
-        &self,
-        path: &str,
-        detail: bool,
-    ) -> Result<T, Error> {
-        self.get_while(path, detail, &|| true)
-    }
-
     fn get_while<T: serde::de::DeserializeOwned + Versioned>(
         &self,
         path: &str,
@@ -701,19 +703,27 @@ fn validate_states(page: &StateSpanPage) -> Result<(), Error> {
     Ok(())
 }
 
-fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
+fn detail_using(
+    client: &Client,
+    id: &str,
+    live: &(dyn Fn() -> bool + Sync),
+) -> Result<Interaction, Error> {
     let path = id_path(id)?;
-    let mut item: Interaction = client.get(&path, true)?;
+    let mut item: Interaction = client.get_while(&path, true, live)?;
     validate_record(&item)?;
     if item.id != id {
         return Err(Error::Unreadable);
     }
     let refused = AtomicBool::new(false);
+    let active = || !refused.load(Ordering::Relaxed) && live();
     let drain_attempts = |mut attempts: AttemptPage| -> Result<AttemptPage, Error> {
         let mut cursors = HashSet::new();
         for _ in 1..PAGES {
             if refused.load(Ordering::Relaxed) {
                 return Ok(attempts);
+            }
+            if !live() {
+                return Err(Error::Unavailable);
             }
             let Some(cursor) = attempts.next_cursor.take() else {
                 break;
@@ -721,9 +731,10 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
             if !cursors.insert(cursor.clone()) {
                 return Err(Error::Unreadable);
             }
-            let page: AttemptPage = match client.get(
+            let page: AttemptPage = match client.get_while(
                 &format!("{path}/attempts?limit=200&cursor={}", quote(&cursor)?),
                 true,
+                &active,
             ) {
                 Ok(page) => page,
                 Err(error) => {
@@ -747,15 +758,19 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
             if refused.load(Ordering::Relaxed) {
                 return Ok(lifecycle);
             }
+            if !live() {
+                return Err(Error::Unavailable);
+            }
             let Some(cursor) = lifecycle.next_cursor.take() else {
                 break;
             };
             if !cursors.insert(cursor.clone()) {
                 return Err(Error::Unreadable);
             }
-            let page: EventPage = match client.get(
+            let page: EventPage = match client.get_while(
                 &format!("{path}/events?limit=200&cursor={}", quote(&cursor)?),
                 true,
+                &active,
             ) {
                 Ok(page) => page,
                 Err(error) => {
@@ -795,6 +810,9 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
     } else if item.lifecycle.next_cursor.is_some() {
         let lifecycle = std::mem::take(&mut item.lifecycle);
         item.lifecycle = drain_events(lifecycle)?;
+    }
+    if !live() {
+        return Err(Error::Unavailable);
     }
     validate_record(&item)?;
     Ok(item)
