@@ -1123,6 +1123,7 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
 fn a_program_folder_others_can_write_is_refused() {
     let fixture = Fixture::new();
     make_dir(&fixture.places.programs).unwrap();
+    fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
     let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
     for command in [verify_only(&release), release] {
@@ -1203,6 +1204,7 @@ fn retry_succeeds_after_interrupted_first_install_with_partial_texts() {
         let fixture = Fixture::new();
         make_dir(&fixture.places.bin).unwrap();
         make_dir(&fixture.places.share).unwrap();
+        fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o700)).unwrap();
         let layout = Layout::of(target);
         write_marker(&fixture.places, &Version::new(0, 2, 0), layout).unwrap();
         fs::write(fixture.places.share.join("LICENSE"), b"partial").unwrap();
@@ -1246,6 +1248,7 @@ fn redirected_core_dir_symlink_refuses_to_overwrite_unrelated_licences() {
     let dir_a = fixture.root.path().join("core-a");
     let dir_b = fixture.root.path().join("core-b");
     make_dir(&dir_a).unwrap();
+    fs::set_permissions(&dir_a, fs::Permissions::from_mode(0o700)).unwrap();
     make_dir(&dir_b).unwrap();
     let unrelated = dir_b.join("LICENSE");
     fs::write(&unrelated, b"unrelated project licence").unwrap();
@@ -1319,14 +1322,14 @@ fn failed_rollback_cleanup_preserves_marker_so_retry_recovers() {
         ),
         Err(Failure::Existing)
     );
-    fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o700)).unwrap();
     let retry = fixture.release("0.2.0", &good(&program("0.2.0")));
     assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));
     assert_eq!(fs::read(&license).unwrap(), b"MIT");
 }
 
 #[test]
-fn fresh_install_creates_core_root_with_0700_and_preserves_existing_mode() {
+fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
     let linux = Fixture::new();
     linux.installed("0.2.0");
     assert_eq!(
@@ -1341,13 +1344,56 @@ fn fresh_install_creates_core_root_with_0700_and_preserves_existing_mode() {
         0o700
     );
 
-    // An existing user-managed Core directory keeps its permissions untouched.
-    let existing = Fixture::new();
-    fs::create_dir_all(&existing.places.share).unwrap();
-    fs::set_permissions(&existing.places.share, fs::Permissions::from_mode(0o750)).unwrap();
-    existing.installed("0.2.0");
-    assert_eq!(
-        fs::metadata(&existing.places.share).unwrap().mode() & 0o777,
-        0o750
-    );
+    // An existing user-managed Core directory with mode 0750 or 0755 is refused
+    // with actionable remediation while preserving its permissions untouched;
+    // tightening to 0700 unblocks installation.
+    for (target, mode) in [(TARGET, 0o750), (TARGET, 0o755), (APPLE, 0o755)] {
+        let existing = Fixture::new();
+        fs::create_dir_all(&existing.places.share).unwrap();
+        fs::set_permissions(&existing.places.share, fs::Permissions::from_mode(mode)).unwrap();
+        let release = if target == TARGET {
+            existing.release("0.2.0", &good(&program("0.2.0")))
+        } else {
+            existing.launcher_release("0.2.0", &program("0.2.0"))
+        };
+        for command in [
+            check(target),
+            manifest_only(&release),
+            verify_only(&release),
+        ] {
+            let failure = existing.run(&command).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::FAILED,
+                "{target} {mode:o}: {failure}"
+            );
+            assert!(
+                failure.to_string().contains("chmod 700"),
+                "{target} {mode:o}: {failure}"
+            );
+        }
+        let failure = existing.run(&release).unwrap_err();
+        assert_eq!(
+            failure.status(),
+            status::FAILED,
+            "{target} {mode:o}: {failure}"
+        );
+        assert!(
+            failure.to_string().contains("chmod 700"),
+            "{target} {mode:o}: {failure}"
+        );
+        assert_eq!(
+            fs::metadata(&existing.places.share).unwrap().mode() & 0o777,
+            mode,
+            "existing Core directory permissions must remain untouched"
+        );
+        assert!(!existing.places.marker().exists());
+
+        fs::set_permissions(&existing.places.share, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(existing.run(&release), Ok("0.2.0\n".to_owned()));
+        assert_eq!(
+            fs::metadata(&existing.places.share).unwrap().mode() & 0o777,
+            0o700
+        );
+    }
 }

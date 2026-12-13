@@ -648,6 +648,9 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                     Some(Some((Layout::Program, _))) => {}
                     _ => return Err(Failure::Existing),
                 }
+                if places.share.exists() {
+                    core_root_private(places, own)?;
+                }
                 return Ok(None);
             };
             let Some(Some((Layout::Program, recorded))) = owned else {
@@ -657,6 +660,9 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 return Err(Failure::Existing);
             }
             alone(&program, &metadata, own)?;
+            if places.share.exists() {
+                core_root_private(places, own)?;
+            }
             Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Launcher => {
@@ -669,6 +675,9 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             let recorded = match owned {
                 None if found.is_none() && bundle.is_none() && placed.is_none() => {
                     check_unmanaged_texts(places)?;
+                    if places.share.exists() {
+                        core_root_private(places, own)?;
+                    }
                     return Ok(None);
                 }
                 Some(Some((Layout::Launcher, recorded))) => recorded,
@@ -689,10 +698,16 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 programs_yours(places, own)?;
             }
             let Some(metadata) = program_at(own, &target)? else {
+                if places.share.exists() {
+                    core_root_private(places, own)?;
+                }
                 return Ok(None);
             };
             if !metadata.is_file() {
                 return Err(Failure::Existing);
+            }
+            if places.share.exists() {
+                core_root_private(places, own)?;
             }
             Ok(Some(version(&target).unwrap_or(recorded)))
         }
@@ -760,9 +775,10 @@ fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
 }
 
 /// Ensures Core's data root (`places.share`) exists with mode `0700` when newly
-/// created so local `service.sock` connections pass parent-directory checks,
-/// while preserving permissions on an already-existing directory and creating
-/// missing parents with `0755`.
+/// created and validates that any existing directory is owned by this account
+/// with mode `0700` so local `service.sock` connections pass parent-directory
+/// checks. Existing permissions are never modified silently; missing parents
+/// are created with `0755`.
 fn create_core_root(places: &Places) -> Result<(), Failure> {
     if let Some(parent) = places.share.parent()
         && !parent.as_os_str().is_empty()
@@ -770,7 +786,27 @@ fn create_core_root(places: &Places) -> Result<(), Failure> {
     {
         create_synced_mode(places, parent, 0o755)?;
     }
-    create_synced_mode(places, &places.share, 0o700)
+    create_synced_mode(places, &places.share, 0o700)?;
+    core_root_private(places, own()?)
+}
+
+/// Refuses Core's data root unless it is a folder owned by this account (`own`)
+/// with mode `0700`, matching the local `service.sock` parent-directory check.
+fn core_root_private(places: &Places, own: u32) -> Result<(), Failure> {
+    let metadata = fs::metadata(&places.share).map_err(Failure::failed)?;
+    if !metadata.is_dir() {
+        return Err(Failure::failed(format_args!(
+            "{} is not a folder",
+            places.share.display()
+        )));
+    }
+    if metadata.uid() != own || metadata.mode() & 0o777 != 0o700 {
+        return Err(Failure::failed(format_args!(
+            "{} must be yours alone with mode 0700 (chmod 700), or set AGENT_INTERFACE_CORE_DIR to another folder",
+            places.share.display()
+        )));
+    }
+    Ok(())
 }
 
 fn create_synced_mode(places: &Places, folder: &Path, mode: u32) -> Result<(), Failure> {
