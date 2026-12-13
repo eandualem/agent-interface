@@ -40,9 +40,9 @@ function __agent_interface_is_desktop --argument-names p
             or return 0
         else
             set -l prev "$PWD"
-            if cd -- "$dir" 2>/dev/null
-                set phys (pwd -P)
-                cd -- "$prev" 2>/dev/null
+            if builtin cd -- "$dir" >/dev/null 2>&1
+                set phys (builtin pwd -P 2>/dev/null)
+                builtin cd -- "$prev" >/dev/null 2>&1
             else
                 return 0
             end

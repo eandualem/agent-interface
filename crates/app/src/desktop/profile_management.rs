@@ -637,7 +637,10 @@ impl Command {
         Result<Snapshot, controller::Error>,
         Option<controller::Error>,
     ) {
-        let read = || scoped_record(controller, key, profile);
+        let read = || {
+            let current = controller.current_installation();
+            scoped_record(controller, key, profile, current.as_deref())
+        };
         let snapshot = read();
         if matches!(self, Self::Read) || snapshot.is_err() {
             return (snapshot, None);
@@ -718,22 +721,30 @@ fn history(
         Some(ids) => ids,
         None => controller.ids()?,
     };
+    // Resolve the current Core installation once per history refresh so a
+    // slow or stopped service never stalls once per journal record.
+    let current_installation = controller.current_installation();
     // The requested offset belongs to the previously drawn list. Keep its
     // first surviving unseen row when a request before it changes scope.
     let mut removed_before = 0;
     if profile.is_some() {
-        let mut position = 0;
-        ids.retain(|key| {
+        let mut kept = Vec::with_capacity(ids.len());
+        for (position, key) in ids.into_iter().enumerate() {
+            if !live.load(Ordering::Acquire) {
+                return Err(controller::Error::Client(crate::profiles::Error::Cancelled));
+            }
             let keep = !matches!(
-                scoped_record(controller, key, profile),
+                scoped_record(controller, &key, profile, current_installation.as_deref()),
                 Err(controller::Error::Missing)
             );
             if cached && !keep && position < offset {
                 removed_before += 1;
             }
-            position += 1;
-            keep
-        });
+            if keep {
+                kept.push(key);
+            }
+        }
+        ids = kept;
     }
     let offset = offset.saturating_sub(removed_before);
     let offset = if offset >= ids.len() {
@@ -746,7 +757,7 @@ fn history(
         if !live.load(Ordering::Acquire) {
             return Err(controller::Error::Client(crate::profiles::Error::Cancelled));
         }
-        let record = scoped_record(controller, key, profile);
+        let record = scoped_record(controller, key, profile, current_installation.as_deref());
         if !matches!(record, Err(controller::Error::Missing)) {
             rows.push((key.clone(), record));
         }
@@ -757,8 +768,9 @@ fn scoped_record(
     controller: &Controller,
     key: &str,
     profile: Option<&str>,
+    current_installation: Option<&str>,
 ) -> Result<Snapshot, controller::Error> {
-    let saved = controller.read(key)?;
+    let saved = controller.read_in(key, current_installation)?;
     if profile.is_some_and(|id| match &saved.identity {
         Some(identity) => identity.profile_id != id,
         None => saved.terminal.is_some(),

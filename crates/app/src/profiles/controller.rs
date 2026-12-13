@@ -184,7 +184,22 @@ impl Controller {
     /// Restore validated state without issuing an action or allocating a new ID.
     pub fn read(&self, key: &str) -> Result<Snapshot, Error> {
         let current = self.current_installation();
-        Ok(self.load(key)?.snapshot(current.as_deref()))
+        self.read_in(key, current.as_deref())
+    }
+
+    /// Restore validated state against an already resolved installation ID
+    /// (used for multi-record history pages so Core is queried at most once).
+    pub fn read_in(
+        &self,
+        key: &str,
+        current_installation: Option<&str>,
+    ) -> Result<Snapshot, Error> {
+        Ok(self.load(key)?.snapshot(current_installation))
+    }
+
+    /// Resolve the current client's installation digest once for a history scan.
+    pub fn current_installation(&self) -> Option<String> {
+        self.client.get().and_then(Client::core_installation_id)
     }
 
     /// Forget a historical record (pre-cutover or from another installation)
@@ -201,10 +216,6 @@ impl Controller {
         self.journal
             .delete(key, Some(revision))
             .map_err(Error::Storage)
-    }
-
-    fn current_installation(&self) -> Option<String> {
-        self.client.get().and_then(Client::core_installation_id)
     }
 
     /// Forget a record that can't be read, without running any command: no
@@ -283,8 +294,8 @@ impl Controller {
             .client
             .get()
             .ok_or(Error::Client(super::Error::Unavailable))?;
-        let current = client
-            .core_installation_id()
+        let (verified_dir, current) = client
+            .core_installation()
             .ok_or(Error::Client(super::Error::Unavailable))?;
         let mut stored = self.load(key)?;
         if stored.installation.as_deref() != Some(current.as_str()) {
@@ -303,6 +314,11 @@ impl Controller {
         if !live() {
             return Err(Error::Client(super::Error::Cancelled));
         }
+        // Pin the CLI invocation to the verified physical Core directory so a
+        // symlink swap after verification cannot redirect the submission.
+        stored
+            .operation
+            .bind_client(client.with_core_dir(&verified_dir));
         // Claim a new revision for every invocation. A concurrent result can
         // never overwrite another claim or terminal observation.
         let bytes = encode(Phase::Submitted, &stored.operation, &current)?;

@@ -135,13 +135,29 @@ impl Client {
         }
     }
 
-    /// Stable digest identifying both the physical Agent Interface Core data
-    /// root (`AGENT_INTERFACE_CORE_DIR`, else `XDG_DATA_HOME/agent-interface-core`,
-    /// else `HOME/.local/share/agent-interface-core`) and Core's persistent
-    /// `machine.id` from `GET /api/machine` on `service.sock`. Fails closed on
-    /// ambiguous/non-plain paths or when Core's persistent identity cannot be
-    /// verified, without storing raw environment paths in checkpoints.
-    pub(crate) fn core_installation_id(&self) -> Option<String> {
+    /// The same provider pinned to an already verified physical Core directory.
+    pub(crate) fn with_core_dir(&self, core_dir: &std::path::Path) -> Self {
+        let mut environment: Vec<_> = self
+            .environment
+            .iter()
+            .filter(|(key, _)| key != "AGENT_INTERFACE_CORE_DIR")
+            .cloned()
+            .collect();
+        environment.push((
+            "AGENT_INTERFACE_CORE_DIR".into(),
+            core_dir.as_os_str().to_os_string(),
+        ));
+        Self {
+            environment,
+            ..self.clone()
+        }
+    }
+
+    /// Resolve the physical Agent Interface Core data root and compute its
+    /// installation digest bound to Core's persistent `machine.id` from
+    /// `GET /api/machine` on `service.sock`. Fails closed on ambiguous/non-plain
+    /// paths or when Core's persistent identity cannot be verified.
+    pub(crate) fn core_installation(&self) -> Option<(PathBuf, String)> {
         use sha2::{Digest, Sha256};
         use std::os::unix::ffi::OsStrExt;
         let abs = |name: &str| {
@@ -168,13 +184,18 @@ impl Client {
         digest.update(canonical.as_os_str().as_bytes());
         digest.update(b"\0");
         digest.update(machine_id.as_bytes());
-        Some(
-            digest
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        )
+        let id = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Some((canonical, id))
+    }
+
+    /// Stable digest identifying both the physical Core data root and its
+    /// persistent `machine.id`, without storing raw paths in checkpoints.
+    pub(crate) fn core_installation_id(&self) -> Option<String> {
+        self.core_installation().map(|(_, id)| id)
     }
 
     /// Every invocation uses the executable, effective environment and directory

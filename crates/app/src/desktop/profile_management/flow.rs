@@ -1532,10 +1532,17 @@ fn make(
             let receipt = match (prepared, resume) {
                 (Some(prepared), _) => {
                     let key = Controller::key(prepared.request_id());
-                    let result = controller
-                        .enqueue(prepared)
-                        .and_then(|_| controller.submit(&key, &alive));
-                    result.map_err(|_| unconfirmed(key))?
+                    controller.enqueue(prepared).map_err(|error| match error {
+                        controller::Error::Client(crate::profiles::Error::Unavailable) => (
+                            Stalled::Failed,
+                            None,
+                            "Agent Interface Core's service could not be reached. Start it, then try again.",
+                        ),
+                        _ => unconfirmed(key.clone()),
+                    })?;
+                    controller
+                        .submit(&key, &alive)
+                        .map_err(|_| unconfirmed(key))?
                 }
                 (None, Some(Stalled::Unconfirmed(key))) => recover(&controller, &key, &alive)?,
                 _ => return Err((Stalled::Failed, None, "Give the profile a name.")),

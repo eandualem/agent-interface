@@ -565,7 +565,10 @@ fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
             .env("PATH", &dir_symlink_path)
             .args([
                 "-c",
-                &format!(". '{}' && __agent_interface_find_core", guard_sh.display()),
+                &format!(
+                    "cd() {{ printf 'NOISE\\n'; builtin cd \"$@\"; }}; chpwd() {{ printf 'CHPWD\\n'; }}; . '{}' && __agent_interface_find_core",
+                    guard_sh.display()
+                ),
             ])
             .output()
             .unwrap();

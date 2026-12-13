@@ -743,41 +743,49 @@ impl Onboarding {
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| match event {
-            // Setup made or kept it: carry on with it after a restart.
-            flow::Event::Adopted(id, typed) => {
-                let (id, typed) = (id.clone(), typed.clone());
-                remember(|settings| {
-                    settings.setup_profile = Some(id);
-                    settings.setup_identity = typed;
-                });
+        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
+            // Once the person chose to leave (e.g. Continue with terminals),
+            // ignore any late setup completion arriving during the fade-out so
+            // it never re-records setup_profile.
+            if view.leaving.is_some() {
+                return;
             }
-            flow::Event::Bind(selected) => {
-                let id = selected.item().profile_id.clone();
-                remember(|settings| {
-                    settings.setup_profile = Some(id);
-                    settings.setup_identity = None;
-                });
-                cx.emit(Event::Bind(Box::new(FirstBind {
-                    item: selected.item().clone(),
-                    connection: selected.connection().clone(),
-                    client: client.clone(),
-                })));
+            match event {
+                // Setup made or kept it: carry on with it after a restart.
+                flow::Event::Adopted(id, typed) => {
+                    let (id, typed) = (id.clone(), typed.clone());
+                    remember(|settings| {
+                        settings.setup_profile = Some(id);
+                        settings.setup_identity = typed;
+                    });
+                }
+                flow::Event::Bind(selected) => {
+                    let id = selected.item().profile_id.clone();
+                    remember(|settings| {
+                        settings.setup_profile = Some(id);
+                        settings.setup_identity = None;
+                    });
+                    cx.emit(Event::Bind(Box::new(FirstBind {
+                        item: selected.item().clone(),
+                        connection: selected.connection().clone(),
+                        client: client.clone(),
+                    })));
+                }
+                flow::Event::Open(open) => {
+                    view.opening = Some((open.clone(), None));
+                    cx.emit(Event::Open(open.clone()));
+                }
+                flow::Event::Terminal => {
+                    cx.emit(Event::Terminal);
+                    view.leave(cx);
+                }
+                // A restart doesn't carry on with a profile that is gone.
+                flow::Event::Gone(id) => {
+                    let id = id.clone();
+                    remember(|settings| forget_profile(settings, &id));
+                }
+                flow::Event::Close => {}
             }
-            flow::Event::Open(open) => {
-                view.opening = Some((open.clone(), None));
-                cx.emit(Event::Open(open.clone()));
-            }
-            flow::Event::Terminal => {
-                cx.emit(Event::Terminal);
-                view.leave(cx);
-            }
-            // A restart doesn't carry on with a profile that is gone.
-            flow::Event::Gone(id) => {
-                let id = id.clone();
-                remember(|settings| forget_profile(settings, &id));
-            }
-            flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
             let typed = self.resume_identity.take();

@@ -1161,15 +1161,22 @@ impl Browser {
                 .background_executor()
                 .spawn(async { super::onboarding::probe::Probe::run() })
                 .await;
-            let has_pending = super::settings::Settings::current().setup_profile.is_some();
-            match super::onboarding::core_upgrade_action(&probe, has_pending) {
+            let prefs = super::settings::Settings::current();
+            if !super::onboarding::needs_core_setup(&prefs) {
+                return;
+            }
+            match super::onboarding::core_upgrade_action(&probe, prefs.setup_profile.is_some()) {
                 super::onboarding::CoreUpgradeAction::AlreadyRunning => {
-                    super::onboarding::mark_core_ready();
+                    if super::onboarding::needs_core_setup(&super::settings::Settings::current()) {
+                        super::onboarding::mark_core_ready();
+                    }
                 }
                 super::onboarding::CoreUpgradeAction::StartSetup => {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = browser.update(cx, |browser, cx| {
-                            if browser.library_generation == generation
+                            if super::onboarding::needs_core_setup(
+                                &super::settings::Settings::current(),
+                            ) && browser.library_generation == generation
                                 && browser.directory == expected_directory
                                 && browser.onboarding.is_none()
                             {
