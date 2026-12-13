@@ -960,6 +960,10 @@ if '--write-out' in args:
         self.assertIn('/bin/agent-interface"\n', launcher_text)
         self.assertNotIn("agent-interface-desktop", launcher_text)
         self.assertNotIn("Installing Agent Interface Core", result.stdout)
+        self.assertIn(
+            "Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.",
+            result.stdout,
+        )
 
 
 if __name__ == "__main__":

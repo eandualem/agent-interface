@@ -137,7 +137,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     with its documented API scope caveats), and root-owner-only grants of
     owner-approved **External, read-only** folders outside the Dedicated
     Workspace Root (or `agents.toolchains`) are explicitly authorized
-    behaviors, not Interface defects. See Agent
+    behaviors, not Interface defects. See Agent Interface
     Core's security documentation for the defaults it owns (such as
     role defaults, delegation separated from personal access, and network
     reach).
@@ -152,7 +152,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     escape or credential-custody leaks).
   - *Non-goals:* Interface is not a general-purpose secret vault or universal
     output/log redactor, and makes no OS-isolation promises for unsandboxed
-    agents or other programs running under your OS account. See Agent
+    agents or other programs running under your OS account. See Agent Interface
     Core's security documentation for its non-goals.
 
 ## Optional diagnostics and functional data
