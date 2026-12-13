@@ -153,7 +153,7 @@ swarm brief repeats them:
 
 ## Local continuity
 
-At startup read `.backbone/memory/SCRATCHPAD.md` and the files it links. In
-a linked worktree, resolve `.backbone/memory/` from the parent of the common
-Git directory. Memory is never tracked; the shared project-context policy
+At startup read `.agent-interface/memory/SCRATCHPAD.md` and the files it links.
+In a linked worktree, resolve `.agent-interface/memory/` from the parent of the
+common Git directory. Memory is never tracked; the shared project-context policy
 governs it.
