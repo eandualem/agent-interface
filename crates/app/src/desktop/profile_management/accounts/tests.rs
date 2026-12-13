@@ -131,4 +131,13 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
     });
     cx.run_until_parked();
     server.wait_for_request(cursor, "GET", sandboxed);
+    // A refusal because a sign-in was running is told in the past once
+    // either Claude Code sign-in ends, as the other may still run.
+    section.update(cx, |section, cx| {
+        section.rows[1].refused = Some("running".into());
+        section.rows[1].refused_running = true;
+        section.sign_in_ended("claude", cx);
+        assert_eq!(section.rows[1].refused.as_deref(), Some(RAN));
+        assert!(!section.rows[1].refused_running);
+    });
 }

@@ -83,6 +83,10 @@ const CHECK: &str = "Check (may ask for keychain access)";
 const CHECK: &str = "Check";
 /// What a check refused because another of the same CLI runs says.
 const RUNNING: &str = "A check is already running.";
+/// What a sign-in refused because a Claude Code sign-in ran says once one
+/// has ended.
+const RAN: &str = "A Claude Code sign-in was running, so this didn't start. Finish any \
+     Claude Code sign-in still open, then try again.";
 /// What a stored login the service can't tell, and says nothing of, says.
 const UNTOLD: &str = "Can't tell whether a login is stored.";
 /// What an answer that couldn't be read says.
@@ -242,7 +246,9 @@ impl Section {
                     Err(failure) => {
                         let running = matches!(failure, Failure::Declined(Declined::SignInRunning));
                         if running && section.ended_of(runtime) != ended {
-                            // The sign-in it waited on may have ended since.
+                            // A sign-in it waited on has ended since, but
+                            // the other may still run.
+                            section.rows[index].refused = Some(RAN.into());
                             cx.notify();
                             return;
                         }
@@ -306,17 +312,20 @@ impl Section {
 
     /// A sign-in pane of this profile closed, by its session's name after
     /// `sign-in-`: read that login again, or, while the section opens, once
-    /// it has. That row's refusal no longer holds, nor one of the same
-    /// CLI's other row because a sign-in was running.
+    /// it has. That row's refusal no longer holds; one of the same CLI
+    /// because a sign-in was running is told in the past, as the other
+    /// sign-in may still run.
     pub(super) fn sign_in_ended(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
         self.ended[index] += 1;
         for (other, (tool, row)) in TOOLS.iter().zip(&mut self.rows).enumerate() {
-            if other == index || (tool.runtime == TOOLS[index].runtime && row.refused_running) {
-                row.refused = None;
+            if tool.runtime == TOOLS[index].runtime && row.refused_running {
+                row.refused = Some(RAN.into());
                 row.refused_running = false;
+            } else if other == index {
+                row.refused = None;
             }
         }
         match &mut self.opening {
