@@ -285,7 +285,12 @@ application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
 rows for Claude Code, Codex and Antigravity (showing login status with **Sign
 in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
-shell** for signing in manually), **Terminals** (the profile's workspace
+shell** for signing in manually), a **Claude Code for sandboxed agents** row
+for the login the profile's sandboxed Claude Code agents use (with **Switch
+account…** once Agent Interface Core supports it: after you confirm, it signs
+in again in a confined session, keeps the current login unless the new one
+succeeds, and the sign-in pane says which happened; stop those agents first),
+**Terminals** (the profile's workspace
 root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
