@@ -9,19 +9,31 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error, Profile,
+    access::Failure,
     workspace::{Mode, Root},
 };
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
 const AUTOMATIC: &str =
     "Automatic: the common agent folder in your home folder, else your home folder";
+/// The longest path the field takes; a longer paste empties it rather than
+/// being cut to another folder.
+const PATH_LIMIT: usize = 1024;
 
 enum Read {
     Loading,
     Unavailable(String),
-    /// The root, and the starting folder as set (empty: Core picks), unless
-    /// the service has no such setting.
-    Shown(Root, Option<String>),
+    Shown(Root, Folder),
+}
+
+/// The starting folder setting.
+enum Folder {
+    /// The service is older: it has no such setting, and starts new
+    /// terminals in the home folder whatever the root.
+    Unsupported,
+    Unreadable,
+    /// As set; empty when Core picks.
+    Set(String),
 }
 
 pub(super) struct Section {
@@ -40,16 +52,16 @@ impl Section {
             profile,
             |connection| {
                 let root = connection.workspace_root()?;
-                let directory = match connection.terminal_directory() {
-                    Ok(directory) => Some(directory),
-                    Err(Error::Unsupported) => None,
-                    Err(error) => return Err(error),
+                let folder = match connection.terminal_directory() {
+                    Ok(directory) => Folder::Set(directory),
+                    Err(Error::Unsupported) => Folder::Unsupported,
+                    Err(_) => Folder::Unreadable,
                 };
-                Ok((root, directory))
+                Ok((root, folder))
             },
             |section, read, _| match read {
-                Ok((connection, Ok((root, directory)))) => {
-                    section.read = Read::Shown(root, directory);
+                Ok((connection, Ok((root, folder)))) => {
+                    section.read = Read::Shown(root, folder);
                     section.connection = Some(connection);
                 }
                 Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
@@ -72,8 +84,12 @@ impl Section {
     }
 
     fn edit(&mut self, current: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // The field takes the keyboard as it opens.
-        let field = cx.new(|cx| NameField::bare(current, window, cx).without_cancel_on_blur());
+        let field = cx.new(|cx| {
+            NameField::bare(current, window, cx)
+                .without_cancel_on_blur()
+                .with_limit(PATH_LIMIT)
+        });
+        window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe_in(&field, window, |section, field, event, _, cx| match event {
             NameEvent::Save => {
                 let typed = field.read(cx).value().to_owned();
@@ -87,7 +103,11 @@ impl Section {
         cx.notify();
     }
 
+    /// Close the field, unless a save from it is under way.
     fn close(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.editing = None;
         cx.notify();
     }
@@ -101,26 +121,42 @@ impl Section {
         self.busy = true;
         self.note = None;
         cx.notify();
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.set_terminal_directory(&directory) });
+        let work = cx.background_executor().spawn({
+            let directory = directory.clone();
+            async move { connection.set_terminal_directory(&directory) }
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
                 match result {
                     Ok(held) => {
-                        if let Read::Shown(_, directory) = &mut section.read {
-                            *directory = Some(held);
+                        if let Read::Shown(_, folder) = &mut section.read {
+                            *folder = Folder::Set(held);
                         }
-                        section.editing = None;
+                        // Text typed while it was sent stays to be saved.
+                        if section.editing.as_ref().is_none_or(|(field, _)| {
+                            field.read(cx).value().trim() == directory.trim()
+                        }) {
+                            section.editing = None;
+                        }
                     }
-                    Err(failure) => section.note = Some(super::github::failed(failure)),
+                    Err(failure) => section.note = Some(unsaved(failure)),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+/// Why the folder may not have changed: Core's words when it gave them.
+fn unsaved(failure: Failure) -> String {
+    match failure {
+        Failure::Connection(Error::Invalid) => {
+            "Agent Interface Core\u{2019}s answer couldn\u{2019}t be read, so the folder may not have changed.".into()
+        }
+        failure => super::github::failed(failure),
     }
 }
 
@@ -158,10 +194,10 @@ impl Render for Section {
                 "Terminals",
                 "Where the profile\u{2019}s work lives, and where a new terminal starts.",
             ));
-        let (root, directory) = match &self.read {
+        let (root, folder) = match &self.read {
             Read::Loading => return body.child(ui::group_note("Reading where terminals start…")),
             Read::Unavailable(why) => return body.child(ui::group_note(why.clone())),
-            Read::Shown(root, directory) => (root, directory),
+            Read::Shown(root, folder) => (root, folder),
         };
         let mut card = ui::group_card();
         let (kind, said): (&str, SharedString) = match (root.mode, root.root.as_deref()) {
@@ -186,13 +222,26 @@ impl Render for Section {
                     meta(said)
                 }),
         );
-        let starts = match (root.mode, directory) {
+        // Core starts terminals in a Dedicated root only on the root's own
+        // machine, and an older Core in the home folder everywhere.
+        let starts = match (root.mode, folder) {
+            (_, Folder::Unsupported) | (Mode::Unknown, _) => None,
             (Mode::Dedicated, _) => Some(
                 row()
-                    .child(meta("New terminals start in the workspace root.".into()))
+                    .child(meta(
+                        "New terminals start in the workspace root on its machine, and in your home folder on others."
+                            .into(),
+                    ))
                     .into_any_element(),
             ),
-            (Mode::Flexible, Some(directory)) => {
+            (Mode::Flexible, Folder::Unreadable) => Some(
+                row()
+                    .child(meta(
+                        "Agent Interface Core didn\u{2019}t say where new terminals start.".into(),
+                    ))
+                    .into_any_element(),
+            ),
+            (Mode::Flexible, Folder::Set(directory)) => {
                 let starting = row()
                     .justify_between()
                     .child(div().text_color(c.text).child("New terminals start in"));
@@ -204,19 +253,25 @@ impl Render for Section {
                                     .child(field.clone()),
                             ),
                         )
-                        .child(
-                            ui::button("terminal-folder-save", "Save", ui::Button::Primary)
-                                .on_click(cx.listener(|section, _, _, cx| {
-                                    if let Some((field, _)) = &section.editing {
-                                        let typed = field.read(cx).value().to_owned();
-                                        section.save(typed, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            ui::button("terminal-folder-cancel", "Cancel", ui::Button::Secondary)
+                        .when(!self.busy, |el| {
+                            el.child(
+                                ui::button("terminal-folder-save", "Save", ui::Button::Primary)
+                                    .on_click(cx.listener(|section, _, _, cx| {
+                                        if let Some((field, _)) = &section.editing {
+                                            let typed = field.read(cx).value().to_owned();
+                                            section.save(typed, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                ui::button(
+                                    "terminal-folder-cancel",
+                                    "Cancel",
+                                    ui::Button::Secondary,
+                                )
                                 .on_click(cx.listener(|section, _, _, cx| section.close(cx))),
-                        )
+                            )
+                        })
                         .into_any_element(),
                     None => {
                         let current = directory.clone();
@@ -255,7 +310,6 @@ impl Render for Section {
                     }
                 })
             }
-            _ => None,
         };
         if let Some(starts) = starts {
             card = card.child(
@@ -264,6 +318,14 @@ impl Render for Section {
                     .border_color(c.line)
                     .child(starts),
             );
+        }
+        // Core checks only the form of the path when it is saved.
+        if let (Mode::Flexible, Folder::Set(directory)) = (root.mode, folder)
+            && !directory.is_empty()
+        {
+            card = card.child(row().child(meta(
+                "Where this folder is missing, a new terminal starts in your home folder.".into(),
+            )));
         }
         body = body.child(card);
         if self.busy {

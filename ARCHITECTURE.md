@@ -3133,12 +3133,15 @@ A served profile's page in Settings › Profiles has a Terminals section
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
 /api/profile/workspace-root` (`{mode, machine, root}`): a Dedicated profile's
-new terminals start in its root, which the app only shows (changing it is the
-root owner's, through Core's CLI). For a Flexible profile it reads and sets the
+new terminals start in its root on the root's machine and in the home folder
+on others; the app only shows the root (changing it is the root owner's,
+through Core's CLI). For a Flexible profile it reads and sets the
 `shells.default_directory` setting: `PUT /api/config/shells.default_directory`
-with `{"value": path}` (absolute or `~/`, checked by Core) or `DELETE` to let
-Core pick again. A Core without the setting answers 404 and the row is left
-out. A new profile terminal asks Core for its shell with no folder, so Core's
+with `{"value": path}` or `DELETE` to let Core pick again. Core checks only the
+path's form when it is saved (absolute or `~/`); a folder missing on a machine
+falls back to the home folder there, which the section says. A Core without
+the setting answers 404: it starts every terminal in the home folder, so the
+section shows the root and makes no claim about where terminals start. A new profile terminal asks Core for its shell with no folder, so Core's
 order applies; the pane header shows where it started.
 
 ### Adding a machine
