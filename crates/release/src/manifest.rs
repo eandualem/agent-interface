@@ -99,3 +99,23 @@ fn digit(character: u8) -> Option<u8> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIGEST: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn a_manifest_is_read_with_each_target_s_artifact() {
+        let text = format!(
+            "{HEADER}\nversion 0.2.0\nartifact aarch64-apple-darwin interface.tar.gz {DIGEST}\n"
+        );
+        let manifest = parse(text.as_bytes()).unwrap();
+        assert_eq!(manifest.version, Version::new(0, 2, 0));
+        let artifact = manifest.artifact("aarch64-apple-darwin").unwrap();
+        assert_eq!(artifact.name, "interface.tar.gz");
+        assert_eq!(artifact.sha256[..2], [0x00, 0x11]);
+        assert!(manifest.artifact("x86_64-unknown-linux-gnu").is_none());
+    }
+}

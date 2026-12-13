@@ -158,16 +158,37 @@ fn resolve_core_cli(
     discovered: &[(&'static str, PathBuf)],
     self_exe: Option<&Path>,
 ) -> Option<PathBuf> {
+    let core_dir = std::env::var_os("AGENT_INTERFACE_CORE_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    resolve_core_cli_with(
+        home,
+        core_dir.as_deref(),
+        xdg_data_home.as_deref(),
+        discovered,
+        self_exe,
+    )
+}
+
+fn resolve_core_cli_with(
+    home: Option<&Path>,
+    core_dir_env: Option<&Path>,
+    xdg_data_home_env: Option<&Path>,
+    discovered: &[(&'static str, PathBuf)],
+    self_exe: Option<&Path>,
+) -> Option<PathBuf> {
     let mut managed = Vec::new();
     if let Some(home) = home {
         managed.push(home.join(".local/bin/agent-interface"));
     }
-    let core_dir = std::env::var_os("AGENT_INTERFACE_CORE_DIR")
-        .map(PathBuf::from)
+    let core_dir = core_dir_env
         .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
         .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
+            xdg_data_home_env
                 .filter(|path| path.is_absolute())
                 .map(|data| data.join("agent-interface-core"))
         })
@@ -469,19 +490,19 @@ mod tests {
         let discovered = vec![("agent-interface", other.clone())];
         // Managed CLI wins over PATH.
         assert_eq!(
-            resolve_core_cli(Some(&home), &discovered, None),
+            resolve_core_cli_with(Some(&home), None, None, &discovered, None),
             Some(managed.clone())
         );
         // When managed CLI points to self, it is rejected and fallback is used.
         let managed_canon = std::fs::canonicalize(&managed).unwrap();
         assert_eq!(
-            resolve_core_cli(Some(&home), &discovered, Some(&managed_canon)),
+            resolve_core_cli_with(Some(&home), None, None, &discovered, Some(&managed_canon)),
             Some(other.clone())
         );
         // When the only candidate is self, resolution returns None.
         let other_canon = std::fs::canonicalize(&other).unwrap();
         assert_eq!(
-            resolve_core_cli(None, &discovered, Some(&other_canon)),
+            resolve_core_cli_with(None, None, None, &discovered, Some(&other_canon)),
             None
         );
     }
@@ -512,7 +533,7 @@ mod tests {
             .map(|(_, path)| path.clone());
         assert_eq!(cli, Some(core_cli.clone()));
         assert_eq!(
-            resolve_core_cli(None, &found, Some(&self_canon)),
+            resolve_core_cli_with(None, None, None, &found, Some(&self_canon)),
             Some(core_cli)
         );
     }

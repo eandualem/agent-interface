@@ -368,3 +368,121 @@ fn an_exited_ordinary_shell_is_kept_rather_than_restarted() {
         1
     );
 }
+
+#[test]
+fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = Cleanup(std::env::temp_dir().join(format!(
+        "agent-interface-guard-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let guard_root = install_guard(&root.0).unwrap();
+    let home = root.0.join("home");
+    let desktop_dir = root.0.join("app");
+    let first_dir = root.0.join("first");
+    let second_dir = root.0.join("second");
+    for dir in [&home, &desktop_dir, &first_dir, &second_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let desktop_bin = desktop_dir.join("agent-interface-desktop");
+    std::fs::write(&desktop_bin, "#!/bin/sh\nexit 99\n").unwrap();
+    std::fs::set_permissions(&desktop_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Preserved user-created desktop symlink ahead of a valid Core CLI on PATH.
+    let desktop_link = first_dir.join("agent-interface");
+    std::os::unix::fs::symlink(&desktop_bin, &desktop_link).unwrap();
+    let core_cli = second_dir.join("agent-interface");
+    std::fs::write(&core_cli, "#!/bin/sh\necho 'agent-interface 0.5.0'\n").unwrap();
+    std::fs::set_permissions(&core_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let both_paths = format!(
+        "{}:{}:/usr/bin:/bin",
+        first_dir.display(),
+        second_dir.display()
+    );
+    let desktop_only_path = format!("{}:/usr/bin:/bin", first_dir.display());
+    let guard_sh = guard_root.join("guard.sh");
+    let guard_fish = guard_root.join("fish/guard.fish");
+
+    let run_posix = |shell: &str, path: &str| {
+        Command::new(shell)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", path)
+            .args([
+                "-c",
+                &format!(". '{}' && __agent_interface_find_core", guard_sh.display()),
+            ])
+            .output()
+            .unwrap()
+    };
+
+    // Bash is required; zsh is tested when installed on the host.
+    let mut posix_shells = vec!["bash"];
+    if Command::new("zsh").arg("--version").output().is_ok() {
+        posix_shells.push("zsh");
+    }
+    for shell in posix_shells {
+        let found = run_posix(shell, &both_paths);
+        assert!(
+            found.status.success(),
+            "{shell} failed: {}",
+            String::from_utf8_lossy(&found.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&found.stdout).trim(),
+            core_cli.to_string_lossy(),
+            "{shell} should skip desktop symlink and pick later Core CLI"
+        );
+        let absent = run_posix(shell, &desktop_only_path);
+        assert!(
+            !absent.status.success() && absent.stdout.is_empty(),
+            "{shell} should return no Core CLI when only desktop symlink exists"
+        );
+    }
+
+    if Command::new("fish").arg("--version").output().is_ok() {
+        let run_fish = |path: &str| {
+            Command::new("fish")
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", path)
+                .args([
+                    "--no-config",
+                    "-c",
+                    &format!(
+                        "source '{}'; __agent_interface_find_core",
+                        guard_fish.display()
+                    ),
+                ])
+                .output()
+                .unwrap()
+        };
+        let found = run_fish(&both_paths);
+        assert!(
+            found.status.success(),
+            "fish failed: {}",
+            String::from_utf8_lossy(&found.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&found.stdout).trim(),
+            core_cli.to_string_lossy(),
+            "fish should skip desktop symlink and pick later Core CLI"
+        );
+        let absent = run_fish(&desktop_only_path);
+        assert!(
+            !absent.status.success() && absent.stdout.is_empty(),
+            "fish should return no Core CLI when only desktop symlink exists"
+        );
+    }
+}

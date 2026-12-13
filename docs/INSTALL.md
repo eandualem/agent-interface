@@ -412,7 +412,15 @@ and the two licence files in `${AGENT_INTERFACE_CORE_DIR:-${XDG_DATA_HOME:-$HOME
 can also hold Agent Interface Core's data.
 
 ```sh
-core_dir="${AGENT_INTERFACE_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-interface-core}"
+case "${AGENT_INTERFACE_CORE_DIR-}" in
+  /*) core_dir="$AGENT_INTERFACE_CORE_DIR" ;;
+  *)
+    case "${XDG_DATA_HOME-}" in
+      /*) core_dir="$XDG_DATA_HOME/agent-interface-core" ;;
+      *) core_dir="$HOME/.local/share/agent-interface-core" ;;
+    esac
+    ;;
+esac
 rm -f "$HOME/.local/bin/.agent-interface-core"
 rm -f "$core_dir/LICENSE" "$core_dir/THIRD-PARTY-NOTICES"
 ```

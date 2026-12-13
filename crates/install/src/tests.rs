@@ -139,10 +139,11 @@ impl Fixture {
         assert_eq!(
             fs::read_to_string(places.marker()).unwrap(),
             format!(
-                "{MARKER_HEADER}\nversion {version}\nlink {}\nbundle {}\nprogram {}\n",
+                "{MARKER_HEADER}\nversion {version}\nlink {}\nbundle {}\nprogram {}\nshare {}\n",
                 places.program().display(),
                 places.bundle().display(),
-                places.launcher_program().display()
+                places.launcher_program().display(),
+                places.share.display()
             )
         );
         assert_eq!(self.bin(), [MARKER, PROGRAM]);
@@ -382,7 +383,10 @@ fn a_release_is_put_in_place_by_a_rename() {
     assert_eq!(fs::read(&installed).unwrap(), program("0.3.0"));
     assert_eq!(
         fs::read_to_string(fixture.places.marker()).unwrap(),
-        format!("{MARKER_HEADER}\nversion 0.3.0\n")
+        format!(
+            "{MARKER_HEADER}\nversion 0.3.0\nshare {}\n",
+            fixture.places.share.display()
+        )
     );
     assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
 }
@@ -1162,4 +1166,76 @@ fn first_install_refuses_unmanaged_licence_files_in_core_dir() {
             assert!(!fixture.places.marker().exists(), "{target} {name}");
         }
     }
+}
+
+#[test]
+fn changing_core_dir_after_linux_install_refuses_to_overwrite_unrelated_licences() {
+    let fixture = Fixture::new();
+    fixture.installed("0.2.0");
+    let other_core = fixture.root.path().join("other-core");
+    make_dir(&other_core).unwrap();
+    let existing = other_core.join("LICENSE");
+    fs::write(&existing, b"unrelated project licence").unwrap();
+    let other_places = Places::new(&fixture.places.home, &other_core);
+    let release = fixture.release("0.3.0", &good(&program("0.3.0")));
+    for command in [
+        check(TARGET),
+        manifest_only(&release),
+        verify_only(&release),
+        release,
+    ] {
+        assert_eq!(
+            execute(&command, Some(&fixture.key), &TEST_MINIMUM, &other_places),
+            Err(Failure::Existing)
+        );
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"unrelated project licence");
+    assert_eq!(
+        fs::read(fixture.places.program()).unwrap(),
+        program("0.2.0")
+    );
+}
+
+#[test]
+fn retry_succeeds_after_interrupted_first_install_with_partial_texts() {
+    // Case 1: first install interrupted after marker + LICENSE were written (e.g. crash before THIRD-PARTY-NOTICES).
+    for target in [TARGET, APPLE] {
+        let fixture = Fixture::new();
+        make_dir(&fixture.places.bin).unwrap();
+        make_dir(&fixture.places.share).unwrap();
+        let layout = Layout::of(target);
+        write_marker(&fixture.places, &Version::new(0, 2, 0), layout).unwrap();
+        fs::write(fixture.places.share.join("LICENSE"), b"partial").unwrap();
+        let release = if target == TARGET {
+            fixture.release("0.2.0", &good(&program("0.2.0")))
+        } else {
+            fixture.launcher_release("0.2.0", &program("0.2.0"))
+        };
+        assert_eq!(fixture.run(&release), Ok("0.2.0\n".to_owned()));
+        assert_eq!(
+            fs::read(fixture.places.share.join("LICENSE")).unwrap(),
+            b"MIT"
+        );
+        assert_eq!(
+            fs::read(fixture.places.share.join("THIRD-PARTY-NOTICES")).unwrap(),
+            NOTICES
+        );
+    }
+
+    // Case 2: first-install placement fails at final rename after writing marker + texts;
+    // rollback removes both texts and marker so a subsequent retry succeeds cleanly.
+    let fixture = Fixture::new();
+    make_dir(&fixture.places.bin).unwrap();
+    make_dir(fixture.places.program()).unwrap();
+    let program_bytes = program("0.2.0");
+    let entries = good(&program_bytes);
+    let bytes = archive(&entries);
+    assert!(place(&fixture.places, &bytes, &Version::new(0, 2, 0)).is_err());
+    assert!(!fixture.places.marker().exists());
+    for name in TEXTS {
+        assert!(!fixture.places.share.join(name).exists(), "{name}");
+    }
+    fs::remove_dir(fixture.places.program()).unwrap();
+    let retry = fixture.release("0.2.0", &entries);
+    assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));
 }

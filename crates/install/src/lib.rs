@@ -337,11 +337,12 @@ impl Places {
         let line =
             |key: &str, path: PathBuf| [key.as_bytes(), path.as_os_str().as_bytes()].concat();
         match layout {
-            Layout::Program => Vec::new(),
+            Layout::Program => vec![line("share ", self.share.clone())],
             Layout::Launcher => vec![
                 line("link ", self.program()),
                 line("bundle ", self.bundle()),
                 line("program ", self.launcher_program()),
+                line("share ", self.share.clone()),
             ],
         }
     }
@@ -714,7 +715,7 @@ fn marked(places: &Places, own: u32) -> Result<Marked, Failure> {
     };
     let lines: Vec<&[u8]> = lines
         .filter(|line| {
-            [&b"link "[..], b"bundle ", b"program "]
+            [&b"link "[..], b"bundle ", b"program ", b"share "]
                 .iter()
                 .any(|key| line.starts_with(key))
         })
@@ -950,12 +951,26 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
     let bin = File::open(&places.bin).map_err(Failure::failed)?;
     let (staged, texts) = stage(places, archive, version)?;
     let owned = matches!(marked(places, own()?)?, Some(Some((Layout::Program, _))));
-    write_texts(places, &texts, owned)?;
-    let first = !places.program().exists();
-    write_marker(places, version, Layout::Program)?;
+    if !owned {
+        // Verify neither licence file collides before writing the ownership marker,
+        // and record ownership before creating the first texts so an interruption
+        // mid-write remains repairable by rerunning the installer.
+        check_unmanaged_texts(places)?;
+        create_synced(places, &places.share)?;
+        let _ = File::open(&places.share).map_err(Failure::failed)?;
+        write_marker(places, version, Layout::Program)?;
+        if let Err(failure) = write_texts(places, &texts, false) {
+            let _ = fs::remove_file(places.marker());
+            return Err(failure);
+        }
+    } else {
+        write_texts(places, &texts, true)?;
+        write_marker(places, version, Layout::Program)?;
+    }
     // The file that ran, from a folder only this account can change.
     if let Err(error) = fs::rename(staged.path().join(PROGRAM), places.program()) {
-        if first {
+        if !owned {
+            remove_texts(places);
             let _ = fs::remove_file(places.marker());
         }
         return Err(Failure::failed(error));
@@ -1098,14 +1113,24 @@ fn place_bundle(
     // step that changes something first checks it is still the folder held.
     unmoved(places, held)?;
     let owned = matches!(marked(places, own)?, Some(Some((Layout::Launcher, _))));
-    write_texts(places, &texts, owned)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
-    let first =
-        !replaced && exists(&link)?.is_none() && exists(&places.launcher_program())?.is_none();
-    write_marker(places, version, Layout::Launcher)?;
+    if !owned {
+        check_unmanaged_texts(places)?;
+        create_synced(places, &places.share)?;
+        let _ = File::open(&places.share).map_err(Failure::failed)?;
+        write_marker(places, version, Layout::Launcher)?;
+        if let Err(failure) = write_texts(places, &texts, false) {
+            let _ = fs::remove_file(places.marker());
+            return Err(failure);
+        }
+    } else {
+        write_texts(places, &texts, true)?;
+        write_marker(places, version, Layout::Launcher)?;
+    }
     if let Err(error) = program.persist(places.launcher_program()) {
-        if first {
+        if !owned {
+            remove_texts(places);
             let _ = fs::remove_file(places.marker());
         }
         return Err(Failure::failed(error.error));
@@ -1144,7 +1169,8 @@ fn place_bundle(
     };
     if let Err(failure) = renamed {
         // The marker goes only with the program it owns.
-        if first && fs::remove_file(places.launcher_program()).is_ok() {
+        if !owned && fs::remove_file(places.launcher_program()).is_ok() {
+            remove_texts(places);
             let _ = fs::remove_file(places.marker());
         }
         return Err(failure);
@@ -1477,6 +1503,12 @@ fn check_unmanaged_texts(places: &Places) -> Result<(), Failure> {
     Ok(())
 }
 
+fn remove_texts(places: &Places) {
+    for name in TEXTS {
+        let _ = fs::remove_file(places.share.join(name));
+    }
+}
+
 /// Puts each of the [`TEXTS`] in Core's data folder, with mode 0644, by a
 /// rename over its earlier copy when `allow_replace` is true, or atomically
 /// without clobbering existing files on a first installation. Nothing else in
@@ -1489,36 +1521,54 @@ fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<()
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(Failure::failed)?;
     let mut created = Vec::new();
-    for (name, bytes) in TEXTS.iter().zip(texts) {
-        let mut file = tempfile::Builder::new()
-            .prefix(STAGING)
-            .tempfile_in(&places.share)
-            .map_err(Failure::failed)?;
-        file.write_all(bytes)
-            .and_then(|()| {
-                file.as_file()
-                    .set_permissions(fs::Permissions::from_mode(0o644))
-            })
-            .and_then(|()| file.as_file().sync_all())
-            .map_err(Failure::failed)?;
-        let destination = places.share.join(name);
-        if allow_replace {
-            file.persist(&destination)
-                .map_err(|error| Failure::failed(error.error))?;
-        } else if let Err(error) = file.persist_noclobber(&destination) {
+    let cleanup = |created: &[PathBuf]| {
+        if !allow_replace {
             for path in created {
                 let _ = fs::remove_file(path);
             }
-            return Err(if error.error.kind() == io::ErrorKind::AlreadyExists {
-                Failure::Existing
+        }
+    };
+    for (name, bytes) in TEXTS.iter().zip(texts) {
+        let write = (|| -> Result<PathBuf, Failure> {
+            let mut file = tempfile::Builder::new()
+                .prefix(STAGING)
+                .tempfile_in(&places.share)
+                .map_err(Failure::failed)?;
+            file.write_all(bytes)
+                .and_then(|()| {
+                    file.as_file()
+                        .set_permissions(fs::Permissions::from_mode(0o644))
+                })
+                .and_then(|()| file.as_file().sync_all())
+                .map_err(Failure::failed)?;
+            let destination = places.share.join(name);
+            if allow_replace {
+                file.persist(&destination)
+                    .map_err(|error| Failure::failed(error.error))?;
             } else {
-                Failure::failed(error.error)
-            });
-        } else {
-            created.push(destination);
+                file.persist_noclobber(&destination).map_err(|error| {
+                    if error.error.kind() == io::ErrorKind::AlreadyExists {
+                        Failure::Existing
+                    } else {
+                        Failure::failed(error.error)
+                    }
+                })?;
+            }
+            Ok(destination)
+        })();
+        match write {
+            Ok(destination) => created.push(destination),
+            Err(failure) => {
+                cleanup(&created);
+                return Err(failure);
+            }
         }
     }
-    folder.sync_all().map_err(Failure::failed)
+    if let Err(error) = folder.sync_all() {
+        cleanup(&created);
+        return Err(Failure::failed(error));
+    }
+    Ok(())
 }
 
 /// Copies an archive's entry to `out`: an entry that cannot be read is
