@@ -46,6 +46,29 @@ fn answers_being_sent_are_kept_and_locked() {
     assert!(state.touch("a", 2).is_none());
 }
 
+#[test]
+fn unsent_tracks_picks_notes_and_unconfirmed_submissions() {
+    let mut state = State::default();
+    assert!(!state.unsent());
+
+    state.touch("a", 1).unwrap().option = Some("opt".into());
+    assert!(state.unsent());
+    state.touch("a", 1).unwrap().option = None;
+    state.settle("a");
+    assert!(!state.unsent());
+
+    state.write("a", 1, true);
+    assert!(state.unsent());
+    state.write("a", 1, false);
+    assert!(!state.unsent());
+
+    state.in_flight.insert("a".into());
+    judge(&mut state, batch(&["a"]), Err(SubmitError::Unknown));
+    assert!(state.unsent());
+    state.release();
+    assert!(!state.unsent());
+}
+
 fn batch(ids: &[&str]) -> Batch {
     Batch {
         request_id: "r".into(),

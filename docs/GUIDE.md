@@ -1267,8 +1267,7 @@ the direction of writing waits until they are removed, and one whose
 question no longer takes a note waits until you discard the note. When Agent Backbone
 does not confirm a submission, **Submit again** sends the same answers, which
 are taken once; **Change answers** unlocks them instead. If sending them
-again is refused, the earlier submission is still unconfirmed and stays. Leaving the view with
-answers not sent says so first; leave again to discard them.
+again is refused, the earlier submission is still unconfirmed and stays. Unsent answers and unconfirmed submissions stay with the profile while you close Waiting on You or switch workspaces; disconnecting the profile or closing the app discards them.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn
 or replaced, by the day they closed. Open one to see the question as it was

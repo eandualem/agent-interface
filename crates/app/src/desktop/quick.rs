@@ -193,10 +193,11 @@ pub(super) struct QuickViews {
     /// Each view opened since, kept while hidden, with its events.
     kept: HashMap<Quick, (Entity<views::ViewPane>, Subscription)>,
     /// Quick views from another still-bound profile connection parked while
-    /// hidden because they hold unfinished conversation state (unsent drafts,
-    /// unconfirmed sends, or pane-local messages). Keyed by their original
-    /// connection so returning to that workspace restores them cleanly without
-    /// crossing profile boundaries.
+    /// hidden because they hold unfinished user work (unsent decision answers
+    /// or unconfirmed submissions, unsent conversation drafts, unconfirmed
+    /// sends, or pane-local messages). Keyed by their original connection so
+    /// returning to that workspace restores them cleanly without crossing
+    /// profile boundaries.
     parked: HashMap<(ConnectionKey, Quick), (Entity<views::ViewPane>, Subscription)>,
     /// The one shown now.
     open: Option<Quick>,
@@ -673,9 +674,10 @@ impl Browser {
     }
 
     /// Let go of the kept views unless they read through `owner`, as when
-    /// the shown workspace's profile changes. Views holding unfinished
-    /// conversation state for a connection that is still bound to another
-    /// workspace are parked hidden until that workspace is revisited.
+    /// the shown workspace's profile changes. Views holding unfinished user
+    /// work (unsent decision answers/retries or conversation drafts/sends) for
+    /// a connection that is still bound to another workspace are parked hidden
+    /// until that workspace is revisited.
     fn forget_quick_views_of_other_profiles(
         &mut self,
         owner: Option<ConnectionKey>,
@@ -693,7 +695,7 @@ impl Browser {
                 if kind != Quick::Access
                     && let Some(prev) = &previous
                     && self.workspace_profiles.has_connection(prev)
-                    && pane.read(cx).has_retained_conversations(cx)
+                    && pane.read(cx).has_unfinished_work(cx)
                 {
                     self.quick
                         .parked
@@ -703,8 +705,7 @@ impl Browser {
             self.quick.owner = owner;
         }
         self.quick.parked.retain(|(key, _), (pane, _)| {
-            self.workspace_profiles.has_connection(key)
-                && pane.read(cx).has_retained_conversations(cx)
+            self.workspace_profiles.has_connection(key) && pane.read(cx).has_unfinished_work(cx)
         });
         if let Some(current) = &self.quick.owner {
             let restore: Vec<Quick> = self
