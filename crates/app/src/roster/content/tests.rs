@@ -349,3 +349,46 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn set_active_reopen_reuses_kept_responses_via_head_probe() {
+    let (_dir, connection, server) = provider(
+        "reopen",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[record("reopen")],"has_more":false}),
+            ),
+            roster("reopen"),
+            // After hiding and revealing the quick view, BoundContentSource
+            // should probe only limit=1 instead of redownloading all pages.
+            Reply::ok(
+                "/api/responses?limit=1",
+                json!({"items":[record("reopen")],"has_more":false}),
+            ),
+        ],
+    );
+    let (tx, rx) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        Request::Reports(ReportQuery::Responses(None), None),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let first = source.take_update().expect("initial full read");
+    assert!(first.read.result.is_ok());
+
+    source.set_active(false);
+    source.set_active(true);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second = source.take_update().expect("reopen head-probe read");
+    assert_eq!(second.read.result, first.read.result);
+
+    drop(source);
+    server.join().unwrap();
+}

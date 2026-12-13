@@ -875,88 +875,11 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
             .into_any_element();
     }
     let agent = view.agent.as_deref().unwrap_or_default();
-    let filtered = view.filtered();
-    let visible_ids: HashSet<_> = filtered.iter().copied().collect();
-    let mut seconds = HashMap::<i64, usize>::new();
-    for item in view.items() {
-        *seconds
-            .entry(message_time(item).floor() as i64)
-            .or_default() += 1;
-    }
-    let events: Vec<_> = filtered
-        .iter()
-        .map(|i| {
-            let item = &view.items()[*i];
-            ledger::Event {
-                index: *i,
-                id: item.id.clone(),
-                at: message_time(item),
-                peer: {
-                    let peer = counterparty(item, agent);
-                    if peer.kind == "owner" || (peer.kind == "agent" && peer.id.is_some()) {
-                        actor_key(peer)
-                    } else {
-                        format!("unattributed-{}", item.id)
-                    }
-                },
-                conversation: item
-                    .conversation_entry
-                    .as_ref()
-                    .filter(|entry| entry.kind == "interaction" && entry.entry_kind == "message")
-                    .and_then(|entry| entry.anchored_interaction_id.clone()),
-            }
-        })
-        .collect();
     let history = view
         .snapshot
         .as_ref()
         .and_then(|s| s.summary.coverage.retained_from.as_deref())
         .map(epoch);
-    let quiet_intervals = if view.direction == Direction::Both && view.peer.is_none() {
-        view.snapshot
-            .as_ref()
-            .and_then(|s| s.history.as_ref())
-            .filter(|page| !page.coverage.truncated && page.next_cursor.is_none())
-            .map(|page| {
-                page.coverage
-                    .message_intervals
-                    .iter()
-                    .filter(|interval| interval.completeness == "complete_within_declared_scope")
-                    .map(|interval| (epoch(&interval.since), epoch(&interval.until)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        vec![]
-    };
-    let occupied: Vec<_> = view
-        .items()
-        .iter()
-        .map(|item| {
-            let settled = item.status.delivered
-                || matches!(
-                    item.status.value.as_str(),
-                    "failed" | "cancelled" | "expired" | "not_taken" | "registration_retired"
-                );
-            (
-                epoch(&item.accepted_at),
-                if settled {
-                    epoch(&item.last_event_at)
-                } else {
-                    view.window.end
-                },
-            )
-        })
-        .collect();
-    let quiet_intervals = ledger::unoccupied(&quiet_intervals, &occupied);
-    let rail = ledger::build(
-        &events,
-        view.window,
-        history,
-        &quiet_intervals,
-        &view.expanded,
-    );
-    let spans = view.spans(agent);
     // Narrow, rows say who and how it went, and the rail drops its hours.
     let width = view.rows.get();
     let compact = width > 0. && width < t.size.interaction_compact;
@@ -965,488 +888,461 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     } else {
         t.size.interaction_rail
     };
-    let mut rows = div()
-        .relative()
-        .w_full()
-        .child(super::super::listing::measure(&view.rows, &cx.entity()))
-        .h(px(rail.height))
-        .pl(px(rail_w + t.size.interaction_gutter));
-    let mut rail_layer=div().id("interaction-time-rail").absolute().left_0().top_0().w(px(rail_w)).h(px(rail.height))
-        .border_r(px(t.size.hairline)).border_color(c.line)
-        .role(gpui::accesskit::Role::Image).aria_label("Recorded state beside the list. Sent marks are on the right, received marks on the left. Time between messages takes compressed space. Unrecorded state is hatched.");
-    let lo = history.unwrap_or(view.window.start).max(view.window.start);
-    for band in observations::normalize(&spans, lo, view.window.end) {
-        let top = rail.upper(band.end);
-        let bottom = rail.lower(band.start);
-        rail_layer = rail_layer.child(
-            div()
-                .absolute()
-                .left(px(rail_w - t.space.s28))
-                .top(px(top))
-                .h(px((bottom - top).max(0.)))
-                .w(px(t.size.interaction_band))
-                .child(ui::observation_band(band.state, true)),
-        );
-    }
-    let mut labels = vec![
-        (t.space.s8, view.window.end),
-        (
-            rail.height - t.size.interaction_edge_row / 2.,
-            history.unwrap_or(view.window.start).max(view.window.start),
-        ),
-    ];
-    let start = history.unwrap_or(view.window.start).max(view.window.start);
-    let mut hour = Local::at(start)
-        .map(|t| t.hour_start() + 3600.)
-        .unwrap_or(start);
-    // Whole hours, but never more than about 2,000 steps: a custom window
-    // can span years, and this runs on every render.
-    let step = ((view.window.end - start) / 2000. / 3600.).ceil().max(1.) * 3600.;
-    while hour < view.window.end {
-        let y = rail.upper(hour);
-        if labels
-            .iter()
-            .all(|(other, at)| (other - y).abs() >= t.space.s20 && time(*at) != time(hour))
-        {
-            labels.push((y, hour));
-        }
-        hour += step;
-    }
-    for (y, at) in labels.into_iter().filter(|_| !compact) {
-        rail_layer = rail_layer.child(ui::text(
-            div()
-                .absolute()
-                .left(px(t.space.s6))
-                .top(px(y - t.space.s6))
-                .text_color(c.muted)
-                .font_family(t.font.mono.clone())
-                .child(time(at)),
-            &t.text.key,
-        ));
-    }
-    for (_, item) in view
-        .items()
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !visible_ids.contains(i))
-    {
-        rail_layer = rail_layer.child(
-            div()
-                .absolute()
-                .top(px(rail.upper(epoch(&item.accepted_at).max(start))))
-                .left(px(if outgoing(item, agent) {
-                    rail_w - t.space.s18
-                } else {
-                    rail_w - t.space.s28 - t.space.s12
-                }))
-                .w(px(t.size.interaction_tick))
-                .h(px(t.space.s2))
-                .bg(c.muted)
-                .opacity(0.3),
-        );
-    }
-    let mut selected_y = None;
-    let selected_index = view
-        .selected
-        .as_ref()
-        .and_then(|selected| view.items().iter().position(|item| item.id == selected.id));
     let top = -f32::from(view.scroll.offset().y);
     let viewport = f32::from(view.scroll.bounds().size.height).max(t.size.window_height);
     let margin = t.size.interaction_gap_max;
-    for (n, line) in rail.lines.iter().enumerate() {
-        if selected_index.is_some_and(|index| match &line.value {
-            Row::Message(i) | Row::Member(i) => *i == index,
-            Row::Burst {
-                members,
-                expanded: false,
-                ..
-            }
-            | Row::Conversation { members, .. } => members.contains(&index),
-            _ => false,
-        }) {
-            selected_y = Some(line.y);
-        }
-        // Geometry is retained for the whole history; only near-visible rows
-        // become elements, keeping large retained histories cheap to scroll.
-        if line.y + line.height < top - margin || line.y > top + viewport + margin {
-            continue;
-        }
-        let same = |i: usize| {
-            seconds
-                .get(&(message_time(&view.items()[i]).floor() as i64))
-                .copied()
-                .unwrap_or(0)
-                > 1
-        };
-        let body = match &line.value {
-            Row::Message(i) => message_row(view, *i, false, same(*i), compact, cx),
-            Row::Member(i) => message_row(view, *i, true, same(*i), compact, cx),
-            Row::Group {
-                label,
-                count,
-                same_second,
-            } => ui::text(
-                div()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .pb(px(t.space.s6))
-                    .gap(px(t.space.s8))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_color(c.muted)
-                    .child(label.clone())
-                    .child(format!(
-                        "{count} {}",
-                        if *count == 1 { "message" } else { "messages" }
-                    ))
-                    .children(same_second.filter(|_| !compact).map(|(at, n)| {
-                        div().child(format!(
-                            "· {n} in the same second, {}",
-                            Local::at(at).map(|l| l.seconds()).unwrap_or_default()
-                        ))
-                    })),
-                &t.text.meta,
-            )
-            .into_any_element(),
-            Row::Gap { start, end, inside } => ui::text(
-                div()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px(px(t.space.s14))
-                    .when(*inside, |el| {
-                        el.bg(c.surface)
-                            .border_t(px(t.size.hairline))
-                            .border_l(px(t.size.hairline))
-                            .border_r(px(t.size.hairline))
-                            .border_dashed()
-                            .border_color(c.line)
-                    })
-                    .text_color(c.faint)
-                    .font_family(t.font.mono.clone())
-                    .when(line.height >= t.space.s20 + t.space.s2, |el| {
-                        el.child(format!(
-                            "{} · {}",
-                            duration(end - start),
-                            observations::describe(&spans, *start, *end).0.label()
-                        ))
-                    }),
-                &t.text.key,
-            )
-            .into_any_element(),
-            Row::Quiet { start, end } => {
-                let (state, summary) = observations::describe(&spans, *start, *end);
-                ui::text(
-                    div()
-                        .id(SharedString::from(format!("interaction-quiet-{n}")))
-                        .role(gpui::accesskit::Role::ListItem)
-                        .aria_label(format!(
-                            "{} to {}: {} without captured Agent Backbone messages; observed {}",
-                            time(*start),
-                            time(*end),
-                            duration(end - start),
-                            summary
-                        ))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s10))
-                        .px(px(t.space.s14))
-                        .bg(c.panel)
-                        .text_color(c.muted)
-                        .child(
-                            div()
-                                .w(px(t.space.s18))
-                                .h(px(t.space.s10))
-                                .child(ui::observation_band(state, false)),
-                        )
-                        .child(format!(
-                            "{}–{} · {} without captured Agent Backbone messages · {}",
-                            time(*start),
-                            time(*end),
-                            duration(end - start),
-                            summary
-                        )),
-                    &t.text.meta,
-                )
-                .into_any_element()
-            }
-            Row::Burst {
-                key,
-                members,
-                expanded,
-            } => {
-                let key = key.clone();
-                let peer = counterparty(&view.items()[members[0]], agent);
-                let sent = members
-                    .iter()
-                    .filter(|i| outgoing(&view.items()[**i], agent))
-                    .count();
-                let newest = epoch(&view.items()[members[0]].accepted_at);
-                let oldest =
-                    epoch(&view.items()[*members.last().expect("burst members")].accepted_at);
-                let selected = members.iter().any(|index| {
-                    view.selected
-                        .as_ref()
-                        .is_some_and(|item| item.id == view.items()[*index].id)
-                });
-                ui::interaction_row(SharedString::from(format!("burst-{key}")), selected, false)
-                    .h(px(t.size.interaction_burst_row))
-                    .aria_expanded(*expanded)
-                    .aria_label(format!(
-                        "{} {} messages with {} from {} to {}",
-                        if *expanded { "Collapse" } else { "Expand" },
-                        members.len(),
-                        actor_name(peer),
-                        time(oldest),
-                        time(newest)
-                    ))
-                    .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
-                    .child(ui::icon("arrow-left-right", t.size.icon, c.muted))
-                    .map(|el| {
-                        // Compact, the newest time stands for the run, as a
-                        // message row's time does.
-                        if compact {
-                            el.child(ui::text(
-                                div()
-                                    .w(px(t.size.interaction_time))
-                                    .flex_shrink_0()
-                                    .font_family(t.font.mono.clone())
-                                    .text_color(c.muted)
-                                    .child(time(newest)),
-                                &t.text.key,
-                            ))
-                        } else {
-                            el.child(div().flex_shrink_0().child(format!(
-                                "{}–{}",
-                                time(oldest),
-                                time(newest)
-                            )))
-                        }
-                    })
-                    .child(actor(peer))
-                    .child(div().flex_shrink_0().child(if compact {
-                        format!("{} messages", members.len())
-                    } else {
-                        format!(
-                            "{} messages · {} received · {} sent",
-                            members.len(),
-                            members.len() - sent,
-                            sent
-                        )
-                    }))
-                    .child(div().flex_1())
-                    .child(if compact {
-                        ui::icon(
-                            if *expanded {
-                                "chevron-up"
-                            } else {
-                                "chevron-down"
-                            },
-                            t.size.icon,
-                            c.muted,
-                        )
-                        .into_any_element()
-                    } else {
-                        div()
-                            .flex_shrink_0()
-                            .child(if *expanded { "Collapse" } else { "Expand" })
-                            .into_any_element()
-                    })
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if !v.expanded.remove(&key) {
-                            v.expanded.insert(key.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
-            Row::Conversation { anchor, members } => {
-                let anchor = anchor.clone();
-                let context = view
-                    .items()
-                    .iter()
-                    .find(|item| item.id == anchor)
-                    .map(|original| {
-                        format!(
-                            "the {} message to {}",
-                            time(epoch(&original.accepted_at)),
-                            actor_name(&original.recipient)
-                        )
-                    })
-                    .unwrap_or_else(|| "a retained message".into());
-                let newest = message_time(&view.items()[members[0]]);
-                let oldest =
-                    message_time(&view.items()[*members.last().expect("conversation run")]);
-                let label = format!(
-                    "Your conversation about {context} · {} {}, {}–{}",
-                    members.len(),
-                    if members.len() == 1 {
-                        "message"
-                    } else {
-                        "messages"
-                    },
-                    time(oldest),
-                    time(newest)
-                );
-                ui::interaction_row(
-                    SharedString::from(format!(
-                        "interaction-conversation-{anchor}-{}",
-                        view.items()[members[0]].id
-                    )),
-                    false,
-                    false,
-                )
-                .aria_label(label.clone())
-                .child(ui::icon("message-square", t.size.icon, c.muted))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("⇄ You"))
-                .child(div().min_w_0().text_ellipsis().child(label))
-                .on_click(cx.listener(move |v, _, _, cx| v.open_discussion(anchor.clone(), cx)))
-                .into_any_element()
-            }
-            Row::Edge => {
-                let history_edge = history.is_some_and(|h| h > view.window.start);
-                let at = if history_edge {
-                    history.unwrap_or(view.window.start)
-                } else {
-                    view.window.start
-                };
-                ui::text(
-                    div()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .text_color(c.muted)
-                        .child(format!(
-                            "{} {} · {}",
-                            if history_edge {
-                                "History starts"
-                            } else {
-                                "Window starts"
-                            },
-                            Local::at(at)
-                                .map(|l| format!("{}, {}", l.date(), l.time()))
-                                .unwrap_or_default(),
-                            if history_edge {
-                                "nothing earlier was recorded"
-                            } else {
-                                "choose 24 hours to see earlier messages"
-                            }
-                        )),
-                    &t.text.meta,
-                )
-                .into_any_element()
-            }
-        };
-        let marks: Vec<_> = match &line.value {
-            Row::Message(i) | Row::Member(i) => vec![(*i, line.height / 2.)],
-            Row::Burst {
-                members,
-                expanded: false,
-                ..
-            }
-            | Row::Conversation { members, .. } => members
-                .iter()
-                .map(|i| (*i, line.mark(message_time(&view.items()[*i]))))
-                .collect(),
-            _ => vec![],
-        };
-        for (i, y) in &marks {
-            let item = &view.items()[*i];
-            let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
-            if selected {
-                selected_y = Some(line.y);
-            }
-            let sent = outgoing(item, agent);
-            let color = if selected {
-                c.accent
-            } else if item.status.value == "failed" {
-                c.attention
-            } else if sent {
-                c.text_2
-            } else {
-                c.info
-            };
+    let (mut rows, selected_y) = view.with_ledger_cache(|cache| {
+        let rail = &cache.rail;
+        let spans = &cache.spans;
+        let mut rows = div()
+            .relative()
+            .w_full()
+            .child(super::super::listing::measure(&view.rows, &cx.entity()))
+            .h(px(rail.height))
+            .pl(px(rail_w + t.size.interaction_gutter));
+        let mut rail_layer=div().id("interaction-time-rail").absolute().left_0().top_0().w(px(rail_w)).h(px(rail.height))
+            .border_r(px(t.size.hairline)).border_color(c.line)
+            .role(gpui::accesskit::Role::Image).aria_label("Recorded state beside the list. Sent marks are on the right, received marks on the left. Time between messages takes compressed space. Unrecorded state is hatched.");
+        for band in &cache.bands {
+            let top = rail.upper(band.end);
+            let bottom = rail.lower(band.start);
             rail_layer = rail_layer.child(
                 div()
                     .absolute()
+                    .left(px(rail_w - t.space.s28))
+                    .top(px(top))
+                    .h(px((bottom - top).max(0.)))
+                    .w(px(t.size.interaction_band))
+                    .child(ui::observation_band(band.state, true)),
+            );
+        }
+        if !compact {
+            for &(y, at) in &cache.hour_labels {
+                rail_layer = rail_layer.child(ui::text(
+                    div()
+                        .absolute()
+                        .left(px(t.space.s6))
+                        .top(px(y - t.space.s6))
+                        .text_color(c.muted)
+                        .font_family(t.font.mono.clone())
+                        .child(time(at)),
+                    &t.text.key,
+                ));
+            }
+        }
+        for &(tick_y, sent) in &cache.hidden_ticks {
+            rail_layer = rail_layer.child(
+                div()
+                    .absolute()
+                    .top(px(tick_y))
                     .left(px(if sent {
                         rail_w - t.space.s18
                     } else {
                         rail_w - t.space.s28 - t.space.s12
                     }))
-                    .top(px(line.y + y - t.size.hairline))
-                    .w(px(if selected {
-                        t.space.s14
-                    } else {
-                        t.size.interaction_tick
-                    }))
-                    .h(px(if selected {
-                        t.size.hairline * 3.
-                    } else {
-                        t.space.s2
-                    }))
-                    .child(ui::message_tick(color, !selected && !item.status.delivered)),
+                    .w(px(t.size.interaction_tick))
+                    .h(px(t.space.s2))
+                    .bg(c.muted)
+                    .opacity(0.3),
             );
-            let hovered = view.hovered.as_ref() == Some(&item.id);
-            if selected || hovered {
-                rows = rows.child(
+        }
+        let mut selected_y = None;
+        let selected_index = view
+            .selected
+            .as_ref()
+            .and_then(|selected| cache.id_to_index.get(&selected.id).copied());
+        for (n, line) in rail.lines.iter().enumerate() {
+            if selected_index.is_some_and(|index| match &line.value {
+                Row::Message(i) | Row::Member(i) => *i == index,
+                Row::Burst {
+                    members,
+                    expanded: false,
+                    ..
+                }
+                | Row::Conversation { members, .. } => members.contains(&index),
+                _ => false,
+            }) {
+                selected_y = Some(line.y);
+            }
+            // Geometry is retained for the whole history; only near-visible rows
+            // become elements, keeping large retained histories cheap to scroll.
+            if line.y + line.height < top - margin || line.y > top + viewport + margin {
+                continue;
+            }
+            let same = |i: usize| {
+                cache
+                    .message_seconds
+                    .get(&(message_time(&view.items()[i]).floor() as i64))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            };
+            let body = match &line.value {
+                Row::Message(i) => message_row(view, *i, false, same(*i), compact, cx),
+                Row::Member(i) => message_row(view, *i, true, same(*i), compact, cx),
+                Row::Group {
+                    label,
+                    count,
+                    same_second,
+                } => ui::text(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_end()
+                        .pb(px(t.space.s6))
+                        .gap(px(t.space.s8))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(c.muted)
+                        .child(label.clone())
+                        .child(format!(
+                            "{count} {}",
+                            if *count == 1 { "message" } else { "messages" }
+                        ))
+                        .children(same_second.filter(|_| !compact).map(|(at, n)| {
+                            div().child(format!(
+                                "· {n} in the same second, {}",
+                                Local::at(at).map(|l| l.seconds()).unwrap_or_default()
+                            ))
+                        })),
+                    &t.text.meta,
+                )
+                .into_any_element(),
+                Row::Gap { start, end, inside } => ui::text(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .px(px(t.space.s14))
+                        .when(*inside, |el| {
+                            el.bg(c.surface)
+                                .border_t(px(t.size.hairline))
+                                .border_l(px(t.size.hairline))
+                                .border_r(px(t.size.hairline))
+                                .border_dashed()
+                                .border_color(c.line)
+                        })
+                        .text_color(c.faint)
+                        .font_family(t.font.mono.clone())
+                        .when(line.height >= t.space.s20 + t.space.s2, |el| {
+                            el.child(format!(
+                                "{} · {}",
+                                duration(end - start),
+                                observations::describe(spans, *start, *end).0.label()
+                            ))
+                        }),
+                    &t.text.key,
+                )
+                .into_any_element(),
+                Row::Quiet { start, end } => {
+                    let (state, summary) = observations::describe(spans, *start, *end);
+                    ui::text(
+                        div()
+                            .id(SharedString::from(format!("interaction-quiet-{n}")))
+                            .role(gpui::accesskit::Role::ListItem)
+                            .aria_label(format!(
+                                "{} to {}: {} without captured Agent Backbone messages; observed {}",
+                                time(*start),
+                                time(*end),
+                                duration(end - start),
+                                summary
+                            ))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s10))
+                            .px(px(t.space.s14))
+                            .bg(c.panel)
+                            .text_color(c.muted)
+                            .child(
+                                div()
+                                    .w(px(t.space.s18))
+                                    .h(px(t.space.s10))
+                                    .child(ui::observation_band(state, false)),
+                            )
+                            .child(format!(
+                                "{}–{} · {} without captured Agent Backbone messages · {}",
+                                time(*start),
+                                time(*end),
+                                duration(end - start),
+                                summary
+                            )),
+                        &t.text.meta,
+                    )
+                    .into_any_element()
+                }
+                Row::Burst {
+                    key,
+                    members,
+                    expanded,
+                } => {
+                    let key = key.clone();
+                    let peer = counterparty(&view.items()[members[0]], agent);
+                    let sent = members
+                        .iter()
+                        .filter(|i| outgoing(&view.items()[**i], agent))
+                        .count();
+                    let newest = epoch(&view.items()[members[0]].accepted_at);
+                    let oldest =
+                        epoch(&view.items()[*members.last().expect("burst members")].accepted_at);
+                    let selected = selected_index.is_some_and(|idx| members.contains(&idx));
+                    ui::interaction_row(SharedString::from(format!("burst-{key}")), selected, false)
+                        .h(px(t.size.interaction_burst_row))
+                        .aria_expanded(*expanded)
+                        .aria_label(format!(
+                            "{} {} messages with {} from {} to {}",
+                            if *expanded { "Collapse" } else { "Expand" },
+                            members.len(),
+                            actor_name(peer),
+                            time(oldest),
+                            time(newest)
+                        ))
+                        .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
+                        .child(ui::icon("arrow-left-right", t.size.icon, c.muted))
+                        .map(|el| {
+                            // Compact, the newest time stands for the run, as a
+                            // message row's time does.
+                            if compact {
+                                el.child(ui::text(
+                                    div()
+                                        .w(px(t.size.interaction_time))
+                                        .flex_shrink_0()
+                                        .font_family(t.font.mono.clone())
+                                        .text_color(c.muted)
+                                        .child(time(newest)),
+                                    &t.text.key,
+                                ))
+                            } else {
+                                el.child(div().flex_shrink_0().child(format!(
+                                    "{}–{}",
+                                    time(oldest),
+                                    time(newest)
+                                )))
+                            }
+                        })
+                        .child(actor(peer))
+                        .child(div().flex_shrink_0().child(if compact {
+                            format!("{} messages", members.len())
+                        } else {
+                            format!(
+                                "{} messages · {} received · {} sent",
+                                members.len(),
+                                members.len() - sent,
+                                sent
+                            )
+                        }))
+                        .child(div().flex_1())
+                        .child(if compact {
+                            ui::icon(
+                                if *expanded {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                },
+                                t.size.icon,
+                                c.muted,
+                            )
+                            .into_any_element()
+                        } else {
+                            div()
+                                .flex_shrink_0()
+                                .child(if *expanded { "Collapse" } else { "Expand" })
+                                .into_any_element()
+                        })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.toggle_expanded(key.clone(), cx);
+                        }))
+                        .into_any_element()
+                }
+                Row::Conversation { anchor, members } => {
+                    let anchor = anchor.clone();
+                    let context = cache
+                        .id_to_index
+                        .get(&anchor)
+                        .map(|&idx| &view.items()[idx])
+                        .map(|original| {
+                            format!(
+                                "the {} message to {}",
+                                time(epoch(&original.accepted_at)),
+                                actor_name(&original.recipient)
+                            )
+                        })
+                        .unwrap_or_else(|| "a retained message".into());
+                    let newest = message_time(&view.items()[members[0]]);
+                    let oldest =
+                        message_time(&view.items()[*members.last().expect("conversation run")]);
+                    let label = format!(
+                        "Your conversation about {context} · {} {}, {}–{}",
+                        members.len(),
+                        if members.len() == 1 {
+                            "message"
+                        } else {
+                            "messages"
+                        },
+                        time(oldest),
+                        time(newest)
+                    );
+                    ui::interaction_row(
+                        SharedString::from(format!(
+                            "interaction-conversation-{anchor}-{}",
+                            view.items()[members[0]].id
+                        )),
+                        false,
+                        false,
+                    )
+                    .aria_label(label.clone())
+                    .child(ui::icon("message-square", t.size.icon, c.muted))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("⇄ You"))
+                    .child(div().min_w_0().text_ellipsis().child(label))
+                    .on_click(
+                        cx.listener(move |v, _, _, cx| v.open_discussion(anchor.clone(), cx)),
+                    )
+                    .into_any_element()
+                }
+                Row::Edge => {
+                    let history_edge = history.is_some_and(|h| h > view.window.start);
+                    let at = if history_edge {
+                        history.unwrap_or(view.window.start)
+                    } else {
+                        view.window.start
+                    };
+                    ui::text(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .text_color(c.muted)
+                            .child(format!(
+                                "{} {} · {}",
+                                if history_edge {
+                                    "History starts"
+                                } else {
+                                    "Window starts"
+                                },
+                                Local::at(at)
+                                    .map(|l| format!("{}, {}", l.date(), l.time()))
+                                    .unwrap_or_default(),
+                                if history_edge {
+                                    "nothing earlier was recorded"
+                                } else {
+                                    "choose 24 hours to see earlier messages"
+                                }
+                            )),
+                        &t.text.meta,
+                    )
+                    .into_any_element()
+                }
+            };
+            let marks: Vec<_> = match &line.value {
+                Row::Message(i) | Row::Member(i) => vec![(*i, line.height / 2.)],
+                Row::Burst {
+                    members,
+                    expanded: false,
+                    ..
+                }
+                | Row::Conversation { members, .. } => members
+                    .iter()
+                    .map(|i| (*i, line.mark(message_time(&view.items()[*i]))))
+                    .collect(),
+                _ => vec![],
+            };
+            for (i, y) in &marks {
+                let item = &view.items()[*i];
+                let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
+                if selected {
+                    selected_y = Some(line.y);
+                }
+                let sent = outgoing(item, agent);
+                let color = if selected {
+                    c.accent
+                } else if item.status.value == "failed" {
+                    c.attention
+                } else if sent {
+                    c.text_2
+                } else {
+                    c.info
+                };
+                rail_layer = rail_layer.child(
                     div()
                         .absolute()
-                        .left(px(rail_w - t.space.s18))
-                        .top(px(line.y + y))
-                        .w(px(t.space.s18 + t.size.interaction_gutter))
-                        .h(px(t.size.hairline))
-                        .bg(if selected { c.accent } else { c.muted })
-                        .opacity(if selected { 1. } else { 0.5 }),
+                        .left(px(if sent {
+                            rail_w - t.space.s18
+                        } else {
+                            rail_w - t.space.s28 - t.space.s12
+                        }))
+                        .top(px(line.y + y - t.size.hairline))
+                        .w(px(if selected {
+                            t.space.s14
+                        } else {
+                            t.size.interaction_tick
+                        }))
+                        .h(px(if selected {
+                            t.size.hairline * 3.
+                        } else {
+                            t.space.s2
+                        }))
+                        .child(ui::message_tick(color, !selected && !item.status.delivered)),
+                );
+                let hovered = view.hovered.as_ref() == Some(&item.id);
+                if selected || hovered {
+                    rows = rows.child(
+                        div()
+                            .absolute()
+                            .left(px(rail_w - t.space.s18))
+                            .top(px(line.y + y))
+                            .w(px(t.space.s18 + t.size.interaction_gutter))
+                            .h(px(t.size.hairline))
+                            .bg(if selected { c.accent } else { c.muted })
+                            .opacity(if selected { 1. } else { 0.5 }),
+                    );
+                }
+            }
+            if marks.len() > 1 {
+                let min = marks.iter().map(|(_, y)| *y).fold(f32::INFINITY, f32::min);
+                let max = marks.iter().map(|(_, y)| *y).fold(0., f32::max);
+                rail_layer = rail_layer.child(
+                    div()
+                        .absolute()
+                        .left(px(rail_w - t.space.s8))
+                        .top(px(line.y + min - t.space.s2))
+                        .w(px(t.space.s4))
+                        .h(px(max - min + t.space.s4))
+                        .border_l(px(t.size.hairline))
+                        .border_t(px(t.size.hairline))
+                        .border_b(px(t.size.hairline))
+                        .border_color(c.muted),
                 );
             }
-        }
-        if marks.len() > 1 {
-            let min = marks.iter().map(|(_, y)| *y).fold(f32::INFINITY, f32::min);
-            let max = marks.iter().map(|(_, y)| *y).fold(0., f32::max);
-            rail_layer = rail_layer.child(
+            let card = is_card(&line.value);
+            let first = card && (n == 0 || !is_card(&rail.lines[n - 1].value));
+            let last = card && (n + 1 == rail.lines.len() || !is_card(&rail.lines[n + 1].value));
+            rows = rows.child(
                 div()
+                    .id(SharedString::from(format!("interaction-line-{n}")))
                     .absolute()
-                    .left(px(rail_w - t.space.s8))
-                    .top(px(line.y + min - t.space.s2))
-                    .w(px(t.space.s4))
-                    .h(px(max - min + t.space.s4))
-                    .border_l(px(t.size.hairline))
-                    .border_t(px(t.size.hairline))
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.muted),
+                    .left(px(rail_w + t.size.interaction_gutter))
+                    .right_0()
+                    .top(px(line.y))
+                    .h(px(line.height))
+                    .when(card, |el| {
+                        el.border_l(px(t.size.hairline))
+                            .border_r(px(t.size.hairline))
+                            .border_color(c.line)
+                    })
+                    .when(first, |el| {
+                        el.rounded_t(px(t.radius.popover)).overflow_hidden()
+                    })
+                    .when(last, |el| {
+                        el.rounded_b(px(t.radius.popover))
+                            .border_b(px(t.size.hairline))
+                            .border_color(c.line)
+                            .overflow_hidden()
+                    })
+                    .child(body),
             );
         }
-        let card = is_card(&line.value);
-        let first = card && (n == 0 || !is_card(&rail.lines[n - 1].value));
-        let last = card && (n + 1 == rail.lines.len() || !is_card(&rail.lines[n + 1].value));
-        rows = rows.child(
-            div()
-                .id(SharedString::from(format!("interaction-line-{n}")))
-                .absolute()
-                .left(px(rail_w + t.size.interaction_gutter))
-                .right_0()
-                .top(px(line.y))
-                .h(px(line.height))
-                .when(card, |el| {
-                    el.border_l(px(t.size.hairline))
-                        .border_r(px(t.size.hairline))
-                        .border_color(c.line)
-                })
-                .when(first, |el| {
-                    el.rounded_t(px(t.radius.popover)).overflow_hidden()
-                })
-                .when(last, |el| {
-                    el.rounded_b(px(t.radius.popover))
-                        .border_b(px(t.size.hairline))
-                        .border_color(c.line)
-                        .overflow_hidden()
-                })
-                .child(body),
-        );
-    }
+        (rows.child(rail_layer), selected_y)
+    });
     if view.reveal && view.scroll.bounds().size.height > px(0.) {
         view.reveal = false;
         if let Some(y) = selected_y
@@ -1466,7 +1362,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     // redraw is scheduled for the next frame.
     let scroll = view.scroll.clone();
     let entity = cx.entity().downgrade();
-    rows = rows.child(rail_layer).child(
+    rows = rows.child(
         gpui::canvas(
             move |_, window, _| {
                 if (-f32::from(scroll.offset().y) - top).abs() > 1. {
@@ -1526,7 +1422,10 @@ impl Interactions {
                 if (width.get() - next).abs() > 1. {
                     width.set(next);
                     window.on_next_frame(move |_, cx| {
-                        let _ = entity.update(cx, |_, cx| cx.notify());
+                        let _ = entity.update(cx, |view, cx| {
+                            view.auto_select_split(cx);
+                            cx.notify();
+                        });
                     });
                 }
             },
@@ -1652,12 +1551,6 @@ fn quick_split(
     cx: &mut Context<Interactions>,
 ) -> AnyElement {
     let t = tokens();
-    // The newest agent opens when none is chosen.
-    if view.agent.is_none()
-        && let Some(id) = ordered(view).first().and_then(|a| a.agent.id.clone())
-    {
-        view.open_agent(id, cx);
-    }
     let open = view.selected.is_some();
     // Too narrow for three columns, the agents step aside while a message
     // is open.

@@ -711,13 +711,43 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     };
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
-        unlisted
-            .into_iter()
-            .map(|known| {
-                let read = content::newest_document(&connection, &known);
-                (known.document_id, read)
-            })
-            .collect::<Vec<_>>()
+        if unlisted.len() <= 1 {
+            return unlisted
+                .into_iter()
+                .map(|known| {
+                    let read = content::newest_document(&connection, &known);
+                    (known.document_id, read)
+                })
+                .collect::<Vec<_>>();
+        }
+        // Bound parallel pin checks to 4 workers so pinned documents resolve
+        // in parallel without flooding the Backbone socket.
+        let workers = unlisted.len().min(4);
+        let chunk_size = unlisted.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = unlisted
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    let conn = &connection;
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|known| {
+                                let read = content::newest_document(conn, known);
+                                (known.document_id.clone(), read)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(unlisted.len());
+            for handle in handles {
+                if let Ok(part) = handle.join() {
+                    all.extend(part);
+                }
+            }
+            all
+        })
     });
     cx.spawn(async move |pane, cx| {
         let reads = reads.await;

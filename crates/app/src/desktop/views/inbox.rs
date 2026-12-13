@@ -90,7 +90,6 @@ impl State {
         self.visit.clear();
         self.undo = None;
         self.close();
-        self.folded.get_mut().clear();
     }
 
     /// Another page of responses, or another agent's: nothing open, and

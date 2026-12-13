@@ -55,8 +55,29 @@ impl Source {
         self.connection().identity() == snapshot.identity()
     }
 
-    fn read(&self, since: &str, until: &str, agent: Option<&str>) -> Result<Snapshot, Error> {
-        api::Client::new(self.connection().clone()).read(since, until, agent)
+    fn read_first_page(
+        &self,
+        since: &str,
+        until: &str,
+        agent: Option<&str>,
+        reuse_summary: Option<&api::Summary>,
+    ) -> Result<Snapshot, Error> {
+        api::Client::new(self.connection().clone()).read_first_page(
+            since,
+            until,
+            agent,
+            reuse_summary,
+        )
+    }
+
+    fn continue_snapshot(
+        &self,
+        since: &str,
+        until: &str,
+        agent: Option<&str>,
+        snapshot: Snapshot,
+    ) -> Result<Snapshot, Error> {
+        api::Client::new(self.connection().clone()).continue_snapshot(since, until, agent, snapshot)
     }
 
     fn detail(&self, id: &str) -> Result<Interaction, Error> {
@@ -92,15 +113,44 @@ impl Source {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct LedgerCacheKey {
+    snapshot_rev: u64,
+    expanded_rev: u64,
+    agent: Option<String>,
+    direction: Direction,
+    peer: Option<String>,
+    window: TimeWindow,
+}
+
+struct LedgerCache {
+    key: LedgerCacheKey,
+    filtered: Vec<usize>,
+    filtered_pos: HashMap<String, usize>,
+    id_to_index: HashMap<String, usize>,
+    message_seconds: HashMap<i64, usize>,
+    accepted_seconds: HashMap<i64, usize>,
+    incoming_relations: HashMap<String, Vec<usize>>,
+    rail: layout::Rail<ledger::Row>,
+    spans: Vec<observations::Span>,
+    bands: Vec<observations::Span>,
+    hour_labels: Vec<(f32, f64)>,
+    hidden_ticks: Vec<(f32, bool)>,
+}
+
 pub(super) struct Interactions {
     agents: crate::desktop::agent_status::LiveAgents,
     source: Source,
     visible: Rc<Cell<bool>>,
     shown: bool,
     snapshot: Option<Snapshot>,
+    snapshot_rev: u64,
+    expanded_rev: u64,
+    ledger_cache: RefCell<Option<LedgerCache>>,
     error: Option<Error>,
     pending: Option<(Snapshot, TimeWindow, usize)>,
     reading: bool,
+    continuing: bool,
     dirty: bool,
     generation: u64,
     window: TimeWindow,
@@ -145,8 +195,11 @@ pub(super) struct Interactions {
     /// The agent search.
     find: Entity<NameField>,
     /// The last agents' summary read, kept while the next read is on its
-    /// way so the agent column stays in place.
+    /// way so the agent column stays in place, and reused when switching
+    /// agents within the same fresh window.
     roster: Option<api::Summary>,
+    roster_meta: Option<(TimeWindow, std::time::Instant)>,
+    reuse_summary: bool,
     _poll: Task<()>,
     subscriptions: Vec<Subscription>,
 }
@@ -277,9 +330,13 @@ impl Interactions {
             visible,
             shown: true,
             snapshot: None,
+            snapshot_rev: 0,
+            expanded_rev: 0,
+            ledger_cache: RefCell::new(None),
             error: None,
             pending: None,
             reading: false,
+            continuing: false,
             dirty: false,
             generation: 0,
             window: period,
@@ -318,6 +375,8 @@ impl Interactions {
             clock: super::Clock::default(),
             find,
             roster: None,
+            roster_meta: None,
+            reuse_summary: false,
             _poll: poll,
             subscriptions: vec![searched],
         }
@@ -403,17 +462,31 @@ impl Interactions {
         self.ask_after_read = Some(id);
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         self.link_generation += 1;
+        self.continuing = false;
         if let Some(snapshot) = self.snapshot.take() {
+            self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.roster = Some(snapshot.summary);
         }
+        self.reuse_summary = reuse_summary;
         self.pending = None;
         self.error = None;
         self.dirty = true;
         self.refresh(cx);
         cx.notify();
+    }
+
+    fn auto_select_split(&mut self, cx: &mut Context<Self>) {
+        if self.split()
+            && self.agent.is_none()
+            && let Some(id) = render::ordered(self)
+                .first()
+                .and_then(|a| a.agent.id.clone())
+        {
+            self.open_agent(id, cx);
+        }
     }
 
     /// Read again now that its pane shows, with the open conversation.
@@ -426,7 +499,7 @@ impl Interactions {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading || self.continuing {
             return;
         }
         self.reading = true;
@@ -438,6 +511,20 @@ impl Interactions {
         } else {
             self.window
         };
+        let reuse_summary = if std::mem::take(&mut self.reuse_summary)
+            && agent.is_some()
+            && self.snapshot.is_none()
+            && self
+                .roster_meta
+                .is_some_and(|(w, at)| w == requested && at.elapsed() < Duration::from_secs(20))
+        {
+            self.roster.clone()
+        } else {
+            None
+        };
+        let reused_snapshot = reuse_summary
+            .as_ref()
+            .map(|summary| summary.snapshot.clone());
         let frozen = self.snapshot.as_ref().map(|snapshot| {
             (
                 self.window,
@@ -448,33 +535,69 @@ impl Interactions {
         });
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
-            let read = |period: TimeWindow| {
-                source.read(&stamp(period.start), &stamp(period.end), agent.as_deref())
+            let read_first = |period: TimeWindow, reuse: Option<&api::Summary>| {
+                source.read_first_page(
+                    &stamp(period.start),
+                    &stamp(period.end),
+                    agent.as_deref(),
+                    reuse,
+                )
             };
-            let latest = read(requested)?;
-            if let Some((frozen, ids)) = frozen
-                && frozen != requested
-                && snapshot_message_ids(&latest).all(|id| ids.contains(id))
-            {
-                // Refresh delivery/state evidence for the displayed window.
-                // Merely aging out cannot remove rows or move the reading position.
-                return read(frozen).map(|snapshot| (snapshot, frozen));
+            let first = read_first(requested, reuse_summary.as_ref())?;
+            if let Some((frozen_window, ids)) = frozen {
+                // Background poll: drain remaining pages off-thread so the
+                // displayed list never flashes shorter, and avoid a second
+                // read when no displayed messages actually aged out.
+                let latest = source.continue_snapshot(
+                    &stamp(requested.start),
+                    &stamp(requested.end),
+                    agent.as_deref(),
+                    first,
+                )?;
+                if frozen_window != requested
+                    && snapshot_message_ids(&latest).all(|id| ids.contains(id))
+                {
+                    let latest_ids: HashSet<&str> = snapshot_message_ids(&latest).collect();
+                    if ids.iter().any(|id| !latest_ids.contains(id.as_str())) {
+                        let frozen_first = read_first(frozen_window, None)?;
+                        let frozen_full = source.continue_snapshot(
+                            &stamp(frozen_window.start),
+                            &stamp(frozen_window.end),
+                            agent.as_deref(),
+                            frozen_first,
+                        )?;
+                        return Ok((frozen_full, frozen_window, false));
+                    }
+                }
+                return Ok((latest, requested, false));
             }
-            Ok((latest, requested))
+            let has_more = first
+                .history
+                .as_ref()
+                .is_some_and(|page| page.next_cursor.is_some())
+                || first
+                    .states
+                    .as_ref()
+                    .is_some_and(|page| page.next_cursor.is_some());
+            Ok((first, requested, has_more))
         });
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
-                let before = this.drawn();
+                let before_pending = this.pending.as_ref().map(|(_, _, count)| *count);
+                let before_error = this.error;
+                let before_window = this.window;
                 if generation != this.generation {
                     if this.shown && this.visible.get() {
                         this.refresh(cx);
                     }
                     return;
                 }
+                let mut snapshot_changed = false;
+                let mut continue_from: Option<(Snapshot, TimeWindow)> = None;
                 match result {
-                    Ok((mut fresh, requested)) => {
+                    Ok((mut fresh, requested, has_more)) => {
                         if !this.source.accepts(&fresh) {
                             this.error = Some(Error::Unavailable);
                             if this.shown && this.visible.get() {
@@ -487,6 +610,9 @@ impl Interactions {
                                 .snapshot
                                 .as_ref()
                                 .and_then(|previous| previous.states.clone());
+                        }
+                        if reused_snapshot.as_deref() != Some(fresh.summary.snapshot.as_str()) {
+                            this.roster_meta = Some((requested, std::time::Instant::now()));
                         }
                         let count = this.new_count(&fresh);
                         if this.snapshot.is_some() && count > 0 {
@@ -503,7 +629,13 @@ impl Interactions {
                                     })
                                 })
                                 .map(|item| item.id.clone());
-                            this.snapshot = Some(fresh);
+                            if has_more {
+                                continue_from = Some((fresh.clone(), requested));
+                            }
+                            let old = this.snapshot.replace(fresh);
+                            this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
+                            snapshot_changed =
+                                !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref());
                             // Hidden, the detail is owed until it shows.
                             if let Some(id) = updated {
                                 if this.shown && this.visible.get() {
@@ -520,12 +652,20 @@ impl Interactions {
                     }
                     Err(error) => this.error = Some(error),
                 }
+                let after_pending = this.pending.as_ref().map(|(_, _, count)| *count);
+                let changed = snapshot_changed
+                    || (after_pending, this.error, this.window)
+                        != (before_pending, before_error, before_window);
                 if this.dirty && this.shown && this.visible.get() {
                     this.refresh(cx);
+                } else if this.shown && this.visible.get() && this.agent.is_none() && this.split() {
+                    this.auto_select_split(cx);
+                } else if let Some((seed, period)) = continue_from {
+                    this.spawn_continue(generation, period, seed, cx);
                 }
                 // A read that brings nothing new does not redraw, nor one
                 // landing while hidden, which showing draws.
-                if this.drawn() != before && this.shown && this.visible.get() {
+                if changed && this.shown && this.visible.get() {
                     cx.notify();
                 }
             });
@@ -533,35 +673,61 @@ impl Interactions {
         .detach();
     }
 
-    /// What the view draws from its reads, to tell whether one changed it:
-    /// not the server's snapshot tokens, when it computed coverage, or each
-    /// state span's observation bookkeeping, which change on every read;
-    /// of newer messages waiting, only how many.
-    fn drawn(&self) -> impl PartialEq + use<> {
-        (
-            self.snapshot.as_ref().map(|snapshot| {
-                let mut summary = snapshot.summary.clone();
-                summary.snapshot.clear();
-                summary.coverage.as_of.clear();
-                let history = snapshot.history.clone().map(|mut page| {
-                    page.snapshot.clear();
-                    page.coverage.as_of.clear();
-                    page
-                });
-                let states = snapshot.states.clone().map(|mut page| {
-                    page.snapshot.clear();
-                    for span in &mut page.items {
-                        span.last_observed_at.clear();
-                        span.observation_ids.clear();
+    fn spawn_continue(
+        &mut self,
+        generation: u64,
+        period: TimeWindow,
+        seed: Snapshot,
+        cx: &mut Context<Self>,
+    ) {
+        self.continuing = true;
+        let source = self.source.clone();
+        let agent = self.agent.clone();
+        let worker = cx.background_executor().spawn(async move {
+            source.continue_snapshot(
+                &stamp(period.start),
+                &stamp(period.end),
+                agent.as_deref(),
+                seed,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.continuing = false;
+                if generation != this.generation {
+                    return;
+                }
+                match result {
+                    Ok(mut full) => {
+                        if !this.source.accepts(&full) {
+                            return;
+                        }
+                        if full.state_error.is_some() {
+                            full.states = this
+                                .snapshot
+                                .as_ref()
+                                .and_then(|previous| previous.states.clone());
+                        }
+                        let old = this.snapshot.replace(full);
+                        this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
+                        if !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref())
+                            && this.shown
+                            && this.visible.get()
+                        {
+                            cx.notify();
+                        }
                     }
-                    page
-                });
-                (summary, history, states, snapshot.state_error)
-            }),
-            self.pending.as_ref().map(|(_, _, count)| *count),
-            self.error,
-            self.window,
-        )
+                    Err(error) => {
+                        this.error = Some(error);
+                        if this.shown && this.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn new_count(&self, fresh: &Snapshot) -> usize {
@@ -580,6 +746,7 @@ impl Interactions {
         if let Some((snapshot, window, _)) = self.pending.take() {
             let selected = self.selected.as_ref().map(|item| item.id.clone());
             self.snapshot = Some(snapshot);
+            self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.window = window;
             if let Some(id) = selected {
                 self.load_detail(id, cx);
@@ -598,7 +765,7 @@ impl Interactions {
         }
         self.window = TimeWindow::new(preset, now() as f64);
         self.custom = false;
-        self.changed(cx);
+        self.changed(false, cx);
     }
 
     fn apply_custom(&mut self, cx: &mut Context<Self>) {
@@ -616,7 +783,7 @@ impl Interactions {
                 self.window = window;
                 self.custom = false;
                 self.custom_error = None;
-                self.changed(cx);
+                self.changed(false, cx);
             }
             Err(error) => {
                 self.custom_error = Some(error);
@@ -636,9 +803,10 @@ impl Interactions {
         self.direction = Direction::Both;
         self.peer = None;
         self.expanded.clear();
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
         self.scroll = ScrollHandle::new();
         self.close_conversation(cx);
-        self.changed(cx);
+        self.changed(true, cx);
     }
 
     /// Open agent `id`, opened from another view: backing out of it goes back
@@ -702,7 +870,8 @@ impl Interactions {
         }
         self.direction = Direction::Both;
         self.peer = None;
-        self.changed(cx);
+        let reuse = self.agent.is_some();
+        self.changed(reuse, cx);
         if self.agent.is_none() && std::mem::take(&mut self.return_on_back) {
             cx.emit(Returned);
         }
@@ -778,30 +947,259 @@ impl Interactions {
             .unwrap_or_default()
     }
 
-    fn filtered(&self) -> Vec<usize> {
-        let Some(agent) = &self.agent else {
-            return vec![];
-        };
-        let mut indexes: Vec<_> = self
-            .items()
+    fn ledger_cache_key(&self) -> LedgerCacheKey {
+        LedgerCacheKey {
+            snapshot_rev: self.snapshot_rev,
+            expanded_rev: self.expanded_rev,
+            agent: self.agent.clone(),
+            direction: self.direction,
+            peer: self.peer.clone(),
+            window: self.window,
+        }
+    }
+
+    fn with_ledger_cache<R>(&self, f: impl FnOnce(&LedgerCache) -> R) -> R {
+        let key = self.ledger_cache_key();
+        let rebuild = self
+            .ledger_cache
+            .borrow()
+            .as_ref()
+            .is_none_or(|cache| cache.key != key);
+        if rebuild {
+            let built = self.build_ledger_cache(key);
+            *self.ledger_cache.borrow_mut() = Some(built);
+        }
+        let guard = self.ledger_cache.borrow();
+        f(guard.as_ref().expect("ledger cache populated"))
+    }
+
+    fn build_ledger_cache(&self, key: LedgerCacheKey) -> LedgerCache {
+        let items = self.items();
+        let agent = self.agent.as_deref().unwrap_or_default();
+        let accepted_epochs: Vec<f64> = items.iter().map(|item| epoch(&item.accepted_at)).collect();
+        let message_epochs: Vec<f64> = items
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                (self.direction == Direction::Both
-                    || (self.direction == Direction::Sent) == outgoing(item, agent))
-                    && self
-                        .peer
-                        .as_ref()
-                        .is_none_or(|peer| *peer == actor_key(counterparty(item, agent)))
+            .map(|(i, item)| {
+                item.conversation_entry
+                    .as_ref()
+                    .map_or(accepted_epochs[i], |entry| epoch(&entry.created_at))
             })
-            .map(|(i, _)| i)
             .collect();
-        indexes.sort_by(|a, b| {
-            epoch(&self.items()[*b].accepted_at)
-                .total_cmp(&epoch(&self.items()[*a].accepted_at))
+
+        let mut filtered: Vec<usize> = if self.agent.is_some() {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    (self.direction == Direction::Both
+                        || (self.direction == Direction::Sent) == outgoing(item, agent))
+                        && self
+                            .peer
+                            .as_ref()
+                            .is_none_or(|peer| *peer == actor_key(counterparty(item, agent)))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        filtered.sort_by(|a, b| {
+            accepted_epochs[*b]
+                .total_cmp(&accepted_epochs[*a])
                 .then(a.cmp(b))
         });
-        indexes
+
+        let mut filtered_pos = HashMap::with_capacity(filtered.len());
+        let mut visible_ids = HashSet::with_capacity(filtered.len());
+        for (pos, &idx) in filtered.iter().enumerate() {
+            filtered_pos.insert(items[idx].id.clone(), pos);
+            visible_ids.insert(idx);
+        }
+
+        let mut id_to_index = HashMap::with_capacity(items.len());
+        let mut message_seconds = HashMap::<i64, usize>::new();
+        let mut accepted_seconds = HashMap::<i64, usize>::new();
+        let mut incoming_relations: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, item) in items.iter().enumerate() {
+            id_to_index.insert(item.id.clone(), idx);
+            *message_seconds
+                .entry(message_epochs[idx].floor() as i64)
+                .or_default() += 1;
+            *accepted_seconds
+                .entry(accepted_epochs[idx].floor() as i64)
+                .or_default() += 1;
+            for relation in &item.relations {
+                let source = relation
+                    .source_interaction_id
+                    .as_deref()
+                    .unwrap_or(&item.id);
+                if source != relation.target.id
+                    && matches!(
+                        relation.target.kind.as_str(),
+                        "interaction" | "owner_request"
+                    )
+                {
+                    let list = incoming_relations
+                        .entry(relation.target.id.clone())
+                        .or_default();
+                    if list.last().copied() != Some(idx) {
+                        list.push(idx);
+                    }
+                }
+                if let Some(src) = relation.source_interaction_id.as_deref()
+                    && src != item.id
+                {
+                    let list = incoming_relations.entry(src.to_owned()).or_default();
+                    if list.last().copied() != Some(idx) {
+                        list.push(idx);
+                    }
+                }
+            }
+        }
+
+        let events: Vec<_> = filtered
+            .iter()
+            .map(|&i| {
+                let item = &items[i];
+                ledger::Event {
+                    index: i,
+                    id: item.id.clone(),
+                    at: message_epochs[i],
+                    peer: {
+                        let peer = counterparty(item, agent);
+                        if peer.kind == "owner" || (peer.kind == "agent" && peer.id.is_some()) {
+                            actor_key(peer)
+                        } else {
+                            format!("unattributed-{}", item.id)
+                        }
+                    },
+                    conversation: item
+                        .conversation_entry
+                        .as_ref()
+                        .filter(|entry| {
+                            entry.kind == "interaction" && entry.entry_kind == "message"
+                        })
+                        .and_then(|entry| entry.anchored_interaction_id.clone()),
+                }
+            })
+            .collect();
+
+        let history = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.summary.coverage.retained_from.as_deref())
+            .map(epoch);
+        let quiet_intervals = if self.direction == Direction::Both && self.peer.is_none() {
+            self.snapshot
+                .as_ref()
+                .and_then(|s| s.history.as_ref())
+                .filter(|page| !page.coverage.truncated && page.next_cursor.is_none())
+                .map(|page| {
+                    page.coverage
+                        .message_intervals
+                        .iter()
+                        .filter(|interval| {
+                            interval.completeness == "complete_within_declared_scope"
+                        })
+                        .map(|interval| (epoch(&interval.since), epoch(&interval.until)))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let occupied: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let settled = item.status.delivered
+                    || matches!(
+                        item.status.value.as_str(),
+                        "failed" | "cancelled" | "expired" | "not_taken" | "registration_retired"
+                    );
+                (
+                    accepted_epochs[i],
+                    if settled {
+                        epoch(&item.last_event_at)
+                    } else {
+                        self.window.end
+                    },
+                )
+            })
+            .collect();
+        let quiet_intervals = ledger::unoccupied(&quiet_intervals, &occupied);
+        let rail = ledger::build(
+            &events,
+            self.window,
+            history,
+            &quiet_intervals,
+            &self.expanded,
+        );
+        let spans = self.spans(agent);
+        let lo = history.unwrap_or(self.window.start).max(self.window.start);
+        let bands = observations::normalize(&spans, lo, self.window.end);
+
+        let t = crate::desktop::design::tokens();
+        let mut hour_labels = vec![
+            (t.space.s8, self.window.end),
+            (rail.height - t.size.interaction_edge_row / 2., lo),
+        ];
+        let mut label_texts = vec![render::time(self.window.end), render::time(lo)];
+        let mut hour = super::clock::Local::at(lo)
+            .map(|local| local.hour_start() + 3600.)
+            .unwrap_or(lo);
+        let step = ((self.window.end - lo) / 2000. / 3600.).ceil().max(1.) * 3600.;
+        while hour < self.window.end {
+            let y = rail.upper(hour);
+            let label = render::time(hour);
+            if hour_labels
+                .iter()
+                .zip(&label_texts)
+                .all(|((other, _), other_text)| {
+                    (other - y).abs() >= t.space.s20 && *other_text != label
+                })
+            {
+                hour_labels.push((y, hour));
+                label_texts.push(label);
+            }
+            hour += step;
+        }
+
+        let hidden_ticks: Vec<(f32, bool)> = items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !visible_ids.contains(i))
+            .map(|(i, item)| {
+                (
+                    rail.upper(accepted_epochs[i].max(lo)),
+                    outgoing(item, agent),
+                )
+            })
+            .collect();
+
+        LedgerCache {
+            key,
+            filtered,
+            filtered_pos,
+            id_to_index,
+            message_seconds,
+            accepted_seconds,
+            incoming_relations,
+            rail,
+            spans,
+            bands,
+            hour_labels,
+            hidden_ticks,
+        }
+    }
+
+    fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        cx.notify();
     }
 
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
@@ -878,7 +1276,7 @@ impl Interactions {
         self.peer = None;
         self.reveal = true;
         self.close_conversation(cx);
-        self.changed(cx);
+        self.changed(true, cx);
     }
 
     fn open_reference(
@@ -1030,17 +1428,19 @@ impl Interactions {
                     self.card = agents.get(n).and_then(|a| a.agent.id.clone());
                     cx.notify();
                 } else {
-                    let ids: Vec<_> = self
-                        .filtered()
-                        .iter()
-                        .map(|i| self.items()[*i].id.clone())
-                        .collect();
-                    let pos = ids
-                        .iter()
-                        .position(|id| self.selected.as_ref().is_some_and(|s| s.id == *id));
-                    let n = step(pos, delta, ids.len());
-                    if let Some(id) = ids.get(n) {
-                        self.choose(id.clone(), cx);
+                    let next_id = self.with_ledger_cache(|cache| {
+                        let pos = self
+                            .selected
+                            .as_ref()
+                            .and_then(|s| cache.filtered_pos.get(&s.id).copied());
+                        let n = step(pos, delta, cache.filtered.len());
+                        cache
+                            .filtered
+                            .get(n)
+                            .map(|&idx| self.items()[idx].id.clone())
+                    });
+                    if let Some(id) = next_id {
+                        self.choose(id, cx);
                     }
                 }
             }
@@ -1048,9 +1448,14 @@ impl Interactions {
                 if let Some(id) = self.card.clone().filter(|_| self.agent.is_none()) {
                     self.open_agent(id, cx);
                 } else if self.selected.is_none()
-                    && let Some(index) = self.filtered().first()
+                    && let Some(id) = self.with_ledger_cache(|cache| {
+                        cache
+                            .filtered
+                            .first()
+                            .map(|&idx| self.items()[idx].id.clone())
+                    })
                 {
-                    self.choose(self.items()[*index].id.clone(), cx);
+                    self.choose(id, cx);
                 }
             }
             _ => return false,
@@ -1063,6 +1468,83 @@ fn step(position: Option<usize>, delta: isize, count: usize) -> usize {
     position.map_or(0, |pos| {
         (pos as isize + delta).clamp(0, count.saturating_sub(1) as isize) as usize
     })
+}
+
+fn coverage_drawn_eq(a: &api::Coverage, b: &api::Coverage) -> bool {
+    a.since == b.since
+        && a.until == b.until
+        && a.capture_started_at == b.capture_started_at
+        && a.retained_from == b.retained_from
+        && a.body_retained_from == b.body_retained_from
+        && a.completeness == b.completeness
+        && a.reasons == b.reasons
+        && a.declared_scope == b.declared_scope
+        && a.truncated == b.truncated
+        && a.state_history == b.state_history
+        && a.message_intervals == b.message_intervals
+        && a.quiet_scope == b.quiet_scope
+}
+
+fn summary_drawn_eq(a: &api::Summary, b: &api::Summary) -> bool {
+    a.schema_version == b.schema_version
+        && a.items == b.items
+        && coverage_drawn_eq(&a.coverage, &b.coverage)
+        && a.conversation_supported == b.conversation_supported
+}
+
+fn history_drawn_eq(a: &api::InteractionPage, b: &api::InteractionPage) -> bool {
+    a.schema_version == b.schema_version
+        && a.items == b.items
+        && a.next_cursor == b.next_cursor
+        && coverage_drawn_eq(&a.coverage, &b.coverage)
+}
+
+fn span_drawn_eq(a: &api::ObservedStateSpan, b: &api::ObservedStateSpan) -> bool {
+    a.id == b.id
+        && a.agent_id == b.agent_id
+        && a.name_at_observation == b.name_at_observation
+        && a.since == b.since
+        && a.until == b.until
+        && a.state == b.state
+        && a.reason == b.reason
+        && a.first_observed_at == b.first_observed_at
+        && a.basis == b.basis
+        && a.time_basis == b.time_basis
+        && a.evidence == b.evidence
+}
+
+fn states_drawn_eq(a: &api::StateSpanPage, b: &api::StateSpanPage) -> bool {
+    a.schema_version == b.schema_version
+        && a.coverage == b.coverage
+        && a.next_cursor == b.next_cursor
+        && a.items.len() == b.items.len()
+        && a.items
+            .iter()
+            .zip(&b.items)
+            .all(|(x, y)| span_drawn_eq(x, y))
+}
+
+/// Compare what two snapshots draw without cloning them, ignoring server
+/// snapshot tokens, coverage computation time, and span observation bookkeeping.
+fn snapshot_drawn_eq(a: Option<&Snapshot>, b: Option<&Snapshot>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            summary_drawn_eq(&a.summary, &b.summary)
+                && match (&a.history, &b.history) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => history_drawn_eq(x, y),
+                    _ => false,
+                }
+                && match (&a.states, &b.states) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => states_drawn_eq(x, y),
+                    _ => false,
+                }
+                && a.state_error == b.state_error
+        }
+        _ => false,
+    }
 }
 
 fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + '_> {
@@ -1225,6 +1707,14 @@ mod tests {
                         .is_some_and(|h| !h.items.is_empty())
             })
         });
+        let after_requests = harness.backbone.requests();
+        assert!(
+            after_requests[since..]
+                .iter()
+                .all(|req| !req.path.starts_with("/api/interactions/summary?")),
+            "open_agent on the same fresh window should reuse summary without refetching: {:?}",
+            &after_requests[since..]
+        );
         harness.draw();
         harness.finish();
     }

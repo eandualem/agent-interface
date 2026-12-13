@@ -107,7 +107,37 @@ impl Source {
     /// holds one without. A refused binding refuses the whole read; another
     /// failure beyond the fleet is said over what was read.
     fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
-        let fleet = content::agent_plans(&self.0).map_err(Error::of)?;
+        let (fleet_res, plan_res, detail_res, members_res) = std::thread::scope(|scope| {
+            let plan_handle = focus.map(|(author, _)| {
+                let conn = &self.0;
+                scope.spawn(move || content::agent_plan(conn, author, None))
+            });
+            let detail_handle = focus.and_then(|(author, closed)| {
+                let direction = closed?;
+                let conn = &self.0;
+                Some(scope.spawn(move || content::plan_node(conn, author, direction)))
+            });
+            let members_handle = {
+                let conn = &self.0;
+                scope.spawn(move || content::members(conn))
+            };
+            let fleet_res = content::agent_plans(&self.0);
+            let plan_res = plan_handle.map(|h| {
+                h.join().unwrap_or(Err(content::Error::Content(
+                    agent_interface_roster::views::UNAVAILABLE,
+                )))
+            });
+            let detail_res = detail_handle.map(|h| {
+                h.join().unwrap_or(Err(content::Error::Content(
+                    agent_interface_roster::views::UNAVAILABLE,
+                )))
+            });
+            let members_res = members_handle.join().unwrap_or(Err(content::Error::Content(
+                agent_interface_roster::views::UNAVAILABLE,
+            )));
+            (fleet_res, plan_res, detail_res, members_res)
+        });
+        let fleet = fleet_res.map_err(Error::of)?;
         let mut partial = None;
         let mut fail = |error: content::Error| {
             if Error::refused(&error) {
@@ -117,23 +147,23 @@ impl Source {
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
-        if let Some((author, closed)) = focus {
-            match content::agent_plan(&self.0, author, None) {
+        if let Some(read) = plan_res {
+            match read {
                 Ok(read) => plan = read,
                 Err(error) => {
                     plan_failed = true;
                     fail(error)?;
                 }
             }
-            if let Some(direction) = closed {
-                match content::plan_node(&self.0, author, direction) {
-                    Ok(read) => detail = read.map(|read| read.node),
-                    Err(error) => fail(error)?,
-                }
+        }
+        if let Some(read) = detail_res {
+            match read {
+                Ok(read) => detail = read.map(|read| read.node),
+                Err(error) => fail(error)?,
             }
         }
         // Only to name the agents without a plan: another failure names none.
-        let agents = match content::members(&self.0) {
+        let agents = match members_res {
             Ok(members) => members.into_keys().collect(),
             Err(error) if Error::refused(&error) => return Err(Error::Refused),
             Err(_) => Vec::new(),

@@ -191,7 +191,9 @@ fn read_page(
 }
 
 fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !crate::within_depth(body) {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<DocumentMetadata>,
@@ -328,7 +330,9 @@ pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<Newest>,
 }
 
 fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !crate::within_depth(body) {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<Newest>,

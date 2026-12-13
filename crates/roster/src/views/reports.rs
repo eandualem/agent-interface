@@ -8,7 +8,6 @@ use serde::Deserialize;
 use super::{
     Api, UNREADABLE,
     decisions::{Block, Link},
-    document,
 };
 
 /// A record feed, and the page of it to read.
@@ -135,7 +134,7 @@ pub struct ReportPage {
 }
 
 #[derive(Deserialize)]
-struct Record<T> {
+struct RawResponseRecord {
     id: u64,
     author_name: String,
     #[serde(default)]
@@ -144,8 +143,12 @@ struct Record<T> {
     created_at: String,
     #[serde(default, deserialize_with = "conversation_id")]
     conversation_id: Option<String>,
-    #[serde(flatten)]
-    content: T,
+    response: ResponseText,
+    superseded_by: Option<u64>,
+    #[serde(default)]
+    blocks: Vec<Block>,
+    #[serde(default)]
+    part_of: Option<Link>,
 }
 
 /// A chain root as the provider writes it, a number or a string.
@@ -163,16 +166,6 @@ fn conversation_id<'de, D: serde::Deserializer<'de>>(
         Some(Id::Text(id)) => Some(id),
         None => None,
     })
-}
-
-#[derive(Deserialize)]
-struct Response {
-    response: ResponseText,
-    superseded_by: Option<u64>,
-    #[serde(default)]
-    blocks: Vec<Block>,
-    #[serde(default)]
-    part_of: Option<Link>,
 }
 
 #[derive(Deserialize)]
@@ -361,8 +354,8 @@ fn begin(api: &Api<'_>, items: &mut [ReportItem]) {
     }
 }
 
-fn response_item(record: Record<Response>) -> ReportItem {
-    let text = record.content.response;
+fn response_item(record: RawResponseRecord) -> ReportItem {
+    let text = record.response;
     // A first answer is its own chain's beginning, as is an answer the
     // service names no chain for.
     let began = record
@@ -381,17 +374,19 @@ fn response_item(record: Record<Response>) -> ReportItem {
             question: text.question,
             answer: text.answer,
             action: text.action,
-            superseded_by: record.content.superseded_by,
-            blocks: record.content.blocks,
-            part_of: record.content.part_of,
+            superseded_by: record.superseded_by,
+            blocks: record.blocks,
+            part_of: record.part_of,
             began,
         },
     }
 }
 
 fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
-    document(body)?;
-    let record = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    if body.len() > super::VIEW_LIMIT || !crate::within_depth(body) {
+        return Err(UNREADABLE);
+    }
+    let record: RawResponseRecord = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     Ok(ReportPage {
         items: vec![response_item(record)],
         next: None,
@@ -408,7 +403,7 @@ fn decode(body: &[u8]) -> Result<ReportPage, &'static str> {
         .get("has_more")
         .and_then(|value| serde_json::from_str(value.get()).ok())
         .ok_or(UNREADABLE)?;
-    let items: Vec<ReportItem> = super::items::<Record<Response>>(&doc)?
+    let items: Vec<ReportItem> = super::items::<RawResponseRecord>(&doc)?
         .into_iter()
         .map(response_item)
         .collect();
