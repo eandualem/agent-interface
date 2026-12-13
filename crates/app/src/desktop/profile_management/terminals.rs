@@ -126,6 +126,7 @@ impl Section {
             return;
         }
         self.editing = None;
+        self.note = None;
         cx.notify();
     }
 
@@ -209,7 +210,7 @@ impl Render for Section {
             .gap(px(t.space.s8))
             .child(ui::group_title(
                 "Terminals",
-                "Where the profile\u{2019}s work lives, and where a new terminal starts. A split keeps the folder of the pane it splits.",
+                "Where the profile\u{2019}s work lives, and where a new terminal starts. A split usually keeps the folder of the pane it splits.",
             ));
         let (root, folder) = match &self.read {
             Read::Loading => return body.child(ui::group_note("Reading where terminals start…")),
@@ -234,7 +235,21 @@ impl Render for Section {
                         .child(format!("Workspace root: {kind}")),
                 )
                 .child(if root.mode == Mode::Dedicated {
-                    ui::mono(said)
+                    // A long root is cut short: Copy gives all of it.
+                    let path = said.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .min_w_0()
+                        .child(ui::mono(said))
+                        .child(ui::text_action("terminal-root-copy", "Copy").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    path.to_string(),
+                                ))
+                            },
+                        ))
                 } else {
                     meta(said)
                 }),
