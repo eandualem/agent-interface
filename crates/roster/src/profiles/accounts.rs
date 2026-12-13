@@ -119,7 +119,7 @@ impl Failure {
     pub(super) fn error(self) -> Error {
         match self {
             Self::Running => Error::Refused(409),
-            Self::Declined(Declined::ReplaceNotAllowed) => Error::Refused(400),
+            Self::Declined(Declined::ReplaceNotAllowed) => Error::Refused(422),
             Self::Declined(_) => Error::Refused(409),
             Self::Refused(status, _) => Error::Refused(status),
             Self::Connection(error) => error,
@@ -144,6 +144,9 @@ struct Asked<'a> {
 struct Status {
     profile_id: String,
     runtime: String,
+    /// The store asked about, echoed when the request named one.
+    #[serde(default)]
+    sandboxed: Option<bool>,
     storage: Storage,
     #[serde(default)]
     message: Option<String>,
@@ -181,10 +184,18 @@ impl Connection {
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         let reply: Status = answer(&response)?;
         about(self, &reply.profile_id, &reply.runtime, runtime)?;
+        // Both Claude Code logins share the profile and runtime: only the
+        // store's echo tells them apart.
+        if reply.sandboxed.unwrap_or(false) != sandboxed {
+            return Err(Error::Invalid.into());
+        }
         Ok(Stored {
+            replace_available: reply.replace_available
+                && sandboxed
+                && runtime == "claude"
+                && reply.storage == Storage::Present,
             storage: reply.storage,
             message: reply.message,
-            replace_available: reply.replace_available,
         })
     }
 
@@ -284,9 +295,10 @@ fn answer<T: DeserializeOwned>(response: &local::Response) -> Result<T, Failure>
     }
 }
 
-/// A sign-in's refusal for a reason the app words itself, in `detail.reason`.
+/// A sign-in's refusal for a reason the app words itself, in `detail.reason`,
+/// whatever its status: 422 for `replace_not_allowed`, 409 for the others.
 fn declined(response: &local::Response) -> Option<Declined> {
-    if !matches!(response.status, 400 | 409) {
+    if !(400..500).contains(&response.status) {
         return None;
     }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).ok()?;

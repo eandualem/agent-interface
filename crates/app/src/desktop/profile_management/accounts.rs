@@ -223,11 +223,21 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let opened = work.await;
             let _ = this.update(cx, |section, cx| {
-                let row = &mut section.rows[index];
-                row.starting = false;
+                section.rows[index].starting = false;
                 match opened {
                     Ok(open) => cx.emit(open),
-                    Err(why) => row.refused = Some(why),
+                    Err(failure) => {
+                        // Another client stored or removed the login since
+                        // the row read it: read it again, so its buttons match.
+                        let stale = matches!(
+                            failure,
+                            Failure::Declined(Declined::LoginExists | Declined::LoginMissing)
+                        );
+                        section.rows[index].refused = Some(failed(failure));
+                        if stale {
+                            section.read(index, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -326,10 +336,8 @@ fn opened(
     runtime: &str,
     sandboxed: bool,
     replace: bool,
-) -> Result<Open, String> {
-    let Started { session, .. } = connection
-        .start_sign_in(runtime, sandboxed, replace)
-        .map_err(failed)?;
+) -> Result<Open, Failure> {
+    let Started { session, .. } = connection.start_sign_in(runtime, sandboxed, replace)?;
     Ok(Open::Shell {
         profile_id: connection.identity().profile_id.clone(),
         session,
@@ -398,14 +406,12 @@ fn failed(failure: Failure) -> String {
         Failure::Declined(Declined::ReplaceNotAllowed) => {
             "This login can't be switched to another account here.".into()
         }
-        Failure::Declined(Declined::LoginExists) => {
-            "A login is stored already. To use another account, choose Switch account.".into()
-        }
-        Failure::Declined(Declined::LoginMissing) => {
-            "There's no login to switch from. Choose Sign in instead.".into()
-        }
+        Failure::Declined(Declined::LoginExists) => "A login is stored already.".into(),
+        Failure::Declined(Declined::LoginMissing) => "There's no login to switch from.".into(),
         Failure::Declined(Declined::SignInRunning) => {
-            "A Claude Code sign-in is running already. Finish or close it first.".into()
+            "A Claude Code sign-in is still running. Choose Sign in on its Claude Code row to \
+             reopen it, and finish it there (press Enter when it says it's done)."
+                .into()
         }
         Failure::Refused(_, message) => message,
         Failure::Connection(

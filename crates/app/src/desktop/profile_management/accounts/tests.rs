@@ -45,14 +45,18 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
     server.route(
         "GET",
         sandboxed,
-        status("claude", json!({"replace_available": true})),
+        status(
+            "claude",
+            json!({"sandboxed": true, "replace_available": true}),
+        ),
     );
-    let running =
-        json!({"detail": {"code": "conflict", "reason": "sign_in_running", "message": "busy"}});
+    // Another client removed the login after the row read it.
+    let missing =
+        json!({"detail": {"code": "conflict", "reason": "login_missing", "message": "gone"}});
     server.route(
         "POST",
         "/api/profile/accounts/sign-in",
-        FakeReply::json(409, running),
+        FakeReply::json(409, missing),
     );
     let tmux = server.connection().tmux_socket().to_path_buf();
     let profile = Profile::parse(
@@ -90,11 +94,13 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         asked.json(),
         json!({"schema_version": 1, "runtime": "claude", "sandboxed": true, "replace": true})
     );
+    // The refusal is worded by the app, and the row reads its store again.
+    server.wait_for_request(cursor, "GET", sandboxed);
     section.read_with(cx, |section, _| {
         assert!(!section.rows[1].confirming);
         assert_eq!(
             section.rows[1].refused.as_deref(),
-            Some("A Claude Code sign-in is running already. Finish or close it first.")
+            Some("There's no login to switch from.")
         );
     });
 

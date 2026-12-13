@@ -96,17 +96,38 @@ fn an_answer_about_another_profile_cli_or_session_is_refused() {
 #[test]
 fn a_sandboxed_claude_login_is_read_and_replaced_in_its_own_store() {
     let mut status = fixture("account-status");
+    status["sandboxed"] = json!(true);
     status["replace_available"] = json!(true);
+    // The same login without the store's echo is the profile's own, which
+    // is never offered for replacement.
+    let mut own_status = status.clone();
+    own_status.as_object_mut().unwrap().remove("sandboxed");
     let mut started = fixture("account-sign-in-started");
     started["runtime"] = json!("claude");
     started["session"] = json!("sign-in-sandboxed-claude");
     // The profile's own session name is not the sandboxed store's.
     let mut own = started.clone();
     own["session"] = json!("sign-in-claude");
-    let (connection, server) = served(vec![(200, status), (200, started), (200, own)]);
+    let (connection, server) = served(vec![
+        (200, status),
+        (200, own_status.clone()),
+        (200, own_status),
+        (200, started),
+        (200, own),
+    ]);
     assert!(
         connection
             .stored_login("claude", true)
+            .unwrap()
+            .replace_available
+    );
+    assert_eq!(
+        connection.stored_login("claude", true).err(),
+        Some(Failure::Connection(Error::Invalid))
+    );
+    assert!(
+        !connection
+            .stored_login("claude", false)
             .unwrap()
             .replace_available
     );
@@ -133,11 +154,11 @@ fn a_sandboxed_claude_login_is_read_and_replaced_in_its_own_store() {
         serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
     };
     assert_eq!(
-        body(&requests[2]),
+        body(&requests[4]),
         json!({"schema_version": 1, "runtime": "claude", "sandboxed": true, "replace": true})
     );
     assert_eq!(
-        body(&requests[3]),
+        body(&requests[5]),
         json!({"schema_version": 1, "runtime": "claude", "sandboxed": true})
     );
 }
@@ -151,7 +172,7 @@ fn a_declined_sign_in_keeps_the_reason_the_app_words() {
         )
     };
     let (connection, server) = served(vec![
-        refusal(400, "invalid_request", "replace_not_allowed"),
+        refusal(422, "invalid_request", "replace_not_allowed"),
         refusal(409, "conflict", "login_exists"),
         refusal(409, "conflict", "login_missing"),
         refusal(409, "conflict", "sign_in_running"),
