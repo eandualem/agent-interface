@@ -469,7 +469,7 @@ fn body(answers: &[AnswerDraft]) -> Vec<u8> {
 }
 
 /// How many of `answers`, from the first, go in one submission: at most
-/// [`MOST_ANSWERS`], in a body of at most [`BODY_LIMIT`] bytes.
+/// `MOST_ANSWERS`, in a body of at most `BODY_LIMIT` bytes.
 pub fn fitting(answers: &[AnswerDraft]) -> usize {
     // `{"answers":[` and `]}`, then each answer and a comma between two.
     let mut size = 14;
