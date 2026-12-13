@@ -1012,7 +1012,7 @@ the grant was added after its current launch started), **Path missing**,
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the eleven capabilities, each with Agent
+there), or the whole profile, and the eleven capabilities, each with Agent Interface
 Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
@@ -1091,7 +1091,7 @@ home machine; on another machine the tab names the machine to open instead.
 **Suspended**, **Uninstalled** and so on) and any problem. Without an App,
 choose **Set up a new App** or **Connect an existing App**. A new App asks
 GitHub for the permissions listed with it; two switches let it also write
-Actions or change workflow files, each with its risk. Setup opens Agent
+Actions or change workflow files, each with its risk. Setup opens Agent Interface
 Core's own page in your browser to register the App on GitHub, then walks
 through three steps, shown as a card with the step and the one thing to do
 next: install the App on your account or an organization (**Install on

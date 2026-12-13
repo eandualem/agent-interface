@@ -523,6 +523,8 @@ app_kept=true
 if [ "$legacy_desktop" = false ]; then
     drop_owned_gui_link
     install_core || :
+else
+    printf '\n%s\n' 'Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.'
 fi
 
 }

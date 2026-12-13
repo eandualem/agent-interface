@@ -319,6 +319,8 @@ Interface Core (`~/.local/bin/agent-interface` on Linux, or
 macOS) using its new data folder
 (`${XDG_DATA_HOME:-~/.local/share}/agent-interface-core` or
 `$AGENT_INTERFACE_CORE_DIR`) without stopping or modifying an earlier service.
+Earlier Agent Backbone profiles and agents are not migrated automatically;
+they stay untouched in their existing folder.
 On first launch after updating, when Agent Interface Core is installed and not
 already running, Agent Interface preserves your layouts and settings and opens
 setup so you can initialize Agent Interface Core's service and create or adopt a
@@ -327,6 +329,17 @@ profile (or choose **Skip for now** / **Continue with terminals** and select
 Interface Core is not installed (for example after an `--archive` update or if
 the Core download did not complete), Agent Interface opens your existing
 workspace directly.
+
+Once you no longer need the earlier Agent Backbone installation from Agent
+Interface `0.4.x`, stop its service (`backbone service uninstall`, or
+`backbone down` if started with `backbone up --detach`) and remove
+`~/.local/bin/backbone`, on macOS `~/Applications/Agent Backbone.app` and the
+CLI target the link leads to, the installer marker
+`~/.local/bin/.agent-interface-backbone`, and the licence files
+`${XDG_DATA_HOME:-~/.local/share}/agent-backbone/LICENSE` and
+`THIRD-PARTY-NOTICES`. Its data folder
+(`${XDG_DATA_HOME:-~/.local/share}/backbone` or `$BACKBONE_DIR`) stays intact
+unless you remove it yourself.
 
 ### Migrating an earlier tmux-workspaces library
 
